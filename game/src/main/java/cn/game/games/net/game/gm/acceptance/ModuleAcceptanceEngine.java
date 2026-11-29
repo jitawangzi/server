@@ -260,6 +260,13 @@ public class ModuleAcceptanceEngine {
                     log.warn("执行配表矩阵扫描套件异常: moduleId=0x{}", Integer.toHexString(moduleId), t);
                     ctx.addWarning("配表扫描套件抛出异常: " + t.getMessage());
                 }
+                if ((caseId == null || caseId.isBlank()) && suite.getRelatedTables() != null
+                        && !suite.getRelatedTables().isEmpty() && ctx.getProcessedMatrixRows() == 0) {
+                    String emptyMsg = "MATRIX_EMPTY: 套件声明了关联配表 " + suite.getRelatedTables()
+                            + " 但矩阵扫描执行了 0 行，请检查配表管理器初始化或扫描条件";
+                    ctx.addWarning(emptyMsg);
+                    log.warn("模块 0x{} {}", Integer.toHexString(moduleId), emptyMsg);
+                }
             }
 
             long totalElapsedMs = Math.max(0L, (System.nanoTime() - startNs) / 1_000_000L);

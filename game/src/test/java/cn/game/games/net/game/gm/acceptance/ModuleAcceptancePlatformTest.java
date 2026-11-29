@@ -381,6 +381,23 @@ public class ModuleAcceptancePlatformTest {
         ModuleAcceptanceReport dummyReport = engine.runSuite(0x7e, AcceptanceRunMode.CONTRACT, null, 10);
         Assertions.assertTrue(dummyReport.getWarnings().stream().anyMatch(w -> w.contains("UNCOVERED_BRANCH:BRANCH_UNCOVERED")),
                 "未覆盖分支必须生成 UNCOVERED_BRANCH 告警");
+
+        // 9. 声明关联配表但 MATRIX_SCAN 扫描 0 行时必须生成 MATRIX_EMPTY 告警
+        ModuleAcceptanceSuite emptyMatrixSuite = new ModuleAcceptanceSuite() {
+            @Override public int getModuleId() { return 0x7c; }
+            @Override public String getModuleKey() { return "emptyMatrix"; }
+            @Override public String getTitle() { return "零行矩阵扫描告警测试套件"; }
+            @Override public List<String> getDeclaredBranches() { return Collections.emptyList(); }
+            @Override public List<String> getRelatedTables() { return List.of("DummyConfig"); }
+            @Override public void runContractCases(AcceptanceContext context) {
+                context.executeContractCase("EMPTY_MATRIX_CONTRACT_1", "契约通过用例", () -> {});
+            }
+            @Override public void runMatrixScan(AcceptanceContext context) {}
+        };
+        engine.registerSuite(emptyMatrixSuite);
+        ModuleAcceptanceReport emptyMatrixReport = engine.runSuite(0x7c, AcceptanceRunMode.ALL, null, 10);
+        Assertions.assertTrue(emptyMatrixReport.getWarnings().stream().anyMatch(w -> w.startsWith("MATRIX_EMPTY:")),
+                "声明了关联配表但矩阵扫描 0 行时必须生成 MATRIX_EMPTY 告警: " + emptyMatrixReport.getWarnings());
     }
 
     /**

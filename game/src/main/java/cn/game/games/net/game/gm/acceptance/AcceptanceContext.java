@@ -67,6 +67,10 @@ public class AcceptanceContext {
         return circuitBroken;
     }
 
+    public int getProcessedMatrixRows() {
+        return processedMatrixRows;
+    }
+
     public void addWarning(String warning) {
         if (warning != null && !warning.isEmpty()) {
             warnings.add(warning);
