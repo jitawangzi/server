@@ -297,6 +297,20 @@ public class ModuleAcceptancePlatformTest {
             Assertions.assertTrue(ctxCb.isCircuitBroken(), "连续 3 次夹具失败后必须触发熔断");
             Assertions.assertEquals(3, ctxCb.getResults().size(), "熔断后第 4、5 行应被跳过");
 
+            // 4.5. 验证超过 maxMatrixRows 时发出 MATRIX_TRUNCATED 告警而非静默漏扫
+            AcceptanceContext ctxTrunc = new AcceptanceContext(sandboxPlayer, AcceptanceRunMode.MATRIX_SCAN, null, 2, List.of("BRANCH_TR"));
+            for (int i = 1; i <= 3; i++) {
+                ctxTrunc.executeMatrixRow("TR_CASE_" + i, "TestTable", i, "BRANCH_TR",
+                    () -> {},
+                    () -> Map.of("errorCode", 0),
+                    res -> {}
+                );
+            }
+            Assertions.assertEquals(2, ctxTrunc.getResults().size(), "达到 maxMatrixRows=2 后第 3 行应停止扫描");
+            ModuleAcceptanceReport truncReport = ctxTrunc.buildReport(0x7d, "trunc", "截断告警测试", 1L, Collections.emptyMap());
+            Assertions.assertEquals(1L, truncReport.getWarnings().stream().filter(w -> w.startsWith("MATRIX_TRUNCATED:")).count(),
+                    "触发截断时必须记录且仅记录一条 MATRIX_TRUNCATED 告警: " + truncReport.getWarnings());
+
             // 5. 校验 Teardown 后置公会与随机源回滚
             ConditionSatisfier.clearSandboxGuildContext(sandboxPlayer);
             Assertions.assertEquals(0L, sandboxPlayer.getGuildId(), "微环结束后公会上下文必须被清零");

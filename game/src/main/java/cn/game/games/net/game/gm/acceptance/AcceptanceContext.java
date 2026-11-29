@@ -35,6 +35,7 @@ public class AcceptanceContext {
     private int processedMatrixRows = 0;
     private int consecutiveFixtureFailures = 0;
     private boolean circuitBroken = false;
+    private boolean matrixTruncated = false;
 
     private final List<AcceptanceCaseResult> results = new ArrayList<>();
     private final List<String> warnings = new ArrayList<>();
@@ -170,6 +171,12 @@ public class AcceptanceContext {
             return;
         }
         if (maxMatrixRows > 0 && processedMatrixRows >= maxMatrixRows) {
+            if (!matrixTruncated) {
+                matrixTruncated = true;
+                String msg = "MATRIX_TRUNCATED: 矩阵扫描达到上限 maxMatrixRows=" + maxMatrixRows + "，后续配表行已被截断，请调大 MaxMatrixRows 以覆盖 100% 配表";
+                warnings.add(msg);
+                log.warn(msg);
+            }
             return;
         }
         processedMatrixRows++;
