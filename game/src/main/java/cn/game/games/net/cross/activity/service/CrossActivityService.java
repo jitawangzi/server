@@ -47,6 +47,7 @@ import cn.game.games.net.cross.activity.dto.CrossActivityActionResult;
 import cn.game.games.net.cross.activity.dto.CrossActivityCreateResult;
 import cn.game.games.net.cross.activity.dto.CrossActivitySnapshot;
 import cn.game.games.net.cross.activity.impl.CrossGuildWarActivity;
+import cn.game.games.net.cross.activity.impl.CrossMineActivity;
 import cn.game.games.net.cross.activity.impl.CrossWorldBossActivity;
 import cn.game.games.net.game.helper.ServerHelper;
 import cn.game.games.net.game.manager.ActivityStateManager;
@@ -663,6 +664,13 @@ public class CrossActivityService implements EventHandler<ServerEventTypeEnum, S
 				snapshot.getExtra().put("participantCount", warAct.getParticipantCount());
 				snapshot.getExtra().put("rankSettled", warAct.isRankSettled());
 				snapshot.getExtra().put("finalRankCount", warAct.getFinalRankCount());
+			} else if (act instanceof CrossMineActivity mineAct) {
+				snapshot.getExtra().put("nodeCount", mineAct.getNodeCount());
+				snapshot.getExtra().put("occupiedCount", mineAct.getOccupiedNodeCount());
+				snapshot.getExtra().put("participantCount", mineAct.getParticipantCount());
+				snapshot.getExtra().put("battleLogCount", mineAct.getBattleLogCount());
+				snapshot.getExtra().put("finalSettled", mineAct.isFinalSettled());
+				snapshot.getExtra().put("finalRankCount", mineAct.getFinalRankCount());
 			}
 			return snapshot;
 		});
@@ -696,22 +704,35 @@ public class CrossActivityService implements EventHandler<ServerEventTypeEnum, S
 		long now = DateUtil.currentTimeMillis();
 		for (CrossActivityBase act : manager.getAllActivities()) {
 			boolean needSettleRetry = act.getState() == ActivityState.CLOSE_VALUE
-					&& act instanceof CrossGuildWarActivity warAct
-					&& !warAct.isRankSettled()
-					&& warAct.canRetryEndSettlement(now);
+					&& ((act instanceof CrossGuildWarActivity warAct
+							&& !warAct.isRankSettled()
+							&& warAct.canRetryEndSettlement(now))
+							|| (act instanceof CrossMineActivity mineAct
+									&& !mineAct.isFinalSettled()
+									&& mineAct.canRetryEndSettlement(now)));
 			if (act.isDirty() || needSettleRetry) {
 				try {
 					runInActivityMailbox(act.getUid(), () -> {
-						if (act.getState() == ActivityState.CLOSE_VALUE
-								&& act instanceof CrossGuildWarActivity warActInBox
-								&& !warActInBox.isRankSettled()
-								&& warActInBox.canRetryEndSettlement(DateUtil.currentTimeMillis())) {
-							warActInBox.compensateEndSettlement();
+						if (act.getState() == ActivityState.CLOSE_VALUE) {
+							long boxNow = DateUtil.currentTimeMillis();
+							if (act instanceof CrossGuildWarActivity warActInBox
+									&& !warActInBox.isRankSettled()
+									&& warActInBox.canRetryEndSettlement(boxNow)) {
+								warActInBox.compensateEndSettlement();
+							} else if (act instanceof CrossMineActivity mineActInBox
+									&& !mineActInBox.isFinalSettled()
+									&& mineActInBox.canRetryEndSettlement(boxNow)) {
+								mineActInBox.compensateEndSettlement();
+							}
 						}
-						if (act.isDirty()
-								&& !(act instanceof CrossGuildWarActivity warActAfter
-										&& warActAfter.getState() == ActivityState.CLOSE_VALUE
-										&& !warActAfter.isRankSettled())) {
+						// CLOSE 期尚未完成幂等落盘锁定前禁止非事务保存清除脏标，避免跳过补偿发邮
+						boolean blockUnsettledCloseSave = (act instanceof CrossGuildWarActivity warActAfter
+								&& warActAfter.getState() == ActivityState.CLOSE_VALUE
+								&& !warActAfter.isRankSettled())
+								|| (act instanceof CrossMineActivity mineActAfter
+										&& mineActAfter.getState() == ActivityState.CLOSE_VALUE
+										&& !mineActAfter.isFinalSettled());
+						if (act.isDirty() && !blockUnsettledCloseSave) {
 							saveActivityToDb(act);
 							act.clearDirty();
 							act.setLastSaveTime(DateUtil.currentTimeMillis());
@@ -804,6 +825,10 @@ public class CrossActivityService implements EventHandler<ServerEventTypeEnum, S
 							&& act instanceof CrossGuildWarActivity warAct
 							&& !warAct.isRankSettled()) {
 						warAct.compensateEndSettlement();
+					} else if (act.getState() == ActivityState.CLOSE_VALUE
+							&& act instanceof CrossMineActivity mineAct
+							&& !mineAct.isFinalSettled()) {
+						mineAct.compensateEndSettlement();
 					} else if (act.getEndTime() > now) {
 						manager.scheduleEndTask(act, act.getEndTime() - now);
 					}
@@ -893,6 +918,11 @@ public class CrossActivityService implements EventHandler<ServerEventTypeEnum, S
 							&& !warAct.isRankSettled()
 							&& warAct.canRetryEndSettlement(now)) {
 						warAct.compensateEndSettlement();
+					} else if (act.getState() == ActivityState.CLOSE_VALUE
+							&& act instanceof CrossMineActivity mineAct
+							&& !mineAct.isFinalSettled()
+							&& mineAct.canRetryEndSettlement(now)) {
+						mineAct.compensateEndSettlement();
 					}
 					act.newDay();
 					return null;

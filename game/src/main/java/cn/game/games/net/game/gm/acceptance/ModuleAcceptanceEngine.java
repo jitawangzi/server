@@ -18,6 +18,7 @@ import cn.game.core.net.vertx.VxHolder;
 import cn.game.games.cache.entity.Player;
 import cn.game.games.net.game.gm.GmSecurityPolicy;
 import cn.game.games.net.game.gm.acceptance.suites.CrossGuildWarModuleAcceptanceSuite;
+import cn.game.games.net.game.gm.acceptance.suites.CrossMineModuleAcceptanceSuite;
 import cn.game.games.net.game.gm.acceptance.suites.CrossWorldBossModuleAcceptanceSuite;
 import cn.game.games.net.game.gm.acceptance.suites.GuildModuleAcceptanceSuite;
 import cn.game.games.net.game.gm.acceptance.suites.ItemModuleAcceptanceSuite;
@@ -51,6 +52,7 @@ public class ModuleAcceptanceEngine {
         registerSuite(new GuildModuleAcceptanceSuite());
         registerSuite(new CrossWorldBossModuleAcceptanceSuite());
         registerSuite(new CrossGuildWarModuleAcceptanceSuite());
+        registerSuite(new CrossMineModuleAcceptanceSuite());
     }
 
     /**

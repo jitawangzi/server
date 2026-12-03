@@ -306,3 +306,9 @@
 464,ActivityCrossGuildWarInfoRequest_11000501,0x11000501,,,,,,1. 查询跨服宗门争霸详情
 465,ActivityCrossGuildWarMemberRankRequest_1100050b,0x1100050b,,,,,,6. 分页查询指定宗门成员战功贡献榜
 466,ActivityCrossGuildWarRewardRequest_11000505,0x11000505,,,,,,3. 领取阶段奖励（1=个人战功目标奖，2=锁定宗门战功阶段奖）
+467,ActivityCrossMineBattleLogRequest_11000609,0x11000609,,,,,,5. 查询战区矿脉战报
+468,ActivityCrossMineBuyCountRequest_11000607,0x11000607,,,,,,4. 购买额外挑战次数（扣费走隐式 GoodsUpdatePush_55003501）
+469,ActivityCrossMineChallengeRequest_11000603,0x11000603,,,,,,2. 发起挑战 抢占矿脉
+470,ActivityCrossMineClaimRequest_11000605,0x11000605,,,,,,3. 主动收获矿脉产出或撤离矿脉
+471,ActivityCrossMineInfoRequest_11000601,0x11000601,,,,,,1. 查询跨服矿脉争夺详情
+472,ActivityCrossMineRankRequest_1100060b,0x1100060b,,,,,,6. 分页查询战区采集积分榜

@@ -1,0 +1,359 @@
+<!-- @gm-panel
+{
+  "id": "cross_mine",
+  "title": "跨服矿脉争夺",
+  "category": "activity",
+  "audience": ["QA", "DEV"],
+  "modules": ["0x11", "activity"],
+  "tags": ["跨服矿脉", "抢占", "掠夺", "收获", "撤离", "战报", "排行", "CrossMine"],
+  "order": 25,
+  "summary": "跨服矿脉争夺战区地图、抢占、收获/撤离、买次与排行验收面板"
+}
+-->
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <title>跨服矿脉争夺</title>
+  <style>
+    .cm-wrap { display: flex; flex-direction: column; gap: 14px; color: var(--text-main); }
+    .cm-card {
+      background: var(--card-bg);
+      border: 1px solid var(--border-color);
+      border-radius: 8px;
+      padding: 14px 16px;
+    }
+    .cm-title {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      font-weight: 700;
+      font-size: 0.96rem;
+      color: var(--primary);
+      margin-bottom: 10px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--border-color);
+    }
+    .cm-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .cm-kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+      gap: 10px;
+    }
+    .cm-kpi {
+      background: var(--surface-subtle);
+      border: 1px solid var(--border-color);
+      border-radius: 6px;
+      padding: 8px 10px;
+    }
+    .cm-kpi-label { font-size: 0.74rem; color: var(--text-muted); }
+    .cm-kpi-val { font-size: 0.95rem; font-weight: 700; margin-top: 2px; color: var(--text-main); }
+    .cm-table { width: 100%; border-collapse: collapse; font-size: 0.82rem; }
+    .cm-table th, .cm-table td {
+      padding: 7px 10px;
+      border-bottom: 1px solid var(--row-border);
+      text-align: left;
+    }
+    .cm-table th {
+      background: var(--surface-subtle);
+      border-bottom: 1px solid var(--border-color);
+      color: var(--primary);
+    }
+    .cm-badge {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 4px;
+      font-size: 0.74rem;
+      border: 1px solid var(--border-color);
+      background: var(--surface-subtle);
+      color: var(--text-main);
+    }
+  </style>
+</head>
+<body>
+<div class="cm-wrap">
+  <div class="cm-card">
+    <div class="cm-title">
+      <span>⛏ 跨服矿脉争夺控制台</span>
+      <div class="cm-row">
+        <label style="font-size:0.8rem; color:var(--text-muted);">活动ID</label>
+        <input id="cmActivityId" type="number" value="53" style="width:82px;" />
+        <button class="btn" onclick="window.CrossMinePanel.loadInfo()">🔄 刷新矿脉详情 (11000601)</button>
+        <button class="btn btn-secondary" onclick="window.CrossMinePanel.buyCount()">💎 购买次数 (11000607)</button>
+        <button class="btn btn-secondary" onclick="window.CrossMinePanel.claimMine(1)">🌾 收获产出 (11000605)</button>
+        <button class="btn btn-secondary" onclick="window.CrossMinePanel.claimMine(2)">🚩 结算撤离 (11000605)</button>
+      </div>
+    </div>
+    <div id="cmSummary" class="cm-kpi-grid">
+      <div class="cm-kpi"><div class="cm-kpi-label">战区 / UID</div><div class="cm-kpi-val" id="cmScopeVal">-</div></div>
+      <div class="cm-kpi"><div class="cm-kpi-label">活动状态</div><div class="cm-kpi-val" id="cmStateVal">-</div></div>
+      <div class="cm-kpi"><div class="cm-kpi-label">当前占领矿脉</div><div class="cm-kpi-val" id="cmMyMineVal">-</div></div>
+      <div class="cm-kpi"><div class="cm-kpi-label">剩余挑战次数</div><div class="cm-kpi-val" id="cmRemainVal">-</div></div>
+      <div class="cm-kpi"><div class="cm-kpi-label">已用 / 已购</div><div class="cm-kpi-val" id="cmCountVal">-</div></div>
+      <div class="cm-kpi"><div class="cm-kpi-label">累计采集积分 / 排名</div><div class="cm-kpi-val" id="cmScoreVal">-</div></div>
+    </div>
+  </div>
+
+  <div class="cm-card">
+    <div class="cm-title">
+      <span>🗺 战区矿脉地图</span>
+      <div class="cm-row">
+        <input id="cmManualMineId" type="number" placeholder="矿脉ID(1..6)" style="width:110px;" />
+        <button class="btn" onclick="window.CrossMinePanel.challengeManual()">⚔ 挑战指定矿脉 (11000603)</button>
+      </div>
+    </div>
+    <div id="cmNodesWrap" style="overflow:auto;"></div>
+  </div>
+
+  <div class="cm-card">
+    <div class="cm-title">
+      <span>📜 战区矿脉战报 (11000609)</span>
+      <button class="btn btn-secondary" onclick="window.CrossMinePanel.loadBattleLog()">🔄 查询战报</button>
+    </div>
+    <div id="cmBattleLogWrap" style="max-height:260px; overflow:auto;"></div>
+  </div>
+
+  <div class="cm-card">
+    <div class="cm-title">
+      <span>🏆 战区采集积分榜 (1100060b)</span>
+      <div class="cm-row">
+        <label style="font-size:0.8rem; color:var(--text-muted);">页码</label>
+        <input id="cmRankPage" type="number" value="1" min="1" style="width:68px;" />
+        <label style="font-size:0.8rem; color:var(--text-muted);">每页</label>
+        <input id="cmRankPageSize" type="number" value="20" min="1" max="100" style="width:68px;" />
+        <button class="btn btn-secondary" onclick="window.CrossMinePanel.loadRank()">🔄 查询排行</button>
+      </div>
+    </div>
+    <div id="cmRankWrap" style="max-height:260px; overflow:auto;"></div>
+  </div>
+
+  <div class="cm-card">
+    <div class="cm-title"><span>📋 最近协议响应输出</span></div>
+    <pre id="cmOutput" style="max-height:200px; overflow:auto; font-size:0.78rem;">等待操作...</pre>
+  </div>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  const esc = (s) => window.GmConsole ? window.GmConsole.escapeHtml(s) : String(s == null ? '' : s);
+  const toast = (m, l) => window.GmConsole && window.GmConsole.toast(m, l);
+
+  function getActivityId() {
+    return parseInt(document.getElementById('cmActivityId')?.value, 10) || 53;
+  }
+
+  function showOut(label, res) {
+    const pre = document.getElementById('cmOutput');
+    if (pre) pre.textContent = JSON.stringify(res, null, 2);
+    const ok = res && res.ok && (!res.errorCode || res.errorCode === 0);
+    toast(ok ? `${label} 成功` : `${label} 失败: ${res?.errorCode || res?.message || ''}`, ok ? 'ok' : 'error');
+  }
+
+  function extractPayload(res) {
+    if (res && res.response && res.response.payload) return res.response.payload;
+    if (res && res.data && res.data.payload) return res.data.payload;
+    if (res && res.payload) return res.payload;
+    return res || {};
+  }
+
+  function fmtTime(ms) {
+    const n = Number(ms || 0);
+    return n > 0 ? new Date(n).toLocaleString() : '-';
+  }
+
+  function renderNodes(nodes) {
+    const wrap = document.getElementById('cmNodesWrap');
+    if (!wrap) return;
+    if (!Array.isArray(nodes) || nodes.length === 0) {
+      wrap.innerHTML = `<div style="color:var(--text-muted); font-size:0.84rem; padding:8px;">暂无矿脉节点数据，请先刷新详情。</div>`;
+      return;
+    }
+    const now = Date.now();
+    wrap.innerHTML = `
+      <table class="cm-table">
+        <thead>
+          <tr>
+            <th>矿脉ID</th>
+            <th>当前占领者</th>
+            <th>区服</th>
+            <th>占领战力</th>
+            <th>保护截止</th>
+            <th>累积待收获</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${nodes.map(n => {
+            const ownerId = Number(n.ownerPlayerId || 0);
+            const protMs = Number(n.protectEndTime || 0);
+            const inProt = protMs > now;
+            return `
+              <tr>
+                <td><code>${esc(n.mineId)}</code></td>
+                <td>${ownerId > 0 ? `<b>${esc(n.ownerName || ownerId)}</b> <span style="color:var(--text-muted);">(${ownerId})</span>` : `<span style="color:var(--text-muted);">无主</span>`}</td>
+                <td>${esc(n.ownerServerId || '-')}</td>
+                <td>${esc(n.ownerPower || 0)}</td>
+                <td>${protMs > 0 ? `<span class="cm-badge">${inProt ? '保护中 ' : '已过 '}${esc(fmtTime(protMs))}</span>` : '-'}</td>
+                <td>${esc(n.pendingOutput || 0)}</td>
+                <td>
+                  <button class="btn" style="padding:3px 9px; font-size:0.75rem;" onclick="window.CrossMinePanel.challenge(${Number(n.mineId)})">⚔ 抢占</button>
+                </td>
+              </tr>
+            `;
+          }).join('')}
+        </tbody>
+      </table>
+    `;
+  }
+
+  function renderBattleLogs(logs) {
+    const wrap = document.getElementById('cmBattleLogWrap');
+    if (!wrap) return;
+    if (!Array.isArray(logs) || logs.length === 0) {
+      wrap.innerHTML = `<div style="color:var(--text-muted); font-size:0.84rem; padding:8px;">暂无战报记录</div>`;
+      return;
+    }
+    wrap.innerHTML = `
+      <table class="cm-table">
+        <thead>
+          <tr>
+            <th>时间</th>
+            <th>矿脉ID</th>
+            <th>攻方</th>
+            <th>守方</th>
+            <th>结果</th>
+            <th>掠夺数量</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${logs.map(l => `
+            <tr>
+              <td style="font-size:0.76rem;">${esc(fmtTime(l.time))}</td>
+              <td><code>${esc(l.mineId)}</code></td>
+              <td>${esc(l.attackerName || l.attackerId)}</td>
+              <td>${Number(l.defenderId || 0) > 0 ? esc(l.defenderName || l.defenderId) : 'NPC守军'}</td>
+              <td>${l.success ? '<span style="color:var(--success-text); font-weight:700;">胜利</span>' : '<span style="color:var(--text-muted);">战败</span>'}</td>
+              <td>${esc(l.plunderAmount || 0)}</td>
+            </tr>
+          `).join('')}
+        </tbody>
+      </table>
+    `;
+  }
+
+  function renderRank(payload) {
+    const wrap = document.getElementById('cmRankWrap');
+    if (!wrap) return;
+    const entries = Array.isArray(payload.entries) ? payload.entries : [];
+    const my = payload.myEntry || {};
+    const head = `<div style="font-size:0.8rem; color:var(--text-muted); margin-bottom:6px;">总上榜人数: ${esc(payload.totalCount || 0)} | 我的排名: ${esc(my.rank || 0)} | 我的积分: ${esc(my.score || 0)}</div>`;
+    if (entries.length === 0) {
+      wrap.innerHTML = head + `<div style="color:var(--text-muted); font-size:0.84rem; padding:8px;">暂无排行记录</div>`;
+      return;
+    }
+    wrap.innerHTML = head + `
+      <table class="cm-table">
+        <thead>
+          <tr>
+            <th>排名</th>
+            <th>玩家ID</th>
+            <th>昵称</th>
+            <th>区服</th>
+            <th>累计积分</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${entries.map(e => `
+            <tr>
+              <td><b>#${esc(e.rank)}</b></td>
+              <td><code>${esc(e.playerId)}</code></td>
+              <td>${esc(e.playerName || '')}</td>
+              <td>${esc(e.serverId || '')}</td>
+              <td>${esc(e.score || 0)}</td>
+            </tr>
+          `).join('')}
+        </tbody>
+      </table>
+    `;
+  }
+
+  async function invoke(protoName, reqObj, label, onSuccess) {
+    if (!window.GmConsole) return null;
+    const res = await window.GmConsole.invokeProto(protoName, reqObj);
+    showOut(label, res);
+    if (res && res.ok && (!res.errorCode || res.errorCode === 0) && typeof onSuccess === 'function') {
+      onSuccess(extractPayload(res));
+    }
+    return res;
+  }
+
+  window.CrossMinePanel = {
+    loadInfo: async function () {
+      const activityId = getActivityId();
+      await invoke('ActivityCrossMineInfoRequest_11000601', { activityId }, '查询矿脉详情', (p) => {
+        const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+        setTxt('cmScopeVal', `${p.scopeKey || '-'} / ${p.crossActivityUid || 0}`);
+        setTxt('cmStateVal', String(p.state ?? '-'));
+        setTxt('cmMyMineVal', Number(p.myMineId || 0) > 0 ? `矿脉 #${p.myMineId}` : '未占领');
+        setTxt('cmRemainVal', String(p.remainingTimes ?? '-'));
+        setTxt('cmCountVal', `${p.dailyUsedCount ?? 0} / ${p.dailyBoughtCount ?? 0}`);
+        setTxt('cmScoreVal', `${p.myTotalScore ?? 0} / #${p.myRank ?? 0}`);
+        renderNodes(p.nodes || []);
+      });
+    },
+    challenge: async function (mineId) {
+      const activityId = getActivityId();
+      await invoke('ActivityCrossMineChallengeRequest_11000603', { activityId, mineId: Number(mineId) }, `挑战矿脉#${mineId}`, () => {
+        window.CrossMinePanel.loadInfo();
+      });
+    },
+    challengeManual: async function () {
+      const mineId = parseInt(document.getElementById('cmManualMineId')?.value, 10) || 0;
+      if (mineId <= 0) {
+        toast('请输入有效矿脉 ID', 'warn');
+        return;
+      }
+      await window.CrossMinePanel.challenge(mineId);
+    },
+    claimMine: async function (actionType) {
+      const activityId = getActivityId();
+      const label = Number(actionType) === 2 ? '结算并撤离' : '收获产出';
+      await invoke('ActivityCrossMineClaimRequest_11000605', { activityId, actionType: Number(actionType) }, label, () => {
+        window.CrossMinePanel.loadInfo();
+      });
+    },
+    buyCount: async function () {
+      const activityId = getActivityId();
+      await invoke('ActivityCrossMineBuyCountRequest_11000607', { activityId }, '购买挑战次数', () => {
+        window.CrossMinePanel.loadInfo();
+      });
+    },
+    loadBattleLog: async function () {
+      const activityId = getActivityId();
+      await invoke('ActivityCrossMineBattleLogRequest_11000609', { activityId }, '查询战报', (p) => {
+        renderBattleLogs(p.logs || []);
+      });
+    },
+    loadRank: async function () {
+      const activityId = getActivityId();
+      const page = parseInt(document.getElementById('cmRankPage')?.value, 10) || 1;
+      const pageSize = parseInt(document.getElementById('cmRankPageSize')?.value, 10) || 20;
+      await invoke('ActivityCrossMineRankRequest_1100060b', { activityId, page, pageSize }, '查询积分榜', (p) => {
+        renderRank(p);
+      });
+    }
+  };
+
+  const unsub = window.GmConsole ? window.GmConsole.onPlayerChange(() => window.CrossMinePanel.loadInfo()) : null;
+  window.__gmPanelCleanup = function () {
+    if (typeof unsub === 'function') unsub();
+  };
+  window.CrossMinePanel.loadInfo();
+})();
+</script>
+</body>
+</html>

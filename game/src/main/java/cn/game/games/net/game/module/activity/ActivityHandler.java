@@ -28,6 +28,7 @@ import cn.game.games.net.common.module.activity.GameActivityService;
 import cn.game.games.net.cross.activity.CrossActivityRouteMissingException;
 import cn.game.games.net.cross.activity.dto.CrossActivityActionResult;
 import cn.game.games.net.cross.activity.dto.CrossGuildWarPayloads;
+import cn.game.games.net.cross.activity.dto.CrossMinePayloads;
 import cn.game.games.net.cross.activity.dto.CrossWorldBossPayloads.AttackRequest;
 import cn.game.games.net.cross.activity.dto.CrossWorldBossPayloads.AttackResponse;
 import cn.game.games.net.cross.activity.dto.CrossWorldBossPayloads.ClaimKillRewardRequest;
@@ -39,6 +40,7 @@ import cn.game.games.net.cross.activity.dto.CrossWorldBossPayloads.QueryRankRequ
 import cn.game.games.net.cross.activity.dto.CrossWorldBossPayloads.QueryRankResponse;
 import cn.game.games.net.cross.activity.dto.CrossWorldBossPayloads.RankEntryPayload;
 import cn.game.games.net.cross.activity.impl.CrossGuildWarActivity;
+import cn.game.games.net.cross.activity.impl.CrossMineActivity;
 import cn.game.games.net.cross.activity.impl.CrossWorldBossActivity;
 import cn.game.games.net.cross.activity.service.CrossActivityServiceInterface;
 import cn.game.games.net.cross.guild.SimpleGuild;
@@ -131,6 +133,21 @@ import cn.game.protocol.protobuf.ActivityMsg.ActivityCrossGuildWarGuildRankReque
 import cn.game.protocol.protobuf.ActivityMsg.ActivityCrossGuildWarGuildRankResponse_1100050a;
 import cn.game.protocol.protobuf.ActivityMsg.ActivityCrossGuildWarMemberRankRequest_1100050b;
 import cn.game.protocol.protobuf.ActivityMsg.ActivityCrossGuildWarMemberRankResponse_1100050c;
+import cn.game.protocol.protobuf.ActivityMsg.ActivityCrossMineBattleLogRequest_11000609;
+import cn.game.protocol.protobuf.ActivityMsg.ActivityCrossMineBattleLogResponse_1100060a;
+import cn.game.protocol.protobuf.ActivityMsg.ActivityCrossMineBuyCountRequest_11000607;
+import cn.game.protocol.protobuf.ActivityMsg.ActivityCrossMineBuyCountResponse_11000608;
+import cn.game.protocol.protobuf.ActivityMsg.ActivityCrossMineChallengeRequest_11000603;
+import cn.game.protocol.protobuf.ActivityMsg.ActivityCrossMineChallengeResponse_11000604;
+import cn.game.protocol.protobuf.ActivityMsg.ActivityCrossMineClaimRequest_11000605;
+import cn.game.protocol.protobuf.ActivityMsg.ActivityCrossMineClaimResponse_11000606;
+import cn.game.protocol.protobuf.ActivityMsg.ActivityCrossMineInfoRequest_11000601;
+import cn.game.protocol.protobuf.ActivityMsg.ActivityCrossMineInfoResponse_11000602;
+import cn.game.protocol.protobuf.ActivityMsg.ActivityCrossMineRankRequest_1100060b;
+import cn.game.protocol.protobuf.ActivityMsg.ActivityCrossMineRankResponse_1100060c;
+import cn.game.protocol.protobuf.ActivityMsg.CrossMineBattleLogEntry;
+import cn.game.protocol.protobuf.ActivityMsg.CrossMineNodeInfo;
+import cn.game.protocol.protobuf.ActivityMsg.CrossMineRankEntry;
 
 /**
  * 活动处理器
@@ -181,6 +198,12 @@ public class ActivityHandler extends GameBaseHandler {
         putInvoker(PbProtocol.ActivityCrossGuildWarBuyCountRequest_11000507, this::crossGuildWarBuyCount);
         putInvoker(PbProtocol.ActivityCrossGuildWarGuildRankRequest_11000509, this::crossGuildWarGuildRank);
         putInvoker(PbProtocol.ActivityCrossGuildWarMemberRankRequest_1100050b, this::crossGuildWarMemberRank);
+        putInvoker(PbProtocol.ActivityCrossMineInfoRequest_11000601, this::crossMineInfo);
+        putInvoker(PbProtocol.ActivityCrossMineChallengeRequest_11000603, this::crossMineChallenge);
+        putInvoker(PbProtocol.ActivityCrossMineClaimRequest_11000605, this::crossMineClaim);
+        putInvoker(PbProtocol.ActivityCrossMineBuyCountRequest_11000607, this::crossMineBuyCount);
+        putInvoker(PbProtocol.ActivityCrossMineBattleLogRequest_11000609, this::crossMineBattleLog);
+        putInvoker(PbProtocol.ActivityCrossMineRankRequest_1100060b, this::crossMineRank);
     }
 
     private void empty(NetClient client, Object message) {
@@ -1967,6 +1990,530 @@ public class ActivityHandler extends GameBaseHandler {
             }
         }
         resp.setMyMemberEntry(toMemberRankProto(rankResp.getMyMemberEntry()));
+        client.sendProtocol(resp.build());
+    }
+
+    /**
+     * 解析并校验跨服矿脉争夺玩家活动上下文，完成防卫性跨天重置与跨服实例绑定
+     */
+    private CrossMinePlayerActivity resolveOrOpenCrossMine(NetClient client, Player player, int activityId,
+            Message defaultResp, boolean allowClose, boolean allowPeriodAutoSwitch) {
+        if (player == null) {
+            client.sendProtocol(defaultResp, ErrorMsgEnum.player_not_found.ID);
+            return null;
+        }
+        ActivityConfig actCfg = ActivityManager.instance().getNullable(activityId);
+        ActivityCrossMineConfig mineCfg = ActivityCrossMineManager.instance().getNullable(activityId);
+        if (actCfg == null || mineCfg == null || actCfg.disable
+                || actCfg.type != ActivityTypeEnum.CrossMine.ID || !actCfg.isCross) {
+            client.sendProtocol(defaultResp, ErrorMsgEnum.config_data_not_found.ID);
+            return null;
+        }
+        int effState = resolveEffectiveState(activityId, player);
+        if (effState == ActivityState.NONE_VALUE) {
+            client.sendProtocol(defaultResp, ErrorMsgEnum.activity_not_found.ID);
+            return null;
+        }
+        if (effState == ActivityState.VIEW_VALUE || (effState == ActivityState.CLOSE_VALUE && !allowClose)
+                || (effState != ActivityState.START_VALUE && effState != ActivityState.CLOSE_VALUE)) {
+            client.sendProtocol(defaultResp, ErrorMsgEnum.not_open.ID);
+            return null;
+        }
+        if (actCfg.levelLimit > 0 && player.getLevel() < actCfg.levelLimit) {
+            client.sendProtocol(defaultResp, ErrorMsgEnum.level_not_enough.ID);
+            return null;
+        }
+        ActivityBase raw = player.getActivityModule().get(activityId);
+        if (raw == null) {
+            player.getActivityModule().open(activityId, false);
+            raw = player.getActivityModule().get(activityId);
+        }
+        if (!(raw instanceof CrossMinePlayerActivity playerAct)) {
+            client.sendProtocol(defaultResp, ErrorMsgEnum.activity_not_found.ID);
+            return null;
+        }
+        long prevUid = playerAct.getCrossActivityUid();
+        playerAct.ensureDailyReset();
+        playerAct.ensureCrossActivityBinding();
+        if (!allowPeriodAutoSwitch && prevUid > 0L && playerAct.getCrossActivityUid() != prevUid) {
+            // 已持有旧期 UID 且跨服已换期时，写入口绝不跨期错打新期实例
+            client.sendProtocol(defaultResp, ErrorMsgEnum.activity_not_found.ID);
+            return null;
+        }
+        return playerAct;
+    }
+
+    /**
+     * 通过严格点对点代理调用 Cross 矿脉争夺权威动作；支持同 UID 节点迁移单次重试，换期仅只读动作切新期重查
+     */
+    private CrossActivityActionResult invokeCrossMineAction(Player player, CrossMinePlayerActivity playerAct,
+            String actionType, String payloadJson, boolean allowPeriodChangeRetry) {
+        long beforeUid = playerAct.getCrossActivityUid();
+        playerAct.ensureCrossActivityBinding();
+        long targetUid = playerAct.getCrossActivityUid();
+        if (!allowPeriodChangeRetry && beforeUid > 0L && targetUid != beforeUid) {
+            return CrossActivityActionResult.fail(ErrorMsgEnum.activity_not_found.ID, "跨服矿脉争夺已换期");
+        }
+        if (targetUid <= 0L) {
+            return CrossActivityActionResult.fail(ErrorMsgEnum.activity_not_found.ID, "跨服矿脉争夺实例未绑定");
+        }
+        for (int attempt = 0; attempt < 2; attempt++) {
+            try {
+                CrossActivityServiceInterface proxy = ServerHelper.getCrossActivityProxy(targetUid);
+                CrossActivityActionResult result = proxy.executePlayerAction(
+                        targetUid, player.getPlayerId(), actionType, payloadJson);
+                if (result == null) {
+                    log.warn("跨服矿脉争夺 RPC返回空结果: playerId={}, uid={}, actionType={}",
+                            player.getPlayerId(), targetUid, actionType);
+                    return CrossActivityActionResult.fail(ErrorMsgEnum.request_remote_server.ID, "跨服服务返回空结果");
+                }
+                if (!result.isSuccess() && result.getErrorCode() == ErrorMsgEnum.activity_not_found.ID) {
+                    if (attempt == 0) {
+                        long nextUid = resolveNextUidAfterMineRouteFailure(playerAct, targetUid,
+                                new IllegalStateException("remote activity_not_found"), allowPeriodChangeRetry);
+                        if (nextUid > 0L) {
+                            targetUid = nextUid;
+                            continue;
+                        }
+                    }
+                    return CrossActivityActionResult.fail(ErrorMsgEnum.activity_not_found.ID,
+                            "跨服矿脉争夺实例不存在或已换期");
+                }
+                return result;
+            } catch (CrossActivityRouteMissingException routeEx) {
+                if (attempt == 0) {
+                    long nextUid = resolveNextUidAfterMineRouteFailure(
+                            playerAct, targetUid, routeEx, allowPeriodChangeRetry);
+                    if (nextUid > 0L) {
+                        targetUid = nextUid;
+                        continue;
+                    }
+                    return CrossActivityActionResult.fail(ErrorMsgEnum.activity_not_found.ID,
+                            "跨服矿脉争夺路由失效或已换期");
+                }
+                log.warn("跨服矿脉争夺路由重试仍失败: playerId={}, uid={}, actionType={}",
+                        player.getPlayerId(), targetUid, actionType, routeEx);
+                return CrossActivityActionResult.fail(ErrorMsgEnum.activity_not_found.ID, "跨服矿脉争夺路由失效");
+            } catch (Exception e) {
+                log.warn("跨服矿脉争夺 RPC调用异常: playerId={}, uid={}, actionType={}",
+                        player.getPlayerId(), targetUid, actionType, e);
+                return CrossActivityActionResult.fail(ErrorMsgEnum.request_remote_server.ID, "跨服服务调用异常");
+            }
+        }
+        return CrossActivityActionResult.fail(ErrorMsgEnum.activity_not_found.ID, "跨服矿脉争夺路由重试耗尽");
+    }
+
+    /**
+     * 路由失效后判定下一步目标 UID：同 UID 迁移返回原 UID 重试，换期仅放行只读动作，彻底销毁返回 0
+     */
+    private long resolveNextUidAfterMineRouteFailure(CrossMinePlayerActivity playerAct, long beforeUid,
+            Exception cause, boolean allowPeriodChangeRetry) {
+        playerAct.handleCrossRouteFailure(cause);
+        long afterUid = playerAct.getCrossActivityUid();
+        if (afterUid > 0L && afterUid == beforeUid) {
+            return afterUid;
+        }
+        if (afterUid > 0L && afterUid != beforeUid) {
+            return allowPeriodChangeRetry ? afterUid : 0L;
+        }
+        return 0L;
+    }
+
+    /**
+     * 校验矿脉 ID 是否属于当前配置表合法矿脉节点列表
+     */
+    private static boolean isValidMineId(ActivityCrossMineConfig mineCfg, int mineId) {
+        if (mineId <= 0 || mineCfg.mineIds == null) {
+            return false;
+        }
+        for (int candidate : mineCfg.mineIds) {
+            if (candidate == mineId) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 转换 Cross 矿脉节点载荷为客户端 Proto 结构
+     */
+    private static CrossMineNodeInfo toMineNodeProto(CrossMinePayloads.MineNodePayload src) {
+        if (src == null) {
+            return CrossMineNodeInfo.getDefaultInstance();
+        }
+        return CrossMineNodeInfo.newBuilder()
+                .setMineId(src.getMineId())
+                .setOwnerPlayerId(src.getOwnerPlayerId())
+                .setOwnerName(src.getOwnerName() != null ? src.getOwnerName() : "")
+                .setOwnerServerId(src.getOwnerServerId() != null ? src.getOwnerServerId() : "")
+                .setOwnerPower(src.getOwnerPower())
+                .setOccupyTime(src.getOccupyTime())
+                .setLastSettleTime(src.getLastSettleTime())
+                .setProtectEndTime(src.getProtectEndTime())
+                .setPendingOutput(src.getPendingOutput())
+                .build();
+    }
+
+    /**
+     * 转换 Cross 矿脉战报载荷为客户端 Proto 结构
+     */
+    private static CrossMineBattleLogEntry toMineBattleLogProto(CrossMinePayloads.BattleLogPayload src) {
+        if (src == null) {
+            return CrossMineBattleLogEntry.getDefaultInstance();
+        }
+        return CrossMineBattleLogEntry.newBuilder()
+                .setTime(src.getTime())
+                .setMineId(src.getMineId())
+                .setAttackerId(src.getAttackerId())
+                .setAttackerName(src.getAttackerName() != null ? src.getAttackerName() : "")
+                .setDefenderId(src.getDefenderId())
+                .setDefenderName(src.getDefenderName() != null ? src.getDefenderName() : "")
+                .setSuccess(src.isSuccess())
+                .setPlunderAmount(src.getPlunderAmount())
+                .build();
+    }
+
+    /**
+     * 转换 Cross 矿脉采集积分排行载荷为客户端 Proto 结构
+     */
+    private static CrossMineRankEntry toMineRankProto(CrossMinePayloads.RankEntryPayload src) {
+        if (src == null) {
+            return CrossMineRankEntry.getDefaultInstance();
+        }
+        return CrossMineRankEntry.newBuilder()
+                .setRank(src.getRank())
+                .setPlayerId(src.getPlayerId())
+                .setPlayerName(src.getPlayerName() != null ? src.getPlayerName() : "")
+                .setServerId(src.getServerId() != null ? src.getServerId() : "")
+                .setScore(src.getScore())
+                .build();
+    }
+
+    private void crossMineInfo(NetClient client, Object message) {
+        ActivityCrossMineInfoRequest_11000601 req = (ActivityCrossMineInfoRequest_11000601) message;
+        int activityId = req.getActivityId();
+        ActivityCrossMineInfoResponse_11000602 defaultInstance = ActivityCrossMineInfoResponse_11000602.getDefaultInstance();
+        Player player = PlayerManager.getInstance().getPlayer(client.getPlayerId());
+        CrossMinePlayerActivity playerAct = resolveOrOpenCrossMine(
+                client, player, activityId, defaultInstance, true, true);
+        if (playerAct == null) {
+            return;
+        }
+        CrossMinePayloads.QueryDetailRequest crossReq = new CrossMinePayloads.QueryDetailRequest();
+        crossReq.setPlayerId(player.getPlayerId());
+        CrossActivityActionResult actionRes = invokeCrossMineAction(
+                player, playerAct, CrossMineActivity.ACTION_QUERY_DETAIL,
+                JsonUtil.toJsonString(crossReq), true);
+        if (!actionRes.isSuccess()) {
+            client.sendProtocol(defaultInstance, actionRes.getErrorCode());
+            return;
+        }
+        CrossMinePayloads.QueryDetailResponse detail = JsonUtil.parseObject(
+                actionRes.getResultPayloadJson(), CrossMinePayloads.QueryDetailResponse.class);
+        if (detail == null) {
+            log.warn("跨服矿脉争夺详情反序列化为空: playerId={}, activityId={}", player.getPlayerId(), activityId);
+            client.sendProtocol(defaultInstance, ErrorMsgEnum.request_remote_server.ID);
+            return;
+        }
+
+        playerAct.setMyTotalScore(detail.getMyTotalScore());
+
+        ActivityConfig actCfg = ActivityManager.instance().get(activityId);
+        ActivityCrossMineConfig mineCfg = ActivityCrossMineManager.instance().get(activityId);
+        String scopeKey = DefaultActivityScopeResolver.getInstance().resolveScopeKey(actCfg, player.getServerId());
+        int remainingTimes = Math.max(0,
+                mineCfg.dailyFreeTimes + playerAct.getDailyBoughtCount() - playerAct.getDailyUsedCount());
+        long endTime = detail.getEndTime() > 0L ? detail.getEndTime() : ActivityStateManager.getInstance().getEndTime(activityId);
+        if (endTime <= 0L) {
+            endTime = playerAct.getEndTime();
+        }
+        long destroyTime = detail.getDestroyTime() > 0L
+                ? detail.getDestroyTime() : ActivityStateManager.getInstance().getDestroyTime(activityId);
+        if (destroyTime <= 0L) {
+            destroyTime = playerAct.getDestroyTime();
+        }
+
+        ActivityCrossMineInfoResponse_11000602.Builder resp = ActivityCrossMineInfoResponse_11000602.newBuilder();
+        resp.setActivityId(activityId);
+        resp.setScopeKey(scopeKey != null ? scopeKey : "");
+        resp.setCrossActivityUid(playerAct.getCrossActivityUid());
+        resp.setState(detail.getState());
+        resp.setMyMineId(detail.getMyMineId());
+        resp.setDailyUsedCount(playerAct.getDailyUsedCount());
+        resp.setDailyBoughtCount(playerAct.getDailyBoughtCount());
+        resp.setRemainingTimes(remainingTimes);
+        resp.setMyTotalScore(detail.getMyTotalScore());
+        resp.setMyRank(detail.getMyRank());
+        resp.setEndTime(endTime);
+        resp.setDestroyTime(destroyTime);
+        if (detail.getNodes() != null) {
+            for (CrossMinePayloads.MineNodePayload node : detail.getNodes()) {
+                resp.addNodes(toMineNodeProto(node));
+            }
+        }
+        client.sendProtocol(resp.build());
+    }
+
+    private void crossMineChallenge(NetClient client, Object message) {
+        ActivityCrossMineChallengeRequest_11000603 req = (ActivityCrossMineChallengeRequest_11000603) message;
+        int activityId = req.getActivityId();
+        int mineId = req.getMineId();
+        ActivityCrossMineChallengeResponse_11000604 defaultInstance = ActivityCrossMineChallengeResponse_11000604.getDefaultInstance();
+        Player player = PlayerManager.getInstance().getPlayer(client.getPlayerId());
+        CrossMinePlayerActivity playerAct = resolveOrOpenCrossMine(
+                client, player, activityId, defaultInstance, false, false);
+        if (playerAct == null) {
+            return;
+        }
+        ActivityCrossMineConfig mineCfg = ActivityCrossMineManager.instance().get(activityId);
+        if (!isValidMineId(mineCfg, mineId)) {
+            client.sendProtocol(defaultInstance, ErrorMsgEnum.cross_mine_node_invalid.ID);
+            return;
+        }
+        int maxTimes = mineCfg.dailyFreeTimes + playerAct.getDailyBoughtCount();
+        if (playerAct.getDailyUsedCount() >= maxTimes) {
+            client.sendProtocol(defaultInstance, ErrorMsgEnum.times_limit.ID);
+            return;
+        }
+
+        // 实时重算战力并在玩家邮箱内取最新战力快照，禁止信任客户端传入数值
+        player.getAttrModule().calcPower();
+        long attackerPower = player.getAttrModule().getPower();
+
+        CrossMinePayloads.ChallengeRequest crossReq = new CrossMinePayloads.ChallengeRequest();
+        crossReq.setPlayerId(player.getPlayerId());
+        crossReq.setPlayerName(player.getData().getName());
+        crossReq.setServerId(player.getServerId());
+        crossReq.setMineId(mineId);
+        crossReq.setAttackerPower(attackerPower);
+
+        CrossActivityActionResult actionRes = invokeCrossMineAction(
+                player, playerAct, CrossMineActivity.ACTION_CHALLENGE,
+                JsonUtil.toJsonString(crossReq), false);
+        if (!actionRes.isSuccess()) {
+            client.sendProtocol(defaultInstance, actionRes.getErrorCode());
+            return;
+        }
+        CrossMinePayloads.ChallengeResponse chalResp = JsonUtil.parseObject(
+                actionRes.getResultPayloadJson(), CrossMinePayloads.ChallengeResponse.class);
+        if (chalResp == null) {
+            log.warn("跨服矿脉争夺挑战响应反序列化为空: playerId={}, activityId={}", player.getPlayerId(), activityId);
+            client.sendProtocol(defaultInstance, ErrorMsgEnum.request_remote_server.ID);
+            return;
+        }
+
+        // Cross 判定完成（无论胜负）均扣减 1 次挑战次数，并同步积分镜像
+        playerAct.setDailyUsedCount(playerAct.getDailyUsedCount() + 1);
+        playerAct.setMyTotalScore(chalResp.getMyTotalScore());
+
+        ActivityCrossMineChallengeResponse_11000604.Builder resp = ActivityCrossMineChallengeResponse_11000604.newBuilder();
+        resp.setActivityId(activityId);
+        resp.setMineId(chalResp.getMineId());
+        resp.setSuccess(chalResp.isSuccess());
+        resp.setRemainingTimes(Math.max(0, maxTimes - playerAct.getDailyUsedCount()));
+        resp.setMyTotalScore(chalResp.getMyTotalScore());
+        resp.setNode(toMineNodeProto(chalResp.getNode()));
+        if (chalResp.getPlunderAmount() > 0L) {
+            int safeAmount = (int) Math.min(Integer.MAX_VALUE, chalResp.getPlunderAmount());
+            List<RewardInfo> rewards = PlayerHelper.addResources(
+                    player, mineCfg.outputItemId, safeAmount, OpType.CrossMine, false);
+            if (rewards != null) {
+                resp.addAllRewards(rewards);
+            }
+        }
+        GameLogger.activity(player, activityId, mineId);
+        client.sendProtocol(resp.build());
+    }
+
+    private void crossMineClaim(NetClient client, Object message) {
+        ActivityCrossMineClaimRequest_11000605 req = (ActivityCrossMineClaimRequest_11000605) message;
+        int activityId = req.getActivityId();
+        int actionType = req.getActionType();
+        ActivityCrossMineClaimResponse_11000606 defaultInstance = ActivityCrossMineClaimResponse_11000606.getDefaultInstance();
+        if (actionType != CrossMineActivity.CLAIM_ACTION_HARVEST
+                && actionType != CrossMineActivity.CLAIM_ACTION_ABANDON) {
+            client.sendProtocol(defaultInstance, ErrorMsgEnum.request_parameter_error.ID);
+            return;
+        }
+        Player player = PlayerManager.getInstance().getPlayer(client.getPlayerId());
+        CrossMinePlayerActivity playerAct = resolveOrOpenCrossMine(
+                client, player, activityId, defaultInstance, false, false);
+        if (playerAct == null) {
+            return;
+        }
+        ActivityCrossMineConfig mineCfg = ActivityCrossMineManager.instance().get(activityId);
+
+        CrossMinePayloads.ClaimRequest crossReq = new CrossMinePayloads.ClaimRequest();
+        crossReq.setPlayerId(player.getPlayerId());
+        crossReq.setActionType(actionType);
+        CrossActivityActionResult actionRes = invokeCrossMineAction(
+                player, playerAct, CrossMineActivity.ACTION_CLAIM,
+                JsonUtil.toJsonString(crossReq), false);
+        if (!actionRes.isSuccess()) {
+            client.sendProtocol(defaultInstance, actionRes.getErrorCode());
+            return;
+        }
+        CrossMinePayloads.ClaimResponse claimResp = JsonUtil.parseObject(
+                actionRes.getResultPayloadJson(), CrossMinePayloads.ClaimResponse.class);
+        if (claimResp == null) {
+            log.warn("跨服矿脉争夺收获响应反序列化为空: playerId={}, activityId={}", player.getPlayerId(), activityId);
+            client.sendProtocol(defaultInstance, ErrorMsgEnum.request_remote_server.ID);
+            return;
+        }
+
+        playerAct.setMyTotalScore(claimResp.getMyTotalScore());
+
+        ActivityCrossMineClaimResponse_11000606.Builder resp = ActivityCrossMineClaimResponse_11000606.newBuilder();
+        resp.setActivityId(activityId);
+        resp.setActionType(claimResp.getActionType());
+        resp.setCurrentMineId(claimResp.getCurrentMineId());
+        resp.setMyTotalScore(claimResp.getMyTotalScore());
+        if (claimResp.getRewardAmount() > 0L) {
+            int safeAmount = (int) Math.min(Integer.MAX_VALUE, claimResp.getRewardAmount());
+            List<RewardInfo> rewards = PlayerHelper.addResources(
+                    player, mineCfg.outputItemId, safeAmount, OpType.CrossMine, false);
+            if (rewards != null) {
+                resp.addAllRewards(rewards);
+            }
+        }
+        GameLogger.activity(player, activityId, actionType);
+        client.sendProtocol(resp.build());
+    }
+
+    private void crossMineBuyCount(NetClient client, Object message) {
+        ActivityCrossMineBuyCountRequest_11000607 req = (ActivityCrossMineBuyCountRequest_11000607) message;
+        int activityId = req.getActivityId();
+        ActivityCrossMineBuyCountResponse_11000608 defaultInstance = ActivityCrossMineBuyCountResponse_11000608.getDefaultInstance();
+        Player player = PlayerManager.getInstance().getPlayer(client.getPlayerId());
+        CrossMinePlayerActivity playerAct = resolveOrOpenCrossMine(
+                client, player, activityId, defaultInstance, false, false);
+        if (playerAct == null) {
+            return;
+        }
+        ActivityCrossMineConfig mineCfg = ActivityCrossMineManager.instance().get(activityId);
+        if (playerAct.getDailyBoughtCount() >= mineCfg.dailyBuyLimit) {
+            client.sendProtocol(defaultInstance, ErrorMsgEnum.buy_over_limit.ID);
+            return;
+        }
+        if (mineCfg.buyCosts == null || mineCfg.buyCosts.length == 0) {
+            client.sendProtocol(defaultInstance, ErrorMsgEnum.config_data_not_found.ID);
+            return;
+        }
+        int costIndex = Math.min(playerAct.getDailyBoughtCount(), mineCfg.buyCosts.length - 1);
+        int[] costPair = mineCfg.buyCosts[costIndex];
+        if (!PlayerHelper.isEnough(player, costPair)) {
+            client.sendProtocol(defaultInstance, ErrorMsgEnum.resource_not_enough.ID);
+            return;
+        }
+
+        // 扣费前向 Cross 二次确认仍处于 START 争夺期，防止期满边界误扣资源
+        CrossMinePayloads.ConfirmBuyCountRequest confirmReq = new CrossMinePayloads.ConfirmBuyCountRequest();
+        confirmReq.setPlayerId(player.getPlayerId());
+        CrossActivityActionResult actionRes = invokeCrossMineAction(
+                player, playerAct, CrossMineActivity.ACTION_CONFIRM_BUY_COUNT,
+                JsonUtil.toJsonString(confirmReq), false);
+        if (!actionRes.isSuccess()) {
+            client.sendProtocol(defaultInstance, actionRes.getErrorCode());
+            return;
+        }
+        CrossMinePayloads.ConfirmBuyCountResponse confirmResp = JsonUtil.parseObject(
+                actionRes.getResultPayloadJson(), CrossMinePayloads.ConfirmBuyCountResponse.class);
+        if (confirmResp == null || confirmResp.getState() != ActivityState.START_VALUE) {
+            client.sendProtocol(defaultInstance, ErrorMsgEnum.not_open.ID);
+            return;
+        }
+
+        PlayerHelper.delResources(player, costPair, OpType.CrossMine);
+        playerAct.setDailyBoughtCount(playerAct.getDailyBoughtCount() + 1);
+        GameLogger.activity(player, activityId, playerAct.getDailyBoughtCount());
+
+        int remainingTimes = Math.max(0,
+                mineCfg.dailyFreeTimes + playerAct.getDailyBoughtCount() - playerAct.getDailyUsedCount());
+        ActivityCrossMineBuyCountResponse_11000608.Builder resp = ActivityCrossMineBuyCountResponse_11000608.newBuilder();
+        resp.setActivityId(activityId);
+        resp.setDailyBoughtCount(playerAct.getDailyBoughtCount());
+        resp.setRemainingTimes(remainingTimes);
+        client.sendProtocol(resp.build());
+    }
+
+    private void crossMineBattleLog(NetClient client, Object message) {
+        ActivityCrossMineBattleLogRequest_11000609 req = (ActivityCrossMineBattleLogRequest_11000609) message;
+        int activityId = req.getActivityId();
+        ActivityCrossMineBattleLogResponse_1100060a defaultInstance = ActivityCrossMineBattleLogResponse_1100060a.getDefaultInstance();
+        Player player = PlayerManager.getInstance().getPlayer(client.getPlayerId());
+        CrossMinePlayerActivity playerAct = resolveOrOpenCrossMine(
+                client, player, activityId, defaultInstance, true, true);
+        if (playerAct == null) {
+            return;
+        }
+        CrossMinePayloads.QueryBattleLogRequest crossReq = new CrossMinePayloads.QueryBattleLogRequest();
+        crossReq.setPlayerId(player.getPlayerId());
+        CrossActivityActionResult actionRes = invokeCrossMineAction(
+                player, playerAct, CrossMineActivity.ACTION_QUERY_BATTLE_LOG,
+                JsonUtil.toJsonString(crossReq), true);
+        if (!actionRes.isSuccess()) {
+            client.sendProtocol(defaultInstance, actionRes.getErrorCode());
+            return;
+        }
+        CrossMinePayloads.QueryBattleLogResponse logResp = JsonUtil.parseObject(
+                actionRes.getResultPayloadJson(), CrossMinePayloads.QueryBattleLogResponse.class);
+        if (logResp == null) {
+            client.sendProtocol(defaultInstance, ErrorMsgEnum.request_remote_server.ID);
+            return;
+        }
+
+        ActivityCrossMineBattleLogResponse_1100060a.Builder resp = ActivityCrossMineBattleLogResponse_1100060a.newBuilder();
+        resp.setActivityId(activityId);
+        if (logResp.getLogs() != null) {
+            for (CrossMinePayloads.BattleLogPayload entry : logResp.getLogs()) {
+                resp.addLogs(toMineBattleLogProto(entry));
+            }
+        }
+        client.sendProtocol(resp.build());
+    }
+
+    private void crossMineRank(NetClient client, Object message) {
+        ActivityCrossMineRankRequest_1100060b req = (ActivityCrossMineRankRequest_1100060b) message;
+        int activityId = req.getActivityId();
+        int page = Math.max(1, req.getPage());
+        int pageSize = Math.max(1, Math.min(100, req.getPageSize()));
+        ActivityCrossMineRankResponse_1100060c defaultInstance = ActivityCrossMineRankResponse_1100060c.getDefaultInstance();
+        Player player = PlayerManager.getInstance().getPlayer(client.getPlayerId());
+        CrossMinePlayerActivity playerAct = resolveOrOpenCrossMine(
+                client, player, activityId, defaultInstance, true, true);
+        if (playerAct == null) {
+            return;
+        }
+
+        CrossMinePayloads.QueryRankRequest crossReq = new CrossMinePayloads.QueryRankRequest();
+        crossReq.setPlayerId(player.getPlayerId());
+        crossReq.setPage(page);
+        crossReq.setPageSize(pageSize);
+        CrossActivityActionResult actionRes = invokeCrossMineAction(
+                player, playerAct, CrossMineActivity.ACTION_QUERY_RANK,
+                JsonUtil.toJsonString(crossReq), true);
+        if (!actionRes.isSuccess()) {
+            client.sendProtocol(defaultInstance, actionRes.getErrorCode());
+            return;
+        }
+        CrossMinePayloads.QueryRankResponse rankResp = JsonUtil.parseObject(
+                actionRes.getResultPayloadJson(), CrossMinePayloads.QueryRankResponse.class);
+        if (rankResp == null) {
+            client.sendProtocol(defaultInstance, ErrorMsgEnum.request_remote_server.ID);
+            return;
+        }
+
+        ActivityCrossMineRankResponse_1100060c.Builder resp = ActivityCrossMineRankResponse_1100060c.newBuilder();
+        resp.setActivityId(activityId);
+        resp.setTotalCount(rankResp.getTotalCount());
+        resp.setPage(rankResp.getPage());
+        resp.setPageSize(rankResp.getPageSize());
+        if (rankResp.getEntries() != null) {
+            for (CrossMinePayloads.RankEntryPayload entry : rankResp.getEntries()) {
+                resp.addEntries(toMineRankProto(entry));
+            }
+        }
+        resp.setMyEntry(toMineRankProto(rankResp.getMyEntry()));
         client.sendProtocol(resp.build());
     }
 }

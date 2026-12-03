@@ -16,9 +16,11 @@ import cn.game.games.net.game.module.activity.ActivityBase;
 import cn.game.games.net.game.module.activity.ActivityHelper;
 import cn.game.protocol.generated.config.ActivityConfig;
 import cn.game.protocol.generated.config.ActivityCrossGuildWarConfig;
+import cn.game.protocol.generated.config.ActivityCrossMineConfig;
 import cn.game.protocol.generated.config.ActivityCrossWorldBossConfig;
 import cn.game.protocol.generated.enume.ActivityTypeEnum;
 import cn.game.protocol.generated.manager.ActivityCrossGuildWarManager;
+import cn.game.protocol.generated.manager.ActivityCrossMineManager;
 import cn.game.protocol.generated.manager.ActivityCrossWorldBossManager;
 
 /**
@@ -58,6 +60,15 @@ public class DefaultActivityScopeResolver implements ActivityScopeResolver {
 	/** 跨服宗门争霸自动化验收沙盒隔离战区键（与 CrossWorldBoss 的 group_9999 及线上 group_1 物理隔离） */
 	public static final String SANDBOX_CGW_SCOPE_KEY = "group_9998";
 
+	/** 跨服矿脉争夺自动化验收沙盒虚拟区服标识 */
+	public static final String SANDBOX_CM_SERVER_ID = "sandbox_cm";
+
+	/** 跨服矿脉争夺自动化验收沙盒战区编号 */
+	public static final int SANDBOX_CM_GROUP_ID = 9997;
+
+	/** 跨服矿脉争夺自动化验收沙盒隔离战区键（与 group_9999 / group_9998 及线上 group_1 物理隔离） */
+	public static final String SANDBOX_CM_SCOPE_KEY = "group_9997";
+
 	/** 单例实例 */
 	private static final DefaultActivityScopeResolver INSTANCE = new DefaultActivityScopeResolver();
 
@@ -78,7 +89,8 @@ public class DefaultActivityScopeResolver implements ActivityScopeResolver {
 	 */
 	public static boolean isZoneGroupedActivity(ActivityConfig config) {
 		return config != null && (config.type == ActivityTypeEnum.CrossWorldBoss.ID
-				|| config.type == ActivityTypeEnum.CrossGuildWar.ID);
+				|| config.type == ActivityTypeEnum.CrossGuildWar.ID
+				|| config.type == ActivityTypeEnum.CrossMine.ID);
 	}
 
 	/**
@@ -167,6 +179,9 @@ public class DefaultActivityScopeResolver implements ActivityScopeResolver {
 		// 优先级 0：非生产环境下的验收沙盒区服固定映射到各自隔离战区，防止污染线上 group_1
 		if (ServerContext.getInstance().getRunMode() != null
 				&& !ServerContext.getInstance().getRunMode().isProduction()) {
+			if (config.type == ActivityTypeEnum.CrossMine.ID && SANDBOX_CM_SERVER_ID.equals(trimmedServerId)) {
+				return SANDBOX_CM_SCOPE_KEY;
+			}
 			if (config.type == ActivityTypeEnum.CrossGuildWar.ID && SANDBOX_CGW_SERVER_ID.equals(trimmedServerId)) {
 				return SANDBOX_CGW_SCOPE_KEY;
 			}
@@ -188,34 +203,43 @@ public class DefaultActivityScopeResolver implements ActivityScopeResolver {
 	 * @return 大于 0 的战区编号
 	 */
 	private int resolveZoneGroupId(ActivityConfig config, String serverId, VirtualServerView providedView) {
+		if (config.type == ActivityTypeEnum.CrossMine.ID) {
+			ActivityCrossMineConfig mineCfg = ActivityCrossMineManager.instance().getNullable(config.ID);
+			Map<String, Integer> overrides = (serverId != null && !serverId.isEmpty())
+					? CrossMineConfigValidator.resolveZoneOverrides(mineCfg) : Collections.emptyMap();
+			int groupSize = (mineCfg != null && mineCfg.groupSize > 0) ? mineCfg.groupSize : DEFAULT_ZONE_GROUP_SIZE;
+			return resolveBucketGroupId(config.ID, serverId, providedView, overrides, groupSize, "跨服矿脉争夺");
+		}
 		if (config.type == ActivityTypeEnum.CrossGuildWar.ID) {
 			ActivityCrossGuildWarConfig warCfg = ActivityCrossGuildWarManager.instance().getNullable(config.ID);
-			if (serverId != null && !serverId.isEmpty()) {
-				Map<String, Integer> overrides = CrossGuildWarConfigValidator.resolveZoneOverrides(warCfg);
-				Integer overrideGroupId = overrides.get(serverId);
-				if (overrideGroupId != null && overrideGroupId > 0) {
-					return overrideGroupId;
-				}
-			}
-			VirtualServerView view = providedView;
-			if (view == null && serverId != null && !serverId.isEmpty()) {
-				Map<String, VirtualServerView> openMap = ServerHelper.getServerOpenMap();
-				view = openMap != null ? openMap.get(serverId) : null;
-			}
-			if (view != null && view.seq != null && view.seq > 0) {
-				int groupSize = (warCfg != null && warCfg.groupSize > 0) ? warCfg.groupSize : DEFAULT_ZONE_GROUP_SIZE;
-				return (view.seq - 1) / groupSize + 1;
-			}
-			log.warn("跨服宗门争霸战区分组缺少有效区服序号，兜底归入 group_1: configId={}, serverId={}, seq={}",
-					config.ID, serverId, view == null ? null : view.seq);
-			return 1;
+			Map<String, Integer> overrides = (serverId != null && !serverId.isEmpty())
+					? CrossGuildWarConfigValidator.resolveZoneOverrides(warCfg) : Collections.emptyMap();
+			int groupSize = (warCfg != null && warCfg.groupSize > 0) ? warCfg.groupSize : DEFAULT_ZONE_GROUP_SIZE;
+			return resolveBucketGroupId(config.ID, serverId, providedView, overrides, groupSize, "跨服宗门争霸");
 		}
 
 		ActivityCrossWorldBossConfig bossCfg = ActivityCrossWorldBossManager.instance().getNullable(config.ID);
+		Map<String, Integer> overrides = (serverId != null && !serverId.isEmpty())
+				? CrossWorldBossConfigValidator.resolveZoneOverrides(bossCfg) : Collections.emptyMap();
+		int groupSize = (bossCfg != null && bossCfg.groupSize > 0) ? bossCfg.groupSize : DEFAULT_ZONE_GROUP_SIZE;
+		return resolveBucketGroupId(config.ID, serverId, providedView, overrides, groupSize, "跨服");
+	}
 
+	/**
+	 * 统一执行战区整数编号的三级解析：静态覆盖映射 -> 逻辑服序号分桶 -> 兜底归入 group_1
+	 *
+	 * @param configId     活动配置 ID
+	 * @param serverId     已去空白的逻辑区服 ID（允许为 null）
+	 * @param providedView 已持有的区服视图（允许为 null）
+	 * @param overrides    静态战区覆盖映射
+	 * @param groupSize    每战区容纳的逻辑区服数
+	 * @param label        日志活动类型标签
+	 * @return 大于 0 的战区编号
+	 */
+	private int resolveBucketGroupId(int configId, String serverId, VirtualServerView providedView,
+			Map<String, Integer> overrides, int groupSize, String label) {
 		// 优先级 1：读取按版本缓存的静态覆盖映射，优先满足合服或人工指定战区分组
-		if (serverId != null && !serverId.isEmpty()) {
-			Map<String, Integer> overrides = CrossWorldBossConfigValidator.resolveZoneOverrides(bossCfg);
+		if (serverId != null && !serverId.isEmpty() && overrides != null) {
 			Integer overrideGroupId = overrides.get(serverId);
 			if (overrideGroupId != null && overrideGroupId > 0) {
 				return overrideGroupId;
@@ -229,13 +253,12 @@ public class DefaultActivityScopeResolver implements ActivityScopeResolver {
 			view = openMap != null ? openMap.get(serverId) : null;
 		}
 		if (view != null && view.seq != null && view.seq > 0) {
-			int groupSize = (bossCfg != null && bossCfg.groupSize > 0) ? bossCfg.groupSize : DEFAULT_ZONE_GROUP_SIZE;
 			return (view.seq - 1) / groupSize + 1;
 		}
 
 		// 优先级 3：缺少有效区服序号时安全兜底归入 group_1 并记录告警，保证业务不中断
-		log.warn("跨服战区分组缺少有效区服序号，兜底归入 group_1: configId={}, serverId={}, seq={}",
-				config.ID, serverId, view == null ? null : view.seq);
+		log.warn("{}战区分组缺少有效区服序号，兜底归入 group_1: configId={}, serverId={}, seq={}",
+				label, configId, serverId, view == null ? null : view.seq);
 		return 1;
 	}
 }
