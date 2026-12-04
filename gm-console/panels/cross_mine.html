@@ -1,29 +1,29 @@
 <!-- @gm-panel
 {
   "id": "cross_mine",
-  "title": "跨服矿脉争夺",
-  "category": "activity",
+  "title": "跨服矿脉争夺测试台",
+  "category": "运营活动",
   "audience": ["QA", "DEV"],
-  "modules": ["0x11", "activity"],
-  "tags": ["跨服矿脉", "抢占", "掠夺", "收获", "撤离", "战报", "排行", "CrossMine"],
+  "modules": ["activity", "0x11"],
+  "tags": ["跨服矿脉", "抢占", "掠夺", "收获", "撤离", "买次", "战报", "排行", "CrossMine"],
   "order": 25,
-  "summary": "跨服矿脉争夺战区地图、抢占、收获/撤离、买次与排行验收面板"
+  "summary": "面向 QA 功能测试与开发 Bug 复现的跨服矿脉争夺测试台：动态读取 ActivityCrossMine 配表，支持快捷补资源/重置/跨天与时钟推进、战区矿脉地图抢占/收获/撤离、战报与积分榜查询，以及 4 个一键边界复现脚本。"
 }
 -->
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
-  <title>跨服矿脉争夺</title>
+  <title>跨服矿脉争夺测试台</title>
   <style>
-    .cm-wrap { display: flex; flex-direction: column; gap: 14px; color: var(--text-main); }
-    .cm-card {
+    .cm-qa { display: flex; flex-direction: column; gap: 14px; color: var(--text-main); }
+    .cm-box {
       background: var(--card-bg);
       border: 1px solid var(--border-color);
       border-radius: 8px;
       padding: 14px 16px;
     }
-    .cm-title {
+    .cm-box-title {
       display: flex;
       justify-content: space-between;
       align-items: center;
@@ -37,9 +37,20 @@
       border-bottom: 1px solid var(--border-color);
     }
     .cm-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .cm-banner {
+      padding: 9px 12px;
+      border-radius: 6px;
+      font-size: 0.83rem;
+      border: 1px solid var(--border-color);
+      background: var(--surface-subtle);
+      color: var(--text-main);
+    }
+    .cm-banner.ok { border-color: var(--success); background: var(--acceptance-bg); color: var(--success-text); }
+    .cm-banner.err { border-color: var(--danger-border); background: var(--danger-soft-bg); color: var(--danger-text); }
+    .cm-banner.warn { border-color: var(--warning-border); background: var(--warning-soft-bg); color: var(--warning-text); }
     .cm-kpi-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+      grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));
       gap: 10px;
     }
     .cm-kpi {
@@ -48,109 +59,306 @@
       border-radius: 6px;
       padding: 8px 10px;
     }
-    .cm-kpi-label { font-size: 0.74rem; color: var(--text-muted); }
-    .cm-kpi-val { font-size: 0.95rem; font-weight: 700; margin-top: 2px; color: var(--text-main); }
-    .cm-table { width: 100%; border-collapse: collapse; font-size: 0.82rem; }
-    .cm-table th, .cm-table td {
-      padding: 7px 10px;
-      border-bottom: 1px solid var(--row-border);
-      text-align: left;
-    }
-    .cm-table th {
-      background: var(--surface-subtle);
+    .cm-kpi-label { font-size: 0.74rem; color: var(--text-muted); margin-bottom: 2px; }
+    .cm-kpi-val { font-size: 0.96rem; font-weight: 700; color: var(--text-main); word-break: break-word; }
+    .cm-subtabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
       border-bottom: 1px solid var(--border-color);
-      color: var(--primary);
+      padding-bottom: 10px;
     }
-    .cm-badge {
-      display: inline-block;
-      padding: 2px 7px;
-      border-radius: 4px;
-      font-size: 0.74rem;
+    .cm-subtab {
+      padding: 6px 12px;
+      border-radius: 6px;
       border: 1px solid var(--border-color);
       background: var(--surface-subtle);
-      color: var(--text-main);
+      color: var(--text-muted);
+      font-size: 0.84rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .cm-subtab.active {
+      background: var(--primary);
+      color: var(--primary-contrast);
+      border-color: var(--primary);
+    }
+    .cm-table-wrap { overflow-x: auto; max-height: 440px; border: 1px solid var(--border-color); border-radius: 6px; }
+    .cm-table { width: 100%; border-collapse: collapse; font-size: 0.82rem; }
+    .cm-table th {
+      position: sticky;
+      top: 0;
+      background: var(--surface-subtle);
+      color: var(--text-muted);
+      text-align: left;
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--border-color);
+      white-space: nowrap;
+    }
+    .cm-table td {
+      padding: 7px 10px;
+      border-bottom: 1px solid var(--row-border);
+      vertical-align: middle;
+    }
+    .cm-table tr:hover td { background: var(--surface-subtle); }
+    .cm-btn-sm { padding: 4px 9px; font-size: 0.77rem; }
+    .cm-tag {
+      display: inline-block;
+      padding: 2px 6px;
+      border-radius: 4px;
+      font-size: 0.72rem;
+      font-weight: 600;
+      border: 1px solid var(--border-color);
+      background: var(--surface-subtle);
+      color: var(--text-muted);
+    }
+    .cm-tag-ok { background: var(--acceptance-bg); color: var(--success-text); border-color: var(--success); }
+    .cm-tag-warn { background: var(--warning-soft-bg); color: var(--warning-text); border-color: var(--warning-border); }
+    .cm-tag-info { background: var(--info-soft-bg); color: var(--accent-text); border-color: var(--info-border); }
+    .cm-tag-err { background: var(--danger-soft-bg); color: var(--danger-text); border-color: var(--danger-border); }
+    .cm-scenario-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+      gap: 12px;
+      margin-bottom: 12px;
+    }
+    .cm-code {
+      background: var(--code-bg);
+      color: var(--code-text);
+      border: 1px solid var(--border-color);
+      border-radius: 6px;
+      padding: 10px 12px;
+      font-size: 0.78rem;
+      max-height: 240px;
+      overflow: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+      margin: 0;
     }
   </style>
 </head>
 <body>
-<div class="cm-wrap">
-  <div class="cm-card">
-    <div class="cm-title">
-      <span>⛏ 跨服矿脉争夺控制台</span>
-      <div class="cm-row">
-        <label style="font-size:0.8rem; color:var(--text-muted);">活动ID</label>
-        <input id="cmActivityId" type="number" value="53" style="width:82px;" />
-        <button class="btn" onclick="window.CrossMinePanel.loadInfo()">🔄 刷新矿脉详情 (11000601)</button>
-        <button class="btn btn-secondary" onclick="window.CrossMinePanel.buyCount()">💎 购买次数 (11000607)</button>
-        <button class="btn btn-secondary" onclick="window.CrossMinePanel.claimMine(1)">🌾 收获产出 (11000605)</button>
-        <button class="btn btn-secondary" onclick="window.CrossMinePanel.claimMine(2)">🚩 结算撤离 (11000605)</button>
+  <div class="cm-qa" id="cmQaRoot">
+    <!-- 1. 顶部操作反馈条 -->
+    <div id="cmLastBanner" class="cm-banner">
+      💡 请先在上方选择在线调试玩家（或点击「➕ 测试登录」），然后点击 <b>「🔄 同步配置与矿脉详情」</b>。本页全部活动与矿脉数据均由 <code>ActivityCrossMine</code> 配表动态驱动。
+    </div>
+
+    <!-- 2. 场景准备、造数与数据重置区 -->
+    <div class="cm-box">
+      <div class="cm-box-title">
+        <span>🛠️ 场景准备、造数与状态看板 (QA &amp; 复现共用)</span>
+        <div class="cm-row">
+          <label for="cmActivitySelect" style="font-size:0.8rem; color:var(--text-muted); margin:0;">跨服矿脉活动:</label>
+          <select id="cmActivitySelect" style="min-width:220px; padding:5px 8px; font-size:0.82rem;" onchange="window.CrossMinePanel.onActivityChanged()"></select>
+          <button class="btn cm-btn-sm" onclick="window.CrossMinePanel.refreshAll()">🔄 同步配置与矿脉详情</button>
+          <button class="btn btn-secondary cm-btn-sm" onclick="window.GmConsole && window.GmConsole.toggleQuickGmDrawer(true)">⚡ 快捷 GM 抽屉</button>
+          <button class="btn btn-secondary cm-btn-sm" onclick="window.GmConsole && window.GmConsole.toggleDiagnosticsDrawer(true)">🔧 开发诊断流水</button>
+        </div>
+      </div>
+
+      <div class="cm-row" style="margin-bottom:10px;">
+        <span style="font-size:0.8rem; color:var(--text-muted); font-weight:600;">快捷造数:</span>
+        <button class="btn btn-secondary cm-btn-sm" onclick="window.CrossMinePanel.provisionBuyCosts()">💎 一键补齐全部买次消耗</button>
+        <button class="btn btn-secondary cm-btn-sm" onclick="window.CrossMinePanel.grantAsset(100001, 100000, '元宝')">+10万 元宝</button>
+        <button class="btn btn-secondary cm-btn-sm" onclick="window.CrossMinePanel.grantAsset(100002, 1000000, '金币')">+100万 金币</button>
+        <button class="btn btn-secondary cm-btn-sm" onclick="window.CrossMinePanel.runPlayerGm('player.init', '拉满全部货币')">💰 一键拉满货币</button>
+        <button class="btn btn-secondary cm-btn-sm" onclick="window.CrossMinePanel.runPlayerGm('player.super', '超级测试账号')">⚡ 超级测试号</button>
+        <span style="margin-left:6px; font-size:0.8rem; color:var(--text-muted); font-weight:600;">自定义发/扣:</span>
+        <input type="number" id="cmCustomAssetId" value="100001" placeholder="资源ID" style="width:105px; padding:4px 8px; font-size:0.8rem;" />
+        <input type="number" id="cmCustomAssetCnt" value="1000" placeholder="数量" style="width:95px; padding:4px 8px; font-size:0.8rem;" />
+        <button class="btn btn-secondary cm-btn-sm" onclick="window.CrossMinePanel.grantCustomAsset()">发放</button>
+        <button class="btn btn-secondary cm-btn-sm" onclick="window.CrossMinePanel.deductCustomAsset()">扣除</button>
+      </div>
+
+      <div class="cm-row" style="margin-bottom:12px;">
+        <span style="font-size:0.8rem; color:var(--text-muted); font-weight:600;">重置与跨周期:</span>
+        <button class="btn btn-danger cm-btn-sm" onclick="window.CrossMinePanel.resetTargetModules('CurrencyModule', '货币模块(清空测扣费拦截)')">清空货币</button>
+        <button class="btn btn-danger cm-btn-sm" onclick="window.CrossMinePanel.resetTargetModules('ActivityModule', '活动模块')">重置活动模块</button>
+        <button class="btn btn-secondary cm-btn-sm" onclick="window.CrossMinePanel.triggerNewDay()">🌅 个人跨天</button>
+        <button class="btn btn-secondary cm-btn-sm" onclick="window.CrossMinePanel.advanceClock('+6m')" title="推进 6 分钟，便于验证保护期结束与整分钟线性产出">⏭️ 时钟+6分钟 (过保护/产出)</button>
+        <button class="btn btn-secondary cm-btn-sm" onclick="window.CrossMinePanel.advanceClock('+1h')">⏭️ 时钟+1小时</button>
+        <button class="btn btn-secondary cm-btn-sm" onclick="window.CrossMinePanel.advanceClock('+1d')">⏭️ 时钟+1天</button>
+      </div>
+
+      <!-- 实时白盒 KPI 看板 -->
+      <div class="cm-kpi-grid">
+        <div class="cm-kpi"><div class="cm-kpi-label">战区 / 跨服 UID</div><div class="cm-kpi-val" id="cmScopeVal">-</div></div>
+        <div class="cm-kpi"><div class="cm-kpi-label">活动状态</div><div class="cm-kpi-val" id="cmStateVal">-</div></div>
+        <div class="cm-kpi"><div class="cm-kpi-label">当前占领矿脉</div><div class="cm-kpi-val" id="cmMyMineVal">-</div></div>
+        <div class="cm-kpi"><div class="cm-kpi-label">剩余挑战次数</div><div class="cm-kpi-val" id="cmRemainVal">-</div></div>
+        <div class="cm-kpi"><div class="cm-kpi-label">今日已用 / 已购</div><div class="cm-kpi-val" id="cmCountVal">-</div></div>
+        <div class="cm-kpi"><div class="cm-kpi-label">累计采集积分 / 排名</div><div class="cm-kpi-val" id="cmScoreVal">-</div></div>
+        <div class="cm-kpi"><div class="cm-kpi-label">元宝 (100001)</div><div class="cm-kpi-val" id="cmDiamondVal">-</div></div>
+        <div class="cm-kpi"><div class="cm-kpi-label">产出资源余额</div><div class="cm-kpi-val" id="cmOutputBalVal">-</div></div>
+      </div>
+
+      <div id="cmConfigMetaBar" style="margin-top:10px; font-size:0.78rem; color:var(--text-muted);">
+        配表参数：尚未加载 <code>ActivityCrossMine</code>
+      </div>
+
+      <details style="margin-top:10px;">
+        <summary style="cursor:pointer; font-size:0.8rem; color:var(--text-muted);">🔍 展开原始白盒状态 JSON (ActivityModule / CurrencyModule) 与最近协议回包</summary>
+        <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap:10px; margin-top:8px;">
+          <div>
+            <div style="font-size:0.76rem; color:var(--text-muted); margin-bottom:4px;">玩家模块白盒 (gm.inspect)</div>
+            <pre id="cmRawInspect" class="cm-code">尚未拉取状态...</pre>
+          </div>
+          <div>
+            <div style="font-size:0.76rem; color:var(--text-muted); margin-bottom:4px;">最近一次协议响应</div>
+            <pre id="cmOutput" class="cm-code">等待操作...</pre>
+          </div>
+        </div>
+      </details>
+    </div>
+
+    <!-- 3. 分业务子页签 -->
+    <div class="cm-box">
+      <div class="cm-subtabs" id="cmSubTabs">
+        <button class="cm-subtab active" data-subtab="map" onclick="window.CrossMinePanel.switchSubTab('map')">🗺️ 战区矿脉地图与操作</button>
+        <button class="cm-subtab" data-subtab="logs" onclick="window.CrossMinePanel.switchSubTab('logs')">📜 战区矿脉战报</button>
+        <button class="cm-subtab" data-subtab="rank" onclick="window.CrossMinePanel.switchSubTab('rank')">🏆 采集积分榜与奖励表</button>
+        <button class="cm-subtab" data-subtab="scenarios" onclick="window.CrossMinePanel.switchSubTab('scenarios')">🐞 边界与 Bug 复现脚本</button>
+      </div>
+
+      <!-- 子页签 1：矿脉地图与操作 -->
+      <div id="cmTab_map" style="margin-top:12px;">
+        <div class="cm-row" style="margin-bottom:10px;">
+          <button class="btn cm-btn-sm" onclick="window.CrossMinePanel.loadInfo()">🔄 刷新矿脉地图</button>
+          <button class="btn btn-secondary cm-btn-sm" id="cmBuyCountBtn" onclick="window.CrossMinePanel.buyCount()">💎 购买额外挑战次数</button>
+          <button class="btn btn-secondary cm-btn-sm" onclick="window.CrossMinePanel.claimMine(1)">🌾 收获当前产出</button>
+          <button class="btn btn-secondary cm-btn-sm" onclick="window.CrossMinePanel.claimMine(2)">🚩 结算并撤离矿脉</button>
+          <span style="margin-left:8px; font-size:0.8rem; color:var(--text-muted);">指定矿脉挑战:</span>
+          <select id="cmMineSelect" style="min-width:190px; padding:4px 8px; font-size:0.8rem;"></select>
+          <button class="btn cm-btn-sm" onclick="window.CrossMinePanel.challengeSelected()">⚔️ 挑战所选矿脉</button>
+        </div>
+        <div class="cm-table-wrap" id="cmNodesWrap">
+          <div style="color:var(--text-muted); font-size:0.84rem; padding:14px;">请先选择玩家并同步矿脉详情。</div>
+        </div>
+      </div>
+
+      <!-- 子页签 2：战区战报 -->
+      <div id="cmTab_logs" style="display:none; margin-top:12px;">
+        <div class="cm-row" style="margin-bottom:10px;">
+          <button class="btn cm-btn-sm" onclick="window.CrossMinePanel.loadBattleLog()">🔄 拉取最近战报 (11000609)</button>
+          <span style="font-size:0.8rem; color:var(--text-muted);">展示战区内最近 50 条抢占/攻防与掠夺战报。</span>
+        </div>
+        <div class="cm-table-wrap" id="cmBattleLogWrap">
+          <div style="color:var(--text-muted); font-size:0.84rem; padding:14px;">点击上方按钮拉取战报记录。</div>
+        </div>
+      </div>
+
+      <!-- 子页签 3：采集积分榜与奖励表 -->
+      <div id="cmTab_rank" style="display:none; margin-top:12px;">
+        <div class="cm-row" style="margin-bottom:10px;">
+          <label for="cmRankPage" style="font-size:0.8rem; color:var(--text-muted); margin:0;">页码</label>
+          <input id="cmRankPage" type="number" value="1" min="1" style="width:68px; padding:4px 8px; font-size:0.8rem;" />
+          <label for="cmRankPageSize" style="font-size:0.8rem; color:var(--text-muted); margin:0;">每页</label>
+          <input id="cmRankPageSize" type="number" value="20" min="1" max="100" style="width:68px; padding:4px 8px; font-size:0.8rem;" />
+          <button class="btn cm-btn-sm" onclick="window.CrossMinePanel.loadRank()">🔄 查询采集积分榜 (1100060b)</button>
+        </div>
+        <div style="display:grid; grid-template-columns: 1.5fr 1fr; gap:14px;">
+          <div>
+            <div style="font-weight:700; font-size:0.86rem; color:var(--primary); margin-bottom:6px;">实时战区积分榜</div>
+            <div class="cm-table-wrap" id="cmRankWrap">
+              <div style="color:var(--text-muted); font-size:0.84rem; padding:14px;">点击上方按钮查询积分榜。</div>
+            </div>
+          </div>
+          <div>
+            <div style="font-weight:700; font-size:0.86rem; color:var(--primary); margin-bottom:6px;">配表结算档位奖励</div>
+            <div class="cm-table-wrap" id="cmRankRewardWrap">
+              <div style="color:var(--text-muted); font-size:0.84rem; padding:14px;">加载配表后自动展示。</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 子页签 4：一键边界与 Bug 复现脚本 -->
+      <div id="cmTab_scenarios" style="display:none; margin-top:12px;">
+        <p style="font-size:0.82rem; color:var(--text-muted); margin:0 0 12px 0;">
+          以下场景均通过正式协议发包，全部请求/响应/推送/Diff 会自动记录到底部 <b>「🔧 开发诊断流水」</b>，方便 QA 回归与开发复现边界 Bug。
+        </p>
+        <div class="cm-scenario-grid">
+          <div class="cm-box" style="margin:0;">
+            <div class="cm-box-title"><span>1️⃣ 非法矿脉 ID 拦截 (EX-01)</span></div>
+            <p style="font-size:0.8rem; color:var(--text-muted); margin:0 0 10px 0;">
+              发送不存在的 <code>mineId=999999</code> 挑战请求，验证返回 <code>cross_mine_node_invalid(461)</code> 且绝不扣减今日挑战次数。
+            </p>
+            <button class="btn cm-btn-sm" onclick="window.CrossMinePanel.runScenarioInvalidMine()">▶ 运行此场景</button>
+          </div>
+
+          <div class="cm-box" style="margin:0;">
+            <div class="cm-box-title"><span>2️⃣ 非法撤离动作参数拦截 (BR-04)</span></div>
+            <p style="font-size:0.8rem; color:var(--text-muted); margin:0 0 10px 0;">
+              对 <code>11000605</code> 传入非法 <code>actionType=99</code>，验证服务端拦截 <code>request_parameter_error(52)</code>。
+            </p>
+            <button class="btn cm-btn-sm" onclick="window.CrossMinePanel.runScenarioInvalidAction()">▶ 运行此场景</button>
+          </div>
+
+          <div class="cm-box" style="margin:0;">
+            <div class="cm-box-title"><span>3️⃣ 重复攻打自身矿脉拦截 (EX-02)</span></div>
+            <p style="font-size:0.8rem; color:var(--text-muted); margin:0 0 10px 0;">
+              若当前未占矿则先挑战最低守军战力矿脉，随后立即再次挑战自己已占矿脉，验证拦截 <code>cross_mine_already_owner(462)</code> 且不扣次数。
+            </p>
+            <button class="btn cm-btn-sm" onclick="window.CrossMinePanel.runScenarioSelfAttack()">▶ 运行此场景</button>
+          </div>
+
+          <div class="cm-box" style="margin:0;">
+            <div class="cm-box-title"><span>4️⃣ 买次上限拦截 + 跨天恢复 (BR-05)</span></div>
+            <p style="font-size:0.8rem; color:var(--text-muted); margin:0 0 10px 0;">
+              保存快照 → 按配表补齐消耗 → 连续购买挑战次数直至命中每日买次上限 → 触发个人跨天 <code>newDay()</code> 验证次日次数自动归零。
+            </p>
+            <button class="btn cm-btn-sm" onclick="window.CrossMinePanel.runScenarioBuyLimitAndNewDay()">▶ 运行此场景</button>
+          </div>
+        </div>
+        <div style="font-size:0.78rem; color:var(--text-muted); margin-bottom:6px;">场景执行日志：</div>
+        <pre id="cmScenarioOutput" class="cm-code">点击上方任一场景的「▶ 运行此场景」开始验证...</pre>
       </div>
     </div>
-    <div id="cmSummary" class="cm-kpi-grid">
-      <div class="cm-kpi"><div class="cm-kpi-label">战区 / UID</div><div class="cm-kpi-val" id="cmScopeVal">-</div></div>
-      <div class="cm-kpi"><div class="cm-kpi-label">活动状态</div><div class="cm-kpi-val" id="cmStateVal">-</div></div>
-      <div class="cm-kpi"><div class="cm-kpi-label">当前占领矿脉</div><div class="cm-kpi-val" id="cmMyMineVal">-</div></div>
-      <div class="cm-kpi"><div class="cm-kpi-label">剩余挑战次数</div><div class="cm-kpi-val" id="cmRemainVal">-</div></div>
-      <div class="cm-kpi"><div class="cm-kpi-label">已用 / 已购</div><div class="cm-kpi-val" id="cmCountVal">-</div></div>
-      <div class="cm-kpi"><div class="cm-kpi-label">累计采集积分 / 排名</div><div class="cm-kpi-val" id="cmScoreVal">-</div></div>
-    </div>
   </div>
-
-  <div class="cm-card">
-    <div class="cm-title">
-      <span>🗺 战区矿脉地图</span>
-      <div class="cm-row">
-        <input id="cmManualMineId" type="number" placeholder="矿脉ID(1..6)" style="width:110px;" />
-        <button class="btn" onclick="window.CrossMinePanel.challengeManual()">⚔ 挑战指定矿脉 (11000603)</button>
-      </div>
-    </div>
-    <div id="cmNodesWrap" style="overflow:auto;"></div>
-  </div>
-
-  <div class="cm-card">
-    <div class="cm-title">
-      <span>📜 战区矿脉战报 (11000609)</span>
-      <button class="btn btn-secondary" onclick="window.CrossMinePanel.loadBattleLog()">🔄 查询战报</button>
-    </div>
-    <div id="cmBattleLogWrap" style="max-height:260px; overflow:auto;"></div>
-  </div>
-
-  <div class="cm-card">
-    <div class="cm-title">
-      <span>🏆 战区采集积分榜 (1100060b)</span>
-      <div class="cm-row">
-        <label style="font-size:0.8rem; color:var(--text-muted);">页码</label>
-        <input id="cmRankPage" type="number" value="1" min="1" style="width:68px;" />
-        <label style="font-size:0.8rem; color:var(--text-muted);">每页</label>
-        <input id="cmRankPageSize" type="number" value="20" min="1" max="100" style="width:68px;" />
-        <button class="btn btn-secondary" onclick="window.CrossMinePanel.loadRank()">🔄 查询排行</button>
-      </div>
-    </div>
-    <div id="cmRankWrap" style="max-height:260px; overflow:auto;"></div>
-  </div>
-
-  <div class="cm-card">
-    <div class="cm-title"><span>📋 最近协议响应输出</span></div>
-    <pre id="cmOutput" style="max-height:200px; overflow:auto; font-size:0.78rem;">等待操作...</pre>
-  </div>
-</div>
 
 <script>
 (function () {
   'use strict';
 
+  const ASSET_NAMES = {
+    100001: '元宝',
+    100002: '金币',
+    100008: '代金券'
+  };
+  const STATE_LABELS = {
+    0: 'NONE(未开启)',
+    1: 'VIEW(预告)',
+    2: 'START(进行中)',
+    3: 'CLOSE(已结算/展示)'
+  };
+  const QUALITY_META = {
+    3: { label: '极品', cls: 'cm-tag-warn' },
+    2: { label: '上品', cls: 'cm-tag-info' },
+    1: { label: '普通', cls: 'cm-tag' }
+  };
+
+  const state = {
+    configs: [],
+    configMap: new Map(),
+    activeConfig: null,
+    lastDetail: null,
+    inspectData: null
+  };
+
   const esc = (s) => window.GmConsole ? window.GmConsole.escapeHtml(s) : String(s == null ? '' : s);
   const toast = (m, l) => window.GmConsole && window.GmConsole.toast(m, l);
 
-  function getActivityId() {
-    return parseInt(document.getElementById('cmActivityId')?.value, 10) || 53;
+  function setBanner(html, level = '') {
+    const el = document.getElementById('cmLastBanner');
+    if (!el) return;
+    el.className = 'cm-banner' + (level ? ' ' + level : '');
+    el.innerHTML = html;
   }
 
-  function showOut(label, res) {
-    const pre = document.getElementById('cmOutput');
-    if (pre) pre.textContent = JSON.stringify(res, null, 2);
-    const ok = res && res.ok && (!res.errorCode || res.errorCode === 0);
-    toast(ok ? `${label} 成功` : `${label} 失败: ${res?.errorCode || res?.message || ''}`, ok ? 'ok' : 'error');
+  function assetLabel(id) {
+    const n = Number(id);
+    return ASSET_NAMES[n] ? `${ASSET_NAMES[n]}(${n})` : `资源(${n})`;
   }
 
   function extractPayload(res) {
@@ -160,47 +368,260 @@
     return res || {};
   }
 
+  function isProtoOk(res) {
+    return Boolean(res && res.ok && (!res.errorCode || Number(res.errorCode) === 0));
+  }
+
   function fmtTime(ms) {
     const n = Number(ms || 0);
     return n > 0 ? new Date(n).toLocaleString() : '-';
   }
 
+  function setText(id, v) {
+    const el = document.getElementById(id);
+    if (el) el.textContent = v;
+  }
+
+  function findCurrencyAmount(currencyModule, assetId) {
+    if (!currencyModule || typeof currencyModule !== 'object') return '-';
+    const candidates = [currencyModule.currencyMap, currencyModule.map, currencyModule.id_items, currencyModule.items, currencyModule];
+    for (const obj of candidates) {
+      if (obj && typeof obj === 'object') {
+        if (obj[assetId] != null) return obj[assetId];
+        if (obj[String(assetId)] != null) return obj[String(assetId)];
+        if (obj.map && obj.map[String(assetId)] != null) return obj.map[String(assetId)];
+      }
+    }
+    return '-';
+  }
+
+  function getSelectedActivityId() {
+    const sel = document.getElementById('cmActivitySelect');
+    const id = parseInt(sel ? sel.value : '', 10);
+    if (id > 0) return id;
+    return state.configs.length > 0 ? Number(state.configs[0].ID) : 0;
+  }
+
+  function getActiveConfig() {
+    const id = getSelectedActivityId();
+    return state.configMap.get(id) || state.activeConfig || null;
+  }
+
+  function buildMineConfigMap(cfg) {
+    const map = new Map();
+    if (!cfg || !Array.isArray(cfg.mineIds)) return map;
+    const names = Array.isArray(cfg.mineNames) ? cfg.mineNames : [];
+    const qualities = Array.isArray(cfg.mineQualities) ? cfg.mineQualities : [];
+    const guards = Array.isArray(cfg.guardPowers) ? cfg.guardPowers : [];
+    const outputs = Array.isArray(cfg.outputPerMinutes) ? cfg.outputPerMinutes : [];
+    for (let i = 0; i < cfg.mineIds.length; i++) {
+      const id = Number(cfg.mineIds[i]);
+      map.set(id, {
+        mineId: id,
+        name: names[i] || `矿脉#${id}`,
+        quality: Number(qualities[i] || 1),
+        guardPower: Number(guards[i] || 0),
+        outputPerMinute: Number(outputs[i] || 0)
+      });
+    }
+    return map;
+  }
+
+  async function loadTableRows(tableName) {
+    const allRows = [];
+    if (!window.GmConsole || typeof window.GmConsole.queryConfigList !== 'function') {
+      return allRows;
+    }
+    try {
+      for (let page = 1; page <= 10; page++) {
+        const res = await window.GmConsole.queryConfigList(tableName, { page, pageSize: 100 });
+        if (!res || !res.ok || !res.data || !Array.isArray(res.data.rows)) break;
+        allRows.push(...res.data.rows);
+        if (page >= Number(res.data.totalPages || 1)) break;
+      }
+    } catch (e) {}
+    return allRows;
+  }
+
+  async function loadConfigs() {
+    const rows = await loadTableRows('ActivityCrossMine');
+    state.configs = rows.sort((a, b) => Number(a.ID) - Number(b.ID));
+    state.configMap = new Map();
+    state.configs.forEach(c => state.configMap.set(Number(c.ID), c));
+    renderActivitySelect();
+    syncSelectedConfigUi();
+  }
+
+  function renderActivitySelect() {
+    const sel = document.getElementById('cmActivitySelect');
+    if (!sel) return;
+    const prev = sel.value;
+    if (state.configs.length === 0) {
+      sel.innerHTML = `<option value="">未加载到 ActivityCrossMine 配表</option>`;
+      return;
+    }
+    sel.innerHTML = state.configs.map(c =>
+      `<option value="${Number(c.ID)}">#${Number(c.ID)} - ${esc(c.mineName || ('跨服矿脉 ' + c.ID))} (${Array.isArray(c.mineIds) ? c.mineIds.length : 0}座矿脉)</option>`
+    ).join('');
+    if (prev && state.configs.some(c => String(c.ID) === String(prev))) {
+      sel.value = prev;
+    }
+  }
+
+  function renderMineSelect(cfg) {
+    const sel = document.getElementById('cmMineSelect');
+    if (!sel) return;
+    const prev = sel.value;
+    const mineMap = buildMineConfigMap(cfg);
+    if (mineMap.size === 0) {
+      sel.innerHTML = `<option value="">暂无配表矿脉</option>`;
+      return;
+    }
+    sel.innerHTML = Array.from(mineMap.values()).map(m =>
+      `<option value="${m.mineId}">#${m.mineId} ${esc(m.name)} (守军:${m.guardPower} / ${m.outputPerMinute}/分)</option>`
+    ).join('');
+    if (prev && mineMap.has(Number(prev))) {
+      sel.value = prev;
+    }
+  }
+
+  function renderRankRewardTable(cfg) {
+    const wrap = document.getElementById('cmRankRewardWrap');
+    if (!wrap) return;
+    if (!cfg || !Array.isArray(cfg.rankRanges) || cfg.rankRanges.length === 0) {
+      wrap.innerHTML = `<div style="color:var(--text-muted); font-size:0.82rem; padding:12px;">暂无配表结算档位。</div>`;
+      return;
+    }
+    const rewards = Array.isArray(cfg.rankRewards) ? cfg.rankRewards : [];
+    const formatFlatReward = (arr) => {
+      if (!Array.isArray(arr) || arr.length === 0) return '-';
+      const parts = [];
+      for (let i = 0; i + 1 < arr.length; i += 2) {
+        parts.push(`${assetLabel(arr[i])} × ${arr[i + 1]}`);
+      }
+      return parts.join('，') || '-';
+    };
+    wrap.innerHTML = `
+      <table class="cm-table">
+        <thead>
+          <tr><th>名次区间</th><th>结算邮件奖励 (Mail#${esc(cfg.settleMailId || '-')})</th></tr>
+        </thead>
+        <tbody>
+          ${cfg.rankRanges.map((range, idx) => {
+            const lo = Array.isArray(range) ? range[0] : range;
+            const hi = Array.isArray(range) && range.length > 1 ? range[1] : lo;
+            const label = lo === hi ? `第 ${lo} 名` : `第 ${lo} ~ ${hi} 名`;
+            return `<tr><td><b>${esc(label)}</b></td><td>${esc(formatFlatReward(rewards[idx]))}</td></tr>`;
+          }).join('')}
+        </tbody>
+      </table>
+    `;
+  }
+
+  function updateBuyButtonLabel() {
+    const btn = document.getElementById('cmBuyCountBtn');
+    const cfg = getActiveConfig();
+    if (!btn) return;
+    if (!cfg || !Array.isArray(cfg.buyCosts) || cfg.buyCosts.length === 0) {
+      btn.textContent = '💎 购买额外挑战次数';
+      return;
+    }
+    const bought = Number(state.lastDetail?.dailyBoughtCount || 0);
+    const limit = Number(cfg.dailyBuyLimit || cfg.buyCosts.length);
+    if (bought >= limit) {
+      btn.textContent = `💎 购买次数 (已达上限 ${bought}/${limit})`;
+      return;
+    }
+    const cost = cfg.buyCosts[Math.min(bought, cfg.buyCosts.length - 1)];
+    const costText = Array.isArray(cost) && cost.length >= 2 ? `${assetLabel(cost[0])}×${cost[1]}` : '';
+    btn.textContent = `💎 购买次数 (${bought}/${limit}${costText ? ' · ' + costText : ''})`;
+  }
+
+  function syncSelectedConfigUi() {
+    const cfg = getActiveConfig();
+    state.activeConfig = cfg;
+    renderMineSelect(cfg);
+    renderRankRewardTable(cfg);
+    updateBuyButtonLabel();
+    const metaEl = document.getElementById('cmConfigMetaBar');
+    if (!metaEl) return;
+    if (!cfg) {
+      metaEl.innerHTML = `配表参数：未找到 <code>ActivityCrossMine</code> 配置行。`;
+      return;
+    }
+    const plunderPct = (Number(cfg.plunderPermille || 0) / 100).toFixed(1);
+    metaEl.innerHTML = `配表参数：免费 <b>${esc(cfg.dailyFreeTimes)}</b> 次/日 · 可购 <b>${esc(cfg.dailyBuyLimit)}</b> 次/日 · 产出道具 <b>${esc(assetLabel(cfg.outputItemId))}</b> · 最大占领 <b>${esc(cfg.maxHoldMinutes)}</b> 分钟 · 保护期 <b>${esc(cfg.protectSeconds)}</b> 秒 · 掠夺 <b>${esc(plunderPct)}%</b> · 上榜门槛 <b>${esc(cfg.minParticipateScore)}</b> 分 · 结算邮件 <b>#${esc(cfg.settleMailId)}</b>`;
+  }
+
+  function showOut(label, res) {
+    const pre = document.getElementById('cmOutput');
+    if (pre) pre.textContent = JSON.stringify(res, null, 2);
+    if (isProtoOk(res)) {
+      setBanner(`✅ <b>${esc(label)}</b> 执行成功`, 'ok');
+      toast(`${label} 成功`, 'ok');
+    } else {
+      const code = res?.errorCode ?? '';
+      const name = res?.errorName || res?.message || '';
+      const desc = res?.errorDesc ? `（${res.errorDesc}）` : '';
+      setBanner(`❌ <b>${esc(label)}</b> 失败：<code>${esc(code)} ${esc(name)}</code> ${esc(desc)}`, 'err');
+      toast(`${label} 失败: ${code} ${name}`, 'error');
+    }
+  }
+
   function renderNodes(nodes) {
     const wrap = document.getElementById('cmNodesWrap');
     if (!wrap) return;
-    if (!Array.isArray(nodes) || nodes.length === 0) {
-      wrap.innerHTML = `<div style="color:var(--text-muted); font-size:0.84rem; padding:8px;">暂无矿脉节点数据，请先刷新详情。</div>`;
+    const cfg = getActiveConfig();
+    const mineCfgMap = buildMineConfigMap(cfg);
+    const list = Array.isArray(nodes) ? nodes : [];
+    if (list.length === 0) {
+      wrap.innerHTML = `<div style="color:var(--text-muted); font-size:0.84rem; padding:12px;">暂无矿脉节点数据，请先同步矿脉详情。</div>`;
       return;
     }
     const now = Date.now();
+    const myPid = window.GmConsole ? Number(window.GmConsole.getSelectedPlayerId() || 0) : 0;
     wrap.innerHTML = `
       <table class="cm-table">
         <thead>
           <tr>
-            <th>矿脉ID</th>
+            <th>矿脉</th>
+            <th>品质</th>
+            <th>守军战力</th>
+            <th>产出/分</th>
             <th>当前占领者</th>
             <th>区服</th>
             <th>占领战力</th>
-            <th>保护截止</th>
-            <th>累积待收获</th>
+            <th>保护状态</th>
+            <th>待收获产出</th>
             <th>操作</th>
           </tr>
         </thead>
         <tbody>
-          ${nodes.map(n => {
+          ${list.map(n => {
+            const mid = Number(n.mineId);
+            const mc = mineCfgMap.get(mid) || { name: `矿脉#${mid}`, quality: 1, guardPower: 0, outputPerMinute: 0 };
+            const qm = QUALITY_META[mc.quality] || QUALITY_META[1];
             const ownerId = Number(n.ownerPlayerId || 0);
+            const isMine = myPid > 0 && ownerId === myPid;
             const protMs = Number(n.protectEndTime || 0);
             const inProt = protMs > now;
             return `
               <tr>
-                <td><code>${esc(n.mineId)}</code></td>
-                <td>${ownerId > 0 ? `<b>${esc(n.ownerName || ownerId)}</b> <span style="color:var(--text-muted);">(${ownerId})</span>` : `<span style="color:var(--text-muted);">无主</span>`}</td>
+                <td><code>#${esc(mid)}</code> <b>${esc(mc.name)}</b></td>
+                <td><span class="cm-tag ${qm.cls}">${esc(qm.label)}</span></td>
+                <td>${esc(mc.guardPower)}</td>
+                <td>${esc(mc.outputPerMinute)}</td>
+                <td>${ownerId > 0
+                  ? `${isMine ? '<span class="cm-tag cm-tag-ok">本人</span> ' : ''}<b>${esc(n.ownerName || ownerId)}</b> <span style="color:var(--text-muted);">(${ownerId})</span>`
+                  : `<span class="cm-tag">无主 (NPC)</span>`}</td>
                 <td>${esc(n.ownerServerId || '-')}</td>
                 <td>${esc(n.ownerPower || 0)}</td>
-                <td>${protMs > 0 ? `<span class="cm-badge">${inProt ? '保护中 ' : '已过 '}${esc(fmtTime(protMs))}</span>` : '-'}</td>
-                <td>${esc(n.pendingOutput || 0)}</td>
+                <td>${protMs > 0
+                  ? `<span class="cm-tag ${inProt ? 'cm-tag-warn' : ''}">${inProt ? '保护中 ' : '已过期 '}${esc(fmtTime(protMs))}</span>`
+                  : '-'}</td>
+                <td><b>${esc(n.pendingOutput || 0)}</b></td>
                 <td>
-                  <button class="btn" style="padding:3px 9px; font-size:0.75rem;" onclick="window.CrossMinePanel.challenge(${Number(n.mineId)})">⚔ 抢占</button>
+                  <button class="btn cm-btn-sm" onclick="window.CrossMinePanel.challenge(${mid})">⚔️ 抢占</button>
                 </td>
               </tr>
             `;
@@ -214,15 +635,16 @@
     const wrap = document.getElementById('cmBattleLogWrap');
     if (!wrap) return;
     if (!Array.isArray(logs) || logs.length === 0) {
-      wrap.innerHTML = `<div style="color:var(--text-muted); font-size:0.84rem; padding:8px;">暂无战报记录</div>`;
+      wrap.innerHTML = `<div style="color:var(--text-muted); font-size:0.84rem; padding:12px;">暂无战报记录。</div>`;
       return;
     }
+    const mineCfgMap = buildMineConfigMap(getActiveConfig());
     wrap.innerHTML = `
       <table class="cm-table">
         <thead>
           <tr>
             <th>时间</th>
-            <th>矿脉ID</th>
+            <th>矿脉</th>
             <th>攻方</th>
             <th>守方</th>
             <th>结果</th>
@@ -230,16 +652,22 @@
           </tr>
         </thead>
         <tbody>
-          ${logs.map(l => `
-            <tr>
-              <td style="font-size:0.76rem;">${esc(fmtTime(l.time))}</td>
-              <td><code>${esc(l.mineId)}</code></td>
-              <td>${esc(l.attackerName || l.attackerId)}</td>
-              <td>${Number(l.defenderId || 0) > 0 ? esc(l.defenderName || l.defenderId) : 'NPC守军'}</td>
-              <td>${l.success ? '<span style="color:var(--success-text); font-weight:700;">胜利</span>' : '<span style="color:var(--text-muted);">战败</span>'}</td>
-              <td>${esc(l.plunderAmount || 0)}</td>
-            </tr>
-          `).join('')}
+          ${logs.map(l => {
+            const mc = mineCfgMap.get(Number(l.mineId));
+            const mLabel = mc ? `#${mc.mineId} ${mc.name}` : `#${l.mineId}`;
+            return `
+              <tr>
+                <td style="font-size:0.76rem;">${esc(fmtTime(l.time))}</td>
+                <td><code>${esc(mLabel)}</code></td>
+                <td>${esc(l.attackerName || l.attackerId)}</td>
+                <td>${Number(l.defenderId || 0) > 0 ? esc(l.defenderName || l.defenderId) : 'NPC守军'}</td>
+                <td>${l.success
+                  ? '<span class="cm-tag cm-tag-ok">攻占成功</span>'
+                  : '<span class="cm-tag cm-tag-err">挑战战败</span>'}</td>
+                <td>${esc(l.plunderAmount || 0)}</td>
+              </tr>
+            `;
+          }).join('')}
         </tbody>
       </table>
     `;
@@ -250,21 +678,15 @@
     if (!wrap) return;
     const entries = Array.isArray(payload.entries) ? payload.entries : [];
     const my = payload.myEntry || {};
-    const head = `<div style="font-size:0.8rem; color:var(--text-muted); margin-bottom:6px;">总上榜人数: ${esc(payload.totalCount || 0)} | 我的排名: ${esc(my.rank || 0)} | 我的积分: ${esc(my.score || 0)}</div>`;
+    const head = `<div style="font-size:0.8rem; color:var(--text-muted); padding:8px 10px; border-bottom:1px solid var(--border-color); background:var(--surface-subtle);">总上榜人数: <b>${esc(payload.totalCount || 0)}</b> · 我的排名: <b>#${esc(my.rank || 0)}</b> · 我的积分: <b>${esc(my.score || 0)}</b></div>`;
     if (entries.length === 0) {
-      wrap.innerHTML = head + `<div style="color:var(--text-muted); font-size:0.84rem; padding:8px;">暂无排行记录</div>`;
+      wrap.innerHTML = head + `<div style="color:var(--text-muted); font-size:0.84rem; padding:12px;">暂无排行记录。</div>`;
       return;
     }
     wrap.innerHTML = head + `
       <table class="cm-table">
         <thead>
-          <tr>
-            <th>排名</th>
-            <th>玩家ID</th>
-            <th>昵称</th>
-            <th>区服</th>
-            <th>累计积分</th>
-          </tr>
+          <tr><th>排名</th><th>玩家ID</th><th>昵称</th><th>区服</th><th>累计积分</th></tr>
         </thead>
         <tbody>
           ${entries.map(e => `
@@ -273,7 +695,7 @@
               <td><code>${esc(e.playerId)}</code></td>
               <td>${esc(e.playerName || '')}</td>
               <td>${esc(e.serverId || '')}</td>
-              <td>${esc(e.score || 0)}</td>
+              <td><b>${esc(e.score || 0)}</b></td>
             </tr>
           `).join('')}
         </tbody>
@@ -281,78 +703,352 @@
     `;
   }
 
+  async function inspectPlayerState() {
+    if (!window.GmConsole) return null;
+    const pid = window.GmConsole.getSelectedPlayerId();
+    if (!pid || pid <= 0) return null;
+    let res = await window.GmConsole.inspectPlayer(['ActivityModule', 'CurrencyModule'], pid);
+    if (!res || !res.ok) {
+      res = await window.GmConsole.inspectPlayer(['CurrencyModule'], pid);
+    }
+    if (res && res.ok && res.data && res.data.modules) {
+      state.inspectData = res.data.modules;
+      const curMod = state.inspectData.CurrencyModule || {};
+      const cfg = getActiveConfig();
+      const outputId = cfg ? Number(cfg.outputItemId || 100002) : 100002;
+      setText('cmDiamondVal', String(findCurrencyAmount(curMod, 100001)));
+      setText('cmOutputBalVal', `${findCurrencyAmount(curMod, outputId)} (${assetLabel(outputId)})`);
+      const pre = document.getElementById('cmRawInspect');
+      if (pre) pre.textContent = JSON.stringify(state.inspectData, null, 2);
+      return state.inspectData;
+    }
+    return null;
+  }
+
   async function invoke(protoName, reqObj, label, onSuccess) {
     if (!window.GmConsole) return null;
+    try { window.GmConsole.requirePlayerId(); } catch (e) { return null; }
     const res = await window.GmConsole.invokeProto(protoName, reqObj);
     showOut(label, res);
-    if (res && res.ok && (!res.errorCode || res.errorCode === 0) && typeof onSuccess === 'function') {
+    if (isProtoOk(res) && typeof onSuccess === 'function') {
       onSuccess(extractPayload(res));
     }
     return res;
   }
 
   window.CrossMinePanel = {
+    switchSubTab: function (tabKey) {
+      const tabs = ['map', 'logs', 'rank', 'scenarios'];
+      tabs.forEach(k => {
+        const panel = document.getElementById('cmTab_' + k);
+        if (panel) panel.style.display = (k === tabKey) ? 'block' : 'none';
+      });
+      document.querySelectorAll('#cmSubTabs .cm-subtab').forEach(btn => {
+        btn.classList.toggle('active', btn.getAttribute('data-subtab') === tabKey);
+      });
+    },
+
+    onActivityChanged: async function () {
+      syncSelectedConfigUi();
+      if (window.GmConsole && window.GmConsole.getSelectedPlayerId() > 0) {
+        await window.CrossMinePanel.loadInfo();
+      }
+    },
+
+    refreshAll: async function () {
+      await loadConfigs();
+      if (window.GmConsole && window.GmConsole.getSelectedPlayerId() > 0) {
+        await window.CrossMinePanel.loadInfo();
+        await inspectPlayerState();
+      } else {
+        setBanner('配置已同步，请在顶部选择调试玩家后再刷新战区矿脉详情。', 'warn');
+      }
+    },
+
     loadInfo: async function () {
-      const activityId = getActivityId();
-      await invoke('ActivityCrossMineInfoRequest_11000601', { activityId }, '查询矿脉详情', (p) => {
-        const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
-        setTxt('cmScopeVal', `${p.scopeKey || '-'} / ${p.crossActivityUid || 0}`);
-        setTxt('cmStateVal', String(p.state ?? '-'));
-        setTxt('cmMyMineVal', Number(p.myMineId || 0) > 0 ? `矿脉 #${p.myMineId}` : '未占领');
-        setTxt('cmRemainVal', String(p.remainingTimes ?? '-'));
-        setTxt('cmCountVal', `${p.dailyUsedCount ?? 0} / ${p.dailyBoughtCount ?? 0}`);
-        setTxt('cmScoreVal', `${p.myTotalScore ?? 0} / #${p.myRank ?? 0}`);
+      const activityId = getSelectedActivityId();
+      if (activityId <= 0) {
+        setBanner('未获取到有效跨服矿脉活动 ID，请先同步配置。', 'warn');
+        return null;
+      }
+      return await invoke('ActivityCrossMineInfoRequest_11000601', { activityId }, `查询跨服矿脉详情 (#${activityId})`, (p) => {
+        state.lastDetail = p;
+        const mineCfgMap = buildMineConfigMap(getActiveConfig());
+        const myMineId = Number(p.myMineId || 0);
+        const myMineName = myMineId > 0 ? (mineCfgMap.get(myMineId)?.name || `矿脉#${myMineId}`) : '';
+        const stCode = Number(p.state ?? -1);
+        setText('cmScopeVal', `${p.scopeKey || '-'} / ${p.crossActivityUid || 0}`);
+        setText('cmStateVal', STATE_LABELS[stCode] || String(p.state ?? '-'));
+        setText('cmMyMineVal', myMineId > 0 ? `#${myMineId} ${myMineName}` : '未占领');
+        setText('cmRemainVal', String(p.remainingTimes ?? '-'));
+        setText('cmCountVal', `${p.dailyUsedCount ?? 0} / ${p.dailyBoughtCount ?? 0}`);
+        setText('cmScoreVal', `${p.myTotalScore ?? 0} / #${p.myRank ?? 0}`);
+        updateBuyButtonLabel();
         renderNodes(p.nodes || []);
       });
     },
+
     challenge: async function (mineId) {
-      const activityId = getActivityId();
-      await invoke('ActivityCrossMineChallengeRequest_11000603', { activityId, mineId: Number(mineId) }, `挑战矿脉#${mineId}`, () => {
-        window.CrossMinePanel.loadInfo();
+      const activityId = getSelectedActivityId();
+      if (activityId <= 0) return;
+      await invoke('ActivityCrossMineChallengeRequest_11000603', { activityId, mineId: Number(mineId) }, `挑战矿脉 #${mineId}`, async () => {
+        await window.CrossMinePanel.loadInfo();
+        await inspectPlayerState();
       });
     },
-    challengeManual: async function () {
-      const mineId = parseInt(document.getElementById('cmManualMineId')?.value, 10) || 0;
+
+    challengeSelected: async function () {
+      const mineId = parseInt(document.getElementById('cmMineSelect')?.value, 10) || 0;
       if (mineId <= 0) {
-        toast('请输入有效矿脉 ID', 'warn');
+        setBanner('请先选择有效矿脉节点。', 'warn');
         return;
       }
       await window.CrossMinePanel.challenge(mineId);
     },
+
     claimMine: async function (actionType) {
-      const activityId = getActivityId();
-      const label = Number(actionType) === 2 ? '结算并撤离' : '收获产出';
-      await invoke('ActivityCrossMineClaimRequest_11000605', { activityId, actionType: Number(actionType) }, label, () => {
-        window.CrossMinePanel.loadInfo();
+      const activityId = getSelectedActivityId();
+      if (activityId <= 0) return;
+      const label = Number(actionType) === 2 ? '结算并撤离矿脉' : '收获当前产出';
+      await invoke('ActivityCrossMineClaimRequest_11000605', { activityId, actionType: Number(actionType) }, label, async () => {
+        await window.CrossMinePanel.loadInfo();
+        await inspectPlayerState();
       });
     },
+
     buyCount: async function () {
-      const activityId = getActivityId();
-      await invoke('ActivityCrossMineBuyCountRequest_11000607', { activityId }, '购买挑战次数', () => {
-        window.CrossMinePanel.loadInfo();
+      const activityId = getSelectedActivityId();
+      if (activityId <= 0) return;
+      await invoke('ActivityCrossMineBuyCountRequest_11000607', { activityId }, '购买额外挑战次数', async () => {
+        await window.CrossMinePanel.loadInfo();
+        await inspectPlayerState();
       });
     },
+
     loadBattleLog: async function () {
-      const activityId = getActivityId();
-      await invoke('ActivityCrossMineBattleLogRequest_11000609', { activityId }, '查询战报', (p) => {
+      const activityId = getSelectedActivityId();
+      if (activityId <= 0) return;
+      await invoke('ActivityCrossMineBattleLogRequest_11000609', { activityId }, '查询战区矿脉战报', (p) => {
         renderBattleLogs(p.logs || []);
       });
     },
+
     loadRank: async function () {
-      const activityId = getActivityId();
+      const activityId = getSelectedActivityId();
+      if (activityId <= 0) return;
       const page = parseInt(document.getElementById('cmRankPage')?.value, 10) || 1;
       const pageSize = parseInt(document.getElementById('cmRankPageSize')?.value, 10) || 20;
-      await invoke('ActivityCrossMineRankRequest_1100060b', { activityId, page, pageSize }, '查询积分榜', (p) => {
+      await invoke('ActivityCrossMineRankRequest_1100060b', { activityId, page, pageSize }, '查询采集积分榜', (p) => {
         renderRank(p);
       });
+    },
+
+    provisionBuyCosts: async function () {
+      if (!window.GmConsole) return;
+      try { window.GmConsole.requirePlayerId(); } catch (e) { return; }
+      const cfg = getActiveConfig();
+      const sums = new Map();
+      if (cfg && Array.isArray(cfg.buyCosts)) {
+        cfg.buyCosts.forEach(pair => {
+          if (Array.isArray(pair) && pair.length >= 2) {
+            const id = Number(pair[0]);
+            const cnt = Number(pair[1]);
+            sums.set(id, (sums.get(id) || 0) + cnt);
+          }
+        });
+      }
+      if (sums.size === 0) {
+        sums.set(100001, 5000);
+      }
+      const granted = [];
+      for (const [id, cnt] of sums.entries()) {
+        await window.GmConsole.addResource(id, cnt);
+        granted.push(`${assetLabel(id)} × ${cnt}`);
+      }
+      setBanner(`✅ 已按当前配置补齐全部买次消耗：<b>${esc(granted.join('，'))}</b>`, 'ok');
+      await inspectPlayerState();
+    },
+
+    grantAsset: async function (id, count, name) {
+      if (!window.GmConsole) return;
+      try { window.GmConsole.requirePlayerId(); } catch (e) { return; }
+      const res = await window.GmConsole.addResource(Number(id), Number(count));
+      setBanner(res && res.ok ? `✅ 已发放 <b>${esc(name || assetLabel(id))} × ${count}</b>` : `❌ 发放失败: ${esc(res?.message || '')}`, res && res.ok ? 'ok' : 'err');
+      await inspectPlayerState();
+    },
+
+    grantCustomAsset: async function () {
+      const id = parseInt(document.getElementById('cmCustomAssetId')?.value, 10) || 0;
+      const cnt = parseInt(document.getElementById('cmCustomAssetCnt')?.value, 10) || 0;
+      if (id <= 0 || cnt <= 0) { setBanner('请输入有效的资源 ID 与数量。', 'warn'); return; }
+      await window.CrossMinePanel.grantAsset(id, cnt, assetLabel(id));
+    },
+
+    deductCustomAsset: async function () {
+      if (!window.GmConsole) return;
+      try { window.GmConsole.requirePlayerId(); } catch (e) { return; }
+      const id = parseInt(document.getElementById('cmCustomAssetId')?.value, 10) || 0;
+      const cnt = parseInt(document.getElementById('cmCustomAssetCnt')?.value, 10) || 0;
+      if (id <= 0 || cnt <= 0) { setBanner('请输入有效的资源 ID 与数量。', 'warn'); return; }
+      const res = await window.GmConsole.delResource(id, cnt);
+      setBanner(res && res.ok ? `✅ 已扣除 <b>${esc(assetLabel(id))} × ${cnt}</b>` : `❌ 扣除失败: ${esc(res?.message || '')}`, res && res.ok ? 'ok' : 'err');
+      await inspectPlayerState();
+    },
+
+    runPlayerGm: async function (action, label) {
+      if (!window.GmConsole) return;
+      try { window.GmConsole.requirePlayerId(); } catch (e) { return; }
+      const res = await window.GmConsole.executeAction(action, {});
+      setBanner(res && res.ok ? `✅ 已执行 <b>${esc(label)}</b> (${esc(action)})` : `❌ 执行 ${esc(action)} 失败`, res && res.ok ? 'ok' : 'err');
+      await inspectPlayerState();
+    },
+
+    resetTargetModules: async function (modules, label) {
+      if (!window.GmConsole) return;
+      try { window.GmConsole.requirePlayerId(); } catch (e) { return; }
+      const res = await window.GmConsole.resetModules(modules);
+      setBanner(res && res.ok ? `✅ 已重置 <b>${esc(label)}</b>` : `❌ 重置失败: ${esc(res?.message || '')}`, res && res.ok ? 'ok' : 'err');
+      await window.CrossMinePanel.loadInfo();
+      await inspectPlayerState();
+    },
+
+    triggerNewDay: async function () {
+      if (!window.GmConsole) return;
+      try { window.GmConsole.requirePlayerId(); } catch (e) { return; }
+      const res = await window.GmConsole.newDay();
+      setBanner(res && res.ok ? '✅ 已触发玩家个人跨天，挑战/买次次数已刷新。' : '❌ 触发个人跨天失败', res && res.ok ? 'ok' : 'err');
+      await window.CrossMinePanel.loadInfo();
+      await inspectPlayerState();
+    },
+
+    advanceClock: async function (expr) {
+      if (!window.GmConsole) return;
+      const res = await window.GmConsole.offsetTime(expr);
+      setBanner(res && res.ok ? `✅ 已推进虚拟时钟 <b>${esc(expr)}</b>，正在刷新矿脉产出与保护期状态...` : `❌ 推进虚拟时钟失败: ${esc(res?.message || '')}`, res && res.ok ? 'ok' : 'err');
+      if (window.GmConsole.getSelectedPlayerId() > 0) {
+        await window.CrossMinePanel.loadInfo();
+      }
+    },
+
+    runScenarioInvalidMine: async function () {
+      if (!window.GmConsole) return;
+      try { window.GmConsole.requirePlayerId(); } catch (e) { return; }
+      const logs = [];
+      const out = document.getElementById('cmScenarioOutput');
+      const log = (s) => { logs.push(s); if (out) out.textContent = logs.join('\n'); };
+      const activityId = getSelectedActivityId();
+      log(`▶ [场景1] 活动 #${activityId} 非法矿脉 ID 拦截验证开始...`);
+      const beforeRes = await window.GmConsole.invokeProto('ActivityCrossMineInfoRequest_11000601', { activityId });
+      const beforeUsed = Number(extractPayload(beforeRes).dailyUsedCount || 0);
+      log(`1. 挑战前已用次数: dailyUsedCount=${beforeUsed}`);
+      const res = await window.GmConsole.invokeProto('ActivityCrossMineChallengeRequest_11000603', { activityId, mineId: 999999 });
+      log(`2. 挑战 mineId=999999 回包: ok=${res.ok}, code=${res.errorCode}, name=${res.errorName || ''}`);
+      const afterRes = await window.GmConsole.invokeProto('ActivityCrossMineInfoRequest_11000601', { activityId });
+      const afterUsed = Number(extractPayload(afterRes).dailyUsedCount || 0);
+      log(`3. 挑战后已用次数: dailyUsedCount=${afterUsed}`);
+      const pass = !isProtoOk(res) && (Number(res.errorCode) === 461 || res.errorName === 'cross_mine_node_invalid') && afterUsed === beforeUsed;
+      log(pass ? '✅ 结论: 命中预期拦截 cross_mine_node_invalid(461) 且未扣减挑战次数！' : '⚠️ 结论: 结果与预期不完全一致，请在底部开发诊断抽屉核查。');
+    },
+
+    runScenarioInvalidAction: async function () {
+      if (!window.GmConsole) return;
+      try { window.GmConsole.requirePlayerId(); } catch (e) { return; }
+      const logs = [];
+      const out = document.getElementById('cmScenarioOutput');
+      const log = (s) => { logs.push(s); if (out) out.textContent = logs.join('\n'); };
+      const activityId = getSelectedActivityId();
+      log(`▶ [场景2] 活动 #${activityId} 非法撤离/收获动作参数验证开始...`);
+      const res = await window.GmConsole.invokeProto('ActivityCrossMineClaimRequest_11000605', { activityId, actionType: 99 });
+      log(`1. 发送 actionType=99 回包: ok=${res.ok}, code=${res.errorCode}, name=${res.errorName || ''}`);
+      const pass = !isProtoOk(res) && (Number(res.errorCode) === 52 || res.errorName === 'request_parameter_error');
+      log(pass ? '✅ 结论: 命中预期参数拦截 request_parameter_error(52)！' : '⚠️ 结论: 实际错误码非 52，请在底部诊断抽屉核查。');
+    },
+
+    runScenarioSelfAttack: async function () {
+      if (!window.GmConsole) return;
+      try { window.GmConsole.requirePlayerId(); } catch (e) { return; }
+      const logs = [];
+      const out = document.getElementById('cmScenarioOutput');
+      const log = (s) => { logs.push(s); if (out) out.textContent = logs.join('\n'); };
+      const activityId = getSelectedActivityId();
+      log(`▶ [场景3] 活动 #${activityId} 重复攻打自身已占矿脉拦截验证开始...`);
+      const infoRes = await window.GmConsole.invokeProto('ActivityCrossMineInfoRequest_11000601', { activityId });
+      let detail = extractPayload(infoRes);
+      let targetMineId = Number(detail.myMineId || 0);
+      if (targetMineId <= 0) {
+        const cfg = getActiveConfig();
+        const mines = Array.from(buildMineConfigMap(cfg).values()).sort((a, b) => a.guardPower - b.guardPower);
+        if (mines.length === 0) {
+          log('⚠️ 未加载到配表矿脉节点，无法自动选择目标矿脉。');
+          return;
+        }
+        targetMineId = mines[0].mineId;
+        log(`1. 当前未占领矿脉，尝试先占领最低守军矿脉 #${targetMineId} (${mines[0].name}, 守军战力 ${mines[0].guardPower})...`);
+        const occRes = await window.GmConsole.invokeProto('ActivityCrossMineChallengeRequest_11000603', { activityId, mineId: targetMineId });
+        log(`   首次挑战结果: ok=${occRes.ok}, code=${occRes.errorCode}, success=${extractPayload(occRes).success}`);
+        const reInfo = await window.GmConsole.invokeProto('ActivityCrossMineInfoRequest_11000601', { activityId });
+        detail = extractPayload(reInfo);
+        targetMineId = Number(detail.myMineId || 0);
+        if (targetMineId <= 0) {
+          log('⚠️ 未能成功占领矿脉（可能战力低于守军或矿脉处于保护期），可先点击「⚡ 超级测试号」后重试。');
+          return;
+        }
+      }
+      const beforeUsed = Number(detail.dailyUsedCount || 0);
+      log(`2. 当前已占领矿脉 #${targetMineId}（dailyUsedCount=${beforeUsed}），立即再次挑战自己...`);
+      const dupRes = await window.GmConsole.invokeProto('ActivityCrossMineChallengeRequest_11000603', { activityId, mineId: targetMineId });
+      log(`3. 二次挑战自身矿脉回包: ok=${dupRes.ok}, code=${dupRes.errorCode}, name=${dupRes.errorName || ''}`);
+      const afterInfo = await window.GmConsole.invokeProto('ActivityCrossMineInfoRequest_11000601', { activityId });
+      const afterUsed = Number(extractPayload(afterInfo).dailyUsedCount || 0);
+      log(`4. 拦截后已用次数: dailyUsedCount=${afterUsed}`);
+      const pass = !isProtoOk(dupRes) && (Number(dupRes.errorCode) === 462 || dupRes.errorName === 'cross_mine_already_owner') && afterUsed === beforeUsed;
+      log(pass ? '✅ 结论: 命中预期拦截 cross_mine_already_owner(462) 且未扣减挑战次数！' : '⚠️ 结论: 结果与预期不同，请在底部诊断抽屉核查。');
+      await window.CrossMinePanel.loadInfo();
+    },
+
+    runScenarioBuyLimitAndNewDay: async function () {
+      if (!window.GmConsole) return;
+      try { window.GmConsole.requirePlayerId(); } catch (e) { return; }
+      const logs = [];
+      const out = document.getElementById('cmScenarioOutput');
+      const log = (s) => { logs.push(s); if (out) out.textContent = logs.join('\n'); };
+      const activityId = getSelectedActivityId();
+      const cfg = getActiveConfig();
+      const limit = Number(cfg?.dailyBuyLimit || 3);
+      log(`▶ [场景4] 活动 #${activityId} 买次上限 (${limit} 次) 拦截 + 跨天重置验证开始...`);
+      await window.GmConsole.saveSnapshot('cm_sc4_tmp');
+      log('1. 已保存临时快照 cm_sc4_tmp');
+      await window.CrossMinePanel.provisionBuyCosts();
+      let hitLimit = false;
+      for (let i = 1; i <= limit + 2; i++) {
+        const res = await window.GmConsole.invokeProto('ActivityCrossMineBuyCountRequest_11000607', { activityId });
+        if (!isProtoOk(res)) {
+          log(`   第 ${i} 次购买被拦截: code=${res.errorCode} ${res.errorName || ''} (${res.errorDesc || ''})`);
+          hitLimit = true;
+          break;
+        }
+        const p = extractPayload(res);
+        log(`   第 ${i} 次购买成功: dailyBoughtCount=${p.dailyBoughtCount}, remainingTimes=${p.remainingTimes}`);
+      }
+      await window.GmConsole.newDay();
+      const afterDay = await window.GmConsole.invokeProto('ActivityCrossMineInfoRequest_11000601', { activityId });
+      const ap = extractPayload(afterDay);
+      log(`2. 触发个人跨天后状态: dailyUsedCount=${ap.dailyUsedCount}, dailyBoughtCount=${ap.dailyBoughtCount}, remainingTimes=${ap.remainingTimes}`);
+      await window.GmConsole.restoreSnapshot('cm_sc4_tmp');
+      log('3. 已回滚临时快照 cm_sc4_tmp（还原玩家测试前状态）');
+      const pass = hitLimit && Number(ap.dailyBoughtCount || 0) === 0 && Number(ap.dailyUsedCount || 0) === 0;
+      log(pass ? '✅ 结论: 买次上限成功拦截且个人跨天后次数完整归零恢复！' : '⚠️ 结论: 请展开底部开发诊断抽屉核查每步回包。');
+      await window.CrossMinePanel.loadInfo();
+      await inspectPlayerState();
     }
   };
 
-  const unsub = window.GmConsole ? window.GmConsole.onPlayerChange(() => window.CrossMinePanel.loadInfo()) : null;
+  const unsub = window.GmConsole ? window.GmConsole.onPlayerChange(() => window.CrossMinePanel.refreshAll()) : null;
   window.__gmPanelCleanup = function () {
     if (typeof unsub === 'function') unsub();
   };
-  window.CrossMinePanel.loadInfo();
+
+  window.CrossMinePanel.refreshAll();
 })();
 </script>
 </body>
