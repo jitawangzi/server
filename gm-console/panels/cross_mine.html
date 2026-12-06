@@ -7,8 +7,25 @@
   "modules": ["activity", "0x11"],
   "tags": ["跨服矿脉", "抢占", "掠夺", "收获", "撤离", "买次", "战报", "排行", "CrossMine"],
   "order": 25,
-  "summary": "面向 QA 功能测试与开发 Bug 复现的跨服矿脉争夺测试台：动态读取 ActivityCrossMine 配表，支持快捷补资源/重置/跨天与时钟推进、战区矿脉地图抢占/收获/撤离、战报与积分榜查询，以及 4 个一键边界复现脚本。"
+  "summary": "面向 QA 功能测试与开发 Bug 复现的跨服矿脉争夺测试台：动态读取 ActivityCrossMine 配表，支持服务端虚拟时钟同步、快捷补资源/快照/重置/跨天、战区矿脉地图抢占/收获/撤离、战报与积分榜查询，以及 6 个一键边界复现脚本。"
 }
+-->
+<!-- @gm-panel-coverage
+协议覆盖对照表（ActivityMsg.proto 0x11 跨服矿脉）：
+- ActivityCrossMineInfoRequest_11000601      -> Tab 1 战区矿脉地图与操作（同步战区与矿脉详情）
+- ActivityCrossMineChallengeRequest_11000603 -> Tab 1 战区矿脉地图与操作（抢占/挑战矿脉）
+- ActivityCrossMineClaimRequest_11000605     -> Tab 1 战区矿脉地图与操作（收获当前产出/结算撤离）
+- ActivityCrossMineBuyCountRequest_11000607  -> Tab 1 战区矿脉地图与操作（购买额外挑战次数）
+- ActivityCrossMineBattleLogRequest_11000609 -> Tab 2 战区矿脉战报（查询最近战报）
+- ActivityCrossMineRankRequest_1100060b      -> Tab 3 采集积分榜与奖励表（分页查询采集积分榜）
+
+边界与 Bug 复现对照表（对齐 01_server_rules.md）：
+- EX-01: 非法矿脉 ID 拦截 cross_mine_node_invalid(461) -> runScenarioInvalidMine
+- BR-04: 非法撤离/收获动作参数拦截 request_parameter_error(52) -> runScenarioInvalidAction
+- EX-02: 重复攻打自身已占矿脉拦截 cross_mine_already_owner(462) -> runScenarioSelfAttack
+- BR-05: 买次上限 buy_over_limit 拦截 + 个人跨天次数恢复（try/finally 快照还原） -> runScenarioBuyLimitAndNewDay
+- BR-05-COST: 余额不足购买挑战次数拦截 resource_not_enough（try/finally 快照还原） -> runScenarioInsufficientBuyCost
+- BR-04-NO-REWARD: 刚占矿不足 1 分钟主动收获拦截 cross_mine_no_pending_reward(465) -> runScenarioNoPendingReward
 -->
 <!DOCTYPE html>
 <html lang="zh-CN">
@@ -152,6 +169,7 @@
           <label for="cmActivitySelect" style="font-size:0.8rem; color:var(--text-muted); margin:0;">跨服矿脉活动:</label>
           <select id="cmActivitySelect" style="min-width:220px; padding:5px 8px; font-size:0.82rem;" onchange="window.CrossMinePanel.onActivityChanged()"></select>
           <button class="btn cm-btn-sm" onclick="window.CrossMinePanel.refreshAll()">🔄 同步配置与矿脉详情</button>
+          <button class="btn btn-secondary cm-btn-sm" onclick="window.GmConsole && window.GmConsole.openModuleWorkbench('0x11')">🔌 协议工作台 (0x11)</button>
           <button class="btn btn-secondary cm-btn-sm" onclick="window.GmConsole && window.GmConsole.toggleQuickGmDrawer(true)">⚡ 快捷 GM 抽屉</button>
           <button class="btn btn-secondary cm-btn-sm" onclick="window.GmConsole && window.GmConsole.toggleDiagnosticsDrawer(true)">🔧 开发诊断流水</button>
         </div>
@@ -172,13 +190,18 @@
       </div>
 
       <div class="cm-row" style="margin-bottom:12px;">
-        <span style="font-size:0.8rem; color:var(--text-muted); font-weight:600;">重置与跨周期:</span>
+        <span style="font-size:0.8rem; color:var(--text-muted); font-weight:600;">重置、快照与跨周期:</span>
         <button class="btn btn-danger cm-btn-sm" onclick="window.CrossMinePanel.resetTargetModules('CurrencyModule', '货币模块(清空测扣费拦截)')">清空货币</button>
-        <button class="btn btn-danger cm-btn-sm" onclick="window.CrossMinePanel.resetTargetModules('ActivityModule', '活动模块')">重置活动模块</button>
+        <button class="btn btn-danger cm-btn-sm" onclick="window.CrossMinePanel.resetTargetModules('ActivityModule', 'Game侧活动模块')" title="仅重置 Game 侧玩家 ActivityModule（挑战/买次计数等），不会清空 Cross 侧矿脉占领/战报/积分">重置活动模块 (仅Game侧)</button>
+        <button class="btn btn-secondary cm-btn-sm" onclick="window.CrossMinePanel.saveBaselineSnapshot()">💾 保存快照</button>
+        <button class="btn btn-secondary cm-btn-sm" onclick="window.CrossMinePanel.restoreBaselineSnapshot()">↩️ 回滚快照</button>
         <button class="btn btn-secondary cm-btn-sm" onclick="window.CrossMinePanel.triggerNewDay()">🌅 个人跨天</button>
         <button class="btn btn-secondary cm-btn-sm" onclick="window.CrossMinePanel.advanceClock('+6m')" title="推进 6 分钟，便于验证保护期结束与整分钟线性产出">⏭️ 时钟+6分钟 (过保护/产出)</button>
         <button class="btn btn-secondary cm-btn-sm" onclick="window.CrossMinePanel.advanceClock('+1h')">⏭️ 时钟+1小时</button>
         <button class="btn btn-secondary cm-btn-sm" onclick="window.CrossMinePanel.advanceClock('+1d')">⏭️ 时钟+1天</button>
+      </div>
+      <div style="font-size:0.75rem; color:var(--text-muted); margin:-6px 0 10px 0;">
+        ℹ️ 提示：「重置活动模块」与玩家内存快照仅作用于 <b>Game 侧</b> 玩家状态（挑战/买次计数、货币），<b>不清理 Cross 侧</b> 战区矿脉占领归属、战报与积分榜；保护期倒计时已自动对齐服务端虚拟时钟。
       </div>
 
       <!-- 实时白盒 KPI 看板 -->
@@ -284,7 +307,7 @@
             <p style="font-size:0.8rem; color:var(--text-muted); margin:0 0 10px 0;">
               发送不存在的 <code>mineId=999999</code> 挑战请求，验证返回 <code>cross_mine_node_invalid(461)</code> 且绝不扣减今日挑战次数。
             </p>
-            <button class="btn cm-btn-sm" onclick="window.CrossMinePanel.runScenarioInvalidMine()">▶ 运行此场景</button>
+            <button class="btn cm-btn-sm" data-repro-scenario="EX-01" onclick="window.CrossMinePanel.runScenarioInvalidMine()">▶ 运行此场景</button>
           </div>
 
           <div class="cm-box" style="margin:0;">
@@ -292,7 +315,7 @@
             <p style="font-size:0.8rem; color:var(--text-muted); margin:0 0 10px 0;">
               对 <code>11000605</code> 传入非法 <code>actionType=99</code>，验证服务端拦截 <code>request_parameter_error(52)</code>。
             </p>
-            <button class="btn cm-btn-sm" onclick="window.CrossMinePanel.runScenarioInvalidAction()">▶ 运行此场景</button>
+            <button class="btn cm-btn-sm" data-repro-scenario="BR-04" onclick="window.CrossMinePanel.runScenarioInvalidAction()">▶ 运行此场景</button>
           </div>
 
           <div class="cm-box" style="margin:0;">
@@ -300,15 +323,31 @@
             <p style="font-size:0.8rem; color:var(--text-muted); margin:0 0 10px 0;">
               若当前未占矿则先挑战最低守军战力矿脉，随后立即再次挑战自己已占矿脉，验证拦截 <code>cross_mine_already_owner(462)</code> 且不扣次数。
             </p>
-            <button class="btn cm-btn-sm" onclick="window.CrossMinePanel.runScenarioSelfAttack()">▶ 运行此场景</button>
+            <button class="btn cm-btn-sm" data-repro-scenario="EX-02" onclick="window.CrossMinePanel.runScenarioSelfAttack()">▶ 运行此场景</button>
           </div>
 
           <div class="cm-box" style="margin:0;">
             <div class="cm-box-title"><span>4️⃣ 买次上限拦截 + 跨天恢复 (BR-05)</span></div>
             <p style="font-size:0.8rem; color:var(--text-muted); margin:0 0 10px 0;">
-              保存快照 → 按配表补齐消耗 → 连续购买挑战次数直至命中每日买次上限 → 触发个人跨天 <code>newDay()</code> 验证次日次数自动归零。
+              保存快照（<code>try/finally</code> 保障还原）→ 按配表补齐消耗 → 连续购次直至命中 <code>buy_over_limit</code> → 个人跨天验证次数自动归零。
             </p>
-            <button class="btn cm-btn-sm" onclick="window.CrossMinePanel.runScenarioBuyLimitAndNewDay()">▶ 运行此场景</button>
+            <button class="btn cm-btn-sm" data-repro-scenario="BR-05" onclick="window.CrossMinePanel.runScenarioBuyLimitAndNewDay()">▶ 运行此场景</button>
+          </div>
+
+          <div class="cm-box" style="margin:0;">
+            <div class="cm-box-title"><span>5️⃣ 余额不足买次拦截 (BR-05-COST)</span></div>
+            <p style="font-size:0.8rem; color:var(--text-muted); margin:0 0 10px 0;">
+              保存快照 → 将配表买次所需货币清零 → 调用 <code>11000607</code> 验证精准拦截 <code>resource_not_enough</code> 且不增加已购次数 → 自动回滚快照。
+            </p>
+            <button class="btn cm-btn-sm" data-repro-scenario="BR-05-COST" onclick="window.CrossMinePanel.runScenarioInsufficientBuyCost()">▶ 运行此场景</button>
+          </div>
+
+          <div class="cm-box" style="margin:0;">
+            <div class="cm-box-title"><span>6️⃣ 刚占矿不足 1 分钟收获拦截 (BR-04-NO-REWARD)</span></div>
+            <p style="font-size:0.8rem; color:var(--text-muted); margin:0 0 10px 0;">
+              占领最低守军矿脉后不推进时钟，立即执行「收获当前产出」(<code>actionType=1</code>)，验证拦截 <code>cross_mine_no_pending_reward(465)</code>。
+            </p>
+            <button class="btn cm-btn-sm" data-repro-scenario="BR-04-NO-REWARD" onclick="window.CrossMinePanel.runScenarioNoPendingReward()">▶ 运行此场景</button>
           </div>
         </div>
         <div style="font-size:0.78rem; color:var(--text-muted); margin-bottom:6px;">场景执行日志：</div>
@@ -343,8 +382,53 @@
     configMap: new Map(),
     activeConfig: null,
     lastDetail: null,
-    inspectData: null
+    inspectData: null,
+    serverClockDeltaMs: 0,
+    lastBootstrapClockRef: null
   };
+
+  function applyClockSnapshot(clockObj) {
+    if (!clockObj || typeof clockObj !== 'object') return false;
+    if (clockObj.offsetMillis != null) {
+      state.serverClockDeltaMs = Number(clockObj.offsetMillis);
+      return true;
+    }
+    const vms = clockObj.afterVirtualMs ?? clockObj.virtualTimeMs;
+    if (vms != null) {
+      state.serverClockDeltaMs = Number(vms) - Date.now();
+      return true;
+    }
+    return false;
+  }
+
+  function syncServerClockFromBootstrap() {
+    if (!window.GmConsole || typeof window.GmConsole.getBootstrap !== 'function') return false;
+    const bs = window.GmConsole.getBootstrap();
+    const vc = bs && bs.virtualClock;
+    if (!vc || vc === state.lastBootstrapClockRef) return false;
+    if (applyClockSnapshot(vc)) {
+      state.lastBootstrapClockRef = vc;
+      return true;
+    }
+    return false;
+  }
+
+  function getServerNowMs() {
+    syncServerClockFromBootstrap();
+    return Date.now() + Number(state.serverClockDeltaMs || 0);
+  }
+
+  function formatRewards(rewards) {
+    if (!Array.isArray(rewards) || rewards.length === 0) return '无';
+    return rewards.map(r => {
+      if (!r || typeof r !== 'object') return String(r);
+      const sub = r.asset || r.item || r.goods || r;
+      const id = sub.id ?? sub.itemId ?? sub.assetId ?? r.id ?? '';
+      const count = sub.count ?? sub.num ?? sub.value ?? r.count ?? '';
+      if (id !== '' && count !== '') return `${assetLabel(id)}×${count}`;
+      return JSON.stringify(r);
+    }).join('、');
+  }
 
   const esc = (s) => window.GmConsole ? window.GmConsole.escapeHtml(s) : String(s == null ? '' : s);
   const toast = (m, l) => window.GmConsole && window.GmConsole.toast(m, l);
@@ -553,12 +637,18 @@
     metaEl.innerHTML = `配表参数：免费 <b>${esc(cfg.dailyFreeTimes)}</b> 次/日 · 可购 <b>${esc(cfg.dailyBuyLimit)}</b> 次/日 · 产出道具 <b>${esc(assetLabel(cfg.outputItemId))}</b> · 最大占领 <b>${esc(cfg.maxHoldMinutes)}</b> 分钟 · 保护期 <b>${esc(cfg.protectSeconds)}</b> 秒 · 掠夺 <b>${esc(plunderPct)}%</b> · 上榜门槛 <b>${esc(cfg.minParticipateScore)}</b> 分 · 结算邮件 <b>#${esc(cfg.settleMailId)}</b>`;
   }
 
-  function showOut(label, res) {
+  function showOut(label, res, opts) {
     const pre = document.getElementById('cmOutput');
     if (pre) pre.textContent = JSON.stringify(res, null, 2);
+    const silentOk = Boolean(opts && opts.silentOk);
     if (isProtoOk(res)) {
-      setBanner(`✅ <b>${esc(label)}</b> 执行成功`, 'ok');
-      toast(`${label} 成功`, 'ok');
+      if (!silentOk) {
+        const detailHtml = (opts && typeof opts.formatSuccess === 'function')
+          ? opts.formatSuccess(extractPayload(res))
+          : `✅ <b>${esc(label)}</b> 执行成功`;
+        setBanner(detailHtml, (opts && opts.successLevel) || 'ok');
+        toast(`${label} 成功`, 'ok');
+      }
     } else {
       const code = res?.errorCode ?? '';
       const name = res?.errorName || res?.message || '';
@@ -578,7 +668,7 @@
       wrap.innerHTML = `<div style="color:var(--text-muted); font-size:0.84rem; padding:12px;">暂无矿脉节点数据，请先同步矿脉详情。</div>`;
       return;
     }
-    const now = Date.now();
+    const now = getServerNowMs();
     const myPid = window.GmConsole ? Number(window.GmConsole.getSelectedPlayerId() || 0) : 0;
     wrap.innerHTML = `
       <table class="cm-table">
@@ -725,13 +815,13 @@
     return null;
   }
 
-  async function invoke(protoName, reqObj, label, onSuccess) {
+  async function invoke(protoName, reqObj, label, onSuccess, opts) {
     if (!window.GmConsole) return null;
     try { window.GmConsole.requirePlayerId(); } catch (e) { return null; }
     const res = await window.GmConsole.invokeProto(protoName, reqObj);
-    showOut(label, res);
+    showOut(label, res, opts);
     if (isProtoOk(res) && typeof onSuccess === 'function') {
-      onSuccess(extractPayload(res));
+      await onSuccess(extractPayload(res), res);
     }
     return res;
   }
@@ -756,6 +846,7 @@
     },
 
     refreshAll: async function () {
+      syncServerClockFromBootstrap();
       await loadConfigs();
       if (window.GmConsole && window.GmConsole.getSelectedPlayerId() > 0) {
         await window.CrossMinePanel.loadInfo();
@@ -765,12 +856,13 @@
       }
     },
 
-    loadInfo: async function () {
+    loadInfo: async function (opts) {
       const activityId = getSelectedActivityId();
       if (activityId <= 0) {
         setBanner('未获取到有效跨服矿脉活动 ID，请先同步配置。', 'warn');
         return null;
       }
+      syncServerClockFromBootstrap();
       return await invoke('ActivityCrossMineInfoRequest_11000601', { activityId }, `查询跨服矿脉详情 (#${activityId})`, (p) => {
         state.lastDetail = p;
         const mineCfgMap = buildMineConfigMap(getActiveConfig());
@@ -785,16 +877,22 @@
         setText('cmScoreVal', `${p.myTotalScore ?? 0} / #${p.myRank ?? 0}`);
         updateBuyButtonLabel();
         renderNodes(p.nodes || []);
-      });
+      }, { silentOk: Boolean(opts && opts.silent) });
     },
 
     challenge: async function (mineId) {
       const activityId = getSelectedActivityId();
       if (activityId <= 0) return;
-      await invoke('ActivityCrossMineChallengeRequest_11000603', { activityId, mineId: Number(mineId) }, `挑战矿脉 #${mineId}`, async () => {
-        await window.CrossMinePanel.loadInfo();
+      await invoke('ActivityCrossMineChallengeRequest_11000603', { activityId, mineId: Number(mineId) }, `挑战矿脉 #${mineId}`, async (p) => {
+        const won = Boolean(p.success);
+        const rewardText = formatRewards(p.rewards);
+        setBanner(
+          `${won ? '🏆' : '⚔️'} <b>挑战矿脉 #${esc(mineId)}</b>：<b>${won ? '抢占成功' : '挑战失败'}</b> · 剩余次数 <b>${esc(p.remainingTimes ?? '-')}</b> · 累计积分 <b>${esc(p.myTotalScore ?? 0)}</b> · 掠夺奖励：<b>${esc(rewardText)}</b>`,
+          won ? 'ok' : 'warn'
+        );
+        await window.CrossMinePanel.loadInfo({ silent: true });
         await inspectPlayerState();
-      });
+      }, { silentOk: true });
     },
 
     challengeSelected: async function () {
@@ -810,19 +908,28 @@
       const activityId = getSelectedActivityId();
       if (activityId <= 0) return;
       const label = Number(actionType) === 2 ? '结算并撤离矿脉' : '收获当前产出';
-      await invoke('ActivityCrossMineClaimRequest_11000605', { activityId, actionType: Number(actionType) }, label, async () => {
-        await window.CrossMinePanel.loadInfo();
+      await invoke('ActivityCrossMineClaimRequest_11000605', { activityId, actionType: Number(actionType) }, label, async (p) => {
+        const rewardText = formatRewards(p.rewards);
+        setBanner(
+          `✅ <b>${esc(label)}</b> 成功 · 领取奖励：<b>${esc(rewardText)}</b> · 当前占矿 <b>${Number(p.currentMineId || 0) > 0 ? ('#' + esc(p.currentMineId)) : '无'}</b> · 累计积分 <b>${esc(p.myTotalScore ?? 0)}</b>`,
+          'ok'
+        );
+        await window.CrossMinePanel.loadInfo({ silent: true });
         await inspectPlayerState();
-      });
+      }, { silentOk: true });
     },
 
     buyCount: async function () {
       const activityId = getSelectedActivityId();
       if (activityId <= 0) return;
-      await invoke('ActivityCrossMineBuyCountRequest_11000607', { activityId }, '购买额外挑战次数', async () => {
-        await window.CrossMinePanel.loadInfo();
+      await invoke('ActivityCrossMineBuyCountRequest_11000607', { activityId }, '购买额外挑战次数', async (p) => {
+        setBanner(
+          `✅ <b>购买额外挑战次数</b> 成功 · 今日已购 <b>${esc(p.dailyBoughtCount ?? '-')}</b> 次 · 当前剩余次数 <b>${esc(p.remainingTimes ?? '-')}</b>`,
+          'ok'
+        );
+        await window.CrossMinePanel.loadInfo({ silent: true });
         await inspectPlayerState();
-      });
+      }, { silentOk: true });
     },
 
     loadBattleLog: async function () {
@@ -844,29 +951,41 @@
     },
 
     provisionBuyCosts: async function () {
-      if (!window.GmConsole) return;
-      try { window.GmConsole.requirePlayerId(); } catch (e) { return; }
+      if (!window.GmConsole) return false;
+      try { window.GmConsole.requirePlayerId(); } catch (e) { return false; }
       const cfg = getActiveConfig();
       const sums = new Map();
-      if (cfg && Array.isArray(cfg.buyCosts)) {
-        cfg.buyCosts.forEach(pair => {
+      if (cfg && Array.isArray(cfg.buyCosts) && cfg.buyCosts.length > 0) {
+        const totalSteps = Math.max(Number(cfg.dailyBuyLimit || 0), cfg.buyCosts.length);
+        for (let i = 0; i < totalSteps; i++) {
+          const pair = cfg.buyCosts[Math.min(i, cfg.buyCosts.length - 1)];
           if (Array.isArray(pair) && pair.length >= 2) {
             const id = Number(pair[0]);
             const cnt = Number(pair[1]);
             sums.set(id, (sums.get(id) || 0) + cnt);
           }
-        });
+        }
       }
       if (sums.size === 0) {
         sums.set(100001, 5000);
       }
       const granted = [];
+      const failed = [];
       for (const [id, cnt] of sums.entries()) {
-        await window.GmConsole.addResource(id, cnt);
-        granted.push(`${assetLabel(id)} × ${cnt}`);
+        const res = await window.GmConsole.addResource(id, cnt);
+        if (res && res.ok) {
+          granted.push(`${assetLabel(id)} × ${cnt}`);
+        } else {
+          failed.push(`${assetLabel(id)} × ${cnt} (${res?.message || res?.errorName || '失败'})`);
+        }
       }
-      setBanner(`✅ 已按当前配置补齐全部买次消耗：<b>${esc(granted.join('，'))}</b>`, 'ok');
+      if (failed.length > 0) {
+        setBanner(`❌ 补齐买次消耗部分/全部失败：<b>${esc(failed.join('；'))}</b>`, 'err');
+      } else {
+        setBanner(`✅ 已按当前配置（含封顶档位）补齐全部买次消耗：<b>${esc(granted.join('，'))}</b>`, 'ok');
+      }
       await inspectPlayerState();
+      return failed.length === 0;
     },
 
     grantAsset: async function (id, count, name) {
@@ -907,9 +1026,28 @@
       if (!window.GmConsole) return;
       try { window.GmConsole.requirePlayerId(); } catch (e) { return; }
       const res = await window.GmConsole.resetModules(modules);
-      setBanner(res && res.ok ? `✅ 已重置 <b>${esc(label)}</b>` : `❌ 重置失败: ${esc(res?.message || '')}`, res && res.ok ? 'ok' : 'err');
-      await window.CrossMinePanel.loadInfo();
+      const extraHint = modules.includes('ActivityModule') ? '（注：Cross 侧矿脉占领/战报/积分不受此操作影响）' : '';
+      setBanner(res && res.ok ? `✅ 已重置 <b>${esc(label)}</b>${extraHint}` : `❌ 重置失败: ${esc(res?.message || '')}`, res && res.ok ? 'ok' : 'err');
+      await window.CrossMinePanel.loadInfo({ silent: true });
       await inspectPlayerState();
+    },
+
+    saveBaselineSnapshot: async function () {
+      if (!window.GmConsole) return;
+      try { window.GmConsole.requirePlayerId(); } catch (e) { return; }
+      const res = await window.GmConsole.saveSnapshot('cross_mine_baseline');
+      setBanner(res && res.ok ? '💾 已保存 Game 侧玩家快照 <code>cross_mine_baseline</code>。' : `❌ 保存快照失败: ${esc(res?.message || '')}`, res && res.ok ? 'ok' : 'err');
+    },
+
+    restoreBaselineSnapshot: async function () {
+      if (!window.GmConsole) return;
+      try { window.GmConsole.requirePlayerId(); } catch (e) { return; }
+      const res = await window.GmConsole.restoreSnapshot('cross_mine_baseline');
+      setBanner(res && res.ok ? '↩️ 已回滚至 Game 侧快照 <code>cross_mine_baseline</code>。' : `❌ 回滚快照失败: ${esc(res?.message || '')}`, res && res.ok ? 'ok' : 'err');
+      if (res && res.ok) {
+        await window.CrossMinePanel.loadInfo({ silent: true });
+        await inspectPlayerState();
+      }
     },
 
     triggerNewDay: async function () {
@@ -917,16 +1055,27 @@
       try { window.GmConsole.requirePlayerId(); } catch (e) { return; }
       const res = await window.GmConsole.newDay();
       setBanner(res && res.ok ? '✅ 已触发玩家个人跨天，挑战/买次次数已刷新。' : '❌ 触发个人跨天失败', res && res.ok ? 'ok' : 'err');
-      await window.CrossMinePanel.loadInfo();
+      await window.CrossMinePanel.loadInfo({ silent: true });
       await inspectPlayerState();
     },
 
     advanceClock: async function (expr) {
       if (!window.GmConsole) return;
       const res = await window.GmConsole.offsetTime(expr);
-      setBanner(res && res.ok ? `✅ 已推进虚拟时钟 <b>${esc(expr)}</b>，正在刷新矿脉产出与保护期状态...` : `❌ 推进虚拟时钟失败: ${esc(res?.message || '')}`, res && res.ok ? 'ok' : 'err');
+      if (res && res.ok) {
+        if (applyClockSnapshot(res.data)) {
+          // 标记当前（可能尚未完成后台 refreshBootstrap 的）旧 virtualClock 引用为已消费，避免随后 loadInfo 回盖成旧偏移
+          const curBootClock = typeof window.GmConsole.getBootstrap === 'function'
+            ? (window.GmConsole.getBootstrap()?.virtualClock || null)
+            : null;
+          state.lastBootstrapClockRef = curBootClock;
+        } else {
+          syncServerClockFromBootstrap();
+        }
+      }
+      setBanner(res && res.ok ? `✅ 已推进虚拟时钟 <b>${esc(expr)}</b>，已对齐服务端时间并刷新矿脉产出与保护期。` : `❌ 推进虚拟时钟失败: ${esc(res?.message || '')}`, res && res.ok ? 'ok' : 'err');
       if (window.GmConsole.getSelectedPlayerId() > 0) {
-        await window.CrossMinePanel.loadInfo();
+        await window.CrossMinePanel.loadInfo({ silent: true });
       }
     },
 
@@ -1003,7 +1152,7 @@
       log(`4. 拦截后已用次数: dailyUsedCount=${afterUsed}`);
       const pass = !isProtoOk(dupRes) && (Number(dupRes.errorCode) === 462 || dupRes.errorName === 'cross_mine_already_owner') && afterUsed === beforeUsed;
       log(pass ? '✅ 结论: 命中预期拦截 cross_mine_already_owner(462) 且未扣减挑战次数！' : '⚠️ 结论: 结果与预期不同，请在底部诊断抽屉核查。');
-      await window.CrossMinePanel.loadInfo();
+      await window.CrossMinePanel.loadInfo({ silent: true });
     },
 
     runScenarioBuyLimitAndNewDay: async function () {
@@ -1015,30 +1164,135 @@
       const activityId = getSelectedActivityId();
       const cfg = getActiveConfig();
       const limit = Number(cfg?.dailyBuyLimit || 3);
-      log(`▶ [场景4] 活动 #${activityId} 买次上限 (${limit} 次) 拦截 + 跨天重置验证开始...`);
-      await window.GmConsole.saveSnapshot('cm_sc4_tmp');
-      log('1. 已保存临时快照 cm_sc4_tmp');
-      await window.CrossMinePanel.provisionBuyCosts();
-      let hitLimit = false;
-      for (let i = 1; i <= limit + 2; i++) {
-        const res = await window.GmConsole.invokeProto('ActivityCrossMineBuyCountRequest_11000607', { activityId });
-        if (!isProtoOk(res)) {
-          log(`   第 ${i} 次购买被拦截: code=${res.errorCode} ${res.errorName || ''} (${res.errorDesc || ''})`);
-          hitLimit = true;
-          break;
-        }
-        const p = extractPayload(res);
-        log(`   第 ${i} 次购买成功: dailyBoughtCount=${p.dailyBoughtCount}, remainingTimes=${p.remainingTimes}`);
+      log(`▶ [场景4 / BR-05] 活动 #${activityId} 买次上限 (${limit} 次) 精准拦截 + 跨天重置验证开始...`);
+      const snapRes = await window.GmConsole.saveSnapshot('cm_sc4_tmp');
+      if (!snapRes || !snapRes.ok) {
+        log(`⚠️ 保存临时快照失败: ${snapRes?.message || '未知错误'}，中止场景以避免污染现场。`);
+        return;
       }
-      await window.GmConsole.newDay();
-      const afterDay = await window.GmConsole.invokeProto('ActivityCrossMineInfoRequest_11000601', { activityId });
-      const ap = extractPayload(afterDay);
-      log(`2. 触发个人跨天后状态: dailyUsedCount=${ap.dailyUsedCount}, dailyBoughtCount=${ap.dailyBoughtCount}, remainingTimes=${ap.remainingTimes}`);
-      await window.GmConsole.restoreSnapshot('cm_sc4_tmp');
-      log('3. 已回滚临时快照 cm_sc4_tmp（还原玩家测试前状态）');
-      const pass = hitLimit && Number(ap.dailyBoughtCount || 0) === 0 && Number(ap.dailyUsedCount || 0) === 0;
-      log(pass ? '✅ 结论: 买次上限成功拦截且个人跨天后次数完整归零恢复！' : '⚠️ 结论: 请展开底部开发诊断抽屉核查每步回包。');
-      await window.CrossMinePanel.loadInfo();
+      log('1. 已保存临时快照 cm_sc4_tmp（finally 保证还原）');
+      try {
+        const provisioned = await window.CrossMinePanel.provisionBuyCosts();
+        if (!provisioned) {
+          log('⚠️ 补齐买次消耗失败，中止场景（finally 将自动还原快照）。');
+          return;
+        }
+        let hitLimit = false;
+        let stopSummary = '';
+        for (let i = 1; i <= limit + 2; i++) {
+          const res = await window.GmConsole.invokeProto('ActivityCrossMineBuyCountRequest_11000607', { activityId });
+          if (!isProtoOk(res)) {
+            stopSummary = `code=${res.errorCode} ${res.errorName || ''} (${res.errorDesc || ''})`;
+            log(`   第 ${i} 次购买被拦截: ${stopSummary}`);
+            hitLimit = (res.errorName === 'buy_over_limit');
+            break;
+          }
+          const p = extractPayload(res);
+          log(`   第 ${i} 次购买成功: dailyBoughtCount=${p.dailyBoughtCount}, remainingTimes=${p.remainingTimes}`);
+        }
+        const dayRes = await window.GmConsole.newDay();
+        log(`2. 触发个人跨天: ok=${Boolean(dayRes && dayRes.ok)}`);
+        const afterDay = await window.GmConsole.invokeProto('ActivityCrossMineInfoRequest_11000601', { activityId });
+        const ap = extractPayload(afterDay);
+        log(`3. 个人跨天后状态: dailyUsedCount=${ap.dailyUsedCount}, dailyBoughtCount=${ap.dailyBoughtCount}, remainingTimes=${ap.remainingTimes}`);
+        const pass = hitLimit && Number(ap.dailyBoughtCount || 0) === 0 && Number(ap.dailyUsedCount || 0) === 0;
+        log(pass
+          ? '✅ 结论: 精准命中 buy_over_limit 上限拦截，且个人跨天后次数完整归零恢复！'
+          : `⚠️ 结论: 未满足精准断言（hitLimit=${hitLimit}, stop=${stopSummary || '无'}），请展开底部开发诊断抽屉核查。`);
+      } catch (err) {
+        log(`💥 场景执行异常: ${err?.message || err}`);
+      } finally {
+        try {
+          const restoreRes = await window.GmConsole.restoreSnapshot('cm_sc4_tmp');
+          log(restoreRes && restoreRes.ok ? '4. 已自动回滚临时快照 cm_sc4_tmp（还原玩家测试前状态）' : `⚠️ 回滚快照失败: ${restoreRes?.message || ''}`);
+        } catch (re) {
+          log(`⚠️ 回滚快照异常: ${re?.message || re}`);
+        }
+        await window.CrossMinePanel.loadInfo({ silent: true });
+        await inspectPlayerState();
+      }
+    },
+
+    runScenarioInsufficientBuyCost: async function () {
+      if (!window.GmConsole) return;
+      try { window.GmConsole.requirePlayerId(); } catch (e) { return; }
+      const logs = [];
+      const out = document.getElementById('cmScenarioOutput');
+      const log = (s) => { logs.push(s); if (out) out.textContent = logs.join('\n'); };
+      const activityId = getSelectedActivityId();
+      const cfg = getActiveConfig();
+      const firstCost = Array.isArray(cfg?.buyCosts) && Array.isArray(cfg.buyCosts[0]) ? cfg.buyCosts[0] : [100001, 50];
+      const costAssetId = Number(firstCost[0] || 100001);
+      log(`▶ [场景5 / BR-05-COST] 活动 #${activityId} 余额不足买次拦截验证（目标资源 ${assetLabel(costAssetId)}）...`);
+      const snapRes = await window.GmConsole.saveSnapshot('cm_sc5_tmp');
+      if (!snapRes || !snapRes.ok) {
+        log(`⚠️ 保存临时快照失败: ${snapRes?.message || '未知错误'}，中止场景。`);
+        return;
+      }
+      log('1. 已保存临时快照 cm_sc5_tmp（finally 保证还原）');
+      try {
+        await window.GmConsole.resetModules('ActivityModule');
+        const zeroRes = await window.GmConsole.setResource(costAssetId, 0);
+        log(`2. 已重置 ActivityModule 并将 ${assetLabel(costAssetId)} 清零: ok=${Boolean(zeroRes && zeroRes.ok)}`);
+        const beforeInfo = extractPayload(await window.GmConsole.invokeProto('ActivityCrossMineInfoRequest_11000601', { activityId }));
+        const beforeBought = Number(beforeInfo.dailyBoughtCount || 0);
+        const buyRes = await window.GmConsole.invokeProto('ActivityCrossMineBuyCountRequest_11000607', { activityId });
+        log(`3. 余额为 0 时买次回包: ok=${buyRes.ok}, code=${buyRes.errorCode}, name=${buyRes.errorName || ''}`);
+        const afterInfo = extractPayload(await window.GmConsole.invokeProto('ActivityCrossMineInfoRequest_11000601', { activityId }));
+        const afterBought = Number(afterInfo.dailyBoughtCount || 0);
+        const pass = !isProtoOk(buyRes) && buyRes.errorName === 'resource_not_enough' && afterBought === beforeBought;
+        log(pass
+          ? '✅ 结论: 精准命中 resource_not_enough 拦截且已购次数未增加！'
+          : '⚠️ 结论: 实际返回与预期不符（可能活动未处于 START 期或配表无买次消耗），请展开诊断抽屉核查。');
+      } catch (err) {
+        log(`💥 场景执行异常: ${err?.message || err}`);
+      } finally {
+        try {
+          const restoreRes = await window.GmConsole.restoreSnapshot('cm_sc5_tmp');
+          log(restoreRes && restoreRes.ok ? '4. 已自动回滚临时快照 cm_sc5_tmp' : `⚠️ 回滚快照失败: ${restoreRes?.message || ''}`);
+        } catch (re) {
+          log(`⚠️ 回滚快照异常: ${re?.message || re}`);
+        }
+        await window.CrossMinePanel.loadInfo({ silent: true });
+        await inspectPlayerState();
+      }
+    },
+
+    runScenarioNoPendingReward: async function () {
+      if (!window.GmConsole) return;
+      try { window.GmConsole.requirePlayerId(); } catch (e) { return; }
+      const logs = [];
+      const out = document.getElementById('cmScenarioOutput');
+      const log = (s) => { logs.push(s); if (out) out.textContent = logs.join('\n'); };
+      const activityId = getSelectedActivityId();
+      log(`▶ [场景6 / BR-04-NO-REWARD] 活动 #${activityId} 刚占矿不足 1 分钟主动收获拦截验证...`);
+      const cfg = getActiveConfig();
+      const mines = Array.from(buildMineConfigMap(cfg).values()).sort((a, b) => a.guardPower - b.guardPower);
+      if (mines.length === 0) {
+        log('⚠️ 未加载到配表矿脉节点，请先同步配置。');
+        return;
+      }
+      const info0 = extractPayload(await window.GmConsole.invokeProto('ActivityCrossMineInfoRequest_11000601', { activityId }));
+      if (Number(info0.myMineId || 0) > 0) {
+        log(`1. 当前已占领矿脉 #${info0.myMineId}，先结算并撤离以确保重新占矿时间 < 1 分钟...`);
+        await window.GmConsole.invokeProto('ActivityCrossMineClaimRequest_11000605', { activityId, actionType: 2 });
+      }
+      const target = mines[0];
+      log(`2. 尝试占领最低守军矿脉 #${target.mineId} (${target.name}, 守军战力 ${target.guardPower})...`);
+      const occRes = await window.GmConsole.invokeProto('ActivityCrossMineChallengeRequest_11000603', { activityId, mineId: target.mineId });
+      const occPayload = extractPayload(occRes);
+      log(`   挑战结果: ok=${occRes.ok}, code=${occRes.errorCode}, success=${occPayload.success}`);
+      if (!isProtoOk(occRes) || !occPayload.success) {
+        log('⚠️ 未能占领目标矿脉（可先点击「⚡ 超级测试号」提升战力或等待保护期结束后重试）。');
+        return;
+      }
+      const claimRes = await window.GmConsole.invokeProto('ActivityCrossMineClaimRequest_11000605', { activityId, actionType: 1 });
+      log(`3. 刚占矿立即收获 (actionType=1) 回包: ok=${claimRes.ok}, code=${claimRes.errorCode}, name=${claimRes.errorName || ''}`);
+      const pass = !isProtoOk(claimRes) && (Number(claimRes.errorCode) === 465 || claimRes.errorName === 'cross_mine_no_pending_reward');
+      log(pass
+        ? '✅ 结论: 命中预期拦截 cross_mine_no_pending_reward(465)！'
+        : '⚠️ 结论: 结果与预期不符，请展开底部开发诊断抽屉核查。');
+      await window.CrossMinePanel.loadInfo({ silent: true });
       await inspectPlayerState();
     }
   };

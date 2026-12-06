@@ -10,6 +10,30 @@
   "summary": "面向 QA 功能测试与开发 Bug 复现的商店业务测试台：支持动态读表、一键补货币/代金券、货架购买、黑市刷新、月卡/礼包/通行证/宝箱操作、数据重置与边界场景一键复现。"
 }
 -->
+<!-- @gm-panel-coverage
+协议覆盖对照表（ShopMsg.proto 0x15）：
+- ShopItemListRequest_15000001          -> 货架与黑市 Tab（拉取商店货架）
+- ShopItemBuyRequest_15000003           -> 货架与黑市 Tab（购买商品）
+- ShopHeishiRefreshRequest_15000005     -> 货架与黑市 Tab（刷新黑市）
+- MonthCardBuyRequest_15000010          -> 月卡 Tab（购买月卡）
+- MonthCardBuyRewardRequest_15000012    -> 月卡 Tab（领取月卡购买奖励）
+- MonthCardDayRewardRequest_15000014    -> 月卡 Tab（领取月卡每日奖励）
+- MonthCardDoubleBonusRequest_15000016  -> 月卡 Tab（领取双月卡额外奖励）
+- ShopChapterPacksBuyRequest_15000020   -> 章节礼包与充值 Tab（购买章节礼包）
+- ShopRechargeRequest_15000022          -> 章节礼包与充值 Tab（直充购买）
+- ShopFundPassBuyRequest_15000030       -> 通行证 Tab（激活通行证）
+- ShopFundPassRewardRequest_15000032    -> 通行证 Tab（领取通行证奖励）
+- ShopBoxOpenRequest_15000040           -> 宝箱 Tab（开启商店宝箱）
+- GetXianShiLiBaoInfoRequest_15000050   -> 限时礼包 Tab（查询限时礼包状态）
+- BuyXianShiLiBaoRequest_15000052       -> 限时礼包 Tab（购买限时礼包）
+- LimitedTimeGiftBuyRequest_15000061    -> 限时礼包 Tab（购买限时直购礼包）
+
+边界与 Bug 复现对照表：
+- BR-01: 货币不足购买拦截 (resource_not_enough) -> runScenarioInsufficientCurrency
+- EX-01: 月卡重复购买防刷拦截 (month_card_repeated) -> runScenarioMonthCardRepeat
+- BR-02: 限购满额拦截与跨天恢复 -> runScenarioQuotaAndNewDay
+- EX-02: 黑市连续刷新次数上限拦截 (times_limit) -> runScenarioHeishiLimit
+-->
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
