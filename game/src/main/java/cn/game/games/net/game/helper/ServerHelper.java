@@ -175,6 +175,31 @@ public class ServerHelper {
 	public static GameServerInterface getPlayerProxy(long playerId) {
 		return ServerHelper.getRemoteInterfaceProxy(ServerType.Game, GameServerInterface.class, DistributedObjectType.PLAYER, playerId);
 	}
+
+	/**
+	 * 获取指定 GameServer 节点的严格点对点远程代理（禁止静默降级 LoadBalancer，objectId 固定为 0 防止远端玩家邮箱自死锁）
+	 *
+	 * @param serverId 目标 GameServer 节点 ID
+	 * @return 点对点 GameServerInterface 代理
+	 */
+	public static GameServerInterface getGameServerProxy(String serverId) {
+		if (StringUtils.isBlank(serverId)) {
+			throw new IllegalArgumentException("目标 GameServer serverId 不能为空");
+		}
+		String target = serverId.trim();
+		String currentServerId = ServerContext.getInstance().getServerId();
+		if (target.equals(currentServerId)) {
+			throw new IllegalArgumentException("禁止通过远程点对点代理调用本服节点: " + target);
+		}
+		boolean isSandboxWithoutRpc = ServerContext.getInstance().getRpcClient() == null
+				|| (ServerContext.getInstance().getRpcClient() instanceof VertxRpcClient
+						&& ((VertxRpcClient) ServerContext.getInstance().getRpcClient()).getVertx() == null);
+		if (isSandboxWithoutRpc) {
+			throw new IllegalStateException("RPC 客户端未初始化，无法点对点转发至 GameServer 节点: " + target);
+		}
+		return RpcFactory.getImpl(GameServerInterface.class, ServerContext.getInstance().getRpcClient(),
+				CallType.PointToPoint, target, ServerType.Game, 0);
+	}
 	
 	/** 
 	 * 开服第几天了

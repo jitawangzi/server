@@ -702,6 +702,7 @@
           <div style="display:flex; gap:8px; flex-wrap:wrap;" id="opsSubTabs">
             <button class="tab-btn active" data-ops-tab="health" onclick="switchOpsSubTab('health')">🩺 运行健康</button>
             <button class="tab-btn" data-ops-tab="players" onclick="switchOpsSubTab('players')">👤 玩家检索与校验</button>
+            <button class="tab-btn" data-ops-tab="repair" onclick="switchOpsSubTab('repair')">🔧 在线修数</button>
             <button class="tab-btn" data-ops-tab="audit" onclick="switchOpsSubTab('audit')">📜 审计日志</button>
             <button class="tab-btn" data-ops-tab="config" onclick="switchOpsSubTab('config')">📚 配表与校验</button>
             <button class="tab-btn" data-ops-tab="cluster" onclick="switchOpsSubTab('cluster')">🌐 跨服与集群</button>
@@ -1814,12 +1815,17 @@
     }
 
     function switchOpsSubTab(subTab) {
+      if (subTab !== "repair" && opsRepairState.batchPollTimer) {
+        clearInterval(opsRepairState.batchPollTimer);
+        opsRepairState.batchPollTimer = null;
+      }
       activeOpsSubTab = subTab;
       document.querySelectorAll("#opsSubTabs [data-ops-tab]").forEach(btn => {
         btn.classList.toggle("active", btn.getAttribute("data-ops-tab") === subTab);
       });
       if (subTab === "health") opsLoadHealth();
       else if (subTab === "players") opsRenderPlayersView();
+      else if (subTab === "repair") opsRenderRepairView();
       else if (subTab === "audit") opsRenderAuditView();
       else if (subTab === "config") opsRenderConfigView();
       else if (subTab === "cluster") opsLoadCluster();
@@ -1946,9 +1952,12 @@
       const d = res.data;
       const drifts = d.consistencyDrifts || [];
       pane.innerHTML = `
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px; flex-wrap:wrap; gap:6px;">
           <strong style="color:var(--primary);">玩家 ${playerId} 档案核对</strong>
-          <span class="badge ${d.consistent ? "badge-clock" : "badge-prod"}">${d.consistent ? "内存与DB一致" : `存在 ${drifts.length} 项偏移`}</span>
+          <div style="display:flex; align-items:center; gap:6px;">
+            <span class="badge ${d.consistent ? "badge-clock" : "badge-prod"}">${d.consistent ? "内存与DB一致" : `存在 ${drifts.length} 项偏移`}</span>
+            <button class="btn" style="padding:3px 10px; font-size:0.78rem;" onclick="opsJumpToRepair(${playerId})">🔧 跳转在线修数</button>
+          </div>
         </div>
         <div style="font-size:0.8rem; color:var(--text-muted); margin-bottom:8px;">
           在线: ${Boolean(d.online)} | 在内存: ${Boolean(d.inMemory)} | 在DB: ${Boolean(d.inDb)} | 模块数: ${(d.moduleNames || []).length}
@@ -1980,6 +1989,833 @@
       const out = document.getElementById("opsMailResult");
       if (out) out.textContent = JSON.stringify(res, null, 2);
       showToast(res.ok ? "邮件发送成功" : ("发送失败: " + (res.message || "")), res.ok ? "ok" : "error");
+    }
+
+    // ==================== 在线修数工作台 (#tabOps -> repair) ====================
+    const opsRepairState = {
+      operators: [],
+      maxBatchSize: 200,
+      sandboxNotice: "",
+      patchEnabled: false,
+      patchDir: "",
+      availableJars: [],
+      clusterPatchStatus: null,
+      prefillPlayerId: "",
+      lastDryRunKey: "",
+      lastDryRunOk: false,
+      activeBatchId: "",
+      batchPollTimer: null
+    };
+
+    function opsPatchIsAdmin() {
+      const role = (bootstrapData && bootstrapData.principal && bootstrapData.principal.role) ? String(bootstrapData.principal.role).toUpperCase() : "";
+      return role === "ADMIN";
+    }
+
+    function opsJumpToRepair(playerId) {
+      opsRepairState.prefillPlayerId = String(playerId || "");
+      switchOpsSubTab("repair");
+    }
+
+    async function opsRenderRepairView() {
+      const body = document.getElementById("opsTabBody");
+      if (!body) return;
+      body.innerHTML = `<div style="color:var(--text-muted);">正在加载受控修数算子元数据...</div>`;
+      const res = await apiRequest("/gm-console/api/ops/repair/operators");
+      if (!res.ok || !res.data) {
+        body.innerHTML = `<div style="color:var(--danger-text);">加载修数算子失败: ${escapeHtmlInline(res.summary || res.message || "未知错误")}</div>`;
+        return;
+      }
+      const d = res.data;
+      opsRepairState.operators = Array.isArray(d.operators) ? d.operators : [];
+      opsRepairState.maxBatchSize = Number(d.maxBatchSize) || 200;
+      opsRepairState.sandboxNotice = d.sandboxNotice || "";
+      opsRepairState.patchEnabled = Boolean(d.patchEnabled);
+      opsRepairState.lastDryRunKey = "";
+      opsRepairState.lastDryRunOk = false;
+
+      const prefillPid = opsRepairState.prefillPlayerId || "";
+      const isAdmin = opsPatchIsAdmin();
+      const opOptions = opsPatchBuildOperatorOptionsHtml(opsRepairState.operators);
+
+      body.innerHTML = `
+        <div style="font-size:0.82rem; color:var(--text-muted); margin-bottom:12px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+          <div>当前节点: <b>${escapeHtmlInline(d.serverId || "--")}</b> | 模式: <b>${escapeHtmlInline(d.runMode || "--")}</b> | 单批上限: <b>${opsRepairState.maxBatchSize}</b> 人 | 热补丁开关: <span class="badge ${opsRepairState.patchEnabled ? "badge-clock" : "badge-prod"}">${opsRepairState.patchEnabled ? "ENABLED" : "DISABLED"}</span></div>
+          <button class="btn btn-secondary" style="padding:4px 10px; font-size:0.78rem;" onclick="opsRenderRepairView()">🔄 刷新算子</button>
+        </div>
+        ${opsRepairState.sandboxNotice ? `<div style="background:var(--surface-subtle); border-left:3px solid var(--primary); padding:8px 10px; border-radius:6px; font-size:0.8rem; color:var(--text-muted); margin-bottom:14px;">ℹ️ ${escapeHtmlInline(opsRepairState.sandboxNotice)}</div>` : ""}
+
+        <!-- 热补丁算子管理 (HotRepairPatch) -->
+        <div class="card" style="margin-bottom:16px;" id="opsPatchCard">
+          <div class="card-title" style="flex-wrap:wrap; gap:8px;">
+            <span>🧩 热补丁算子管理 (HotRepairPatch)</span>
+            <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+              <span id="opsPatchEnabledBadge" class="badge ${opsRepairState.patchEnabled ? "badge-clock" : "badge-prod"}">${opsRepairState.patchEnabled ? "patchEnabled=true" : "patchEnabled=false"}</span>
+              <span id="opsPatchClusterConsistentBadge" class="badge">--</span>
+              <button class="btn btn-secondary" style="padding:4px 10px; font-size:0.78rem;" onclick="opsPatchRefreshStatus(true)">🔄 刷新集群状态</button>
+              ${isAdmin ? `<button class="btn btn-secondary" style="padding:4px 10px; font-size:0.78rem;" onclick="opsPatchScanAvailable()">📂 扫描本地补丁目录</button>` : ""}
+            </div>
+          </div>
+          ${isAdmin ? `
+          <div style="background:var(--surface-subtle); border:1px solid var(--border-color); border-radius:8px; padding:10px; margin-bottom:10px;">
+            <div style="font-size:0.8rem; font-weight:600; margin-bottom:6px;">ADMIN 集群受控加载（仅读取服务端本地受控目录并强校验 SHA-256）</div>
+            <div id="opsPatchAvailableWrap" style="font-size:0.78rem; color:var(--text-muted); margin-bottom:8px;">点击「扫描本地补丁目录」获取候选 JAR 与 SHA-256。</div>
+            <div style="display:grid; grid-template-columns: 1.2fr 1.8fr 1.4fr auto; gap:8px; align-items:end;">
+              <div class="form-group" style="margin-bottom:0;">
+                <label style="font-size:0.76rem;">JAR 文件名 (jarFileName):</label>
+                <input type="text" id="opsPatchJarFileName" placeholder="例如 fix-quest-01.jar" />
+              </div>
+              <div class="form-group" style="margin-bottom:0;">
+                <label style="font-size:0.76rem;">预期 SHA-256 (64位小写十六进制):</label>
+                <input type="text" id="opsPatchExpectedSha256" placeholder="64位 SHA-256 摘要" style="font-family:monospace;" />
+              </div>
+              <div class="form-group" style="margin-bottom:0;">
+                <label style="font-size:0.76rem;">加载原因 (reason, 必填):</label>
+                <input type="text" id="opsPatchLoadReason" placeholder="例如：工单#9001 紧急热修复" />
+              </div>
+              <div style="display:flex; flex-direction:column; gap:4px;">
+                <label style="display:inline-flex; align-items:center; gap:5px; margin:0; font-size:0.76rem; cursor:pointer;">
+                  <input type="checkbox" id="opsPatchSyncCluster" checked style="width:auto;" />
+                  <span>同步集群全部 GameServer</span>
+                </label>
+                <button class="btn" style="padding:6px 12px; font-size:0.8rem;" onclick="opsPatchLoadSelected()">⚡ 校验并集群加载</button>
+              </div>
+            </div>
+          </div>` : `<div style="font-size:0.78rem; color:var(--text-muted); margin-bottom:8px;">当前为只读/受控视图（仅 ADMIN 角色可执行补丁目录扫描、集群加载、卸载与补丁算子调用）。</div>`}
+          <div id="opsPatchStatusTable" style="font-size:0.8rem; color:var(--text-muted);">正在加载热补丁集群状态...</div>
+        </div>
+
+        <div class="grid" style="margin-bottom:16px;">
+          <!-- 单人受控两段式修数 -->
+          <div class="card" style="margin-bottom:0;">
+            <div class="card-title">🔧 单人在线/离线受控修数（两段式安全流程）</div>
+            <div class="form-group">
+              <label>修数算子 (repairId):</label>
+              <select id="opsRepairOpSel" onchange="opsOnRepairOperatorChange()">${opOptions}</select>
+              <div id="opsRepairOpMeta" style="font-size:0.78rem; color:var(--text-muted); margin-top:4px;"></div>
+            </div>
+            <div class="form-group">
+              <label id="opsRepairPidLabel">目标玩家 ID:</label>
+              <input type="number" id="opsRepairPlayerId" value="${escapeHtmlInline(prefillPid)}" placeholder="输入目标 playerId" oninput="opsInvalidateDryRun()" />
+            </div>
+            <div id="opsRepairDynamicParams"></div>
+            <div class="form-group">
+              <label>修数原因 reason (必填，将写入持久化审计日志):</label>
+              <input type="text" id="opsRepairReason" placeholder="例如：工单#1234 修复天道等级异常" oninput="opsRefreshRealExecuteBtn()" />
+            </div>
+            <div class="form-group" style="display:flex; align-items:center; gap:8px;">
+              <input type="checkbox" id="opsRepairKick" style="width:auto;" onchange="opsOnRepairKickToggle()" />
+              <label for="opsRepairKick" style="margin:0; cursor:pointer; font-size:0.84rem;">修后安全踢下线促重连拉取最新全量数据 (kickAfterRepair，默认关闭)</label>
+            </div>
+            <div id="opsRepairKickWarn" style="display:none; background:rgba(220,38,38,0.1); border:1px solid var(--danger-text); color:var(--danger-text); padding:6px 10px; border-radius:6px; font-size:0.78rem; margin-bottom:10px;">
+              ⚠️ 强警示：勾选后在真实修数落盘成功时会触发 LogoutType.GMKick 强制玩家登出重连，可能中断其当前战斗/结算流程。DryRun 演练与落盘失败时绝不会踢人。
+            </div>
+            <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:10px;">
+              <button id="btnOpsRepairDryRun" class="btn" style="flex:1; justify-content:center;" onclick="opsExecuteSingleRepair(true)">1. DryRun 演练预览</button>
+              <button id="btnOpsRepairReal" class="btn btn-danger" style="flex:1; justify-content:center;" disabled onclick="opsExecuteSingleRepair(false)">2. 确认真实执行</button>
+            </div>
+          </div>
+
+          <!-- Diff 与执行结果面板 -->
+          <div class="card" style="margin-bottom:0;">
+            <div class="card-title">📊 DryRun Diff 预览与执行结果</div>
+            <div id="opsRepairSingleResult" style="font-size:0.84rem; color:var(--text-muted);">请选择算子并点击「1. DryRun 演练预览」查看 Before/After 差异...</div>
+          </div>
+        </div>
+
+        <!-- 异步受控批量修数 -->
+        <div class="card" style="margin-bottom:16px;">
+          <div class="card-title">📦 受控异步批量修数（去重 / 节流 / 熔断 / 紧急中止，禁止 dataFix）</div>
+          <div class="grid">
+            <div>
+              <div class="form-group">
+                <label>目标玩家 ID 列表（支持换行、逗号或空格分隔，上限 ${opsRepairState.maxBatchSize} 人）:</label>
+                <textarea id="opsRepairBatchPids" rows="4" style="width:100%; font-family:monospace;" placeholder="10001&#10;10002, 10003"></textarea>
+              </div>
+              <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+                <div class="form-group">
+                  <label>节流间隔 throttleMs (0-5000):</label>
+                  <input type="number" id="opsRepairBatchThrottle" value="100" min="0" max="5000" />
+                </div>
+                <div class="form-group">
+                  <label>连续失败熔断阈值:</label>
+                  <input type="number" id="opsRepairBatchThreshold" value="5" min="1" max="50" />
+                </div>
+              </div>
+              <div style="display:flex; gap:14px; flex-wrap:wrap; margin-bottom:10px;">
+                <label style="display:inline-flex; align-items:center; gap:6px; margin:0; font-size:0.82rem; cursor:pointer;">
+                  <input type="checkbox" id="opsRepairBatchFailFast" style="width:auto;" />
+                  <span>首错即熔断 (failFast)</span>
+                </label>
+                <label style="display:inline-flex; align-items:center; gap:6px; margin:0; font-size:0.82rem; cursor:pointer;">
+                  <input type="checkbox" id="opsRepairBatchKick" style="width:auto;" />
+                  <span>真实修后踢重连 (kickAfterRepair)</span>
+                </label>
+              </div>
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <button class="btn" onclick="opsSubmitBatchRepair(true)">🧪 批量 DryRun 预览</button>
+                <button id="btnOpsRepairBatchReal" class="btn btn-danger" onclick="opsSubmitBatchRepair(false)">🚀 提交真实批量修数</button>
+                <button id="btnOpsRepairBatchCancel" class="btn btn-secondary" disabled onclick="opsCancelBatchRepair()">🛑 紧急中止</button>
+              </div>
+            </div>
+            <div>
+              <div id="opsRepairBatchStatus" style="font-size:0.83rem; color:var(--text-muted);">暂无进行中的批量修数任务（将复用上方所选算子、动态参数与 reason）。</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 修数专用审计日志 -->
+        <div class="card" style="margin-bottom:0;">
+          <div class="card-title" style="flex-wrap:wrap; gap:8px;">
+            <span>📜 修数专用审计日志 (ops-repair-audit.jsonl)</span>
+            <div style="display:flex; gap:8px; align-items:center;">
+              <input type="number" id="opsRepairAuditPid" placeholder="按 playerId 过滤(可选)" style="width:180px; padding:4px 8px; font-size:0.8rem;" />
+              <button class="btn btn-secondary" style="padding:4px 10px; font-size:0.78rem;" onclick="opsLoadRepairAudit()">🔍 查询</button>
+            </div>
+          </div>
+          <div id="opsRepairAuditList" style="font-size:0.82rem; color:var(--text-muted);">正在加载修数审计日志...</div>
+        </div>
+      `;
+
+      opsOnRepairOperatorChange();
+      opsLoadRepairAudit();
+      opsPatchRefreshStatus(true);
+    }
+
+    function opsGetSelectedRepairOperator() {
+      const sel = document.getElementById("opsRepairOpSel");
+      const id = sel ? sel.value : "";
+      return opsRepairState.operators.find(o => o.repairId === id) || null;
+    }
+
+    function opsOnRepairOperatorChange() {
+      const op = opsGetSelectedRepairOperator();
+      opsInvalidateDryRun();
+      const metaEl = document.getElementById("opsRepairOpMeta");
+      const paramsEl = document.getElementById("opsRepairDynamicParams");
+      const pidLabel = document.getElementById("opsRepairPidLabel");
+      const dryBtn = document.getElementById("btnOpsRepairDryRun");
+      if (!op || !paramsEl) return;
+
+      const isGlobal = Boolean(op.globalScope || op.repairId === "dataFix");
+      if (metaEl) {
+        const isPatch = op.source === "PATCH";
+        const patchMetaHtml = isPatch
+          ? ` | <span class="badge badge-dev">热补丁</span> SHA-256: <code>${escapeHtmlInline(String(op.patchSha256 || "").slice(0, 12))}</code> | 服务端 DryRun 门禁: <span class="badge ${op.dryRunVerified ? "badge-clock" : "badge-prod"}">${op.dryRunVerified ? "已解锁" : "未演练(锁定)"}</span>`
+          : "";
+        metaEl.innerHTML = `受影响模块: <code>${escapeHtmlInline((op.affectedModules || []).join(", ") || "全局/无")}</code> | 支持 DryRun: <b>${op.supportsDryRun ? "是" : "否"}</b>${patchMetaHtml}`;
+      }
+      if (pidLabel) {
+        pidLabel.textContent = isGlobal ? "目标玩家 ID（dataFix 全局算子允许填 0）:" : "目标玩家 ID (必填，必须 > 0):";
+      }
+      if (isGlobal) {
+        const pidInput = document.getElementById("opsRepairPlayerId");
+        if (pidInput && !pidInput.value) pidInput.value = "0";
+      }
+      if (dryBtn) {
+        dryBtn.disabled = !op.supportsDryRun;
+        dryBtn.title = op.supportsDryRun ? "" : "该算子不支持 DryRun 演练";
+      }
+
+      const reqParams = Array.isArray(op.requiredParams) ? op.requiredParams : [];
+      const optParams = Array.isArray(op.optionalParams) ? op.optionalParams : [];
+      const allParams = [
+        ...reqParams.map(name => ({ name, required: true })),
+        ...optParams.map(name => ({ name, required: false }))
+      ];
+      if (allParams.length === 0) {
+        paramsEl.innerHTML = `<div style="font-size:0.8rem; color:var(--text-muted); margin-bottom:10px;">该算子无需额外参数（params = {}）。</div>`;
+      } else {
+        paramsEl.innerHTML = allParams.map(p => `
+          <div class="form-group">
+            <label>${escapeHtmlInline(p.name)} ${p.required ? "<span style='color:var(--danger-text);'>*必填</span>" : "<span style='color:var(--text-muted);'>(可选)</span>"}:</label>
+            <input type="text" data-repair-param="${escapeHtmlInline(p.name)}" data-repair-required="${p.required ? "1" : "0"}" placeholder="输入 ${escapeHtmlInline(p.name)}" oninput="opsInvalidateDryRun()" />
+          </div>
+        `).join("");
+      }
+      opsRefreshRealExecuteBtn();
+    }
+
+    function opsCollectRepairParamsObj() {
+      const obj = {};
+      document.querySelectorAll("#opsRepairDynamicParams [data-repair-param]").forEach(inp => {
+        const key = inp.getAttribute("data-repair-param");
+        const val = (inp.value || "").trim();
+        if (val !== "") {
+          if (/^-?\d+$/.test(val)) {
+            const num = Number(val);
+            obj[key] = Number.isSafeInteger(num) ? num : val;
+          } else {
+            obj[key] = val;
+          }
+        }
+      });
+      return obj;
+    }
+
+    function opsBuildSingleRepairKey() {
+      const op = opsGetSelectedRepairOperator();
+      const pid = (document.getElementById("opsRepairPlayerId")?.value || "").trim();
+      const params = JSON.stringify(opsCollectRepairParamsObj());
+      const sha = (op && op.source === "PATCH" && op.patchSha256) ? op.patchSha256 : "";
+      return `${op ? op.repairId : ""}|${sha}|${pid}|${params}`;
+    }
+
+    function opsInvalidateDryRun() {
+      opsRepairState.lastDryRunKey = "";
+      opsRepairState.lastDryRunOk = false;
+      opsRefreshRealExecuteBtn();
+    }
+
+    function opsOnRepairKickToggle() {
+      const checked = Boolean(document.getElementById("opsRepairKick")?.checked);
+      const warn = document.getElementById("opsRepairKickWarn");
+      if (warn) warn.style.display = checked ? "block" : "none";
+    }
+
+    function opsRefreshRealExecuteBtn() {
+      const btn = document.getElementById("btnOpsRepairReal");
+      const batchBtn = document.getElementById("btnOpsRepairBatchReal");
+      const op = opsGetSelectedRepairOperator();
+      const reason = (document.getElementById("opsRepairReason")?.value || "").trim();
+      const isPatch = Boolean(op && op.source === "PATCH");
+      const patchGateLocked = isPatch && !op.dryRunVerified;
+
+      if (batchBtn) {
+        if (!op || op.repairId === "dataFix" || patchGateLocked) {
+          batchBtn.disabled = true;
+          batchBtn.title = patchGateLocked ? "热补丁算子必须先通过同 SHA-256 的服务端 DryRun 演练门禁" : "";
+        } else {
+          batchBtn.disabled = false;
+          batchBtn.title = "";
+        }
+      }
+
+      if (!btn) return;
+      if (!op || !reason || patchGateLocked) {
+        btn.disabled = true;
+        btn.title = patchGateLocked ? "热补丁算子必须先通过同 SHA-256 的服务端 DryRun 演练门禁" : "";
+        return;
+      }
+      if (!op.supportsDryRun) {
+        btn.disabled = false;
+        btn.title = "";
+        return;
+      }
+      const key = opsBuildSingleRepairKey();
+      btn.disabled = !(opsRepairState.lastDryRunOk && opsRepairState.lastDryRunKey === key);
+      btn.title = "";
+    }
+
+    function opsRenderDiffTableHtml(diffList) {
+      if (!Array.isArray(diffList) || diffList.length === 0) {
+        return `<div style="font-size:0.8rem; color:var(--text-muted); padding:6px 0;">无状态字段差异 (diff 为空)</div>`;
+      }
+      return `
+        <table style="width:100%; border-collapse:collapse; font-size:0.78rem; margin-top:6px;">
+          <thead>
+            <tr style="background:var(--surface-subtle); border-bottom:1px solid var(--border-color); text-align:left;">
+              <th style="padding:5px 6px;">字段路径 (path)</th>
+              <th style="padding:5px 6px;">变更前 (before)</th>
+              <th style="padding:5px 6px;">变更后 (after)</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${diffList.map(d => `
+              <tr style="border-bottom:1px solid var(--row-border);">
+                <td style="padding:5px 6px;"><code>${escapeHtmlInline(String(d.path ?? d.field ?? ""))}</code></td>
+                <td style="padding:5px 6px; color:var(--danger-text);">${escapeHtmlInline(JSON.stringify(d.before))}</td>
+                <td style="padding:5px 6px; color:var(--success-text);">${escapeHtmlInline(JSON.stringify(d.after))}</td>
+              </tr>
+            `).join("")}
+          </tbody>
+        </table>
+      `;
+    }
+
+    async function opsExecuteSingleRepair(dryRun) {
+      const op = opsGetSelectedRepairOperator();
+      if (!op) return;
+      const rawPid = (document.getElementById("opsRepairPlayerId")?.value || "").trim();
+      const isGlobal = Boolean(op.globalScope || op.repairId === "dataFix");
+      const playerId = rawPid === "" ? (isGlobal ? 0 : NaN) : Number(rawPid);
+      if (Number.isNaN(playerId) || (!isGlobal && playerId <= 0) || (isGlobal && playerId < 0)) {
+        showToast(isGlobal ? "请输入有效的 playerId (>=0)" : "请输入有效的 playerId (>0)", "error");
+        return;
+      }
+      const reason = (document.getElementById("opsRepairReason")?.value || "").trim();
+      if (!reason) {
+        showToast("修数原因 reason 为必填项", "error");
+        return;
+      }
+      const paramsObj = opsCollectRepairParamsObj();
+      const kickAfterRepair = !dryRun && Boolean(document.getElementById("opsRepairKick")?.checked);
+
+      if (!dryRun) {
+        let confirmMsg = `确认对玩家 ${playerId} 执行真实修数？\n算子: ${op.repairId}\n参数: ${JSON.stringify(paramsObj)}\n原因: ${reason}`;
+        if (kickAfterRepair) {
+          confirmMsg += `\n\n⚠️ 已勾选【修后踢下线 (GMKick)】：落盘成功后将强制踢玩家下线促重连！`;
+        }
+        if (!window.confirm(confirmMsg)) {
+          return;
+        }
+      }
+
+      const resultEl = document.getElementById("opsRepairSingleResult");
+      if (resultEl) {
+        resultEl.innerHTML = `<div style="color:var(--text-muted);">正在执行 ${dryRun ? "DryRun 演练预览" : "真实修数"}...</div>`;
+      }
+      const reqBody = {
+        repairId: op.repairId,
+        playerId,
+        params: paramsObj,
+        reason,
+        dryRun,
+        kickAfterRepair
+      };
+      if (op.source === "PATCH" && op.patchSha256) {
+        reqBody.expectedPatchSha256 = op.patchSha256;
+      }
+      const res = await apiRequest("/gm-console/api/ops/repair/execute", "POST", reqBody);
+
+      if (dryRun) {
+        opsRepairState.lastDryRunOk = Boolean(res.ok);
+        opsRepairState.lastDryRunKey = res.ok ? opsBuildSingleRepairKey() : "";
+        if (res.ok && op.source === "PATCH") {
+          await opsPatchReloadOperatorsPreserveSelection(true);
+        } else {
+          opsRefreshRealExecuteBtn();
+        }
+      }
+
+      const d = res.data || {};
+      const diffList = Array.isArray(res.diff) ? res.diff : [];
+      if (resultEl) {
+        resultEl.innerHTML = `
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:8px;">
+            <span class="badge ${res.ok ? "badge-clock" : "badge-prod"}">${res.ok ? (dryRun ? "DryRun 演练通过" : "真实修数成功") : "执行失败"}</span>
+            <span style="font-size:0.78rem; color:var(--text-muted);">执行节点: <code>${escapeHtmlInline(d.executedServerId || "--")}</code> | traceId: <code>${escapeHtmlInline(res.traceId || "--")}</code></span>
+          </div>
+          <div style="margin-bottom:8px; font-weight:600; color:${res.ok ? "var(--success-text)" : "var(--danger-text)"};">${escapeHtmlInline(res.summary || res.message || "")}</div>
+          ${d.kickTriggered ? `<div style="font-size:0.8rem; margin-bottom:6px;">踢重连结果: ${d.kickOk ? "<span style='color:var(--success-text);'>已安全触发 GMKick 登出</span>" : `<span style='color:var(--danger-text);'>踢人失败: ${escapeHtmlInline(d.kickError || "")}</span>`}</div>` : ""}
+          ${d.sandboxNotice ? `<div style="font-size:0.76rem; color:var(--text-muted); margin-bottom:6px;">ℹ️ ${escapeHtmlInline(d.sandboxNotice)}</div>` : ""}
+          ${opsRenderDiffTableHtml(diffList)}
+          <details style="margin-top:8px;">
+            <summary style="cursor:pointer; font-size:0.78rem; color:var(--text-muted);">查看原始 JSON 响应</summary>
+            <pre style="max-height:200px; margin-top:6px; font-size:0.74rem;">${escapeHtmlInline(JSON.stringify(res, null, 2))}</pre>
+          </details>
+        `;
+      }
+      showToast(res.ok ? (dryRun ? "DryRun 演练完成，请核对 Diff 后确认执行" : "真实修数执行成功") : ("修数失败: " + (res.summary || res.message || "")), res.ok ? "ok" : "error");
+      opsLoadRepairAudit();
+    }
+
+    async function opsSubmitBatchRepair(dryRun) {
+      const op = opsGetSelectedRepairOperator();
+      if (!op) return;
+      if (op.repairId === "dataFix") {
+        showToast("批量修数禁止调用全库扫描算子 dataFix", "error");
+        return;
+      }
+      const rawPids = (document.getElementById("opsRepairBatchPids")?.value || "").trim();
+      if (!rawPids) {
+        showToast("请输入目标 playerIds 列表", "error");
+        return;
+      }
+      const reason = (document.getElementById("opsRepairReason")?.value || "").trim();
+      if (!reason) {
+        showToast("请在上方填写修数原因 reason", "error");
+        return;
+      }
+      const paramsObj = opsCollectRepairParamsObj();
+      const throttleMs = parseInt(document.getElementById("opsRepairBatchThrottle")?.value, 10) || 0;
+      const failFast = Boolean(document.getElementById("opsRepairBatchFailFast")?.checked);
+      const failFastThreshold = parseInt(document.getElementById("opsRepairBatchThreshold")?.value, 10) || 5;
+      const kickAfterRepair = !dryRun && Boolean(document.getElementById("opsRepairBatchKick")?.checked);
+
+      if (!dryRun) {
+        const msg = `确认提交【真实】批量修数任务？\n算子: ${op.repairId}\n参数: ${JSON.stringify(paramsObj)}\n原因: ${reason}\n修后踢重连: ${kickAfterRepair}`;
+        if (!window.confirm(msg)) return;
+      }
+
+      const batchBody = {
+        repairId: op.repairId,
+        playerIds: rawPids,
+        params: paramsObj,
+        reason,
+        dryRun,
+        kickAfterRepair,
+        throttleMs,
+        failFast,
+        failFastThreshold
+      };
+      if (op.source === "PATCH" && op.patchSha256) {
+        batchBody.expectedPatchSha256 = op.patchSha256;
+      }
+      const res = await apiRequest("/gm-console/api/ops/repair/batch", "POST", batchBody);
+      if (!res.ok || !res.data) {
+        showToast("提交批量任务失败: " + (res.summary || res.message || ""), "error");
+        const statusEl = document.getElementById("opsRepairBatchStatus");
+        if (statusEl) statusEl.innerHTML = `<div style="color:var(--danger-text);">提交失败: ${escapeHtmlInline(res.summary || res.message || "")}</div>`;
+        return;
+      }
+      opsRepairState.activeBatchId = res.data.batchId;
+      opsRenderBatchSnapshot(res.data);
+      opsStartBatchPolling(res.data.batchId);
+      showToast(`批量修数已提交 (${res.data.batchId})`, "ok");
+    }
+
+    function opsStartBatchPolling(batchId) {
+      if (opsRepairState.batchPollTimer) {
+        clearInterval(opsRepairState.batchPollTimer);
+        opsRepairState.batchPollTimer = null;
+      }
+      opsRepairState.batchPollTimer = setInterval(async () => {
+        if (activeOpsSubTab !== "repair" || !batchId) {
+          clearInterval(opsRepairState.batchPollTimer);
+          opsRepairState.batchPollTimer = null;
+          return;
+        }
+        const res = await apiRequest(`/gm-console/api/ops/repair/batch/${encodeURIComponent(batchId)}`);
+        if (!res.ok || !res.data) return;
+        opsRenderBatchSnapshot(res.data);
+        if (res.data.terminal) {
+          clearInterval(opsRepairState.batchPollTimer);
+          opsRepairState.batchPollTimer = null;
+          opsLoadRepairAudit();
+          if (res.data.dryRun && res.data.status === "COMPLETED" && (res.data.failCount || 0) === 0) {
+            opsPatchReloadOperatorsPreserveSelection(true);
+          }
+        }
+      }, 1000);
+    }
+
+    async function opsCancelBatchRepair() {
+      const batchId = opsRepairState.activeBatchId;
+      if (!batchId) return;
+      const res = await apiRequest(`/gm-console/api/ops/repair/batch/${encodeURIComponent(batchId)}/cancel`, "POST", {});
+      if (res.ok && res.data) {
+        opsRenderBatchSnapshot(res.data);
+        showToast(`已请求中止批量任务 ${batchId}`, "ok");
+      } else {
+        showToast("中止失败: " + (res.summary || res.message || ""), "error");
+      }
+    }
+
+    function opsRenderBatchSnapshot(b) {
+      const el = document.getElementById("opsRepairBatchStatus");
+      const cancelBtn = document.getElementById("btnOpsRepairBatchCancel");
+      if (cancelBtn) cancelBtn.disabled = Boolean(b.terminal);
+      if (!el) return;
+      const total = Number(b.total) || 0;
+      const processed = Number(b.processed) || 0;
+      const pct = total > 0 ? Math.round((processed / total) * 100) : 0;
+      const items = Array.isArray(b.items) ? b.items : [];
+      el.innerHTML = `
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:6px;">
+          <span>批次 <code>${escapeHtmlInline(b.batchId || "")}</code> (${b.dryRun ? "DryRun" : "REAL"})</span>
+          <span class="badge ${b.status === "COMPLETED" ? "badge-clock" : "badge-prod"}">${escapeHtmlInline(b.status || "")}</span>
+        </div>
+        <div style="font-size:0.8rem; margin-bottom:6px;">
+          进度: <b>${processed}/${total} (${pct}%)</b> | 成功: <b style="color:var(--success-text);">${b.successCount || 0}</b> | 失败: <b style="color:var(--danger-text);">${b.failCount || 0}</b> | 跳过: <b>${b.skippedCount || 0}</b> ${b.circuitOpen ? "| <span style='color:var(--danger-text);'>⚡已熔断</span>" : ""}
+        </div>
+        <div style="height:6px; background:var(--border-color); border-radius:4px; overflow:hidden; margin-bottom:8px;">
+          <div style="height:100%; width:${pct}%; background:var(--primary);"></div>
+        </div>
+        <div style="max-height:220px; overflow:auto; border:1px solid var(--border-color); border-radius:6px; padding:6px;">
+          ${items.length === 0 ? `<div style="color:var(--text-muted); font-size:0.78rem;">等待逐人执行...</div>` : items.map(it => `
+            <details style="border-bottom:1px solid var(--row-border); padding:4px 0;">
+              <summary style="cursor:pointer; font-size:0.78rem;">
+                <code>${it.playerId}</code> — <b style="color:${it.ok ? "var(--success-text)" : "var(--danger-text)"};">${escapeHtmlInline(it.status || "")}</b>
+                (${escapeHtmlInline(it.summary || "")}) [diff:${Array.isArray(it.diff) ? it.diff.length : 0}]
+              </summary>
+              ${opsRenderDiffTableHtml(it.diff)}
+            </details>
+          `).join("")}
+        </div>
+      `;
+    }
+
+    async function opsLoadRepairAudit() {
+      const el = document.getElementById("opsRepairAuditList");
+      if (!el) return;
+      const pid = (document.getElementById("opsRepairAuditPid")?.value || "").trim();
+      const qs = pid ? `?playerId=${encodeURIComponent(pid)}&limit=50` : "?limit=50";
+      const res = await apiRequest(`/gm-console/api/ops/repair/audit${qs}`);
+      if (!res.ok || !res.data) {
+        el.innerHTML = `<div style="color:var(--danger-text);">加载修数审计失败: ${escapeHtmlInline(res.summary || res.message || "")}</div>`;
+        return;
+      }
+      const rows = Array.isArray(res.data.records) ? res.data.records : [];
+      el.innerHTML = `
+        <div style="font-size:0.76rem; color:var(--text-muted); margin-bottom:6px;">审计文件: <code>${escapeHtmlInline(res.data.auditFile || "")}</code> | 最近记录: ${rows.length} 条</div>
+        <table style="width:100%; border-collapse:collapse; font-size:0.78rem;">
+          <thead>
+            <tr style="background:var(--surface-subtle); border-bottom:1px solid var(--border-color); text-align:left;">
+              <th style="padding:5px 6px;">时间</th>
+              <th style="padding:5px 6px;">操作人</th>
+              <th style="padding:5px 6px;">算子/模式</th>
+              <th style="padding:5px 6px;">PlayerId</th>
+              <th style="padding:5px 6px;">节点</th>
+              <th style="padding:5px 6px;">结果</th>
+              <th style="padding:5px 6px;">原因与摘要</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rows.map(r => `
+              <tr style="border-bottom:1px solid var(--row-border);">
+                <td style="padding:5px 6px; white-space:nowrap;">${escapeHtmlInline(r.timestamp || "")}</td>
+                <td style="padding:5px 6px;">${escapeHtmlInline(r.operator || "")}</td>
+                <td style="padding:5px 6px;"><code>${escapeHtmlInline(r.repairId || "")}</code> ${r.dryRun ? "<span class='badge'>DryRun</span>" : (String(r.repairId || "").startsWith("patch.") ? "<span class='badge badge-dev'>PATCH</span>" : "<span class='badge badge-prod'>REAL</span>")} ${r.patchSha256 ? `<code style='font-size:0.7rem; color:var(--primary);'>#${escapeHtmlInline(String(r.patchSha256).slice(0, 12))}</code>` : ""} ${r.batchId ? `<span style='font-size:0.72rem; color:var(--text-muted);'>(${escapeHtmlInline(r.batchId)})</span>` : ""}</td>
+                <td style="padding:5px 6px;"><code>${r.playerId || 0}</code></td>
+                <td style="padding:5px 6px;"><code>${escapeHtmlInline(r.executedServerId || "--")}</code></td>
+                <td style="padding:5px 6px;">${r.ok ? "<span style='color:var(--success-text);'>OK</span>" : "<span style='color:var(--danger-text);'>FAIL</span>"}</td>
+                <td style="padding:5px 6px;">${escapeHtmlInline(r.reason || "")} — ${escapeHtmlInline(r.summary || "")}</td>
+              </tr>
+            `).join("")}
+          </tbody>
+        </table>
+      `;
+    }
+
+    // ==================== 热补丁工作台辅助方法 (opsPatch*) ====================
+    function opsPatchBuildOperatorOptionsHtml(operators) {
+      return (operators || []).map(op => {
+        const patchTag = op.source === "PATCH"
+          ? `[补丁#${String(op.patchSha256 || "").slice(0, 8)}] `
+          : "";
+        return `<option value="${escapeHtmlInline(op.repairId)}">${escapeHtmlInline(patchTag)}${escapeHtmlInline(op.repairId)} — ${escapeHtmlInline(op.description || "")}</option>`;
+      }).join("");
+    }
+
+    async function opsPatchReloadOperatorsPreserveSelection(keepDryRunKey = false) {
+      const sel = document.getElementById("opsRepairOpSel");
+      const prevOp = opsGetSelectedRepairOperator();
+      const prevId = sel ? sel.value : "";
+      const prevSha = (prevOp && prevOp.patchSha256) ? prevOp.patchSha256 : "";
+      const savedDryKey = opsRepairState.lastDryRunKey;
+      const savedDryOk = opsRepairState.lastDryRunOk;
+      const savedParamValues = {};
+      document.querySelectorAll("#opsRepairDynamicParams [data-repair-param]").forEach(inp => {
+        const paramName = inp.getAttribute("data-repair-param");
+        if (paramName) {
+          savedParamValues[paramName] = inp.value;
+        }
+      });
+
+      const res = await apiRequest("/gm-console/api/ops/repair/operators");
+      if (!res.ok || !res.data) {
+        return;
+      }
+      opsRepairState.operators = Array.isArray(res.data.operators) ? res.data.operators : [];
+      opsRepairState.patchEnabled = Boolean(res.data.patchEnabled);
+      if (sel) {
+        sel.innerHTML = opsPatchBuildOperatorOptionsHtml(opsRepairState.operators);
+        if (prevId && opsRepairState.operators.some(o => o.repairId === prevId)) {
+          sel.value = prevId;
+        }
+      }
+      opsOnRepairOperatorChange();
+
+      const nextOp = opsGetSelectedRepairOperator();
+      const nextSha = (nextOp && nextOp.patchSha256) ? nextOp.patchSha256 : "";
+      const sameSelection = Boolean(prevId && nextOp && nextOp.repairId === prevId && nextSha === prevSha);
+      if (sameSelection) {
+        document.querySelectorAll("#opsRepairDynamicParams [data-repair-param]").forEach(inp => {
+          const paramName = inp.getAttribute("data-repair-param");
+          if (paramName && Object.prototype.hasOwnProperty.call(savedParamValues, paramName)) {
+            inp.value = savedParamValues[paramName];
+          }
+        });
+        if (keepDryRunKey && savedDryOk && savedDryKey) {
+          opsRepairState.lastDryRunKey = savedDryKey;
+          opsRepairState.lastDryRunOk = true;
+        }
+        opsRefreshRealExecuteBtn();
+      }
+      await opsPatchRefreshStatus(true);
+    }
+
+    async function opsPatchRefreshStatus(cluster = true) {
+      const tableEl = document.getElementById("opsPatchStatusTable");
+      const consistentBadge = document.getElementById("opsPatchClusterConsistentBadge");
+      const enabledBadge = document.getElementById("opsPatchEnabledBadge");
+      if (!tableEl) return;
+      const res = await apiRequest(`/gm-console/api/ops/repair/patches?cluster=${cluster ? "true" : "false"}`);
+      if (!res.ok || !res.data) {
+        tableEl.innerHTML = `<div style="color:var(--danger-text);">获取热补丁集群状态失败: ${escapeHtmlInline(res.summary || res.message || "")}</div>`;
+        return;
+      }
+      const d = res.data;
+      opsRepairState.clusterPatchStatus = d;
+      opsRepairState.patchEnabled = Boolean(d.patchEnabled);
+      if (enabledBadge) {
+        enabledBadge.className = "badge " + (d.patchEnabled ? "badge-clock" : "badge-prod");
+        enabledBadge.textContent = d.patchEnabled ? "patchEnabled=true" : "patchEnabled=false";
+      }
+      if (consistentBadge) {
+        const nodeCount = Number(d.nodeCount) || 1;
+        consistentBadge.className = "badge " + (d.consistent ? "badge-clock" : "badge-prod");
+        consistentBadge.textContent = d.consistent ? `集群一致 (${nodeCount}节点)` : `集群存在偏差 (${nodeCount}节点)`;
+      }
+
+      const patches = Array.isArray(d.patches) ? d.patches : [];
+      const nodes = Array.isArray(d.nodes) ? d.nodes : [];
+      const isAdmin = opsPatchIsAdmin();
+
+      const patchRowsHtml = patches.length === 0
+        ? `<div style="color:var(--text-muted); padding:6px 0;">当前节点暂无已加载的热补丁包。</div>`
+        : `
+          <table style="width:100%; border-collapse:collapse; font-size:0.78rem; margin-bottom:8px;">
+            <thead>
+              <tr style="background:var(--surface-subtle); border-bottom:1px solid var(--border-color); text-align:left;">
+                <th style="padding:5px 6px;">patchId</th>
+                <th style="padding:5px 6px;">SHA-256 (短)</th>
+                <th style="padding:5px 6px;">暴露算子 (repairIds)</th>
+                <th style="padding:5px 6px;">状态 / 在途</th>
+                <th style="padding:5px 6px;">DryRun 门禁</th>
+                ${isAdmin ? `<th style="padding:5px 6px;">操作</th>` : ""}
+              </tr>
+            </thead>
+            <tbody>
+              ${patches.map(p => `
+                <tr style="border-bottom:1px solid var(--row-border);">
+                  <td style="padding:5px 6px;"><code>${escapeHtmlInline(p.patchId || "")}</code></td>
+                  <td style="padding:5px 6px;" title="${escapeHtmlInline(p.sha256 || "")}"><code>${escapeHtmlInline(String(p.sha256 || "").slice(0, 12))}</code></td>
+                  <td style="padding:5px 6px;"><code>${escapeHtmlInline((p.repairIds || []).join(", "))}</code></td>
+                  <td style="padding:5px 6px;">
+                    <span class="badge ${p.state === "ACTIVE" ? "badge-clock" : "badge-prod"}">${escapeHtmlInline(p.state || "")}</span>
+                    <span style="margin-left:4px;">inFlight=${Number(p.inFlight) || 0}</span>
+                  </td>
+                  <td style="padding:5px 6px;">
+                    <span class="badge ${p.dryRunVerified ? "badge-clock" : "badge-prod"}">${p.dryRunVerified ? "已验证" : "未演练"}</span>
+                  </td>
+                  ${isAdmin ? `<td style="padding:5px 6px;"><button class="btn btn-danger" style="padding:2px 8px; font-size:0.74rem;" data-patch-id="${escapeHtmlInline(p.patchId || "")}" onclick="opsPatchUnload(this.getAttribute('data-patch-id'))">排空卸载</button></td>` : ""}
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        `;
+
+      const nodeDetailsHtml = nodes.length > 0 ? `
+        <details>
+          <summary style="cursor:pointer; font-size:0.76rem; color:var(--text-muted);">集群节点一致性明细 (${nodes.length} 台 GameServer: ${escapeHtmlInline((d.targetServerIds || []).join(", "))})</summary>
+          <table style="width:100%; border-collapse:collapse; font-size:0.75rem; margin-top:6px;">
+            <thead>
+              <tr style="background:var(--surface-subtle); border-bottom:1px solid var(--border-color); text-align:left;">
+                <th style="padding:4px 6px;">节点</th>
+                <th style="padding:4px 6px;">查询状态</th>
+                <th style="padding:4px 6px;">活跃/排空</th>
+                <th style="padding:4px 6px;">已加载补丁摘要</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${nodes.map(n => `
+                <tr style="border-bottom:1px solid var(--row-border);">
+                  <td style="padding:4px 6px;"><code>${escapeHtmlInline(n.serverId || "")}</code> ${n.local ? "<span class='badge'>本服</span>" : ""}</td>
+                  <td style="padding:4px 6px;">${n.ok ? "<span style='color:var(--success-text);'>OK</span>" : `<span style='color:var(--danger-text);'>ERR: ${escapeHtmlInline(n.error || "")}</span>`}</td>
+                  <td style="padding:4px 6px;">ACTIVE=${Number(n.activeCount) || 0} / DRAINING=${Number(n.drainingCount) || 0}</td>
+                  <td style="padding:4px 6px;"><code>${escapeHtmlInline((n.patches || []).map(x => `${x.patchId}[${x.state}]`).join(", ") || "无")}</code></td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        </details>
+      ` : "";
+
+      tableEl.innerHTML = patchRowsHtml + nodeDetailsHtml;
+    }
+
+    async function opsPatchScanAvailable() {
+      if (!opsPatchIsAdmin()) {
+        showToast("仅 ADMIN 角色可扫描服务端补丁目录", "error");
+        return;
+      }
+      const wrap = document.getElementById("opsPatchAvailableWrap");
+      if (wrap) wrap.innerHTML = `<span style="color:var(--text-muted);">正在扫描本地受控补丁目录...</span>`;
+      const res = await apiRequest("/gm-console/api/ops/repair/patches/available");
+      if (!res.ok || !res.data) {
+        if (wrap) wrap.innerHTML = `<span style="color:var(--danger-text);">扫描失败: ${escapeHtmlInline(res.summary || res.message || "")}</span>`;
+        return;
+      }
+      const d = res.data;
+      opsRepairState.patchDir = d.patchDir || "";
+      opsRepairState.availableJars = Array.isArray(d.jars) ? d.jars : [];
+      if (!wrap) return;
+      if (opsRepairState.availableJars.length === 0) {
+        wrap.innerHTML = `补丁目录 <code>${escapeHtmlInline(d.patchDir || "")}</code> 中暂无合法 .jar 文件。`;
+        return;
+      }
+      wrap.innerHTML = `
+        <div style="margin-bottom:4px;">补丁目录: <code>${escapeHtmlInline(d.patchDir || "")}</code>（共发现 ${opsRepairState.availableJars.length} 个合法 JAR，点击可回填）：</div>
+        <div style="display:flex; gap:6px; flex-wrap:wrap;">
+          ${opsRepairState.availableJars.map((j, idx) => `
+            <button type="button" class="btn btn-secondary" style="padding:3px 8px; font-size:0.75rem;" onclick="opsPatchFillCandidate(${idx})">
+              📦 ${escapeHtmlInline(j.fileName || "")} (${Math.max(1, Math.round((Number(j.sizeBytes) || 0) / 1024))} KB, #${escapeHtmlInline(String(j.sha256 || "").slice(0, 10))})
+            </button>
+          `).join("")}
+        </div>
+      `;
+    }
+
+    function opsPatchFillCandidate(idx) {
+      const jar = opsRepairState.availableJars[idx];
+      if (!jar) return;
+      const fnInput = document.getElementById("opsPatchJarFileName");
+      const shaInput = document.getElementById("opsPatchExpectedSha256");
+      if (fnInput) fnInput.value = jar.fileName || "";
+      if (shaInput) shaInput.value = jar.sha256 || "";
+    }
+
+    async function opsPatchLoadSelected() {
+      if (!opsPatchIsAdmin()) {
+        showToast("仅 ADMIN 角色可加载热补丁", "error");
+        return;
+      }
+      const jarFileName = (document.getElementById("opsPatchJarFileName")?.value || "").trim();
+      const expectedSha256 = (document.getElementById("opsPatchExpectedSha256")?.value || "").trim();
+      const reason = (document.getElementById("opsPatchLoadReason")?.value || "").trim();
+      const syncCluster = Boolean(document.getElementById("opsPatchSyncCluster")?.checked);
+      if (!jarFileName || !expectedSha256 || !reason) {
+        showToast("请完整填写 jarFileName、expectedSha256 与加载原因 reason", "error");
+        return;
+      }
+      if (!window.confirm(`确认校验并加载热补丁？
+JAR: ${jarFileName}
+SHA-256: ${expectedSha256}
+同步集群: ${syncCluster}
+原因: ${reason}`)) {
+        return;
+      }
+      const res = await apiRequest("/gm-console/api/ops/repair/patches/load", "POST", {
+        jarFileName,
+        expectedSha256,
+        syncCluster,
+        reason
+      });
+      showToast(res.ok ? ("热补丁加载成功: " + (res.summary || "")) : ("加载失败: " + (res.summary || res.message || "")), res.ok ? "ok" : "error");
+      await opsPatchReloadOperatorsPreserveSelection(false);
+      opsLoadRepairAudit();
+    }
+
+    async function opsPatchUnload(patchId) {
+      if (!opsPatchIsAdmin() || !patchId) {
+        return;
+      }
+      const reason = window.prompt(`确认对热补丁 [${patchId}] 执行集群非阻塞排空卸载？
+请输入卸载原因 (必填):`, "修数完成安全排空卸载");
+      if (!reason || !reason.trim()) {
+        return;
+      }
+      const syncCluster = Boolean(document.getElementById("opsPatchSyncCluster")?.checked ?? true);
+      const res = await apiRequest("/gm-console/api/ops/repair/patches/unload", "POST", {
+        patchId,
+        syncCluster,
+        reason: reason.trim()
+      });
+      showToast(res.ok ? ("排空卸载已触发: " + (res.summary || "")) : ("卸载失败: " + (res.summary || res.message || "")), res.ok ? "ok" : "error");
+      await opsPatchReloadOperatorsPreserveSelection(false);
+      opsLoadRepairAudit();
     }
 
     function opsRenderAuditView() {

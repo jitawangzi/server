@@ -23,12 +23,17 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 
 import cn.game.core.base.RunMode;
 import cn.game.core.base.ServerContext;
+import cn.game.games.cache.entity.Player;
+import cn.game.games.cache.entity.PlayerData;
 import cn.game.games.core.event.server.ServerEventBus;
+import cn.game.games.net.game.gm.repair.OpsRepairService;
 import cn.game.games.net.game.gm.web.GmConsolePanelLoader;
 import cn.game.games.net.game.gm.web.GmWebConsoleServer;
 import cn.game.games.core.clazz.ClassManager;
 import cn.game.games.net.game.gm.command.PlayerGm;
+import cn.game.games.net.game.manager.PlayerManager;
 import cn.game.protocol.manual.ErrorMsgEnum;
+import cn.game.util.ObjUtil;
 import io.vertx.core.Vertx;
 
 /**
@@ -94,6 +99,7 @@ public class GmWebConsoleServerTest {
 		System.clearProperty(GmSecurityPolicy.PROP_HTTP_HOST);
 		System.clearProperty(GmSecurityPolicy.PROP_REQUIRE_AUTH);
 		System.clearProperty(GmSecurityPolicy.PROP_OPS_TOKEN);
+		System.clearProperty(GmSecurityPolicy.PROP_RBAC_TOKENS);
 		System.setProperty(ServerContext.SERVER_RUN_MODE, "DEV");
 		ServerContext.getInstance().setRunMode();
 
@@ -340,6 +346,206 @@ public class GmWebConsoleServerTest {
 
 		} finally {
 			prodServer.stop().toCompletionStage().toCompletableFuture().get();
+		}
+	}
+
+	@Test
+	public void testOpsRepairHttpRbacTypeSafetyAndBatchEndpoints() throws Exception {
+		long testPid = 900_000_077_501L;
+		PlayerData data = new PlayerData();
+		ObjUtil.setDefaultValue(data);
+		data.setPlayerId(testPid);
+		data.setUid(testPid);
+		data.setName("RepairHttpTester");
+		data.setServerId("game_http_test");
+		data.setLevel(12);
+		data.setFightPower(8888);
+		Player testPlayer = new Player(data);
+		testPlayer.setOnline(true);
+		PlayerManager.getInstance().initAdd(testPlayer);
+
+		GmAuditLogService.getInstance().clearMemoryForTest();
+		System.setProperty(ServerContext.SERVER_RUN_MODE, "PRODUCTION");
+		ServerContext.getInstance().setRunMode();
+		System.setProperty(GmSecurityPolicy.PROP_RBAC_TOKENS,
+				"alice:READONLY:tok_ro, bob:OPERATOR:tok_op, carol:REPAIR:tok_rep, dave:ADMIN:tok_adm");
+
+		GmWebConsoleServer prodServer = new GmWebConsoleServer(vertx);
+		int prodPort = prodServer.start("127.0.0.1", 0).toCompletionStage().toCompletableFuture().get();
+		String base = "http://127.0.0.1:" + prodPort;
+
+		try {
+			// 1. 校验首页包含在线修数子页签与联动入口
+			HttpResponse<String> idxResp = httpClient.send(
+					HttpRequest.newBuilder().uri(URI.create(base + "/gm-console")).GET().build(),
+					HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+			Assertions.assertEquals(200, idxResp.statusCode());
+			Assertions.assertTrue(idxResp.body().contains("data-ops-tab=\"repair\""));
+			Assertions.assertTrue(idxResp.body().contains("opsRenderRepairView"));
+			Assertions.assertTrue(idxResp.body().contains("opsJumpToRepair"));
+			Assertions.assertTrue(idxResp.body().contains("/gm-console/api/ops/repair/execute"));
+
+			// 2. READONLY 允许查询算子与修数审计，拒绝 execute / batch / cancel (403 + 审计落盘)
+			HttpResponse<String> opsResp = httpClient.send(
+					HttpRequest.newBuilder().uri(URI.create(base + "/gm-console/api/ops/repair/operators"))
+							.header("X-GM-Token", "tok_ro").GET().build(),
+					HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+			Assertions.assertEquals(200, opsResp.statusCode());
+			JsonNode opsNode = MAPPER.readTree(opsResp.body());
+			Assertions.assertTrue(opsNode.path("ok").asBoolean());
+			Assertions.assertEquals(6, opsNode.path("data").path("operators").size());
+
+			HttpResponse<String> auditResp = httpClient.send(
+					HttpRequest.newBuilder().uri(URI.create(base + "/gm-console/api/ops/repair/audit?limit=10"))
+							.header("X-GM-Token", "tok_ro").GET().build(),
+					HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+			Assertions.assertEquals(200, auditResp.statusCode());
+
+			String dryPayload = "{\"repairId\":\"tdlv\",\"playerId\":" + testPid + ",\"params\":{\"level\":15},\"reason\":\"http dryrun\",\"dryRun\":true}";
+			HttpResponse<String> roExecResp = httpClient.send(
+					HttpRequest.newBuilder().uri(URI.create(base + "/gm-console/api/ops/repair/execute"))
+							.header("X-GM-Token", "tok_ro").header("Content-Type", "application/json")
+							.POST(HttpRequest.BodyPublishers.ofString(dryPayload, StandardCharsets.UTF_8)).build(),
+					HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+			Assertions.assertEquals(403, roExecResp.statusCode());
+
+			HttpResponse<String> opExecResp = httpClient.send(
+					HttpRequest.newBuilder().uri(URI.create(base + "/gm-console/api/ops/repair/execute"))
+							.header("X-GM-Token", "tok_op").header("Content-Type", "application/json")
+							.POST(HttpRequest.BodyPublishers.ofString(dryPayload, StandardCharsets.UTF_8)).build(),
+					HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+			Assertions.assertEquals(403, opExecResp.statusCode());
+
+			HttpResponse<String> roBatchResp = httpClient.send(
+					HttpRequest.newBuilder().uri(URI.create(base + "/gm-console/api/ops/repair/batch"))
+							.header("X-GM-Token", "tok_ro").header("Content-Type", "application/json")
+							.POST(HttpRequest.BodyPublishers.ofString("{\"repairId\":\"tdlv\",\"playerIds\":[" + testPid + "],\"reason\":\"ro batch\",\"dryRun\":true}", StandardCharsets.UTF_8)).build(),
+					HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+			Assertions.assertEquals(403, roBatchResp.statusCode());
+
+			HttpResponse<String> roCancelResp = httpClient.send(
+					HttpRequest.newBuilder().uri(URI.create(base + "/gm-console/api/ops/repair/batch/batch-none/cancel"))
+							.header("X-GM-Token", "tok_ro").header("Content-Type", "application/json")
+							.POST(HttpRequest.BodyPublishers.ofString("{}", StandardCharsets.UTF_8)).build(),
+					HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+			Assertions.assertEquals(403, roCancelResp.statusCode());
+
+			// 验证 403 已写入 GmAuditLogService
+			var denyAudit = GmAuditLogService.getInstance().query("alice", "rbac.deny", null, true, 20);
+			Assertions.assertTrue(((java.util.List<?>) denyAudit.get("records")).size() >= 3,
+					"READONLY 越权调用必须写入 GmAuditLogService");
+
+			// 3. REPAIR 角色调用单人 DryRun 放行并返回 Diff，且真实玩家未变
+			int beforeTdLv = testPlayer.getDevelopModule().getHeavenlyDaoLevel();
+			HttpResponse<String> repExecResp = httpClient.send(
+					HttpRequest.newBuilder().uri(URI.create(base + "/gm-console/api/ops/repair/execute"))
+							.header("X-GM-Token", "tok_rep").header("Content-Type", "application/json")
+							.POST(HttpRequest.BodyPublishers.ofString(dryPayload, StandardCharsets.UTF_8)).build(),
+					HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+			Assertions.assertEquals(200, repExecResp.statusCode());
+			JsonNode repExecNode = MAPPER.readTree(repExecResp.body());
+			Assertions.assertTrue(repExecNode.path("ok").asBoolean(), repExecResp.body());
+			Assertions.assertTrue(repExecNode.path("dryRun").asBoolean());
+			Assertions.assertTrue(repExecNode.path("diff").isArray() && repExecNode.path("diff").size() > 0);
+			Assertions.assertEquals(beforeTdLv, testPlayer.getDevelopModule().getHeavenlyDaoLevel());
+
+			// 4. JSON 字段类型不匹配防护：必须返回 HTTP 400 并记录审计（绝不抛 ClassCastException 返回 500）
+			String badBoolExec = "{\"repairId\":\"tdlv\",\"playerId\":" + testPid + ",\"dryRun\":\"not_bool\",\"reason\":\"type guard\"}";
+			HttpResponse<String> badBoolResp = httpClient.send(
+					HttpRequest.newBuilder().uri(URI.create(base + "/gm-console/api/ops/repair/execute"))
+							.header("X-GM-Token", "tok_rep").header("Content-Type", "application/json")
+							.POST(HttpRequest.BodyPublishers.ofString(badBoolExec, StandardCharsets.UTF_8)).build(),
+					HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+			Assertions.assertEquals(400, badBoolResp.statusCode(), "dryRun 非布尔必须返回 HTTP 400 而非 500");
+
+			String badKickExec = "{\"repairId\":\"tdlv\",\"playerId\":" + testPid + ",\"kickAfterRepair\":123,\"reason\":\"type guard\"}";
+			HttpResponse<String> badKickResp = httpClient.send(
+					HttpRequest.newBuilder().uri(URI.create(base + "/gm-console/api/ops/repair/execute"))
+							.header("X-GM-Token", "tok_rep").header("Content-Type", "application/json")
+							.POST(HttpRequest.BodyPublishers.ofString(badKickExec, StandardCharsets.UTF_8)).build(),
+					HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+			Assertions.assertEquals(400, badKickResp.statusCode(), "kickAfterRepair 非布尔必须返回 HTTP 400 而非 500");
+
+			String badIntBatch = "{\"repairId\":\"tdlv\",\"playerIds\":[" + testPid + "],\"throttleMs\":\"abc\",\"reason\":\"type guard\"}";
+			HttpResponse<String> badIntResp = httpClient.send(
+					HttpRequest.newBuilder().uri(URI.create(base + "/gm-console/api/ops/repair/batch"))
+							.header("X-GM-Token", "tok_rep").header("Content-Type", "application/json")
+							.POST(HttpRequest.BodyPublishers.ofString(badIntBatch, StandardCharsets.UTF_8)).build(),
+					HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+			Assertions.assertEquals(400, badIntResp.statusCode(), "throttleMs 非整数必须返回 HTTP 400 而非 500");
+
+			String badFailFastBatch = "{\"repairId\":\"tdlv\",\"playerIds\":[" + testPid + "],\"failFast\":\"yes\",\"reason\":\"type guard\"}";
+			HttpResponse<String> badFailFastResp = httpClient.send(
+					HttpRequest.newBuilder().uri(URI.create(base + "/gm-console/api/ops/repair/batch"))
+							.header("X-GM-Token", "tok_rep").header("Content-Type", "application/json")
+							.POST(HttpRequest.BodyPublishers.ofString(badFailFastBatch, StandardCharsets.UTF_8)).build(),
+					HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+			Assertions.assertEquals(400, badFailFastResp.statusCode(), "failFast 非布尔必须返回 HTTP 400 而非 500");
+
+			var typeErrAudit = GmAuditLogService.getInstance().query("carol", "/gm-console/api/ops/repair/", null, true, 20);
+			long typeErrCount = ((java.util.List<?>) typeErrAudit.get("records")).stream()
+					.filter(java.util.Map.class::isInstance)
+					.filter(r -> String.valueOf(((java.util.Map<?, ?>) r).get("summary")).contains("必须为"))
+					.count();
+			Assertions.assertTrue(typeErrCount >= 4,
+					"JSON 类型不匹配拦截必须写入 GmAuditLogService, actual=" + typeErrCount);
+
+			// 5. dataFix playerId=0 一致性：普通算子拒绝 0 (400)，dataFix 允许 0 路由进入 OpsRepairService
+			HttpResponse<String> zeroTdlvResp = httpClient.send(
+					HttpRequest.newBuilder().uri(URI.create(base + "/gm-console/api/ops/repair/execute"))
+							.header("X-GM-Token", "tok_rep").header("Content-Type", "application/json")
+							.POST(HttpRequest.BodyPublishers.ofString("{\"repairId\":\"tdlv\",\"playerId\":0,\"reason\":\"zero check\"}", StandardCharsets.UTF_8)).build(),
+					HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+			Assertions.assertEquals(400, zeroTdlvResp.statusCode());
+
+			HttpResponse<String> zeroDataFixResp = httpClient.send(
+					HttpRequest.newBuilder().uri(URI.create(base + "/gm-console/api/ops/repair/execute"))
+							.header("X-GM-Token", "tok_rep").header("Content-Type", "application/json")
+							.POST(HttpRequest.BodyPublishers.ofString("{\"repairId\":\"dataFix\",\"playerId\":0,\"params\":{\"methodName\":\"noSuchMethod\"},\"reason\":\"dataFix zero\"}", StandardCharsets.UTF_8)).build(),
+					HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+			Assertions.assertEquals(200, zeroDataFixResp.statusCode());
+			JsonNode zeroDataFixNode = MAPPER.readTree(zeroDataFixResp.body());
+			Assertions.assertFalse(zeroDataFixNode.path("ok").asBoolean());
+			Assertions.assertTrue(zeroDataFixNode.path("summary").asText().contains("DataFixManager"));
+
+			// 6. 批量 DryRun 提交 + READONLY 轮询进度完成
+			String batchPayload = "{\"repairId\":\"tdlv\",\"playerIds\":[" + testPid + "," + testPid + "],\"params\":{\"level\":18},\"reason\":\"http batch dryrun\",\"dryRun\":true,\"throttleMs\":0}";
+			HttpResponse<String> batchResp = httpClient.send(
+					HttpRequest.newBuilder().uri(URI.create(base + "/gm-console/api/ops/repair/batch"))
+							.header("X-GM-Token", "tok_rep").header("Content-Type", "application/json")
+							.POST(HttpRequest.BodyPublishers.ofString(batchPayload, StandardCharsets.UTF_8)).build(),
+					HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+			Assertions.assertEquals(200, batchResp.statusCode());
+			JsonNode batchNode = MAPPER.readTree(batchResp.body());
+			Assertions.assertTrue(batchNode.path("ok").asBoolean(), batchResp.body());
+			String batchId = batchNode.path("data").path("batchId").asText();
+			Assertions.assertFalse(batchId.isBlank());
+
+			JsonNode finalBatchStatus = null;
+			long deadline = System.currentTimeMillis() + 5000;
+			while (System.currentTimeMillis() < deadline) {
+				HttpResponse<String> statusResp = httpClient.send(
+						HttpRequest.newBuilder().uri(URI.create(base + "/gm-console/api/ops/repair/batch/" + batchId))
+								.header("X-GM-Token", "tok_ro").GET().build(),
+						HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+				Assertions.assertEquals(200, statusResp.statusCode());
+				finalBatchStatus = MAPPER.readTree(statusResp.body()).path("data");
+				if (finalBatchStatus.path("terminal").asBoolean()) {
+					break;
+				}
+				Thread.sleep(30);
+			}
+			Assertions.assertNotNull(finalBatchStatus);
+			Assertions.assertEquals("COMPLETED", finalBatchStatus.path("status").asText());
+			Assertions.assertEquals(1, finalBatchStatus.path("successCount").asInt());
+			Assertions.assertEquals(1, finalBatchStatus.path("duplicateRemovedCount").asInt());
+		} finally {
+			prodServer.stop().toCompletionStage().toCompletableFuture().get();
+			testPlayer.cancelAllTimer();
+			try {
+				PlayerManager.getInstance().deletePlayer(testPlayer);
+			} catch (Throwable ignored) {
+			}
 		}
 	}
 }

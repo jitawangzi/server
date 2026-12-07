@@ -1,9 +1,11 @@
 package cn.game.games.net.game.gm;
 
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.Locale;
 import java.util.Set;
+import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -31,6 +33,10 @@ public final class GmSecurityPolicy {
 	public static final String PROP_OPS_TOKEN = "gm.http.opsToken";
 	public static final String PROP_TOKEN = "gm.http.token";
 	public static final String PROP_RBAC_TOKENS = "gm.http.rbacTokens";
+	public static final String PROP_REPAIR_PATCH_ENABLED = "gm.repair.patchEnabled";
+	public static final String PROP_REPAIR_PATCH_DIR = "gm.repair.patchDir";
+	public static final String PROP_REPAIR_PATCH_PACKAGE_PREFIX = "gm.repair.patchPackagePrefix";
+	public static final String PROP_REPAIR_PATCH_MAX_BYTES = "gm.repair.patchMaxBytes";
 	public static final String ENV_HTTP_ENABLED = "GM_HTTP_ENABLED";
 	public static final String ENV_HTTP_PORT = "GM_HTTP_PORT";
 	public static final String ENV_HTTP_HOST = "GM_HTTP_HOST";
@@ -38,6 +44,27 @@ public final class GmSecurityPolicy {
 	public static final String ENV_OPS_TOKEN = "GM_HTTP_OPS_TOKEN";
 	public static final String ENV_TOKEN = "GM_HTTP_TOKEN";
 	public static final String ENV_RBAC_TOKENS = "GM_HTTP_RBAC_TOKENS";
+	public static final String ENV_REPAIR_PATCH_ENABLED = "GM_REPAIR_PATCH_ENABLED";
+	public static final String ENV_REPAIR_PATCH_DIR = "GM_REPAIR_PATCH_DIR";
+	public static final String ENV_REPAIR_PATCH_PACKAGE_PREFIX = "GM_REPAIR_PATCH_PACKAGE_PREFIX";
+	public static final String ENV_REPAIR_PATCH_MAX_BYTES = "GM_REPAIR_PATCH_MAX_BYTES";
+
+	public static final String DEFAULT_REPAIR_PATCH_DIR = "ops-repair-patches";
+	public static final String DEFAULT_REPAIR_PATCH_PACKAGE_PREFIX = "cn.game.games.net.game.gm.repair.patch.impl.";
+	public static final long DEFAULT_REPAIR_PATCH_MAX_BYTES = 16L * 1024L * 1024L;
+
+	private static final Pattern PATCH_PACKAGE_PREFIX_PATTERN = Pattern.compile("^[a-zA-Z_][a-zA-Z0-9_]*(\\.[a-zA-Z_][a-zA-Z0-9_]*)*\\.$");
+	private static final Set<String> FORBIDDEN_PATCH_PACKAGE_ROOTS = Set.of(
+			"java.", "javax.", "sun.", "com.sun.", "jdk.",
+			"io.vertx.", "org.springframework.", "cn.game.core.");
+	private static final Set<String> FORBIDDEN_BROAD_HOST_PACKAGES = Set.of(
+			"cn.game.",
+			"cn.game.games.",
+			"cn.game.games.net.",
+			"cn.game.games.net.game.",
+			"cn.game.games.net.game.gm.",
+			"cn.game.games.net.game.gm.repair.",
+			"cn.game.games.net.game.gm.repair.patch.");
 
 	private static final Set<String> READONLY_WHITELIST_ACTIONS = Set.of(
 			"config.tables", "config.list", "config.get",
@@ -347,6 +374,84 @@ public final class GmSecurityPolicy {
 			return authHeader.substring(7).trim();
 		}
 		return null;
+	}
+
+	/**
+	 * 判断是否启用热补丁修数机制（默认 Fail-Closed 关闭）
+	 *
+	 * @return true 表示显式启用
+	 */
+	public static boolean isRepairPatchEnabled() {
+		String val = readConfigValue(PROP_REPAIR_PATCH_ENABLED, ENV_REPAIR_PATCH_ENABLED);
+		return val != null && "true".equalsIgnoreCase(val.trim());
+	}
+
+	/**
+	 * 解析受控本地热补丁 JAR 存放目录
+	 *
+	 * @return 规范化绝对路径
+	 */
+	public static Path resolveRepairPatchDir() {
+		String val = readConfigValue(PROP_REPAIR_PATCH_DIR, ENV_REPAIR_PATCH_DIR);
+		String raw = (val != null && !val.isBlank()) ? val.trim() : DEFAULT_REPAIR_PATCH_DIR;
+		return Path.of(raw).toAbsolutePath().normalize();
+	}
+
+	/**
+	 * 解析并强校验热补丁隔离类加载器允许的白名单包前缀
+	 *
+	 * @return 合法的包前缀（以 '.' 结尾）
+	 */
+	public static String resolveRepairPatchPackagePrefix() {
+		String val = readConfigValue(PROP_REPAIR_PATCH_PACKAGE_PREFIX, ENV_REPAIR_PATCH_PACKAGE_PREFIX);
+		String prefix = (val != null && !val.isBlank()) ? val.trim() : DEFAULT_REPAIR_PATCH_PACKAGE_PREFIX;
+		validateRepairPatchPackagePrefix(prefix);
+		return prefix;
+	}
+
+	/**
+	 * 校验热补丁白名单包前缀合法性（拒绝非标准包名、JDK/框架前缀及宽泛宿主根包）
+	 *
+	 * @param prefix 待校验包前缀
+	 */
+	public static void validateRepairPatchPackagePrefix(String prefix) {
+		if (prefix == null || prefix.isBlank()) {
+			throw new IllegalArgumentException("热补丁包白名单前缀不能为空");
+		}
+		if (!prefix.endsWith(".") || !PATCH_PACKAGE_PREFIX_PATTERN.matcher(prefix).matches()) {
+			throw new IllegalArgumentException("热补丁包白名单前缀格式非法（必须为标准 Java 包名且以 '.' 结尾）: " + prefix);
+		}
+		String lower = prefix.toLowerCase(Locale.ROOT);
+		for (String forbidden : FORBIDDEN_PATCH_PACKAGE_ROOTS) {
+			if (lower.startsWith(forbidden)) {
+				throw new IllegalArgumentException("热补丁包白名单前缀禁止指向受保护系统或核心框架包: " + prefix);
+			}
+		}
+		if (FORBIDDEN_BROAD_HOST_PACKAGES.contains(lower)) {
+			throw new IllegalArgumentException("热补丁包白名单前缀过于宽泛，禁止指向宿主根包: " + prefix);
+		}
+	}
+
+	/**
+	 * 解析热补丁 JAR 文件体积上限字节数（默认 16 MB）
+	 *
+	 * @return 最大允许字节数
+	 */
+	public static long resolveRepairPatchMaxBytes() {
+		String val = readConfigValue(PROP_REPAIR_PATCH_MAX_BYTES, ENV_REPAIR_PATCH_MAX_BYTES);
+		if (val == null || val.isBlank()) {
+			return DEFAULT_REPAIR_PATCH_MAX_BYTES;
+		}
+		long parsed;
+		try {
+			parsed = Long.parseLong(val.trim());
+		} catch (NumberFormatException e) {
+			throw new IllegalArgumentException("热补丁最大体积配置 gm.repair.patchMaxBytes 非法: " + val, e);
+		}
+		if (parsed <= 0) {
+			throw new IllegalArgumentException("热补丁最大体积配置 gm.repair.patchMaxBytes 必须大于 0: " + parsed);
+		}
+		return parsed;
 	}
 
 	private static String readConfigValue(String propKey, String envKey) {

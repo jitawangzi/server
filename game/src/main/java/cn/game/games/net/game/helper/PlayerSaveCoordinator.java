@@ -740,6 +740,38 @@ public final class PlayerSaveCoordinator {
     }
 
     /**
+     * 清理离线临时未落盘实例在加载或失败/演练阶段产生的未持久化脏标记。
+     * 仅当通道仍归属于该临时对象，且无在途/排队写入、无 UNKNOWN、无支付冻结、无活动写作用域时放行。
+     *
+     * @param id 玩家 ID
+     * @param owner 离线临时玩家对象身份
+     * @return true 表示通道已处于可安全 release 的干净状态（或通道本就不存在）
+     */
+    public boolean clearUnpersistedOfflineTempDirty(long id, Object owner) {
+        if (owner == null) {
+            return false;
+        }
+        AtomicReference<Boolean> clean = new AtomicReference<>(true);
+        lanes.computeIfPresent(id, (key, lane) -> {
+            if (lane.owner != owner || lane.active != null || !lane.queue.isEmpty()
+                    || lane.unknown || lane.paymentFrozen || !lane.mutations.isEmpty()) {
+                clean.set(false);
+                return lane;
+            }
+            lane.confirmedVersion = lane.version;
+            lane.changes.clear();
+            lane.dirtyAt = null;
+            lane.snapshotAt = null;
+            lane.protectedWrite = false;
+            lane.warned = false;
+            lane.failure = null;
+            clean.set(true);
+            return lane;
+        });
+        return clean.get();
+    }
+
+    /**
      * 冻结已产生副作用的原对象；允许真实在途事务结束，但禁止后继快照覆盖数据库。
      * @param id 玩家 @param owner 原对象；写入器已经绑定代次时可为 null @param cause 失败原因
      */

@@ -1,13 +1,16 @@
 package cn.game.games.net.game.remote;
 
 import cn.game.games.net.game.helper.PlayerWriteGuard;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 
 import cn.game.games.core.log.GameSSLogger;
 import org.springframework.stereotype.Component;
 
+import cn.game.core.base.ServerContext;
 import cn.game.core.cache.id.DistributedObjectType;
 import cn.game.core.cache.id.IdCache;
 import cn.game.core.exception.LogicException;
@@ -19,6 +22,8 @@ import cn.game.games.cache.entity.Mail;
 import cn.game.games.cache.entity.Player;
 import cn.game.games.core.GoodsModule;
 import cn.game.games.core.SimplePlayer;
+import cn.game.games.net.game.gm.repair.patch.HotRepairPatchBundle;
+import cn.game.games.net.game.gm.repair.patch.HotRepairPatchRegistry;
 import cn.game.games.net.game.helper.FriendHelper;
 import cn.game.games.net.game.helper.MailHelper;
 import cn.game.games.net.game.helper.PlayerHelper;
@@ -31,8 +36,10 @@ import cn.game.games.net.game.module.mail.MailModule;
 import cn.game.protocol.manual.DungeonTypeEnum;
 import cn.game.protocol.manual.ErrorMsgEnum;
 import cn.game.protocol.manual.OpType;
+import cn.game.util.JsonUtil;
 import io.vertx.codegen.annotations.Nullable;
 import io.vertx.core.Future;
+import io.vertx.core.Promise;
 
 @Component
 public class GameServerImpl implements GameServerInterface {
@@ -176,5 +183,114 @@ public class GameServerImpl implements GameServerInterface {
 			return Future.failedFuture(ErrorMsgEnum.player_data_not_found.ID + "");
 		}
 		return Future.succeededFuture(new SimplePlayer(player));
+	}
+
+	@Override
+	public Future<String> executeOpsRepair(String repairId, long playerId, String paramsJson, String reason,
+			boolean dryRun, String operator, boolean kickAfterRepair, String traceId) {
+		try {
+			cn.game.games.net.game.gm.GmResult result = cn.game.games.net.game.gm.repair.OpsRepairService.getInstance()
+					.executeOnlineRemote(repairId, playerId, paramsJson, reason, dryRun, operator, kickAfterRepair, traceId);
+			return Future.succeededFuture(JsonUtil.toJsonString(result));
+		} catch (Throwable t) {
+			cn.game.games.net.game.gm.GmResult fail = cn.game.games.net.game.gm.GmResult.fail(
+					ErrorMsgEnum.unknown, "远端节点执行在线修数异常: " + t.getMessage());
+			fail.withTraceId(traceId).withDryRun(dryRun);
+			return Future.succeededFuture(JsonUtil.toJsonString(fail));
+		}
+	}
+
+	@Override
+	public Future<String> executeOpsRepairWithPatch(String repairId, long playerId, String paramsJson, String reason,
+			boolean dryRun, String operator, boolean kickAfterRepair, String traceId, String expectedPatchSha256) {
+		Promise<String> promise = Promise.promise();
+		Thread.ofVirtual()
+				.name("ops-patch-remote-exec-" + playerId)
+				.start(() -> {
+					try {
+						cn.game.games.net.game.gm.GmResult result = cn.game.games.net.game.gm.repair.OpsRepairService.getInstance()
+								.executeOnlineRemoteWithPatch(repairId, playerId, paramsJson, reason, dryRun,
+										operator, kickAfterRepair, traceId, expectedPatchSha256);
+						promise.complete(JsonUtil.toJsonString(result));
+					} catch (Throwable t) {
+						cn.game.games.net.game.gm.GmResult fail = cn.game.games.net.game.gm.GmResult.fail(
+								ErrorMsgEnum.unknown, "远端节点执行热补丁在线修数异常: " + t.getMessage());
+						fail.withTraceId(traceId).withDryRun(dryRun);
+						promise.complete(JsonUtil.toJsonString(fail));
+					}
+				});
+		return promise.future();
+	}
+
+	@Override
+	public Future<String> loadOpsRepairPatch(String jarFileName, String expectedSha256, String operator, String traceId) {
+		Promise<String> promise = Promise.promise();
+		// 严格移出 0 号邮箱：在独立虚拟线程中执行本地磁盘 I/O、SHA-256 校验、JAR 预扫描与隔离加载
+		Thread.ofVirtual()
+				.name("ops-patch-remote-load-" + (jarFileName != null ? jarFileName : "unknown"))
+				.start(() -> {
+					String serverId = resolveCurrentServerId();
+					Map<String, Object> nodeResult = new LinkedHashMap<>();
+					nodeResult.put("serverId", serverId);
+					nodeResult.put("traceId", traceId != null ? traceId : "");
+					try {
+						HotRepairPatchBundle bundle = HotRepairPatchRegistry.getInstance()
+								.loadLocalPatch(jarFileName, expectedSha256, operator);
+						nodeResult.put("ok", true);
+						nodeResult.put("patchId", bundle.getPatchId());
+						nodeResult.put("jarFileName", bundle.getJarFileName());
+						nodeResult.put("sha256", bundle.getSha256());
+						nodeResult.put("state", bundle.getState().name());
+						nodeResult.put("repairIds", bundle.getRepairIds());
+						nodeResult.put("message", "ok");
+					} catch (Throwable t) {
+						nodeResult.put("ok", false);
+						nodeResult.put("error", HotRepairPatchRegistry.describeThrowable(t));
+					}
+					promise.complete(JsonUtil.toJsonString(nodeResult));
+				});
+		return promise.future();
+	}
+
+	@Override
+	public Future<String> unloadOpsRepairPatch(String patchIdOrSha256, String operator, String traceId) {
+		String serverId = resolveCurrentServerId();
+		try {
+			HotRepairPatchRegistry.UnloadResult result = HotRepairPatchRegistry.getInstance()
+					.unloadLocalPatch(patchIdOrSha256, operator);
+			Map<String, Object> nodeResult = result.toResultMap(serverId);
+			nodeResult.put("traceId", traceId != null ? traceId : "");
+			return Future.succeededFuture(JsonUtil.toJsonString(nodeResult));
+		} catch (Throwable t) {
+			Map<String, Object> nodeResult = new LinkedHashMap<>();
+			nodeResult.put("serverId", serverId);
+			nodeResult.put("ok", false);
+			nodeResult.put("error", HotRepairPatchRegistry.describeThrowable(t));
+			return Future.succeededFuture(JsonUtil.toJsonString(nodeResult));
+		}
+	}
+
+	@Override
+	public Future<String> listOpsRepairPatches() {
+		String serverId = resolveCurrentServerId();
+		try {
+			Map<String, Object> snap = HotRepairPatchRegistry.getInstance().buildLocalStatusSnapshot(serverId);
+			return Future.succeededFuture(JsonUtil.toJsonString(snap));
+		} catch (Throwable t) {
+			Map<String, Object> fail = new LinkedHashMap<>();
+			fail.put("serverId", serverId);
+			fail.put("ok", false);
+			fail.put("error", HotRepairPatchRegistry.describeThrowable(t));
+			return Future.succeededFuture(JsonUtil.toJsonString(fail));
+		}
+	}
+
+	private String resolveCurrentServerId() {
+		try {
+			String sid = ServerContext.getInstance().getServerId();
+			return sid != null ? sid : "";
+		} catch (Throwable t) {
+			return "";
+		}
 	}
 }

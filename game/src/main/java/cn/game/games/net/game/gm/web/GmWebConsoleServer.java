@@ -51,6 +51,10 @@ import cn.game.games.net.game.gm.acceptance.ModuleAcceptanceReport;
 import cn.game.games.net.game.gm.proto.ProtocolSimulationService;
 import cn.game.games.net.game.gm.proto.ProtocolSimulationService.ProtoInvokeRequest;
 import cn.game.games.net.game.gm.proto.VirtualGameClient;
+import cn.game.games.net.game.gm.repair.OpsRepairBatchManager;
+import cn.game.games.net.game.gm.repair.OpsRepairService;
+import cn.game.games.net.game.gm.repair.patch.HotRepairPatchClusterCoordinator;
+import cn.game.games.net.game.gm.repair.patch.HotRepairPatchRegistry;
 import cn.game.games.net.game.manager.PlayerManager;
 import cn.game.protocol.manual.ErrorMsgEnum;
 import cn.game.util.ObjUtil;
@@ -268,8 +272,26 @@ public class GmWebConsoleServer {
 			final String auditActionName = actionSchema != null ? actionSchema.getId()
 					: (resolvedActionKey != null ? resolvedActionKey : "");
 
+			// 生产环境下通过通用 /execute 入口触发非内置热补丁修数算子强制校验 ADMIN（防 REPAIR/OPERATOR 绕过）
+			if (actionSchema != null
+					&& ("repair.execute".equalsIgnoreCase(actionSchema.getId())
+							|| "repair.submitBatch".equalsIgnoreCase(actionSchema.getId()))
+					&& GmSecurityPolicy.currentRunMode().isProduction()
+					&& principal.getRole() != GmRole.ADMIN) {
+				String targetRepairId = extractTargetRepairId(action, cmd, args);
+				if (targetRepairId != null && !targetRepairId.isBlank() && !OpsRepairService.isBuiltInRepairId(targetRepairId)) {
+					String denyMsg = "生产环境执行热补丁修数算子 [" + targetRepairId + "] 强制要求 ADMIN 角色权限，当前角色=" + principal.getRole().name();
+					GmAuditLogService.getInstance().record(principal, "/gm-console/api/execute", auditActionName,
+							playerId, dryRun, auditArgs, false, ErrorMsgEnum.gm_not.getId(), denyMsg, 0, 0L);
+					ctx.response().setStatusCode(403);
+					sendJson(ctx, GmResult.fail(ErrorMsgEnum.gm_not, denyMsg));
+					return;
+				}
+			}
+
 			effectiveVertx.executeBlocking(() -> {
-				cn.game.games.net.game.gm.repair.OpsRepairService.setAuthenticatedOperator(principal.getOperator());
+				OpsRepairService.setAuthenticatedOperator(principal.getOperator());
+				OpsRepairService.setAuthenticatedRole(principal.getRole());
 				try {
 					GmResult result;
 					if (action != null && !action.isBlank()) {
@@ -281,7 +303,8 @@ public class GmWebConsoleServer {
 					}
 					return result;
 				} finally {
-					cn.game.games.net.game.gm.repair.OpsRepairService.clearAuthenticatedOperator();
+					OpsRepairService.clearAuthenticatedRole();
+					OpsRepairService.clearAuthenticatedOperator();
 				}
 			}, false).onComplete(ar -> {
 				if (ar.succeeded()) {
@@ -1114,6 +1137,514 @@ public class GmWebConsoleServer {
 			});
 		});
 
+		// 25. GET /gm-console/api/ops/repair/operators (受控具名修数算子元数据，不暴露服务端物理 patchDir)
+		router.get("/gm-console/api/ops/repair/operators").handler(ctx -> {
+			if (!requireRole(ctx, GmRole.READONLY)) {
+				return;
+			}
+			RunMode mode = GmSecurityPolicy.currentRunMode();
+			Map<String, Object> data = new LinkedHashMap<>();
+			data.put("operators", OpsRepairService.getInstance().list());
+			data.put("maxBatchSize", OpsRepairBatchManager.resolveEffectiveMaxBatchSize());
+			data.put("serverId", ServerContext.getInstance().getServerId());
+			data.put("runMode", mode.name());
+			data.put("sandboxNotice", OpsRepairService.SANDBOX_NOTICE);
+			data.put("patchEnabled", GmSecurityPolicy.isRepairPatchEnabled());
+			sendJson(ctx, GmResult.success("ok", data));
+		});
+
+		// 26. POST /gm-console/api/ops/repair/execute (单人受控具名修数：DryRun / 真实执行 / 可选踢重连 / 热补丁 SHA-256 校验)
+		router.post("/gm-console/api/ops/repair/execute").handler(ctx -> {
+			if (!requireRole(ctx, GmRole.REPAIR)) {
+				return;
+			}
+			GmAuthPrincipal principal = getPrincipal(ctx);
+			JsonObject json = parseJsonBody(ctx, true);
+			if (json == null) {
+				GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/repair/execute",
+						"repair.execute", 0L, false, Collections.emptyMap(), false,
+						ErrorMsgEnum.request_parameter_error.getId(), "请求体为空或非合法JSON", 0, 0L);
+				return;
+			}
+			final String repairId;
+			final long playerId;
+			final String paramsJson;
+			final String reason;
+			final boolean dryRun;
+			final boolean kickAfterRepair;
+			final String expectedPatchSha256;
+			try {
+				repairId = parseStrictString(json, "repairId", "");
+				playerId = parseStrictLong(json, "playerId", 0L);
+				paramsJson = parseParamsAsJsonString(json, "params");
+				reason = parseStrictString(json, "reason", "");
+				dryRun = parseStrictBoolean(json, "dryRun", false);
+				kickAfterRepair = parseStrictBoolean(json, "kickAfterRepair", false);
+				expectedPatchSha256 = parseStrictString(json, "expectedPatchSha256", "");
+			} catch (IllegalArgumentException e) {
+				String errMsg = e.getMessage();
+				GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/repair/execute",
+						"repair.execute", 0L, false, json.getMap(), false,
+						ErrorMsgEnum.request_parameter_error.getId(), errMsg, 0, 0L);
+				ctx.response().setStatusCode(400);
+				sendJson(ctx, GmResult.fail(ErrorMsgEnum.request_parameter_error, errMsg));
+				return;
+			}
+
+			Map<String, Object> auditArgs = new LinkedHashMap<>();
+			auditArgs.put("repairId", repairId);
+			auditArgs.put("playerId", playerId);
+			auditArgs.put("reason", reason);
+			auditArgs.put("dryRun", dryRun);
+			auditArgs.put("kickAfterRepair", kickAfterRepair);
+			if (!expectedPatchSha256.isBlank()) {
+				auditArgs.put("expectedPatchSha256", expectedPatchSha256);
+			}
+
+			if (repairId.isBlank()) {
+				String errMsg = "repairId 不能为空";
+				GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/repair/execute",
+						"repair.execute", playerId, dryRun, auditArgs, false,
+						ErrorMsgEnum.request_parameter_error.getId(), errMsg, 0, 0L);
+				ctx.response().setStatusCode(400);
+				sendJson(ctx, GmResult.fail(ErrorMsgEnum.request_parameter_error, errMsg));
+				return;
+			}
+			if (!OpsRepairService.isBuiltInRepairId(repairId) && GmSecurityPolicy.currentRunMode().isProduction()) {
+				if (!requireRole(ctx, GmRole.ADMIN)) {
+					return;
+				}
+			}
+			if (reason.isBlank()) {
+				String errMsg = "修数原因 reason 不能为空";
+				GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/repair/execute",
+						"repair." + repairId, playerId, dryRun, auditArgs, false,
+						ErrorMsgEnum.request_parameter_error.getId(), errMsg, 0, 0L);
+				ctx.response().setStatusCode(400);
+				sendJson(ctx, GmResult.fail(ErrorMsgEnum.request_parameter_error, errMsg));
+				return;
+			}
+			boolean isDataFix = "dataFix".equals(repairId);
+			if ((!isDataFix && playerId <= 0) || (isDataFix && playerId < 0)) {
+				String errMsg = isDataFix ? "dataFix 的 playerId 不能为负数" : "playerId 必须大于 0";
+				GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/repair/execute",
+						"repair." + repairId, playerId, dryRun, auditArgs, false,
+						ErrorMsgEnum.request_parameter_error.getId(), errMsg, 0, 0L);
+				ctx.response().setStatusCode(400);
+				sendJson(ctx, GmResult.fail(ErrorMsgEnum.request_parameter_error, errMsg));
+				return;
+			}
+
+			long startNs = System.nanoTime();
+			effectiveVertx.executeBlocking(() -> {
+				OpsRepairService.setAuthenticatedOperator(principal.getOperator());
+				OpsRepairService.setAuthenticatedRole(principal.getRole());
+				try {
+					return OpsRepairService.getInstance().execute(
+							repairId, playerId, paramsJson, reason, dryRun, principal.getOperator(),
+							kickAfterRepair, expectedPatchSha256, null);
+				} finally {
+					OpsRepairService.clearAuthenticatedRole();
+					OpsRepairService.clearAuthenticatedOperator();
+				}
+			}, false).onComplete(ar -> {
+				long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs);
+				if (ar.succeeded()) {
+					GmResult res = ar.result();
+					res.withElapsedMs(elapsedMs);
+					int diffCnt = res.getDiff() instanceof Collection<?> c ? c.size()
+							: (res.getDiff() instanceof Map<?, ?> m ? m.size() : 0);
+					GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/repair/execute",
+							"repair." + repairId, playerId, dryRun, auditArgs, res.isOk(),
+							res.getErrorCode(), res.getSummary(), diffCnt, elapsedMs);
+					sendJson(ctx, res);
+				} else {
+					log.error("执行在线修数 HTTP 请求异常 repairId={}, playerId={}", repairId, playerId, ar.cause());
+					GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/repair/execute",
+							"repair." + repairId, playerId, dryRun, auditArgs, false,
+							ErrorMsgEnum.unknown.getId(), ar.cause().getMessage(), 0, elapsedMs);
+					sendJson(ctx, GmResult.fail(ErrorMsgEnum.unknown, "在线修数执行异常: " + ar.cause().getMessage()));
+				}
+			});
+		});
+
+		// 27. POST /gm-console/api/ops/repair/batch (异步提交受控批量修数任务，移出 EventLoop 执行)
+		router.post("/gm-console/api/ops/repair/batch").handler(ctx -> {
+			if (!requireRole(ctx, GmRole.REPAIR)) {
+				return;
+			}
+			GmAuthPrincipal principal = getPrincipal(ctx);
+			JsonObject json = parseJsonBody(ctx, true);
+			if (json == null) {
+				GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/repair/batch",
+						"repair.submitBatch", 0L, false, Collections.emptyMap(), false,
+						ErrorMsgEnum.request_parameter_error.getId(), "请求体为空或非合法JSON", 0, 0L);
+				return;
+			}
+			final String repairId;
+			final List<Long> playerIds;
+			final String paramsJson;
+			final String reason;
+			final boolean dryRun;
+			final boolean kickAfterRepair;
+			final int throttleMs;
+			final boolean failFast;
+			final int failFastThreshold;
+			final String expectedPatchSha256;
+			try {
+				repairId = parseStrictString(json, "repairId", "");
+				playerIds = parseStrictPlayerIds(json, "playerIds");
+				paramsJson = parseParamsAsJsonString(json, "params");
+				reason = parseStrictString(json, "reason", "");
+				dryRun = parseStrictBoolean(json, "dryRun", false);
+				kickAfterRepair = parseStrictBoolean(json, "kickAfterRepair", false);
+				throttleMs = parseStrictInt(json, "throttleMs", OpsRepairBatchManager.DEFAULT_THROTTLE_MS);
+				failFast = parseStrictBoolean(json, "failFast", false);
+				failFastThreshold = parseStrictInt(json, "failFastThreshold", OpsRepairBatchManager.DEFAULT_FAIL_FAST_THRESHOLD);
+				expectedPatchSha256 = parseStrictString(json, "expectedPatchSha256", "");
+			} catch (IllegalArgumentException e) {
+				String errMsg = e.getMessage();
+				GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/repair/batch",
+						"repair.submitBatch", 0L, false, json.getMap(), false,
+						ErrorMsgEnum.request_parameter_error.getId(), errMsg, 0, 0L);
+				ctx.response().setStatusCode(400);
+				sendJson(ctx, GmResult.fail(ErrorMsgEnum.request_parameter_error, errMsg));
+				return;
+			}
+
+			Map<String, Object> auditArgs = new LinkedHashMap<>();
+			auditArgs.put("repairId", repairId);
+			auditArgs.put("playerCount", playerIds.size());
+			auditArgs.put("reason", reason);
+			auditArgs.put("dryRun", dryRun);
+			auditArgs.put("kickAfterRepair", kickAfterRepair);
+			auditArgs.put("throttleMs", throttleMs);
+			auditArgs.put("failFast", failFast);
+			auditArgs.put("failFastThreshold", failFastThreshold);
+			if (!expectedPatchSha256.isBlank()) {
+				auditArgs.put("expectedPatchSha256", expectedPatchSha256);
+			}
+
+			if (!repairId.isBlank() && !OpsRepairService.isBuiltInRepairId(repairId) && GmSecurityPolicy.currentRunMode().isProduction()) {
+				if (!requireRole(ctx, GmRole.ADMIN)) {
+					return;
+				}
+			}
+
+			long startNs = System.nanoTime();
+			effectiveVertx.executeBlocking(() -> {
+				OpsRepairService.setAuthenticatedOperator(principal.getOperator());
+				OpsRepairService.setAuthenticatedRole(principal.getRole());
+				try {
+					return OpsRepairBatchManager.getInstance().submitBatch(
+							repairId, playerIds, paramsJson, reason, dryRun, principal.getOperator(),
+							kickAfterRepair, throttleMs, failFast, failFastThreshold, expectedPatchSha256);
+				} finally {
+					OpsRepairService.clearAuthenticatedRole();
+					OpsRepairService.clearAuthenticatedOperator();
+				}
+			}, false).onComplete(ar -> {
+				long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs);
+				if (ar.succeeded()) {
+					GmResult res = ar.result();
+					res.withElapsedMs(elapsedMs);
+					GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/repair/batch",
+							"repair.submitBatch", 0L, dryRun, auditArgs, res.isOk(),
+							res.getErrorCode(), res.getSummary(), 0, elapsedMs);
+					sendJson(ctx, res);
+				} else {
+					log.error("提交批量修数任务异常 repairId={}", repairId, ar.cause());
+					GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/repair/batch",
+							"repair.submitBatch", 0L, dryRun, auditArgs, false,
+							ErrorMsgEnum.unknown.getId(), ar.cause().getMessage(), 0, elapsedMs);
+					sendJson(ctx, GmResult.fail(ErrorMsgEnum.unknown, "提交批量修数异常: " + ar.cause().getMessage()));
+				}
+			});
+		});
+
+		// 28. GET /gm-console/api/ops/repair/batch/:batchId (查询批量修数进度与明细)
+		router.get("/gm-console/api/ops/repair/batch/:batchId").handler(ctx -> {
+			if (!requireRole(ctx, GmRole.READONLY)) {
+				return;
+			}
+			String batchId = ctx.pathParam("batchId");
+			Map<String, Object> status = OpsRepairBatchManager.getInstance().getBatchStatus(batchId);
+			if (status == null) {
+				ctx.response().setStatusCode(404);
+				sendJson(ctx, GmResult.fail(ErrorMsgEnum.request_parameter_error, "批量修数任务不存在: " + batchId));
+				return;
+			}
+			sendJson(ctx, GmResult.success("ok", status));
+		});
+
+		// 29. POST /gm-console/api/ops/repair/batch/:batchId/cancel (中止在途批量修数任务)
+		router.post("/gm-console/api/ops/repair/batch/:batchId/cancel").handler(ctx -> {
+			if (!requireRole(ctx, GmRole.REPAIR)) {
+				return;
+			}
+			GmAuthPrincipal principal = getPrincipal(ctx);
+			String batchId = ctx.pathParam("batchId");
+			Map<String, Object> status = OpsRepairBatchManager.getInstance().cancelBatch(batchId, principal.getOperator());
+			if (status == null) {
+				GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/repair/batch/" + batchId + "/cancel",
+						"repair.cancelBatch", 0L, false, Map.of("batchId", batchId != null ? batchId : ""),
+						false, ErrorMsgEnum.request_parameter_error.getId(), "批量修数任务不存在: " + batchId, 0, 0L);
+				ctx.response().setStatusCode(404);
+				sendJson(ctx, GmResult.fail(ErrorMsgEnum.request_parameter_error, "批量修数任务不存在: " + batchId));
+				return;
+			}
+			GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/repair/batch/" + batchId + "/cancel",
+					"repair.cancelBatch", 0L, false, Map.of("batchId", batchId), true, 0, "已中止批量任务", 0, 0L);
+			sendJson(ctx, GmResult.success("已请求中止批量修数任务", status));
+		});
+
+		// 30. GET /gm-console/api/ops/repair/audit (查询受控修数专用审计日志)
+		router.get("/gm-console/api/ops/repair/audit").handler(ctx -> {
+			if (!requireRole(ctx, GmRole.READONLY)) {
+				return;
+			}
+			long playerId = 0L;
+			int limit = 50;
+			String pidStr = ctx.request().getParam("playerId");
+			if (pidStr != null && !pidStr.isBlank()) {
+				try {
+					playerId = Long.parseLong(pidStr.trim());
+				} catch (NumberFormatException e) {
+					ctx.response().setStatusCode(400);
+					sendJson(ctx, GmResult.fail(ErrorMsgEnum.request_parameter_error, "playerId 必须为整数"));
+					return;
+				}
+			}
+			String limitStr = ctx.request().getParam("limit");
+			if (limitStr != null && !limitStr.isBlank()) {
+				try {
+					limit = Integer.parseInt(limitStr.trim());
+				} catch (NumberFormatException e) {
+					ctx.response().setStatusCode(400);
+					sendJson(ctx, GmResult.fail(ErrorMsgEnum.request_parameter_error, "limit 必须为整数"));
+					return;
+				}
+			}
+			Map<String, Object> data = new LinkedHashMap<>();
+			data.put("records", OpsRepairService.getInstance().auditLog(playerId, limit));
+			data.put("auditFile", OpsRepairService.getInstance().resolveAuditFilePath().toString());
+			sendJson(ctx, GmResult.success("ok", data));
+		});
+
+		// 31. GET /gm-console/api/ops/repair/patches (查询本服/集群热补丁状态与一致性矩阵，脱敏不暴露 patchDir)
+		router.get("/gm-console/api/ops/repair/patches").handler(ctx -> {
+			if (!requireRole(ctx, GmRole.READONLY)) {
+				return;
+			}
+			String clusterParam = ctx.request().getParam("cluster");
+			final boolean cluster;
+			if (clusterParam == null || clusterParam.isBlank()) {
+				cluster = false;
+			} else if ("true".equalsIgnoreCase(clusterParam.trim())) {
+				cluster = true;
+			} else if ("false".equalsIgnoreCase(clusterParam.trim())) {
+				cluster = false;
+			} else {
+				ctx.response().setStatusCode(400);
+				sendJson(ctx, GmResult.fail(ErrorMsgEnum.request_parameter_error, "cluster 参数必须为 true 或 false: " + clusterParam));
+				return;
+			}
+			effectiveVertx.executeBlocking(() -> {
+				return HotRepairPatchClusterCoordinator.getInstance().queryClusterPatchStatus(cluster);
+			}, false).onComplete(ar -> {
+				if (ar.succeeded()) {
+					sendJson(ctx, GmResult.success("ok", ar.result()));
+				} else {
+					log.error("查询热补丁状态异常 cluster={}", cluster, ar.cause());
+					sendJson(ctx, GmResult.fail(ErrorMsgEnum.unknown, "查询热补丁状态异常: " + ar.cause().getMessage()));
+				}
+			});
+		});
+
+		// 32. GET /gm-console/api/ops/repair/patches/available (ADMIN 只读扫描本地 gm.repair.patchDir)
+		router.get("/gm-console/api/ops/repair/patches/available").handler(ctx -> {
+			if (!requireRole(ctx, GmRole.ADMIN)) {
+				return;
+			}
+			GmAuthPrincipal principal = getPrincipal(ctx);
+			long startNs = System.nanoTime();
+			effectiveVertx.executeBlocking(() -> {
+				Map<String, Object> data = new LinkedHashMap<>();
+				data.put("patchEnabled", GmSecurityPolicy.isRepairPatchEnabled());
+				data.put("patchDir", GmSecurityPolicy.resolveRepairPatchDir().toString());
+				data.put("packagePrefix", GmSecurityPolicy.resolveRepairPatchPackagePrefix());
+				data.put("maxBytes", GmSecurityPolicy.resolveRepairPatchMaxBytes());
+				data.put("jars", HotRepairPatchRegistry.getInstance().listAvailableJars());
+				return data;
+			}, false).onComplete(ar -> {
+				long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs);
+				if (ar.succeeded()) {
+					Map<String, Object> resData = ar.result();
+					GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/repair/patches/available",
+							"repair.patch.available", 0L, false, Collections.emptyMap(), true, 0,
+							"jars=" + ((Collection<?>) resData.get("jars")).size(), 0, elapsedMs);
+					sendJson(ctx, GmResult.success("ok", resData));
+				} else {
+					log.error("扫描本地热补丁目录异常", ar.cause());
+					GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/repair/patches/available",
+							"repair.patch.available", 0L, false, Collections.emptyMap(), false,
+							ErrorMsgEnum.unknown.getId(), ar.cause().getMessage(), 0, elapsedMs);
+					sendJson(ctx, GmResult.fail(ErrorMsgEnum.unknown, "扫描本地热补丁目录异常: " + ar.cause().getMessage()));
+				}
+			});
+		});
+
+		// 33. POST /gm-console/api/ops/repair/patches/load (ADMIN 校验 SHA-256 并同步集群加载热补丁)
+		router.post("/gm-console/api/ops/repair/patches/load").handler(ctx -> {
+			if (!requireRole(ctx, GmRole.ADMIN)) {
+				return;
+			}
+			GmAuthPrincipal principal = getPrincipal(ctx);
+			JsonObject json = parseJsonBody(ctx, true);
+			if (json == null) {
+				GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/repair/patches/load",
+						"repair.patch.load", 0L, false, Collections.emptyMap(), false,
+						ErrorMsgEnum.request_parameter_error.getId(), "请求体为空或非合法JSON", 0, 0L);
+				return;
+			}
+			final String jarFileName;
+			final String expectedSha256;
+			final boolean syncCluster;
+			final String reason;
+			try {
+				jarFileName = parseStrictString(json, "jarFileName", "");
+				expectedSha256 = parseStrictString(json, "expectedSha256", "");
+				syncCluster = parseStrictBoolean(json, "syncCluster", true);
+				reason = parseStrictString(json, "reason", "");
+			} catch (IllegalArgumentException e) {
+				String errMsg = e.getMessage();
+				GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/repair/patches/load",
+						"repair.patch.load", 0L, false, json.getMap(), false,
+						ErrorMsgEnum.request_parameter_error.getId(), errMsg, 0, 0L);
+				ctx.response().setStatusCode(400);
+				sendJson(ctx, GmResult.fail(ErrorMsgEnum.request_parameter_error, errMsg));
+				return;
+			}
+
+			Map<String, Object> auditArgs = new LinkedHashMap<>();
+			auditArgs.put("jarFileName", jarFileName);
+			auditArgs.put("expectedSha256", expectedSha256);
+			auditArgs.put("syncCluster", syncCluster);
+			auditArgs.put("reason", reason);
+
+			if (jarFileName.isBlank() || expectedSha256.isBlank() || reason.isBlank()) {
+				String errMsg = "jarFileName、expectedSha256 与 reason 均不能为空";
+				GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/repair/patches/load",
+						"repair.patch.load", 0L, false, auditArgs, false,
+						ErrorMsgEnum.request_parameter_error.getId(), errMsg, 0, 0L);
+				ctx.response().setStatusCode(400);
+				sendJson(ctx, GmResult.fail(ErrorMsgEnum.request_parameter_error, errMsg));
+				return;
+			}
+
+			String traceId = UUID.randomUUID().toString();
+			long startNs = System.nanoTime();
+			effectiveVertx.executeBlocking(() -> {
+				return HotRepairPatchClusterCoordinator.getInstance().loadPatchCluster(
+						jarFileName, expectedSha256, syncCluster, principal.getOperator(), reason, traceId);
+			}, false).onComplete(ar -> {
+				long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs);
+				if (ar.succeeded()) {
+					Map<String, Object> report = ar.result();
+					boolean ok = Boolean.TRUE.equals(report.get("ok"));
+					String summary = String.valueOf(report.getOrDefault("summary", ok ? "ok" : "failed"));
+					GmResult res = ok ? GmResult.success(summary, report)
+							: GmResult.fail(ErrorMsgEnum.request_parameter_error, summary);
+					res.setData(report);
+					res.withTraceId(traceId).withElapsedMs(elapsedMs);
+					GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/repair/patches/load",
+							"repair.patch.load", 0L, false, auditArgs, ok,
+							ok ? 0 : res.getErrorCode(), summary, 0, elapsedMs);
+					sendJson(ctx, res);
+				} else {
+					log.error("加载热补丁异常 jarFileName={}", jarFileName, ar.cause());
+					GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/repair/patches/load",
+							"repair.patch.load", 0L, false, auditArgs, false,
+							ErrorMsgEnum.unknown.getId(), ar.cause().getMessage(), 0, elapsedMs);
+					sendJson(ctx, GmResult.fail(ErrorMsgEnum.unknown, "加载热补丁异常: " + ar.cause().getMessage()));
+				}
+			});
+		});
+
+		// 34. POST /gm-console/api/ops/repair/patches/unload (ADMIN 集群非阻塞排空卸载热补丁)
+		router.post("/gm-console/api/ops/repair/patches/unload").handler(ctx -> {
+			if (!requireRole(ctx, GmRole.ADMIN)) {
+				return;
+			}
+			GmAuthPrincipal principal = getPrincipal(ctx);
+			JsonObject json = parseJsonBody(ctx, true);
+			if (json == null) {
+				GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/repair/patches/unload",
+						"repair.patch.unload", 0L, false, Collections.emptyMap(), false,
+						ErrorMsgEnum.request_parameter_error.getId(), "请求体为空或非合法JSON", 0, 0L);
+				return;
+			}
+			final String patchId;
+			final boolean syncCluster;
+			final String reason;
+			try {
+				patchId = parseStrictString(json, "patchId", "");
+				syncCluster = parseStrictBoolean(json, "syncCluster", true);
+				reason = parseStrictString(json, "reason", "");
+			} catch (IllegalArgumentException e) {
+				String errMsg = e.getMessage();
+				GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/repair/patches/unload",
+						"repair.patch.unload", 0L, false, json.getMap(), false,
+						ErrorMsgEnum.request_parameter_error.getId(), errMsg, 0, 0L);
+				ctx.response().setStatusCode(400);
+				sendJson(ctx, GmResult.fail(ErrorMsgEnum.request_parameter_error, errMsg));
+				return;
+			}
+
+			Map<String, Object> auditArgs = new LinkedHashMap<>();
+			auditArgs.put("patchId", patchId);
+			auditArgs.put("syncCluster", syncCluster);
+			auditArgs.put("reason", reason);
+
+			if (patchId.isBlank() || reason.isBlank()) {
+				String errMsg = "patchId 与 reason 不能为空";
+				GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/repair/patches/unload",
+						"repair.patch.unload", 0L, false, auditArgs, false,
+						ErrorMsgEnum.request_parameter_error.getId(), errMsg, 0, 0L);
+				ctx.response().setStatusCode(400);
+				sendJson(ctx, GmResult.fail(ErrorMsgEnum.request_parameter_error, errMsg));
+				return;
+			}
+
+			String traceId = UUID.randomUUID().toString();
+			long startNs = System.nanoTime();
+			effectiveVertx.executeBlocking(() -> {
+				return HotRepairPatchClusterCoordinator.getInstance().unloadPatchCluster(
+						patchId, syncCluster, principal.getOperator(), reason, traceId);
+			}, false).onComplete(ar -> {
+				long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs);
+				if (ar.succeeded()) {
+					Map<String, Object> report = ar.result();
+					boolean ok = Boolean.TRUE.equals(report.get("ok"));
+					String summary = String.valueOf(report.getOrDefault("summary", ok ? "ok" : "failed"));
+					GmResult res = ok ? GmResult.success(summary, report)
+							: GmResult.fail(ErrorMsgEnum.request_parameter_error, summary);
+					res.setData(report);
+					res.withTraceId(traceId).withElapsedMs(elapsedMs);
+					GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/repair/patches/unload",
+							"repair.patch.unload", 0L, false, auditArgs, ok,
+							ok ? 0 : res.getErrorCode(), summary, 0, elapsedMs);
+					sendJson(ctx, res);
+				} else {
+					log.error("卸载热补丁异常 patchId={}", patchId, ar.cause());
+					GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/repair/patches/unload",
+							"repair.patch.unload", 0L, false, auditArgs, false,
+							ErrorMsgEnum.unknown.getId(), ar.cause().getMessage(), 0, elapsedMs);
+					sendJson(ctx, GmResult.fail(ErrorMsgEnum.unknown, "卸载热补丁异常: " + ar.cause().getMessage()));
+				}
+			});
+		});
+
 		// 5. 静态首页单页控制台
 		Handler<RoutingContext> indexHandler = ctx -> {
 			String html = loadIndexHtml();
@@ -1197,6 +1728,139 @@ public class GmWebConsoleServer {
 		}
 	}
 
+	private String parseStrictString(JsonObject json, String key, String defaultValue) {
+		Object raw = json.getValue(key);
+		if (raw == null) {
+			return defaultValue;
+		}
+		if (raw instanceof String s) {
+			return s.trim();
+		}
+		throw new IllegalArgumentException("字段 " + key + " 必须为字符串类型");
+	}
+
+	private boolean parseStrictBoolean(JsonObject json, String key, boolean defaultValue) {
+		Object raw = json.getValue(key);
+		if (raw == null) {
+			return defaultValue;
+		}
+		if (raw instanceof Boolean b) {
+			return b;
+		}
+		throw new IllegalArgumentException("字段 " + key + " 必须为布尔类型");
+	}
+
+	private int parseStrictInt(JsonObject json, String key, int defaultValue) {
+		Object raw = json.getValue(key);
+		if (raw == null) {
+			return defaultValue;
+		}
+		if (raw instanceof Integer i) {
+			return i;
+		}
+		if (raw instanceof Long l) {
+			if (l < Integer.MIN_VALUE || l > Integer.MAX_VALUE) {
+				throw new IllegalArgumentException("字段 " + key + " 超出整数范围: " + l);
+			}
+			return l.intValue();
+		}
+		if (raw instanceof Number n) {
+			double d = n.doubleValue();
+			if (Double.isNaN(d) || Double.isInfinite(d) || d != Math.rint(d) || d < Integer.MIN_VALUE || d > Integer.MAX_VALUE) {
+				throw new IllegalArgumentException("字段 " + key + " 必须为整数类型");
+			}
+			return n.intValue();
+		}
+		throw new IllegalArgumentException("字段 " + key + " 必须为整数类型");
+	}
+
+	private long parseStrictLong(JsonObject json, String key, long defaultValue) {
+		Object raw = json.getValue(key);
+		if (raw == null) {
+			return defaultValue;
+		}
+		if (raw instanceof Integer i) {
+			return i.longValue();
+		}
+		if (raw instanceof Long l) {
+			return l;
+		}
+		if (raw instanceof Number n) {
+			double d = n.doubleValue();
+			if (Double.isNaN(d) || Double.isInfinite(d) || d != Math.rint(d)) {
+				throw new IllegalArgumentException("字段 " + key + " 必须为长整数类型");
+			}
+			return n.longValue();
+		}
+		if (raw instanceof String s) {
+			String trimmed = s.trim();
+			if (trimmed.isEmpty()) {
+				return defaultValue;
+			}
+			try {
+				return Long.parseLong(trimmed);
+			} catch (NumberFormatException e) {
+				throw new IllegalArgumentException("字段 " + key + " 必须为合法整数: " + raw);
+			}
+		}
+		throw new IllegalArgumentException("字段 " + key + " 必须为长整数类型");
+	}
+
+	@SuppressWarnings("unchecked")
+	private String parseParamsAsJsonString(JsonObject json, String key) {
+		Object raw = json.getValue(key);
+		if (raw == null) {
+			return "{}";
+		}
+		if (raw instanceof JsonObject obj) {
+			return obj.encode();
+		}
+		if (raw instanceof Map<?, ?> map) {
+			return new JsonObject((Map<String, Object>) map).encode();
+		}
+		if (raw instanceof String s) {
+			return s.trim().isEmpty() ? "{}" : s.trim();
+		}
+		throw new IllegalArgumentException("字段 " + key + " 必须为 JSON 对象或 JSON 字符串");
+	}
+
+	private List<Long> parseStrictPlayerIds(JsonObject json, String key) {
+		Object raw = json.getValue(key);
+		if (raw == null) {
+			return Collections.emptyList();
+		}
+		if (raw instanceof String s) {
+			return OpsRepairBatchManager.parsePlayerIdsText(s);
+		}
+		if (raw instanceof JsonArray arr) {
+			List<Long> ids = new ArrayList<>(arr.size());
+			for (int i = 0; i < arr.size(); i++) {
+				Object item = arr.getValue(i);
+				if (item instanceof Integer iv) {
+					ids.add(iv.longValue());
+				} else if (item instanceof Long lv) {
+					ids.add(lv);
+				} else if (item instanceof Number nv) {
+					double d = nv.doubleValue();
+					if (Double.isNaN(d) || Double.isInfinite(d) || d != Math.rint(d)) {
+						throw new IllegalArgumentException("playerIds[" + i + "] 必须为整数: " + item);
+					}
+					ids.add(nv.longValue());
+				} else if (item instanceof String sv && !sv.isBlank()) {
+					try {
+						ids.add(Long.parseLong(sv.trim()));
+					} catch (NumberFormatException e) {
+						throw new IllegalArgumentException("playerIds[" + i + "] 非合法整数: " + item);
+					}
+				} else {
+					throw new IllegalArgumentException("playerIds[" + i + "] 必须为整数或数字字符串");
+				}
+			}
+			return ids;
+		}
+		throw new IllegalArgumentException("字段 " + key + " 必须为数组或分隔文本");
+	}
+
 	private String resolveActionKey(String action, String cmd) {
 		if (action != null && !action.isBlank()) {
 			return action.trim();
@@ -1219,6 +1883,47 @@ public class GmWebConsoleServer {
 				}
 			}
 			return tokens.get(0);
+		}
+		return null;
+	}
+
+	private String extractTargetRepairId(String action, String cmd, Map<String, Object> args) {
+		if (action != null && !action.isBlank() && args != null) {
+			for (Map.Entry<String, Object> entry : args.entrySet()) {
+				if (entry.getKey() != null && "repairId".equalsIgnoreCase(entry.getKey().trim()) && entry.getValue() != null) {
+					return String.valueOf(entry.getValue()).trim();
+				}
+			}
+			return null;
+		}
+		if (cmd != null && !cmd.isBlank()) {
+			List<String> tokens;
+			try {
+				tokens = GmCommandTokenizer.tokenize(cmd);
+			} catch (IllegalArgumentException e) {
+				return null;
+			}
+			if (tokens.size() < 2) {
+				return null;
+			}
+			int startIdx = 1;
+			if (tokens.size() >= 2 && GmDispatcher.getInstance().hasCommand(tokens.get(0) + "." + tokens.get(1))) {
+				startIdx = 2;
+			}
+			String firstPositional = null;
+			for (int i = startIdx; i < tokens.size(); i++) {
+				String token = tokens.get(i);
+				int eq = token.indexOf('=');
+				if (eq > 0) {
+					String k = token.substring(0, eq).trim();
+					if ("repairId".equalsIgnoreCase(k)) {
+						return token.substring(eq + 1).trim();
+					}
+				} else if (firstPositional == null && !token.isBlank()) {
+					firstPositional = token.trim();
+				}
+			}
+			return firstPositional;
 		}
 		return null;
 	}
