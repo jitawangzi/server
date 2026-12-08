@@ -23,7 +23,7 @@ server/                           # [宿主主仓 server.git]
 ├── login/                        # 登录服（HTTP 登录、区服列表、账号与订单入口）
 ├── simulationclient/             # 模拟客户端（协议场景测试、白盒测试 SDK、压测）
 ├── gm-console/                   # GM Web 控制台外部热重载面板（panels/）
-├── doc/                          # 面向研发与运维的系统架构、研发手册、本地部署与专项验收文档
+├── doc/                          # 面向人类研发与运维的部署/热修热更手册、历史专项档案与阶段性全景汇读本
 ├── tools/                        # 工具 JAR 与 AI-SOP 版本锁（tools/ai-sop/ai-sop.lock.json）
 │
 ├── .ai-sop/                      # [Git Submodule: agent-sop.git] 通用 AI 开发工作流引擎（严禁宿主手改）
@@ -34,9 +34,10 @@ server/                           # [宿主主仓 server.git]
 ├── .cursor/ .github/ .pi/        # [投影生成] 其余 AI 客户端 Hook/扩展投影（严禁手改）
 │
 └── .ai-workspace/                # [独立 Git: ai-workspace.git] 本服领域上下文、自建 Skill 与校验脚本
-    ├── context/                  # AI 编码规范、业务模式、API 白名单、验证 Profile 与排障手册
+    ├── context/                  # [AI 唯一知识真源 / SSOT] 编码规范、业务模式、模块地图、实战配方与排障手册
     ├── skills/                   # 本服自建 Skill 真源（如 module-acceptance-tester，安装后投影至 .agents/.claude）
     ├── scripts/                  # 本服工作区校验、JUnit 报告门禁、本地运行时与回归脚本
+    ├── templates/                # 本服标准资产骨架模板（如 GM 业务测试页四段式填空骨架）
     ├── workflows/                # 并行开发、发布恢复与迁移记录
     └── specs/                    # [独立 Git: game_specs.git] 本服功能设计文档、任务记录与验证证据
 ```
@@ -59,13 +60,29 @@ server/                           # [宿主主仓 server.git]
 
 ---
 
-## 3. 文档导航地图（人 + AI 共用）
+## 3. 文档分层边界与导航地图（AI-First）
 
-### 3.1 我是人类研发 / 维护人员
-| 需求 | 目标文档（唯一真源） |
+本项目采用 **AI-First 单一真源（SSOT）** 原则划分四层文档边界，避免同一份规范在多个目录双边维护导致漂移：
+
+| 层级 / 目录 | 唯一职责（放什么） | 绝对不放什么 | 主要读者 |
+|---|---|---|---|
+| **`.ai-sop/`** | 跨项目通用工作流引擎、T1~T4 档位与门禁规则 | 任何本服具体包名、类名、表名或架构细则 | AI 编排引擎 |
+| **`.ai-workspace/context/`** | **AI 开发知识唯一真源（SSOT）**：架构与并发红线、模块全景地图、业务实战配方、协议/配表/测试/排障规范与工具链 | 历史改造流水账、一次性需求细节、人类环境安装图文教程 | **AI 为主**（人类研发可查） |
+| **`.ai-workspace/specs/`** | 具体业务功能与长期专项的需求规则、设计契约、测试计划、任务留痕与跨任务 Findings | 跨模块通用的架构规范或公共框架用法（成熟后沉淀回 `context/`） | AI（改该功能时）+ 人工审阅 |
+| **`doc/`** | **人类运维/部署手册与历史专项技术档案**（本地部署、GM 热修热更、支付加固技术档案、新人图文手册；`doc/01`、`doc/02` 作为人类阶段性全景汇读本） | 日常编码规范、新增模块 API 配方（一律收敛到 `.ai-workspace/context/`，不再双边同步） | **人类研发 / 运维为主**（AI 仅做部署/运维/专项时按需查阅） |
+
+### 3.1 我是 AI Agent（冷启动阅读顺序）
+1. **流程入口与红线**：先遵循 [AGENTS.md](AGENTS.md)（Antigravity 同步看 [ANTIGRAVITY.md](ANTIGRAVITY.md)，Claude Code 同步看 [CLAUDE.md](CLAUDE.md)）。
+   - 纯问答 / 只读审查：直接按需读文档与代码，**不启动 Task**。
+   - 准备修改代码/配置/文档：按 `AGENTS.md` 执行 `Task Discover` → `Start/Resume`（默认 T2）。
+2. **领域知识总索引（唯一真源入口）**：加载 [.ai-workspace/context/README.md](.ai-workspace/context/README.md)（包含 4 篇“始终加载”精简核心文档 + 按任务意图路由的“按需加载”表）。
+3. **本服功能设计与任务**：查阅 [.ai-workspace/specs/README.md](.ai-workspace/specs/README.md) 定位 `.ai-workspace/specs/features/<FeatureName>/`（仅收录本服自有功能与平台基建）。
+
+### 3.2 我是人类研发 / 运维人员
+| 需求 | 目标文档 |
 |---|---|
-| 了解系统拓扑、节点职责、邮箱线程、存储与容错边界 | [doc/01_系统架构设计全景文档.md](doc/01_系统架构设计全景文档.md) |
-| 了解完整研发流程、配表/协议/业务落地与编码约束 | [doc/02_开发流程与研发规范手册.md](doc/02_开发流程与研发规范手册.md) |
+| 了解系统拓扑、节点职责、邮箱线程、存储与容错边界（人类阶段性汇读本） | [doc/01_系统架构设计全景文档.md](doc/01_系统架构设计全景文档.md) |
+| 了解研发流程与工程规范全景（人类阶段性汇读本；AI 开发细则以 `context/` 为准） | [doc/02_开发流程与研发规范手册.md](doc/02_开发流程与研发规范手册.md) |
 | 搭建 Windows 本地环境（MySQL/Redis/ZK/Apollo）、启停服务与 GM 控制台（`18080`） | [doc/deployment_guide.md](doc/deployment_guide.md) |
 | 查看 `gm-console` 一/二/三期在线修数、隔离补丁与 JVM 代码热更新功能边界与使用指南 | [doc/gm-hot-repair-and-hotupdate.md](doc/gm-hot-repair-and-hotupdate.md) |
 | 快速定位 27 个 Game 业务模块、5 个 Cross 子系统与 Login 入口 | [.ai-workspace/context/module-map.md](.ai-workspace/context/module-map.md) |
@@ -75,13 +92,6 @@ server/                           # [宿主主仓 server.git]
 | 查看充值跨进程与崩溃恢复专项验收标准、S2～S4 专项加固技术档案 | [doc/payment-process-recovery.md](doc/payment-process-recovery.md)、[doc/payment-save-hardening-notes.md](doc/payment-save-hardening-notes.md) |
 | 查看配表结构与生成器规则（外部平级仓库） | [../dic_generate/配置表AI编码规范.md](../dic_generate/配置表AI编码规范.md) |
 | 了解 `.ai-workspace` 恢复与多仓同步方式 | [.ai-workspace/README.md](.ai-workspace/README.md) |
-
-### 3.2 我是 AI Agent（冷启动阅读顺序）
-1. **流程入口与红线**：先遵循 [AGENTS.md](AGENTS.md)（Antigravity 同步看 [ANTIGRAVITY.md](ANTIGRAVITY.md)，Claude Code 同步看 [CLAUDE.md](CLAUDE.md)）。
-   - 纯问答 / 只读审查：直接按需读文档与代码，**不启动 Task**。
-   - 准备修改代码/配置/文档：按 `AGENTS.md` 执行 `Task Discover` → `Start/Resume`（默认 T2）。
-2. **领域知识总索引**：加载 [.ai-workspace/context/README.md](.ai-workspace/context/README.md)（包含 4 篇“始终加载”精简核心文档 + 全量“按需加载”路由表，含 `doc/` 与 `debugging-playbook.md`）。
-3. **本服功能设计与任务**：查阅 [.ai-workspace/specs/README.md](.ai-workspace/specs/README.md) 定位 `.ai-workspace/specs/features/<FeatureName>/`（仅收录本服自有功能与平台基建）。
 
 ---
 
