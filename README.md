@@ -14,7 +14,8 @@
 ../dic_generate/                  # [外部] 配表生成器源码及《配置表AI编码规范.md》
 
 server/                           # [宿主主仓 server.git]
-├── pom.xml                       # JDK 21 六模块聚合工程（默认 skipTests=true）
+├── pom.xml                       # JDK 21 七模块聚合工程（含独立 hotupdate-agent，默认 skipTests=true）
+├── hotupdate-agent/              # 零第三方依赖 JVM 热更新 Agent（产出独立 hotupdate-1.0.jar）
 ├── util/                         # 公共基础工具（时间/随机/配置/日志）
 ├── protocol/                     # [独立 Git: protocol.git] Protobuf 真源与生成代码、配置生成类
 ├── core/                         # 基础设施（虚拟线程邮箱、网络/RPC、缓存、Vert.x 集群）
@@ -66,6 +67,7 @@ server/                           # [宿主主仓 server.git]
 | 了解系统拓扑、节点职责、邮箱线程、存储与容错边界 | [doc/01_系统架构设计全景文档.md](doc/01_系统架构设计全景文档.md) |
 | 了解完整研发流程、配表/协议/业务落地与编码约束 | [doc/02_开发流程与研发规范手册.md](doc/02_开发流程与研发规范手册.md) |
 | 搭建 Windows 本地环境（MySQL/Redis/ZK/Apollo）、启停服务与 GM 控制台（`18080`） | [doc/deployment_guide.md](doc/deployment_guide.md) |
+| 查看 `gm-console` 一/二/三期在线修数、隔离补丁与 JVM 代码热更新功能边界与使用指南 | [doc/gm-hot-repair-and-hotupdate.md](doc/gm-hot-repair-and-hotupdate.md) |
 | 快速定位 27 个 Game 业务模块、5 个 Cross 子系统与 Login 入口 | [.ai-workspace/context/module-map.md](.ai-workspace/context/module-map.md) |
 | 新增常规功能/独立表（`DbEntity`）/Login 路由/Redis 与面板配方 | [.ai-workspace/context/dev-recipes.md](.ai-workspace/context/dev-recipes.md) |
 | 新人图文快速上手配置文档（**仅面向开发者人工阅读，AI 无需加载**） | [doc/Party项目服务端快速上手配置文档.docx](doc/Party项目服务端快速上手配置文档.docx) |
