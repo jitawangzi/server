@@ -113,4 +113,35 @@ public interface GameServerInterface extends RemoteGameServerInterface {
 	 */
 	public Future<String> listOpsRepairPatches();
 
+	/**
+	 * 集群点对点预检：在虚拟线程异步执行受控字节码热更新 Phase 1 DryRun 结构兼容预检（绝不阻塞 0 号邮箱）
+	 *
+	 * @param requestJson 请求参数 JSON（artifactName / expectedSha256 / operator / reason / traceId）
+	 * @return 节点预检结果 JSON 字符串
+	 */
+	public Future<String> dryRunCodeHotUpdate(String requestJson);
+
+	/**
+	 * 集群点对点应用：在虚拟线程异步执行受控字节码热更新 Phase 2 原子重定义（绝不阻塞 0 号邮箱）
+	 *
+	 * @param requestJson 请求参数 JSON（txId / artifactName / expectedSha256 / expectedClassCurrentSha256Map / operator / reason / traceId）
+	 * @return 节点应用结果 JSON 字符串
+	 */
+	public Future<String> applyCodeHotUpdate(String requestJson);
+
+	/**
+	 * 集群点对点回滚：在虚拟线程异步执行受控字节码热更新回滚与墓碑登记（绝不阻塞 0 号邮箱）
+	 *
+	 * @param requestJson 请求参数 JSON（mode / txId / operator / reason / traceId）
+	 * @return 节点回滚结果 JSON 字符串
+	 */
+	public Future<String> rollbackCodeHotUpdate(String requestJson);
+
+	/**
+	 * 集群点对点查询：在虚拟线程异步返回本节点脱敏后的代码热更新状态快照 JSON（绝不阻塞 0 号邮箱）
+	 *
+	 * @return 节点热更新状态 JSON 字符串
+	 */
+	public Future<String> queryCodeHotUpdateStatus();
+
 }

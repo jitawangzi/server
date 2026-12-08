@@ -8,6 +8,7 @@
 	<version>1.0</version>
 	<packaging>pom</packaging>
 	<modules>
+		<module>hotupdate-agent</module>
 		<module>util</module>
 		<module>protocol</module>
 		<module>core</module>

@@ -22,8 +22,10 @@ import cn.game.games.cache.entity.Mail;
 import cn.game.games.cache.entity.Player;
 import cn.game.games.core.GoodsModule;
 import cn.game.games.core.SimplePlayer;
+import cn.game.games.net.game.gm.hotupdate.CodeHotUpdateManager;
 import cn.game.games.net.game.gm.repair.patch.HotRepairPatchBundle;
 import cn.game.games.net.game.gm.repair.patch.HotRepairPatchRegistry;
+import com.fasterxml.jackson.core.type.TypeReference;
 import cn.game.games.net.game.helper.FriendHelper;
 import cn.game.games.net.game.helper.MailHelper;
 import cn.game.games.net.game.helper.PlayerHelper;
@@ -283,6 +285,129 @@ public class GameServerImpl implements GameServerInterface {
 			fail.put("error", HotRepairPatchRegistry.describeThrowable(t));
 			return Future.succeededFuture(JsonUtil.toJsonString(fail));
 		}
+	}
+
+	@Override
+	public Future<String> dryRunCodeHotUpdate(String requestJson) {
+		Promise<String> promise = Promise.promise();
+		// 严格毫秒级切出 0 号邮箱，避免磁盘 IO / ASM 预检 / retransform 阻塞 VertxRPCService
+		Thread.ofVirtual()
+				.name("gm-hotupdate-rpc-", 0)
+				.start(() -> {
+					String serverId = resolveCurrentServerId();
+					try {
+						Map<String, Object> req = parseRpcRequestMap(requestJson);
+						String artifactName = asString(req.get("artifactName"));
+						String expectedSha256 = asString(req.get("expectedSha256"));
+						String operator = asString(req.get("operator"));
+						String reason = asString(req.get("reason"));
+						Map<String, Object> res = CodeHotUpdateManager.getInstance()
+								.dryRun(artifactName, expectedSha256, operator, reason);
+						promise.complete(JsonUtil.toJsonString(res));
+					} catch (Throwable t) {
+						promise.complete(JsonUtil.toJsonString(buildHotUpdateRpcError(serverId, "DRYRUN_RPC_ERROR", t)));
+					}
+				});
+		return promise.future();
+	}
+
+	@Override
+	public Future<String> applyCodeHotUpdate(String requestJson) {
+		Promise<String> promise = Promise.promise();
+		Thread.ofVirtual()
+				.name("gm-hotupdate-rpc-", 0)
+				.start(() -> {
+					String serverId = resolveCurrentServerId();
+					try {
+						Map<String, Object> req = parseRpcRequestMap(requestJson);
+						String txId = asString(req.get("txId"));
+						String artifactName = asString(req.get("artifactName"));
+						String expectedSha256 = asString(req.get("expectedSha256"));
+						String operator = asString(req.get("operator"));
+						String reason = asString(req.get("reason"));
+						Map<String, String> baselineMap = asStringMap(req.get("expectedClassCurrentSha256Map"));
+						Map<String, Object> res = CodeHotUpdateManager.getInstance()
+								.apply(txId, artifactName, expectedSha256, baselineMap, operator, reason);
+						promise.complete(JsonUtil.toJsonString(res));
+					} catch (Throwable t) {
+						promise.complete(JsonUtil.toJsonString(buildHotUpdateRpcError(serverId, "APPLY_RPC_ERROR", t)));
+					}
+				});
+		return promise.future();
+	}
+
+	@Override
+	public Future<String> rollbackCodeHotUpdate(String requestJson) {
+		Promise<String> promise = Promise.promise();
+		Thread.ofVirtual()
+				.name("gm-hotupdate-rpc-", 0)
+				.start(() -> {
+					String serverId = resolveCurrentServerId();
+					try {
+						Map<String, Object> req = parseRpcRequestMap(requestJson);
+						String mode = asString(req.get("mode"));
+						String txId = asString(req.get("txId"));
+						String operator = asString(req.get("operator"));
+						String reason = asString(req.get("reason"));
+						Map<String, Object> res = CodeHotUpdateManager.getInstance()
+								.rollback(mode, txId, operator, reason);
+						promise.complete(JsonUtil.toJsonString(res));
+					} catch (Throwable t) {
+						promise.complete(JsonUtil.toJsonString(buildHotUpdateRpcError(serverId, "ROLLBACK_RPC_ERROR", t)));
+					}
+				});
+		return promise.future();
+	}
+
+	@Override
+	public Future<String> queryCodeHotUpdateStatus() {
+		Promise<String> promise = Promise.promise();
+		Thread.ofVirtual()
+				.name("gm-hotupdate-rpc-", 0)
+				.start(() -> {
+					String serverId = resolveCurrentServerId();
+					try {
+						Map<String, Object> snap = CodeHotUpdateManager.getInstance().buildLocalStatusSnapshot(serverId);
+						promise.complete(JsonUtil.toJsonString(snap));
+					} catch (Throwable t) {
+						promise.complete(JsonUtil.toJsonString(buildHotUpdateRpcError(serverId, "STATUS_RPC_ERROR", t)));
+					}
+				});
+		return promise.future();
+	}
+
+	private Map<String, Object> parseRpcRequestMap(String requestJson) {
+		if (requestJson == null || requestJson.isBlank()) {
+			return new LinkedHashMap<>();
+		}
+		Map<String, Object> parsed = JsonUtil.parseObject(requestJson, new TypeReference<Map<String, Object>>() {});
+		return parsed != null ? parsed : new LinkedHashMap<>();
+	}
+
+	private Map<String, String> asStringMap(Object raw) {
+		Map<String, String> out = new LinkedHashMap<>();
+		if (raw instanceof Map<?, ?> map) {
+			for (Map.Entry<?, ?> entry : map.entrySet()) {
+				if (entry.getKey() != null && entry.getValue() != null) {
+					out.put(String.valueOf(entry.getKey()), String.valueOf(entry.getValue()));
+				}
+			}
+		}
+		return out;
+	}
+
+	private String asString(Object raw) {
+		return raw != null ? String.valueOf(raw) : "";
+	}
+
+	private Map<String, Object> buildHotUpdateRpcError(String serverId, String status, Throwable t) {
+		Map<String, Object> fail = new LinkedHashMap<>();
+		fail.put("ok", false);
+		fail.put("status", status);
+		fail.put("serverId", serverId);
+		fail.put("error", CodeHotUpdateManager.describeThrowable(t));
+		fail.put("summary", CodeHotUpdateManager.describeThrowable(t));
+		return fail;
 	}
 
 	private String resolveCurrentServerId() {

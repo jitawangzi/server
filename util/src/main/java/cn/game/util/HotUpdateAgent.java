@@ -1,78 +1,42 @@
 package cn.game.util;
 
-import java.io.File;
-import java.io.FileInputStream;
-import java.io.IOException;
-import java.lang.instrument.ClassDefinition;
 import java.lang.instrument.Instrumentation;
-import java.nio.file.Path;
-import java.nio.file.Paths;
-
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
-import cn.game.util.file.WatchDir;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * class 热更新 agent
- *  2020年9月10日 上午10:42:55
- * @author SYQ
+ * 历史遗留热更新代理兼容壳（已废弃）。
+ * <p>
+ * 已彻底移除无鉴权 {@code ./cn} 目录 {@code WatchDir} 自动监听、存在截断与泄漏风险的
+ * {@code fileToBytes(in.available())} 及无结构预检的 {@code redefineClasses(Path)}。
+ * 新部署请使用独立零依赖模块 {@code hotupdate-agent} 产出的 {@code hotupdate-1.0.jar}
+ * ({@code cn.game.hotupdate.agent.HotUpdateAgent}) 并通过 {@code -javaagent:hotupdate-1.0.jar} 挂载。
+ * </p>
+ *
+ * @author shuyongqiang
+ * @deprecated 请改用 {@code cn.game.hotupdate.agent.HotUpdateAgent}
  */
+@Deprecated
 public class HotUpdateAgent {
 
-	private static Instrumentation instrumentation;
-//	private static Path userPath = Paths.get("D:/work/Game/bin");
-	// 生产环境，从工作目录里的cn目录下加载class文件
-	private static Path userPath = Paths.get(System.getProperty("user.dir") + File.separator + "cn");
-	private static final Logger log = LoggerFactory.getLogger(HotUpdateAgent.class);
+	private static final AtomicReference<Instrumentation> INSTRUMENTATION = new AtomicReference<>();
+
+	public static void premain(String args, Instrumentation inst) {
+		if (inst != null) {
+			INSTRUMENTATION.set(inst);
+		}
+	}
 
 	public static void agentmain(String args, Instrumentation inst) {
-		instrumentation = inst;
-		log.info("class 热更新 agent 启动成功....");
-		// class根目录
-		try {
-			WatchDir watchDir = new WatchDir(userPath, true, HotUpdateAgent::redefineClasses);
-			watchDir.start();
-//			WatchDir.main(new String[] { "-r", userPath.toString() });
-		} catch (Exception e) {
-			e.printStackTrace();
-			log.error("热更新异常", e);
+		if (inst != null) {
+			INSTRUMENTATION.set(inst);
 		}
 	}
 
-	public static void redefineClasses(Path replaceFile) {
-		if (!replaceFile.toString().endsWith(".class")) {
-			return;
-		}
-
-		log.info("准备 redefine  class 【{}】", replaceFile.getFileName());
-		String rootString = userPath.toString();
-		// 去掉绝对路径的工程前缀
-		String classPath = replaceFile.toString().substring(rootString.length() + 1, replaceFile.toString().length());
-		// 路径分隔符替换成.
-		classPath = classPath.replace(File.separator, ".");
-		// 去掉末尾的.class,最终包.类名称
-		int index = classPath.lastIndexOf(".");
-		classPath = classPath.substring(0, index);
-
-		try {
-			File file = replaceFile.toFile();
-			byte[] bytes = fileToBytes(file);
-			Class<?> replaceClass = Class.forName(classPath);
-			ClassDefinition classDefinition = new ClassDefinition(replaceClass, bytes);
-			instrumentation.redefineClasses(classDefinition);
-			log.info("redefine class 【{}】 成功, 文件大小 【{}】： ", replaceFile.getFileName(), bytes.length);
-		} catch (Throwable e) {
-			e.printStackTrace();
-			log.error("热更新class失败 ： " + replaceFile.getFileName(), e);
-		}
+	public static Instrumentation getInstrumentation() {
+		return INSTRUMENTATION.get();
 	}
 
-	public static byte[] fileToBytes(File file) throws IOException {
-		FileInputStream in = new FileInputStream(file);
-		byte[] bytes = new byte[in.available()];
-		in.read(bytes);
-		in.close();
-		return bytes;
+	public static boolean isActive() {
+		return INSTRUMENTATION.get() != null;
 	}
 }

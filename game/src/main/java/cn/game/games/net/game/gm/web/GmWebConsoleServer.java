@@ -51,6 +51,9 @@ import cn.game.games.net.game.gm.acceptance.ModuleAcceptanceReport;
 import cn.game.games.net.game.gm.proto.ProtocolSimulationService;
 import cn.game.games.net.game.gm.proto.ProtocolSimulationService.ProtoInvokeRequest;
 import cn.game.games.net.game.gm.proto.VirtualGameClient;
+import cn.game.games.net.game.gm.hotupdate.CodeHotUpdateManager;
+import cn.game.games.net.game.gm.hotupdate.HotUpdateClusterCoordinator;
+import cn.game.games.net.game.gm.hotupdate.HotUpdateClusterCoordinator.HotUpdateConflictException;
 import cn.game.games.net.game.gm.repair.OpsRepairBatchManager;
 import cn.game.games.net.game.gm.repair.OpsRepairService;
 import cn.game.games.net.game.gm.repair.patch.HotRepairPatchClusterCoordinator;
@@ -1645,6 +1648,369 @@ public class GmWebConsoleServer {
 			});
 		});
 
+		// 35. GET /gm-console/api/ops/hotupdate/status (READONLY 查询本服/集群代码热更新脱敏状态，不泄露物理目录路径与原始字节码)
+		router.get("/gm-console/api/ops/hotupdate/status").handler(ctx -> {
+			if (!requireRole(ctx, GmRole.READONLY)) {
+				return;
+			}
+			String clusterParam = ctx.request().getParam("cluster");
+			final boolean cluster;
+			if (clusterParam == null || clusterParam.isBlank()) {
+				cluster = true;
+			} else if ("true".equalsIgnoreCase(clusterParam.trim())) {
+				cluster = true;
+			} else if ("false".equalsIgnoreCase(clusterParam.trim())) {
+				cluster = false;
+			} else {
+				ctx.response().setStatusCode(400);
+				sendJson(ctx, GmResult.fail(ErrorMsgEnum.request_parameter_error, "cluster 参数必须为 true 或 false: " + clusterParam));
+				return;
+			}
+			effectiveVertx.executeBlocking(() -> {
+				return HotUpdateClusterCoordinator.getInstance().queryClusterStatus(cluster);
+			}, false).onComplete(ar -> {
+				if (ar.succeeded()) {
+					sendJson(ctx, GmResult.success("ok", ar.result()));
+				} else {
+					log.error("查询代码热更新状态异常 cluster={}", cluster, ar.cause());
+					sendJson(ctx, GmResult.fail(ErrorMsgEnum.unknown, "查询代码热更新状态异常: " + ar.cause().getMessage()));
+				}
+			});
+		});
+
+		// 36. GET /gm-console/api/ops/hotupdate/available (ADMIN 只读扫描受控目录候选 .class/.zip/.jar 与 SHA-256)
+		router.get("/gm-console/api/ops/hotupdate/available").handler(ctx -> {
+			if (!requireRole(ctx, GmRole.ADMIN)) {
+				return;
+			}
+			GmAuthPrincipal principal = getPrincipal(ctx);
+			long startNs = System.nanoTime();
+			effectiveVertx.executeBlocking(() -> {
+				Map<String, Object> data = new LinkedHashMap<>();
+				data.put("scope", HotUpdateClusterCoordinator.SCOPE_GAME_CLUSTER);
+				data.put("enabled", GmSecurityPolicy.isCodeHotUpdateEnabled());
+				data.put("hotUpdateDir", GmSecurityPolicy.resolveCodeHotUpdateDir().toString());
+				data.put("allowedPackages", GmSecurityPolicy.resolveCodeHotUpdateAllowedPackages());
+				data.put("maxBytes", GmSecurityPolicy.resolveCodeHotUpdateMaxBytes());
+				data.put("artifacts", CodeHotUpdateManager.getInstance().listAvailableArtifacts());
+				return data;
+			}, false).onComplete(ar -> {
+				long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs);
+				if (ar.succeeded()) {
+					Map<String, Object> resData = ar.result();
+					GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/hotupdate/available",
+							"hotupdate.available", 0L, false, Collections.emptyMap(), true, 0,
+							"artifacts=" + ((Collection<?>) resData.get("artifacts")).size(), 0, elapsedMs);
+					sendJson(ctx, GmResult.success("ok", resData));
+				} else {
+					log.error("扫描代码热更新受控目录异常", ar.cause());
+					GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/hotupdate/available",
+							"hotupdate.available", 0L, false, Collections.emptyMap(), false,
+							ErrorMsgEnum.unknown.getId(), ar.cause().getMessage(), 0, elapsedMs);
+					sendJson(ctx, GmResult.fail(ErrorMsgEnum.unknown, "扫描代码热更新受控目录异常: " + ar.cause().getMessage()));
+				}
+			});
+		});
+
+		// 37. POST /gm-console/api/ops/hotupdate/dryrun (ADMIN + 非空 reason 全集群结构预检并签发一次性 dryRunToken)
+		router.post("/gm-console/api/ops/hotupdate/dryrun").handler(ctx -> {
+			if (!requireRole(ctx, GmRole.ADMIN)) {
+				return;
+			}
+			GmAuthPrincipal principal = getPrincipal(ctx);
+			JsonObject json = parseJsonBody(ctx, true);
+			if (json == null) {
+				GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/hotupdate/dryrun",
+						"hotupdate.dryrun", 0L, true, Collections.emptyMap(), false,
+						ErrorMsgEnum.request_parameter_error.getId(), "请求体为空或非合法JSON", 0, 0L);
+				return;
+			}
+			final String artifactName;
+			final String expectedSha256;
+			final String reason;
+			try {
+				artifactName = parseStrictString(json, "artifactName", "");
+				expectedSha256 = parseStrictString(json, "expectedSha256", "");
+				reason = parseStrictString(json, "reason", "");
+			} catch (IllegalArgumentException e) {
+				String errMsg = e.getMessage();
+				GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/hotupdate/dryrun",
+						"hotupdate.dryrun", 0L, true, json.getMap(), false,
+						ErrorMsgEnum.request_parameter_error.getId(), errMsg, 0, 0L);
+				ctx.response().setStatusCode(400);
+				sendJson(ctx, GmResult.fail(ErrorMsgEnum.request_parameter_error, errMsg));
+				return;
+			}
+
+			Map<String, Object> auditArgs = new LinkedHashMap<>();
+			auditArgs.put("artifactName", artifactName);
+			auditArgs.put("expectedSha256", expectedSha256);
+			auditArgs.put("reason", reason);
+
+			if (!GmSecurityPolicy.isCodeHotUpdateEnabled()) {
+				String errMsg = "代码热更新开关未启用 (gm.hotupdate.enabled=false)";
+				GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/hotupdate/dryrun",
+						"hotupdate.dryrun", 0L, true, auditArgs, false,
+						ErrorMsgEnum.production_gm_not_allow.getId(), errMsg, 0, 0L);
+				ctx.response().setStatusCode(400);
+				sendJson(ctx, GmResult.fail(ErrorMsgEnum.production_gm_not_allow, errMsg));
+				return;
+			}
+			if (artifactName.isBlank() || expectedSha256.isBlank() || reason.isBlank()) {
+				String errMsg = "artifactName、expectedSha256 与 reason 均不能为空";
+				GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/hotupdate/dryrun",
+						"hotupdate.dryrun", 0L, true, auditArgs, false,
+						ErrorMsgEnum.request_parameter_error.getId(), errMsg, 0, 0L);
+				ctx.response().setStatusCode(400);
+				sendJson(ctx, GmResult.fail(ErrorMsgEnum.request_parameter_error, errMsg));
+				return;
+			}
+
+			String traceId = UUID.randomUUID().toString();
+			long startNs = System.nanoTime();
+			effectiveVertx.executeBlocking(() -> {
+				return HotUpdateClusterCoordinator.getInstance().dryRunCluster(
+						artifactName, expectedSha256, principal.getOperator(), reason, traceId);
+			}, false).onComplete(ar -> {
+				long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs);
+				if (ar.succeeded()) {
+					Map<String, Object> report = ar.result();
+					boolean ok = Boolean.TRUE.equals(report.get("ok"));
+					String summary = String.valueOf(report.getOrDefault("summary", ok ? "ok" : "failed"));
+					GmResult res = ok ? GmResult.success(summary, report)
+							: GmResult.fail(ErrorMsgEnum.request_parameter_error, summary);
+					res.setData(report);
+					res.withTraceId(traceId).withDryRun(true).withElapsedMs(elapsedMs);
+					GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/hotupdate/dryrun",
+							"hotupdate.dryrun", 0L, true, auditArgs, ok,
+							ok ? 0 : res.getErrorCode(), summary, 0, elapsedMs);
+					if (!ok) {
+						ctx.response().setStatusCode(400);
+					}
+					sendJson(ctx, res);
+				} else if (ar.cause() instanceof HotUpdateConflictException conflict) {
+					GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/hotupdate/dryrun",
+							"hotupdate.dryrun", 0L, true, auditArgs, false,
+							ErrorMsgEnum.request_parameter_error.getId(), conflict.getMessage(), 0, elapsedMs);
+					ctx.response().setStatusCode(409);
+					sendJson(ctx, GmResult.fail(ErrorMsgEnum.request_parameter_error, conflict.getMessage()));
+				} else {
+					log.error("代码热更新 DryRun 异常 artifact={}", artifactName, ar.cause());
+					GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/hotupdate/dryrun",
+							"hotupdate.dryrun", 0L, true, auditArgs, false,
+							ErrorMsgEnum.unknown.getId(), ar.cause().getMessage(), 0, elapsedMs);
+					sendJson(ctx, GmResult.fail(ErrorMsgEnum.unknown, "代码热更新 DryRun 异常: " + ar.cause().getMessage()));
+				}
+			});
+		});
+
+		// 38. POST /gm-console/api/ops/hotupdate/apply (ADMIN + 非空 reason + 有效 dryRunToken 全集群应用与失败自动补偿回滚)
+		router.post("/gm-console/api/ops/hotupdate/apply").handler(ctx -> {
+			if (!requireRole(ctx, GmRole.ADMIN)) {
+				return;
+			}
+			GmAuthPrincipal principal = getPrincipal(ctx);
+			JsonObject json = parseJsonBody(ctx, true);
+			if (json == null) {
+				GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/hotupdate/apply",
+						"hotupdate.apply", 0L, false, Collections.emptyMap(), false,
+						ErrorMsgEnum.request_parameter_error.getId(), "请求体为空或非合法JSON", 0, 0L);
+				return;
+			}
+			final String artifactName;
+			final String expectedSha256;
+			final String dryRunToken;
+			final String reason;
+			try {
+				artifactName = parseStrictString(json, "artifactName", "");
+				expectedSha256 = parseStrictString(json, "expectedSha256", "");
+				dryRunToken = parseStrictString(json, "dryRunToken", "");
+				reason = parseStrictString(json, "reason", "");
+			} catch (IllegalArgumentException e) {
+				String errMsg = e.getMessage();
+				GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/hotupdate/apply",
+						"hotupdate.apply", 0L, false, json.getMap(), false,
+						ErrorMsgEnum.request_parameter_error.getId(), errMsg, 0, 0L);
+				ctx.response().setStatusCode(400);
+				sendJson(ctx, GmResult.fail(ErrorMsgEnum.request_parameter_error, errMsg));
+				return;
+			}
+
+			Map<String, Object> auditArgs = new LinkedHashMap<>();
+			auditArgs.put("artifactName", artifactName);
+			auditArgs.put("expectedSha256", expectedSha256);
+			auditArgs.put("hasDryRunToken", !dryRunToken.isBlank());
+			auditArgs.put("reason", reason);
+
+			if (!GmSecurityPolicy.isCodeHotUpdateEnabled()) {
+				String errMsg = "代码热更新开关未启用 (gm.hotupdate.enabled=false)";
+				GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/hotupdate/apply",
+						"hotupdate.apply", 0L, false, auditArgs, false,
+						ErrorMsgEnum.production_gm_not_allow.getId(), errMsg, 0, 0L);
+				ctx.response().setStatusCode(400);
+				sendJson(ctx, GmResult.fail(ErrorMsgEnum.production_gm_not_allow, errMsg));
+				return;
+			}
+			if (artifactName.isBlank() || expectedSha256.isBlank() || dryRunToken.isBlank() || reason.isBlank()) {
+				String errMsg = "artifactName、expectedSha256、dryRunToken 与 reason 均不能为空（禁止跳过 DryRun 直接应用）";
+				GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/hotupdate/apply",
+						"hotupdate.apply", 0L, false, auditArgs, false,
+						ErrorMsgEnum.request_parameter_error.getId(), errMsg, 0, 0L);
+				ctx.response().setStatusCode(400);
+				sendJson(ctx, GmResult.fail(ErrorMsgEnum.request_parameter_error, errMsg));
+				return;
+			}
+
+			String traceId = UUID.randomUUID().toString();
+			long startNs = System.nanoTime();
+			effectiveVertx.executeBlocking(() -> {
+				return HotUpdateClusterCoordinator.getInstance().applyCluster(
+						artifactName, expectedSha256, dryRunToken, principal.getOperator(), reason, traceId);
+			}, false).onComplete(ar -> {
+				long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs);
+				if (ar.succeeded()) {
+					Map<String, Object> report = ar.result();
+					boolean ok = Boolean.TRUE.equals(report.get("ok"));
+					String status = String.valueOf(report.getOrDefault("status", ""));
+					String summary = String.valueOf(report.getOrDefault("summary", ok ? "ok" : "failed"));
+					GmResult res = ok ? GmResult.success(summary, report)
+							: GmResult.fail(ErrorMsgEnum.request_parameter_error, summary);
+					res.setData(report);
+					res.withTraceId(traceId).withElapsedMs(elapsedMs);
+					auditArgs.put("txId", report.getOrDefault("txId", ""));
+					auditArgs.put("consistent", report.getOrDefault("consistent", true));
+					auditArgs.put("rolledBack", report.getOrDefault("rolledBack", false));
+					GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/hotupdate/apply",
+							"hotupdate.apply", 0L, false, auditArgs, ok,
+							ok ? 0 : res.getErrorCode(), summary, 0, elapsedMs);
+					if (!ok && isClientValidationHotUpdateStatus(status)) {
+						ctx.response().setStatusCode(400);
+					}
+					sendJson(ctx, res);
+				} else if (ar.cause() instanceof HotUpdateConflictException conflict) {
+					GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/hotupdate/apply",
+							"hotupdate.apply", 0L, false, auditArgs, false,
+							ErrorMsgEnum.request_parameter_error.getId(), conflict.getMessage(), 0, elapsedMs);
+					ctx.response().setStatusCode(409);
+					sendJson(ctx, GmResult.fail(ErrorMsgEnum.request_parameter_error, conflict.getMessage()));
+				} else {
+					log.error("代码热更新 Apply 异常 artifact={}", artifactName, ar.cause());
+					GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/hotupdate/apply",
+							"hotupdate.apply", 0L, false, auditArgs, false,
+							ErrorMsgEnum.unknown.getId(), ar.cause().getMessage(), 0, elapsedMs);
+					sendJson(ctx, GmResult.fail(ErrorMsgEnum.unknown, "代码热更新 Apply 异常: " + ar.cause().getMessage()));
+				}
+			});
+		});
+
+		// 39. POST /gm-console/api/ops/hotupdate/rollback (ADMIN + 非空 reason，支持 mode=TX|PREVIOUS|BASELINE)
+		router.post("/gm-console/api/ops/hotupdate/rollback").handler(ctx -> {
+			if (!requireRole(ctx, GmRole.ADMIN)) {
+				return;
+			}
+			GmAuthPrincipal principal = getPrincipal(ctx);
+			JsonObject json = parseJsonBody(ctx, true);
+			if (json == null) {
+				GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/hotupdate/rollback",
+						"hotupdate.rollback", 0L, false, Collections.emptyMap(), false,
+						ErrorMsgEnum.request_parameter_error.getId(), "请求体为空或非合法JSON", 0, 0L);
+				return;
+			}
+			final String mode;
+			final String txId;
+			final String reason;
+			try {
+				mode = parseStrictString(json, "mode", "PREVIOUS");
+				txId = parseStrictString(json, "txId", "");
+				reason = parseStrictString(json, "reason", "");
+			} catch (IllegalArgumentException e) {
+				String errMsg = e.getMessage();
+				GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/hotupdate/rollback",
+						"hotupdate.rollback", 0L, false, json.getMap(), false,
+						ErrorMsgEnum.request_parameter_error.getId(), errMsg, 0, 0L);
+				ctx.response().setStatusCode(400);
+				sendJson(ctx, GmResult.fail(ErrorMsgEnum.request_parameter_error, errMsg));
+				return;
+			}
+
+			Map<String, Object> auditArgs = new LinkedHashMap<>();
+			auditArgs.put("mode", mode);
+			auditArgs.put("txId", txId);
+			auditArgs.put("reason", reason);
+
+			if (reason.isBlank() || ("TX".equalsIgnoreCase(mode) && txId.isBlank())) {
+				String errMsg = reason.isBlank() ? "回滚原因 reason 不能为空" : "mode=TX 回滚必须指定 txId";
+				GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/hotupdate/rollback",
+						"hotupdate.rollback", 0L, false, auditArgs, false,
+						ErrorMsgEnum.request_parameter_error.getId(), errMsg, 0, 0L);
+				ctx.response().setStatusCode(400);
+				sendJson(ctx, GmResult.fail(ErrorMsgEnum.request_parameter_error, errMsg));
+				return;
+			}
+
+			String traceId = UUID.randomUUID().toString();
+			long startNs = System.nanoTime();
+			effectiveVertx.executeBlocking(() -> {
+				return HotUpdateClusterCoordinator.getInstance().rollbackCluster(
+						mode, txId, principal.getOperator(), reason, traceId);
+			}, false).onComplete(ar -> {
+				long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs);
+				if (ar.succeeded()) {
+					Map<String, Object> report = ar.result();
+					boolean ok = Boolean.TRUE.equals(report.get("ok"));
+					String status = String.valueOf(report.getOrDefault("status", ""));
+					String summary = String.valueOf(report.getOrDefault("summary", ok ? "ok" : "failed"));
+					GmResult res = ok ? GmResult.success(summary, report)
+							: GmResult.fail(ErrorMsgEnum.request_parameter_error, summary);
+					res.setData(report);
+					res.withTraceId(traceId).withElapsedMs(elapsedMs);
+					auditArgs.put("consistent", report.getOrDefault("consistent", true));
+					GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/hotupdate/rollback",
+							"hotupdate.rollback", 0L, false, auditArgs, ok,
+							ok ? 0 : res.getErrorCode(), summary, 0, elapsedMs);
+					if (!ok && isClientValidationHotUpdateStatus(status)) {
+						ctx.response().setStatusCode(400);
+					}
+					sendJson(ctx, res);
+				} else if (ar.cause() instanceof HotUpdateConflictException conflict) {
+					GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/hotupdate/rollback",
+							"hotupdate.rollback", 0L, false, auditArgs, false,
+							ErrorMsgEnum.request_parameter_error.getId(), conflict.getMessage(), 0, elapsedMs);
+					ctx.response().setStatusCode(409);
+					sendJson(ctx, GmResult.fail(ErrorMsgEnum.request_parameter_error, conflict.getMessage()));
+				} else {
+					log.error("代码热更新 Rollback 异常 mode={}, txId={}", mode, txId, ar.cause());
+					GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/hotupdate/rollback",
+							"hotupdate.rollback", 0L, false, auditArgs, false,
+							ErrorMsgEnum.unknown.getId(), ar.cause().getMessage(), 0, elapsedMs);
+					sendJson(ctx, GmResult.fail(ErrorMsgEnum.unknown, "代码热更新 Rollback 异常: " + ar.cause().getMessage()));
+				}
+			});
+		});
+
+		// 40. GET /gm-console/api/ops/hotupdate/audit (READONLY 过滤 hotupdate.* 持久化审计记录)
+		router.get("/gm-console/api/ops/hotupdate/audit").handler(ctx -> {
+			if (!requireRole(ctx, GmRole.READONLY)) {
+				return;
+			}
+			String operator = ctx.request().getParam("operator");
+			String onlyFailedParam = ctx.request().getParam("onlyFailed");
+			Boolean onlyFailed = "true".equalsIgnoreCase(onlyFailedParam) ? Boolean.TRUE : null;
+			int limit = 50;
+			String limitStr = ctx.request().getParam("limit");
+			if (limitStr != null && !limitStr.isBlank()) {
+				try {
+					limit = Integer.parseInt(limitStr.trim());
+				} catch (NumberFormatException e) {
+					ctx.response().setStatusCode(400);
+					sendJson(ctx, GmResult.fail(ErrorMsgEnum.request_parameter_error, "limit 必须为整数"));
+					return;
+				}
+			}
+			Map<String, Object> data = GmAuditLogService.getInstance().query(operator, "hotupdate.", null, onlyFailed, limit);
+			sendJson(ctx, GmResult.success("ok", data));
+		});
+
 		// 5. 静态首页单页控制台
 		Handler<RoutingContext> indexHandler = ctx -> {
 			String html = loadIndexHtml();
@@ -1658,6 +2024,16 @@ public class GmWebConsoleServer {
 		router.get("/gm-console/index.html").handler(indexHandler);
 
 		return router;
+	}
+
+	private static boolean isClientValidationHotUpdateStatus(String status) {
+		return "HOTUPDATE_DISABLED".equals(status)
+				|| "INVALID_PARAMS".equals(status)
+				|| "INVALID_OR_EXPIRED_DRYRUN_TOKEN".equals(status)
+				|| "DRYRUN_TOKEN_MISMATCH".equals(status)
+				|| "CLUSTER_TOPOLOGY_CHANGED".equals(status)
+				|| "INVALID_ROLLBACK_MODE".equals(status)
+				|| "INVALID_TX_ID".equals(status);
 	}
 
 	private static final String CTX_PRINCIPAL_KEY = "gmPrincipal";

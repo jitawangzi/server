@@ -33,6 +33,8 @@ public final class RuntimeIdentityInventory {
     private final Path root;
     /** 记录启动前的实际 XML 加载代数；文件恢复不能恢复旧代数。 */
     private final long resourceVersion = cn.game.util.file.WatchServiceManager.getInstance().resourceVersion();
+    /** 记录启动前的受控字节码热更新代数；发生重定义（含回滚）后永久拒绝严格运行身份。 */
+    private final long hotUpdateGeneration = cn.game.core.hotupdate.HotUpdateRuntimeState.redefineGeneration();
 
     /**
      * 注册变化观察；必须在业务加载配置之前创建。
@@ -60,6 +62,7 @@ public final class RuntimeIdentityInventory {
      * @return 可公开给本地测试的白名单字段
      */
     public Map<String, String> capture(String targetId) throws Exception {
+        if (hotUpdateGeneration != cn.game.core.hotupdate.HotUpdateRuntimeState.redefineGeneration()) { throw new IllegalStateException("RUNTIME_CODE_HOT_UPDATED"); }
         if (resourceVersion != cn.game.util.file.WatchServiceManager.getInstance().resourceVersion()) { throw new IllegalStateException("RUNTIME_RESOURCE_CHANGED"); }
         if (changed.get()) { throw new IllegalStateException("RUNTIME_CONFIG_CHANGED"); }
         if (cn.game.util.runtime.FrozenApollo.enabled()) { cn.game.util.runtime.FrozenApollo.INSTANCE.assertUnchanged(); }
@@ -111,6 +114,7 @@ public final class RuntimeIdentityInventory {
         result.put("protocolSha256", digestPaths(root, List.of(Path.of(PbProtocol.class.getProtectionDomain().getCodeSource().getLocation().toURI()))));
         result.put("configSha256", digestValues(config));
         result.put("dataNamespace", "storage-sha256:" + digestValues(data));
+        if (hotUpdateGeneration != cn.game.core.hotupdate.HotUpdateRuntimeState.redefineGeneration()) { throw new IllegalStateException("RUNTIME_CODE_HOT_UPDATED"); }
         if (resourceVersion != cn.game.util.file.WatchServiceManager.getInstance().resourceVersion()) { throw new IllegalStateException("RUNTIME_RESOURCE_CHANGED"); }
         if (changed.get()) { throw new IllegalStateException("RUNTIME_CONFIG_CHANGED"); }
         if (cn.game.util.runtime.FrozenApollo.enabled()) { cn.game.util.runtime.FrozenApollo.INSTANCE.assertUnchanged(); }

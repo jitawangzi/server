@@ -703,6 +703,7 @@
             <button class="tab-btn active" data-ops-tab="health" onclick="switchOpsSubTab('health')">🩺 运行健康</button>
             <button class="tab-btn" data-ops-tab="players" onclick="switchOpsSubTab('players')">👤 玩家检索与校验</button>
             <button class="tab-btn" data-ops-tab="repair" onclick="switchOpsSubTab('repair')">🔧 在线修数</button>
+            <button class="tab-btn" data-ops-tab="hotupdate" onclick="switchOpsSubTab('hotupdate')">🔥 代码热更新</button>
             <button class="tab-btn" data-ops-tab="audit" onclick="switchOpsSubTab('audit')">📜 审计日志</button>
             <button class="tab-btn" data-ops-tab="config" onclick="switchOpsSubTab('config')">📚 配表与校验</button>
             <button class="tab-btn" data-ops-tab="cluster" onclick="switchOpsSubTab('cluster')">🌐 跨服与集群</button>
@@ -1826,6 +1827,7 @@
       if (subTab === "health") opsLoadHealth();
       else if (subTab === "players") opsRenderPlayersView();
       else if (subTab === "repair") opsRenderRepairView();
+      else if (subTab === "hotupdate") opsRenderHotUpdateView();
       else if (subTab === "audit") opsRenderAuditView();
       else if (subTab === "config") opsRenderConfigView();
       else if (subTab === "cluster") opsLoadCluster();
@@ -2952,6 +2954,400 @@ SHA-256: ${expectedSha256}
       const pre = document.getElementById("opsClusterPre");
       if (pre) pre.textContent = JSON.stringify(res, null, 2);
       showToast(res.ok ? "跨服运维操作执行成功" : ("执行拒绝: " + (res.message || "")), res.ok ? "ok" : "error");
+    }
+
+    // ==================== 三期：受控 JVM 字节码方法体热更新工作台 (opsHotUpdate*) ====================
+    const opsHotUpdateState = {
+      dryRunToken: "",
+      dryRunArtifact: "",
+      dryRunSha256: "",
+      dryRunExpiresAt: 0,
+      lastStatus: null
+    };
+
+    function opsHotUpdateIsAdmin() {
+      return Boolean(bootstrapData && bootstrapData.principal && bootstrapData.principal.role === "ADMIN");
+    }
+
+    function opsRenderHotUpdateView() {
+      const body = document.getElementById("opsTabBody");
+      if (!body) return;
+      const isAdmin = opsHotUpdateIsAdmin();
+      opsHotUpdateInvalidateDryRun();
+
+      body.innerHTML = `
+        <div style="background:rgba(245,158,11,0.1); border:1px solid rgba(245,158,11,0.45); border-left:4px solid #d97706; border-radius:8px; padding:10px 12px; margin-bottom:14px; font-size:0.8rem; line-height:1.6;">
+          <div style="font-weight:700; color:#b45309; margin-bottom:4px;">⚠️ JVM Instrumentation.redefineClasses 原生语义边界（请操作前务必确认）</div>
+          <div>1. <b>仅支持替换方法体</b>：严禁增删字段、增删方法、修改字段/方法签名或访问修饰符、修改父类/接口/Nest/Record/Sealed 结构（DryRun 会自动拦截）。</div>
+          <div>2. <b>不重跑静态初始化块 (&lt;clinit&gt;)</b>：修改静态初始化逻辑不会在运行中重新执行。</div>
+          <div>3. <b>不刷新编译期常量</b>：修改 <code>static final</code> 基本类型或字符串常量值不会更新调用方已内联的值。</div>
+          <div>4. <b>Lambda 与栈帧约束</b>：避免修改 Lambda 导致合成方法名/签名变化；当前仍在调用栈帧中执行的方法需退出重入后生效。适用范围：<b>GAME_CLUSTER (GameServer 集群)</b>。</div>
+        </div>
+
+        <!-- 1. 集群与 Agent 状态面板 -->
+        <div class="card" style="margin-bottom:14px;">
+          <div class="card-title" style="flex-wrap:wrap; gap:8px;">
+            <span>🛰️ 集群节点与 HotUpdateAgent 状态 (GAME_CLUSTER)</span>
+            <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+              <span id="opsHuEnabledBadge" class="badge">--</span>
+              <span id="opsHuConsistentBadge" class="badge">--</span>
+              <button class="btn btn-secondary" style="padding:4px 10px; font-size:0.78rem;" onclick="opsHotUpdateRefreshStatus(true)">🔄 刷新集群状态</button>
+              ${isAdmin ? `<button class="btn btn-secondary" style="padding:4px 10px; font-size:0.78rem;" onclick="opsHotUpdateScanAvailable()">📂 扫描受控目录制品</button>` : ""}
+            </div>
+          </div>
+          <div id="opsHuStatusWrap" style="font-size:0.8rem; color:var(--text-muted);">正在拉取 GameServer 集群代码热更新状态...</div>
+        </div>
+
+        <!-- 2. 受控目录制品扫描表 + 两段式热更向导 -->
+        <div class="card" style="margin-bottom:14px;">
+          <div class="card-title" style="flex-wrap:wrap; gap:8px;">
+            <span>🔥 两段式受控热更新向导（Phase 1 全集群 DryRun → Phase 2 原子 Apply）</span>
+            <span id="opsHuTokenBadge" class="badge">未预检 (Apply 已锁定)</span>
+          </div>
+          ${isAdmin ? `
+          <div id="opsHuAvailableWrap" style="font-size:0.78rem; color:var(--text-muted); margin-bottom:10px;">
+            点击上方「扫描受控目录制品」列出本机 <code>gm.hotupdate.dir</code> 下的候选 <code>.class/.zip/.jar</code> 与 SHA-256（一键填入下方表单）。
+          </div>
+          <div style="display:grid; grid-template-columns:1.3fr 1.8fr 1.4fr; gap:8px; margin-bottom:10px;">
+            <div class="form-group" style="margin-bottom:0;">
+              <label style="font-size:0.78rem;">受控目录制品路径 (artifactName):</label>
+              <input type="text" id="opsHuArtifactName" placeholder="例如 cn/game/games/module/Foo.class 或 fix-01.zip" oninput="opsHotUpdateInvalidateDryRun()" />
+            </div>
+            <div class="form-group" style="margin-bottom:0;">
+              <label style="font-size:0.78rem;">预期 SHA-256 (64位小写十六进制):</label>
+              <input type="text" id="opsHuExpectedSha256" placeholder="64位 SHA-256 摘要" style="font-family:monospace;" oninput="opsHotUpdateInvalidateDryRun()" />
+            </div>
+            <div class="form-group" style="margin-bottom:0;">
+              <label style="font-size:0.78rem;">操作原因 reason (必填，写入持久化审计):</label>
+              <input type="text" id="opsHuReason" placeholder="例如：工单#3001 修复活动奖励方法体" oninput="opsHotUpdateRefreshApplyBtn()" />
+            </div>
+          </div>
+          <div style="display:flex; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
+            <button class="btn" id="btnOpsHuDryRun" onclick="opsHotUpdateDryRun()">1. 全集群 DryRun 结构预检</button>
+            <button class="btn btn-danger" id="btnOpsHuApply" disabled onclick="opsHotUpdateApply()">2. 确认全集群应用 (Apply)</button>
+          </div>
+          ` : `<div style="font-size:0.8rem; color:var(--text-muted); margin-bottom:10px;">当前为只读视图（仅 ADMIN 角色可执行制品扫描、全集群 DryRun、Apply 与回滚操作）。</div>`}
+          <div id="opsHuWizardResult" style="font-size:0.8rem; color:var(--text-muted);">等待执行全集群 DryRun 预检...</div>
+        </div>
+
+        <!-- 3. 快照历史与一键回滚区 -->
+        <div class="card" style="margin-bottom:14px;">
+          <div class="card-title" style="flex-wrap:wrap; gap:8px;">
+            <span>⏪ 字节码快照历史与集群回滚</span>
+            ${isAdmin ? `
+            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+              <button class="btn btn-secondary" style="padding:4px 10px; font-size:0.78rem;" onclick="opsHotUpdateRollback('PREVIOUS', '')">↩️ 回滚上一批 (PREVIOUS)</button>
+              <button class="btn btn-danger" style="padding:4px 10px; font-size:0.78rem;" onclick="opsHotUpdateRollback('BASELINE', '')">🧹 回滚至初始基线 (BASELINE)</button>
+            </div>` : ""}
+          </div>
+          <div id="opsHuHistoryWrap" style="font-size:0.8rem; color:var(--text-muted);">正在加载快照历史...</div>
+        </div>
+
+        <!-- 4. 热更新审计记录表 -->
+        <div class="card" style="margin-bottom:0;">
+          <div class="card-title" style="flex-wrap:wrap; gap:8px;">
+            <span>📜 代码热更新审计记录 (hotupdate.*)</span>
+            <button class="btn btn-secondary" style="padding:4px 10px; font-size:0.78rem;" onclick="opsHotUpdateLoadAudit()">🔄 刷新审计</button>
+          </div>
+          <div id="opsHuAuditWrap" style="font-size:0.8rem; color:var(--text-muted);">正在加载热更新审计日志...</div>
+        </div>
+      `;
+
+      opsHotUpdateRefreshStatus(true);
+      opsHotUpdateLoadAudit();
+    }
+
+    function opsHotUpdateInvalidateDryRun() {
+      opsHotUpdateState.dryRunToken = "";
+      opsHotUpdateState.dryRunArtifact = "";
+      opsHotUpdateState.dryRunSha256 = "";
+      opsHotUpdateState.dryRunExpiresAt = 0;
+      const badge = document.getElementById("opsHuTokenBadge");
+      if (badge) {
+        badge.className = "badge";
+        badge.textContent = "未预检 (Apply 已锁定)";
+      }
+      opsHotUpdateRefreshApplyBtn();
+    }
+
+    function opsHotUpdateRefreshApplyBtn() {
+      const btn = document.getElementById("btnOpsHuApply");
+      if (!btn) return;
+      const artifact = (document.getElementById("opsHuArtifactName")?.value || "").trim();
+      const sha = (document.getElementById("opsHuExpectedSha256")?.value || "").trim().toLowerCase();
+      const reason = (document.getElementById("opsHuReason")?.value || "").trim();
+      const valid = Boolean(
+        opsHotUpdateState.dryRunToken
+        && opsHotUpdateState.dryRunArtifact === artifact
+        && opsHotUpdateState.dryRunSha256 === sha
+        && opsHotUpdateState.dryRunExpiresAt > Date.now()
+        && reason
+      );
+      btn.disabled = !valid;
+    }
+
+    function opsHotUpdateSelectArtifact(artifactName, sha256) {
+      const aEl = document.getElementById("opsHuArtifactName");
+      const sEl = document.getElementById("opsHuExpectedSha256");
+      if (aEl) aEl.value = artifactName || "";
+      if (sEl) sEl.value = sha256 || "";
+      opsHotUpdateInvalidateDryRun();
+      showToast("已填入热更新制品与 SHA-256，请先执行全集群 DryRun 预检", "ok");
+    }
+
+    async function opsHotUpdateRefreshStatus(cluster = true) {
+      const wrap = document.getElementById("opsHuStatusWrap");
+      const histWrap = document.getElementById("opsHuHistoryWrap");
+      const enabledBadge = document.getElementById("opsHuEnabledBadge");
+      const consistentBadge = document.getElementById("opsHuConsistentBadge");
+      if (!wrap) return;
+      const res = await apiRequest(`/gm-console/api/ops/hotupdate/status?cluster=${cluster ? "true" : "false"}`);
+      if (!res.ok || !res.data) {
+        wrap.innerHTML = `<div style="color:var(--danger-text);">加载热更新集群状态失败: ${escapeHtmlInline(res.summary || res.message || "")}</div>`;
+        return;
+      }
+      const d = res.data;
+      opsHotUpdateState.lastStatus = d;
+      if (enabledBadge) {
+        enabledBadge.className = `badge ${d.enabled ? "badge-clock" : "badge-prod"}`;
+        enabledBadge.textContent = d.enabled ? "hotupdate.enabled=true" : "hotupdate.enabled=false";
+      }
+      if (consistentBadge) {
+        consistentBadge.className = `badge ${d.consistent ? "badge-clock" : "badge-prod"}`;
+        consistentBadge.textContent = d.consistent ? "集群一致" : "集群存在差异";
+      }
+      const nodes = Array.isArray(d.nodes) ? d.nodes : [];
+      wrap.innerHTML = `
+        <div style="font-size:0.78rem; color:var(--text-muted); margin-bottom:8px;">
+          适用范围: <b>${escapeHtmlInline(d.scope || "GAME_CLUSTER")}</b> — ${escapeHtmlInline(d.scopeDescription || "")}
+        </div>
+        <table style="width:100%; border-collapse:collapse; font-size:0.78rem;">
+          <thead>
+            <tr style="background:var(--surface-subtle); border-bottom:1px solid var(--border-color); text-align:left;">
+              <th style="padding:5px 6px;">GameServer 节点</th>
+              <th style="padding:5px 6px;">开关</th>
+              <th style="padding:5px 6px;">Agent 状态 / 模式</th>
+              <th style="padding:5px 6px;">活跃批次 / 修改类数</th>
+              <th style="padding:5px 6px;">重定义代数</th>
+              <th style="padding:5px 6px;">详情</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${nodes.map(n => `
+              <tr style="border-bottom:1px solid var(--row-border);">
+                <td style="padding:5px 6px;"><code>${escapeHtmlInline(n.serverId || "--")}</code> ${n.local ? "<span class='badge'>本服</span>" : ""}</td>
+                <td style="padding:5px 6px;">${n.enabled ? "<span style='color:var(--success-text);'>ON</span>" : "<span style='color:var(--text-muted);'>OFF</span>"}</td>
+                <td style="padding:5px 6px;">${n.agentAvailable ? `<span class='badge badge-clock'>${escapeHtmlInline(n.attachMode || "ACTIVE")}</span>` : `<span class='badge badge-prod'>INACTIVE (${escapeHtmlInline(n.attachStatus || "NONE")})</span>`}</td>
+                <td style="padding:5px 6px;">${Number(n.activeBatchCount || 0)} 批 / ${Number(n.modifiedClassCount || 0)} 类</td>
+                <td style="padding:5px 6px;"><code>${Number(n.redefineGeneration || 0)}</code></td>
+                <td style="padding:5px 6px;">${n.ok ? escapeHtmlInline(n.statusDetail || "ok") : `<span style="color:var(--danger-text);">${escapeHtmlInline(n.error || "查询失败")}</span>`}</td>
+              </tr>
+            `).join("")}
+          </tbody>
+        </table>
+      `;
+
+      if (histWrap) {
+        const batches = Array.isArray(d.batches) ? d.batches : [];
+        const isAdmin = opsHotUpdateIsAdmin();
+        if (batches.length === 0) {
+          histWrap.innerHTML = `<div style="color:var(--text-muted);">当前节点无已生效的热更新批次，所有类均处于初始基线。</div>`;
+        } else {
+          histWrap.innerHTML = `
+            <table style="width:100%; border-collapse:collapse; font-size:0.78rem;">
+              <thead>
+                <tr style="background:var(--surface-subtle); border-bottom:1px solid var(--border-color); text-align:left;">
+                  <th style="padding:5px 6px;">批次 txId / rev</th>
+                  <th style="padding:5px 6px;">制品与类数</th>
+                  <th style="padding:5px 6px;">操作人 / 原因</th>
+                  <th style="padding:5px 6px;">受影响类</th>
+                  <th style="padding:5px 6px;">操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${batches.map((b, idx) => `
+                  <tr style="border-bottom:1px solid var(--row-border);">
+                    <td style="padding:5px 6px;"><code>${escapeHtmlInline(b.txId || "")}</code> <span class="badge">#${Number(b.revisionId || 0)}</span> ${idx === 0 ? "<span class='badge badge-clock'>栈顶</span>" : ""}</td>
+                    <td style="padding:5px 6px;"><code>${escapeHtmlInline(b.artifactName || "")}</code> (${Number(b.classCount || 0)} 类)</td>
+                    <td style="padding:5px 6px;">${escapeHtmlInline(b.operator || "")} — ${escapeHtmlInline(b.reason || "")}</td>
+                    <td style="padding:5px 6px;">${(Array.isArray(b.classes) ? b.classes : []).map(c => `<div><code>${escapeHtmlInline(c.className || "")}</code></div>`).join("")}</td>
+                    <td style="padding:5px 6px;">${isAdmin ? `<button class="btn btn-secondary" style="padding:3px 8px; font-size:0.75rem;" onclick="opsHotUpdateRollback('TX', '${escapeHtmlInline(b.txId || "")}')">撤销此批 (TX)</button>` : "--"}</td>
+                  </tr>
+                `).join("")}
+              </tbody>
+            </table>
+          `;
+        }
+      }
+    }
+
+    async function opsHotUpdateScanAvailable() {
+      const wrap = document.getElementById("opsHuAvailableWrap");
+      if (!wrap) return;
+      wrap.innerHTML = `正在扫描受控热更新目录...`;
+      const res = await apiRequest("/gm-console/api/ops/hotupdate/available");
+      if (!res.ok || !res.data) {
+        wrap.innerHTML = `<div style="color:var(--danger-text);">扫描失败: ${escapeHtmlInline(res.summary || res.message || "")}</div>`;
+        return;
+      }
+      const list = Array.isArray(res.data.artifacts) ? res.data.artifacts : [];
+      if (list.length === 0) {
+        wrap.innerHTML = `<div style="color:var(--text-muted);">受控目录 <code>${escapeHtmlInline(res.data.hotUpdateDir || "")}</code> 暂无合法 .class/.zip/.jar 制品。</div>`;
+        return;
+      }
+      wrap.innerHTML = `
+        <div style="margin-bottom:6px; color:var(--text-muted);">目录: <code>${escapeHtmlInline(res.data.hotUpdateDir || "")}</code> | 允许包: <code>${escapeHtmlInline((res.data.allowedPackages || []).join(", "))}</code></div>
+        <table style="width:100%; border-collapse:collapse; font-size:0.77rem;">
+          <thead>
+            <tr style="background:var(--surface-subtle); border-bottom:1px solid var(--border-color); text-align:left;">
+              <th style="padding:4px 6px;">制品路径</th>
+              <th style="padding:4px 6px;">类型</th>
+              <th style="padding:4px 6px;">大小</th>
+              <th style="padding:4px 6px;">SHA-256</th>
+              <th style="padding:4px 6px;">操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${list.map(it => `
+              <tr style="border-bottom:1px solid var(--row-border);">
+                <td style="padding:4px 6px;"><code>${escapeHtmlInline(it.artifactName || "")}</code></td>
+                <td style="padding:4px 6px;"><span class="badge">${escapeHtmlInline(it.type || "")}</span></td>
+                <td style="padding:4px 6px;">${Number(it.sizeBytes || 0)} B</td>
+                <td style="padding:4px 6px; font-family:monospace; font-size:0.72rem;">${escapeHtmlInline(it.sha256 || "")}</td>
+                <td style="padding:4px 6px;"><button class="btn btn-secondary" style="padding:2px 8px; font-size:0.74rem;" onclick="opsHotUpdateSelectArtifact('${escapeHtmlInline(it.artifactName || "")}', '${escapeHtmlInline(it.sha256 || "")}')">填入表单</button></td>
+              </tr>
+            `).join("")}
+          </tbody>
+        </table>
+      `;
+    }
+
+    async function opsHotUpdateDryRun() {
+      const artifactName = (document.getElementById("opsHuArtifactName")?.value || "").trim();
+      const expectedSha256 = (document.getElementById("opsHuExpectedSha256")?.value || "").trim().toLowerCase();
+      const reason = (document.getElementById("opsHuReason")?.value || "").trim();
+      if (!artifactName || !expectedSha256 || !reason) {
+        showToast("artifactName、expectedSha256 与 reason 均为必填项", "error");
+        return;
+      }
+      opsHotUpdateInvalidateDryRun();
+      const el = document.getElementById("opsHuWizardResult");
+      if (el) el.innerHTML = `正在向全部活跃 GameServer 并发执行 DryRun 结构兼容预检...`;
+      const res = await apiRequest("/gm-console/api/ops/hotupdate/dryrun", "POST", { artifactName, expectedSha256, reason });
+      const d = res.data || {};
+      if (res.ok && d.dryRunToken) {
+        opsHotUpdateState.dryRunToken = d.dryRunToken;
+        opsHotUpdateState.dryRunArtifact = artifactName;
+        opsHotUpdateState.dryRunSha256 = expectedSha256;
+        opsHotUpdateState.dryRunExpiresAt = Number(d.expiresAtEpochMs) || (Date.now() + 300000);
+        const badge = document.getElementById("opsHuTokenBadge");
+        if (badge) {
+          badge.className = "badge badge-clock";
+          badge.textContent = "DryRun 100% 通过 (Apply 已解锁)";
+        }
+        showToast("全集群 DryRun 预检 100% 通过，可确认 Apply", "ok");
+      } else {
+        showToast("DryRun 预检拒绝: " + (res.summary || res.message || ""), "error");
+      }
+      opsHotUpdateRefreshApplyBtn();
+      if (el) {
+        el.innerHTML = `
+          <div style="margin-bottom:6px; font-weight:600; color:${res.ok ? "var(--success-text)" : "var(--danger-text)"};">${escapeHtmlInline(res.summary || d.summary || "")}</div>
+          <pre style="max-height:300px;">${escapeHtmlInline(JSON.stringify(d, null, 2))}</pre>
+        `;
+      }
+      opsHotUpdateLoadAudit();
+    }
+
+    async function opsHotUpdateApply() {
+      const artifactName = (document.getElementById("opsHuArtifactName")?.value || "").trim();
+      const expectedSha256 = (document.getElementById("opsHuExpectedSha256")?.value || "").trim().toLowerCase();
+      const reason = (document.getElementById("opsHuReason")?.value || "").trim();
+      const dryRunToken = opsHotUpdateState.dryRunToken;
+      if (!dryRunToken) {
+        showToast("请先执行全集群 DryRun 预检", "error");
+        return;
+      }
+      if (!confirm(`确认向 GameServer 全集群应用代码热更新？\n制品: ${artifactName}\nSHA-256: ${expectedSha256}\n原因: ${reason}`)) {
+        return;
+      }
+      const el = document.getElementById("opsHuWizardResult");
+      if (el) el.innerHTML = `正在执行全集群原子字节码重定义（任一节点失败将自动补偿回滚）...`;
+      const res = await apiRequest("/gm-console/api/ops/hotupdate/apply", "POST", {
+        artifactName, expectedSha256, dryRunToken, reason
+      });
+      opsHotUpdateInvalidateDryRun();
+      const d = res.data || {};
+      if (el) {
+        el.innerHTML = `
+          <div style="margin-bottom:6px; font-weight:600; color:${res.ok ? "var(--success-text)" : "var(--danger-text)"};">${escapeHtmlInline(res.summary || d.summary || "")}</div>
+          <pre style="max-height:300px;">${escapeHtmlInline(JSON.stringify(d, null, 2))}</pre>
+        `;
+      }
+      showToast(res.ok ? "全集群代码热更新成功" : ("热更新失败: " + (res.summary || "")), res.ok ? "ok" : "error");
+      await opsHotUpdateRefreshStatus(true);
+      await opsHotUpdateLoadAudit();
+    }
+
+    async function opsHotUpdateRollback(mode, txId) {
+      const defaultReason = (document.getElementById("opsHuReason")?.value || "").trim();
+      const reason = prompt(`请输入集群回滚原因 (mode=${mode}${txId ? ", txId=" + txId : ""}，必填):`, defaultReason);
+      if (!reason || !reason.trim()) {
+        showToast("已取消回滚：原因 reason 不能为空", "warn");
+        return;
+      }
+      const res = await apiRequest("/gm-console/api/ops/hotupdate/rollback", "POST", {
+        mode, txId: txId || "", reason: reason.trim()
+      });
+      const el = document.getElementById("opsHuWizardResult");
+      if (el) {
+        el.innerHTML = `
+          <div style="margin-bottom:6px; font-weight:600; color:${res.ok ? "var(--success-text)" : "var(--danger-text)"};">${escapeHtmlInline(res.summary || "")}</div>
+          <pre style="max-height:300px;">${escapeHtmlInline(JSON.stringify(res.data || res, null, 2))}</pre>
+        `;
+      }
+      showToast(res.ok ? "集群回滚完成" : ("回滚异常: " + (res.summary || "")), res.ok ? "ok" : "error");
+      await opsHotUpdateRefreshStatus(true);
+      await opsHotUpdateLoadAudit();
+    }
+
+    async function opsHotUpdateLoadAudit() {
+      const wrap = document.getElementById("opsHuAuditWrap");
+      if (!wrap) return;
+      const res = await apiRequest("/gm-console/api/ops/hotupdate/audit?limit=50");
+      if (!res.ok || !res.data) {
+        wrap.innerHTML = `<div style="color:var(--danger-text);">加载审计日志失败: ${escapeHtmlInline(res.summary || res.message || "")}</div>`;
+        return;
+      }
+      const rows = Array.isArray(res.data.records) ? res.data.records : [];
+      if (rows.length === 0) {
+        wrap.innerHTML = `<div style="color:var(--text-muted);">暂无代码热更新审计记录。</div>`;
+        return;
+      }
+      wrap.innerHTML = `
+        <table style="width:100%; border-collapse:collapse; font-size:0.78rem;">
+          <thead>
+            <tr style="background:var(--surface-subtle); border-bottom:1px solid var(--border-color); text-align:left;">
+              <th style="padding:5px 6px;">时间</th>
+              <th style="padding:5px 6px;">操作人/角色</th>
+              <th style="padding:5px 6px;">动作</th>
+              <th style="padding:5px 6px;">结果</th>
+              <th style="padding:5px 6px;">摘要</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rows.map(r => `
+              <tr style="border-bottom:1px solid var(--row-border);">
+                <td style="padding:5px 6px; white-space:nowrap;">${escapeHtmlInline(r.virtualTime || r.timestamp || "")}</td>
+                <td style="padding:5px 6px;">${escapeHtmlInline(r.operator || "")} (${escapeHtmlInline(r.role || "")})</td>
+                <td style="padding:5px 6px;"><code>${escapeHtmlInline(r.action || "")}</code></td>
+                <td style="padding:5px 6px;">${r.ok ? "<span style='color:var(--success-text);'>OK</span>" : "<span style='color:var(--danger-text);'>FAIL</span>"}</td>
+                <td style="padding:5px 6px;">${escapeHtmlInline(r.summary || "")}</td>
+              </tr>
+            `).join("")}
+          </tbody>
+        </table>
+      `;
     }
 
     async function quickPanelSaveSnapshot() {

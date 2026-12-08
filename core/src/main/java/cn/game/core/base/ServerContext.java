@@ -8,6 +8,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 
 import org.apache.commons.lang.exception.ExceptionUtils;
 import org.apache.curator.framework.recipes.leader.LeaderLatch;
@@ -22,6 +23,8 @@ import com.sun.tools.attach.VirtualMachine;
 
 import cn.game.core.base.VirtualServerRegistry.VirtualServerView;
 import cn.game.core.cache.CacheType;
+import cn.game.core.hotupdate.HotUpdateInstrumentationBridge;
+import cn.game.core.hotupdate.HotUpdateRuntimeState;
 import cn.game.core.leader.LeaderStateListener;
 import cn.game.core.event.AbstractEvent;
 import cn.game.core.event.EventBus;
@@ -218,44 +221,137 @@ public class ServerContext {
 		System.exit(1);
 	}
 
-	private void initHotUpdate() {
-		if (!Config.hotUpdate) {
+	public static final String HOTUPDATE_AGENT_JAR = "hotupdate-1.0.jar";
+	public static final String PROP_HOTUPDATE_ALLOW_DYNAMIC_ATTACH = "gm.hotupdate.allowDynamicAttach";
+	public static final String ENV_HOTUPDATE_ALLOW_DYNAMIC_ATTACH = "GM_HOTUPDATE_ALLOW_DYNAMIC_ATTACH";
+
+	/**
+	 * 受控动态 Attach 执行器抽象（便于单元测试注入模拟异常而无需触发真实 JVM 自附加）。
+	 */
+	@FunctionalInterface
+	public interface DynamicAgentAttacher {
+		void attachAndLoad(String pid, String agentPath) throws Exception;
+	}
+
+	/**
+	 * 初始化代码热更新代理（无损降级，绝不因代理缺失或 Attach 异常调用 {@link #handleStartFail(Throwable)} / {@code System.exit(1)}）。
+	 */
+	public void initHotUpdate() {
+		if (HotUpdateInstrumentationBridge.detectPremain()) {
+			log.info("检测到 HotUpdateAgent 已通过启动参数挂载 (mode={}, agent={})，跳过动态 VirtualMachine.attach",
+					HotUpdateRuntimeState.getAttachMode(), HotUpdateRuntimeState.getAgentClassName());
 			return;
 		}
-		String className = ManagementFactory.getRuntimeMXBean().getName();
-		String pid = className.split("@")[0];
-		Thread attachThread = new Thread(() -> {
-			VirtualMachine vm = null;
-			try {
-				String jarName = "hotupdate-1.0.jar";
-				String agentPath = ClassHelper.findJarPath(jarName);
-				if (agentPath == null) {
-//					throw new RuntimeException("Agent JAR not found : " + jarName);
-					return;
-				}
-				vm = VirtualMachine.attach(pid);
-				vm.loadAgent(agentPath);
-				LoggerType.Stdout.logger.info("hotUpdate agent loaded, pid: " + pid + ", agentPath: " + agentPath);
-			} catch (Exception e) {
-				throw new RuntimeException("hotUpdate agent start failed", e);
-			} finally {
-				if (vm != null) {
-					try {
-						vm.detach();
-					} catch (IOException e) {
-						LoggerType.Stdout.logger.error("Failed to detach from VM", e);
-					}
-				}
-			}
-		}, "CodeHotUpdateThread");
+		if (!isDynamicAttachEnabled()) {
+			HotUpdateRuntimeState.markNotConfigured();
+			return;
+		}
 
-		// 设置未捕获异常处理器
+		HotUpdateRuntimeState.markAttaching("正在异步执行受控动态 Attach: " + HOTUPDATE_AGENT_JAR);
+		log.warn("未检测到 -javaagent 启动挂载，正在回退尝试受控动态 VirtualMachine.attach ({})；"
+				+ "JDK 21 自附加需配置 -Djdk.attach.allowAttachSelf=true，生产环境强烈推荐改用 -javaagent:{}",
+				HOTUPDATE_AGENT_JAR, HOTUPDATE_AGENT_JAR);
+
+		Thread attachThread = new Thread(() -> runDynamicAttachSync(
+				() -> ClassHelper.findJarPath(HOTUPDATE_AGENT_JAR),
+				ServerContext::defaultDynamicAttach), "CodeHotUpdateThread");
+		// 严禁在 UncaughtExceptionHandler 中调用 handleStartFail / System.exit(1)
 		attachThread.setUncaughtExceptionHandler((t, e) -> {
-			ServerContext.getInstance().handleStartFail(e);
+			String err = e.getClass().getSimpleName() + ": " + e.getMessage();
+			HotUpdateRuntimeState.markAttachFailed(err);
+			log.error("受控动态 Attach 线程未捕获异常，已无损降级放行服务启动", e);
 		});
 		attachThread.setDaemon(true);
 		attachThread.start();
+	}
 
+	/**
+	 * 同步执行一次受控动态 Attach（供后台线程及单元测试复用，任何失败均无损降级为状态记录）。
+	 *
+	 * @param jarPathSupplier Agent JAR 路径提供器
+	 * @param attacher 动态挂载执行器
+	 * @return 挂载后的状态
+	 */
+	public HotUpdateRuntimeState.AttachStatus runDynamicAttachSync(
+			Supplier<String> jarPathSupplier,
+			DynamicAgentAttacher attacher) {
+		try {
+			if (HotUpdateInstrumentationBridge.detectPremain()) {
+				return HotUpdateRuntimeState.getStatus();
+			}
+			String agentPath = jarPathSupplier != null ? jarPathSupplier.get() : null;
+			if (agentPath == null || agentPath.isBlank()) {
+				String msg = "Agent JAR not found: " + HOTUPDATE_AGENT_JAR;
+				HotUpdateRuntimeState.markJarNotFound(msg);
+				log.warn("未找到 {}，代码热更新功能降级为未挂载状态，服务继续正常启动", HOTUPDATE_AGENT_JAR);
+				return HotUpdateRuntimeState.getStatus();
+			}
+			String runtimeName = ManagementFactory.getRuntimeMXBean().getName();
+			String pid = runtimeName.split("@")[0];
+			attacher.attachAndLoad(pid, agentPath);
+			if (!HotUpdateInstrumentationBridge.syncAfterDynamicAttach()) {
+				HotUpdateRuntimeState.markAgentmainActive(HotUpdateInstrumentationBridge.PRIMARY_AGENT_CLASS, System.currentTimeMillis());
+			}
+			log.info("受控动态 Attach 热更新代理成功, pid={}, mode={}, agent={}",
+					pid, HotUpdateRuntimeState.getAttachMode(), HotUpdateRuntimeState.getAgentClassName());
+			LoggerType.Stdout.logger.info("hotUpdate agent loaded (dynamic attach), pid: " + pid);
+			return HotUpdateRuntimeState.getStatus();
+		} catch (Throwable e) {
+			String err = e.getClass().getSimpleName() + (e.getMessage() != null ? ": " + e.getMessage() : "");
+			HotUpdateRuntimeState.markAttachFailed(err);
+			log.error("受控动态 Attach {} 失败，已降级放行服务启动（生产请使用 -javaagent:{}，JDK 21 自附加需 -Djdk.attach.allowAttachSelf=true）",
+					HOTUPDATE_AGENT_JAR, HOTUPDATE_AGENT_JAR, e);
+			return HotUpdateRuntimeState.getStatus();
+		}
+	}
+
+	private static void defaultDynamicAttach(String pid, String agentPath) throws Exception {
+		VirtualMachine vm = null;
+		try {
+			vm = VirtualMachine.attach(pid);
+			vm.loadAgent(agentPath);
+		} finally {
+			if (vm != null) {
+				try {
+					vm.detach();
+				} catch (IOException e) {
+					log.warn("Failed to detach from VM after hotUpdate attach", e);
+				}
+			}
+		}
+	}
+
+	private static boolean isDynamicAttachEnabled() {
+		String sys = System.getProperty(PROP_HOTUPDATE_ALLOW_DYNAMIC_ATTACH);
+		if (sys != null && !sys.isBlank()) {
+			return Boolean.parseBoolean(sys.trim());
+		}
+		String env = System.getenv(ENV_HOTUPDATE_ALLOW_DYNAMIC_ATTACH);
+		if (env != null && !env.isBlank()) {
+			return Boolean.parseBoolean(env.trim());
+		}
+		if (isApolloConfiguredForHotUpdate()) {
+			try {
+				String apolloVal = ConfigService.getAppConfig().getProperty(PROP_HOTUPDATE_ALLOW_DYNAMIC_ATTACH, null);
+				if (apolloVal != null && !apolloVal.isBlank()) {
+					return Boolean.parseBoolean(apolloVal.trim());
+				}
+			} catch (Throwable e) {
+				log.debug("读取 Apollo {} 失败，回退默认 false", PROP_HOTUPDATE_ALLOW_DYNAMIC_ATTACH, e);
+			}
+		}
+		return Config.hotUpdate;
+	}
+
+	private static boolean isApolloConfiguredForHotUpdate() {
+		String meta = System.getProperty("apollo.meta");
+		String svc = System.getProperty("apollo.configService");
+		String env = System.getProperty("env");
+		String envMeta = System.getenv("APOLLO_META");
+		return (meta != null && !meta.isBlank())
+				|| (svc != null && !svc.isBlank())
+				|| (env != null && !env.isBlank())
+				|| (envMeta != null && !envMeta.isBlank());
 	}
 
 	/** 

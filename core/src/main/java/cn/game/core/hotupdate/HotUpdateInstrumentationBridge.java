@@ -1,0 +1,307 @@
+package cn.game.core.hotupdate;
+
+import java.lang.instrument.ClassDefinition;
+import java.lang.instrument.ClassFileTransformer;
+import java.lang.instrument.Instrumentation;
+import java.lang.reflect.Method;
+import java.security.ProtectionDomain;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+/**
+ * JVM Instrumentation 桥接实现。
+ * <p>
+ * 通过 {@link ClassLoader#getSystemClassLoader()} 顺序反射探测：
+ * <ol>
+ *   <li>本仓零依赖代理：{@code cn.game.hotupdate.agent.HotUpdateAgent}</li>
+ *   <li>外部兼容代理：{@code cn.syq.hot.agent.HotUpdateAgent}</li>
+ * </ol>
+ * 单元测试可通过 {@link #setOverrideForTest(ClassRedefiner)} 注入内存 Fake {@link ClassRedefiner}。
+ * </p>
+ *
+ * @author shuyongqiang
+ */
+public final class HotUpdateInstrumentationBridge implements ClassRedefiner {
+
+	private static final Logger log = LoggerFactory.getLogger(HotUpdateInstrumentationBridge.class);
+
+	public static final String PRIMARY_AGENT_CLASS = "cn.game.hotupdate.agent.HotUpdateAgent";
+	public static final String LEGACY_EXTERNAL_AGENT_CLASS = "cn.syq.hot.agent.HotUpdateAgent";
+	private static final List<String> CANDIDATE_AGENT_CLASSES = List.of(
+			PRIMARY_AGENT_CLASS,
+			LEGACY_EXTERNAL_AGENT_CLASS);
+
+	private static final HotUpdateInstrumentationBridge INSTANCE = new HotUpdateInstrumentationBridge();
+	private static volatile ClassRedefiner testOverride;
+
+	private HotUpdateInstrumentationBridge() {
+	}
+
+	public static HotUpdateInstrumentationBridge getInstance() {
+		return INSTANCE;
+	}
+
+	/**
+	 * 获取当前生效的 {@link ClassRedefiner}（测试覆写优先，生产默认返回真实桥接单例）。
+	 *
+	 * @return 生效的 ClassRedefiner
+	 */
+	public static ClassRedefiner getActiveRedefiner() {
+		ClassRedefiner override = testOverride;
+		return override != null ? override : INSTANCE;
+	}
+
+	/**
+	 * 注入或清除测试用 {@link ClassRedefiner}（传 {@code null} 恢复真实 Instrumentation 桥接）。
+	 *
+	 * @param override 测试替身或 {@code null}
+	 */
+	public static void setOverrideForTest(ClassRedefiner override) {
+		testOverride = override;
+	}
+
+	/**
+	 * 探测结果。
+	 */
+	public record ProbeResult(Instrumentation instrumentation, String agentClassName, String attachMode, long attachedAtEpochMs) {
+		public boolean isPresent() {
+			return instrumentation != null;
+		}
+	}
+
+	/**
+	 * 启动期探测是否已通过 {@code -javaagent} (premain) 提前挂载代理，若已挂载则更新全局状态并返回 {@code true}。
+	 *
+	 * @return true 表示已探测到可用 Instrumentation
+	 */
+	public static boolean detectPremain() {
+		ProbeResult probe = probeAgent();
+		if (!probe.isPresent()) {
+			return false;
+		}
+		if ("AGENTMAIN".equalsIgnoreCase(probe.attachMode())) {
+			HotUpdateRuntimeState.markAgentmainActive(probe.agentClassName(), probe.attachedAtEpochMs());
+		} else {
+			HotUpdateRuntimeState.markPremainActive(probe.agentClassName(), probe.attachedAtEpochMs());
+		}
+		return true;
+	}
+
+	/**
+	 * 动态 Attach 完成后同步最新探测到的代理状态。
+	 *
+	 * @return true 表示已成功观测到代理持有的 Instrumentation
+	 */
+	public static boolean syncAfterDynamicAttach() {
+		ProbeResult probe = probeAgent();
+		if (!probe.isPresent()) {
+			return false;
+		}
+		if ("PREMAIN".equalsIgnoreCase(probe.attachMode())) {
+			HotUpdateRuntimeState.markPremainActive(probe.agentClassName(), probe.attachedAtEpochMs());
+		} else {
+			HotUpdateRuntimeState.markAgentmainActive(probe.agentClassName(), probe.attachedAtEpochMs());
+		}
+		return true;
+	}
+
+	/**
+	 * 通过系统类加载器顺序反射探测已挂载的 HotUpdateAgent。
+	 *
+	 * @return 探测结果
+	 */
+	public static ProbeResult probeAgent() {
+		ClassLoader sysLoader = ClassLoader.getSystemClassLoader();
+		for (String className : CANDIDATE_AGENT_CLASSES) {
+			ProbeResult result = probeSingleClass(className, sysLoader);
+			if (result.isPresent()) {
+				return result;
+			}
+		}
+		return new ProbeResult(null, "", "NONE", 0L);
+	}
+
+	private static ProbeResult probeSingleClass(String className, ClassLoader loader) {
+		if (loader == null) {
+			return new ProbeResult(null, "", "NONE", 0L);
+		}
+		try {
+			Class<?> agentClass = Class.forName(className, false, loader);
+			Method getInstMethod = agentClass.getMethod("getInstrumentation");
+			Object rawInst = getInstMethod.invoke(null);
+			if (!(rawInst instanceof Instrumentation inst)) {
+				return new ProbeResult(null, "", "NONE", 0L);
+			}
+			String mode = invokeOptionalString(agentClass, "getAttachMode", "");
+			long attachedAt = invokeOptionalLong(agentClass, "getAttachedAtEpochMs", 0L);
+			return new ProbeResult(inst, className, mode, attachedAt);
+		} catch (ClassNotFoundException | NoClassDefFoundError ignored) {
+			return new ProbeResult(null, "", "NONE", 0L);
+		} catch (Throwable t) {
+			log.debug("反射探测热更新代理类失败 className={}", className, t);
+			return new ProbeResult(null, "", "NONE", 0L);
+		}
+	}
+
+	private static String invokeOptionalString(Class<?> clazz, String methodName, String defaultValue) {
+		try {
+			Method m = clazz.getMethod(methodName);
+			Object val = m.invoke(null);
+			return val != null ? String.valueOf(val) : defaultValue;
+		} catch (Throwable ignored) {
+			return defaultValue;
+		}
+	}
+
+	private static long invokeOptionalLong(Class<?> clazz, String methodName, long defaultValue) {
+		try {
+			Method m = clazz.getMethod(methodName);
+			Object val = m.invoke(null);
+			return val instanceof Number n ? n.longValue() : defaultValue;
+		} catch (Throwable ignored) {
+			return defaultValue;
+		}
+	}
+
+	private Instrumentation resolveInstrumentation() {
+		ProbeResult probe = probeAgent();
+		if (probe.isPresent()) {
+			if (HotUpdateRuntimeState.getStatus() == HotUpdateRuntimeState.AttachStatus.NOT_CONFIGURED) {
+				if ("AGENTMAIN".equalsIgnoreCase(probe.attachMode())) {
+					HotUpdateRuntimeState.markAgentmainActive(probe.agentClassName(), probe.attachedAtEpochMs());
+				} else {
+					HotUpdateRuntimeState.markPremainActive(probe.agentClassName(), probe.attachedAtEpochMs());
+				}
+			}
+			return probe.instrumentation();
+		}
+		return null;
+	}
+
+	@Override
+	public boolean isAvailable() {
+		Instrumentation inst = resolveInstrumentation();
+		return inst != null && inst.isRedefineClassesSupported();
+	}
+
+	@Override
+	public String getAttachMode() {
+		ProbeResult probe = probeAgent();
+		if (probe.isPresent()) {
+			if (probe.attachMode() != null && !probe.attachMode().isBlank()) {
+				return probe.attachMode();
+			}
+			String stateMode = HotUpdateRuntimeState.getAttachMode();
+			return (stateMode != null && !stateMode.isBlank() && !"NONE".equals(stateMode)) ? stateMode : "PREMAIN";
+		}
+		return HotUpdateRuntimeState.getAttachMode();
+	}
+
+	@Override
+	public String getStatusDetail() {
+		ProbeResult probe = probeAgent();
+		if (probe.isPresent()) {
+			Instrumentation inst = probe.instrumentation();
+			return "agent=" + probe.agentClassName()
+					+ ", mode=" + getAttachMode()
+					+ ", redefineSupported=" + inst.isRedefineClassesSupported()
+					+ ", retransformSupported=" + inst.isRetransformClassesSupported();
+		}
+		String lastError = HotUpdateRuntimeState.getLastError();
+		String status = HotUpdateRuntimeState.getStatus().name();
+		return (lastError == null || lastError.isBlank()) ? status : status + ": " + lastError;
+	}
+
+	@Override
+	public boolean isRetransformSupported() {
+		Instrumentation inst = resolveInstrumentation();
+		return inst != null && inst.isRetransformClassesSupported();
+	}
+
+	@Override
+	public boolean isModifiableClass(Class<?> clazz) {
+		if (clazz == null) {
+			return false;
+		}
+		Instrumentation inst = resolveInstrumentation();
+		return inst != null && inst.isModifiableClass(clazz);
+	}
+
+	@Override
+	public Class<?>[] getAllLoadedClasses() {
+		Instrumentation inst = resolveInstrumentation();
+		if (inst == null) {
+			return new Class<?>[0];
+		}
+		Class<?>[] loaded = inst.getAllLoadedClasses();
+		return loaded != null ? loaded : new Class<?>[0];
+	}
+
+	@Override
+	public byte[] captureCurrentBytecode(Class<?> targetClass, ClassLoader expectedLoader) throws Exception {
+		if (targetClass == null) {
+			throw new IllegalArgumentException("targetClass 不能为空");
+		}
+		Instrumentation inst = resolveInstrumentation();
+		if (inst == null) {
+			throw new IllegalStateException("热更新 Agent 未挂载或 Instrumentation 不可用");
+		}
+		if (!inst.isRetransformClassesSupported()) {
+			throw new IllegalStateException("当前 JVM Instrumentation 不支持 retransformClasses，无法安全捕获实时基线字节码");
+		}
+		if (!inst.isModifiableClass(targetClass)) {
+			throw new IllegalStateException("目标类不可修改 (isModifiableClass=false): " + targetClass.getName());
+		}
+
+		final String targetInternalName = targetClass.getName().replace('.', '/');
+		final AtomicReference<byte[]> captured = new AtomicReference<>();
+		final ClassFileTransformer transformer = new ClassFileTransformer() {
+			@Override
+			public byte[] transform(
+					ClassLoader loader,
+					String className,
+					Class<?> classBeingRedefined,
+					ProtectionDomain protectionDomain,
+					byte[] classfileBuffer) {
+				if (loader == expectedLoader
+						&& targetInternalName.equals(className)
+						&& classfileBuffer != null
+						&& classfileBuffer.length > 0) {
+					captured.compareAndSet(null, classfileBuffer.clone());
+				}
+				return null;
+			}
+		};
+
+		inst.addTransformer(transformer, true);
+		try {
+			inst.retransformClasses(targetClass);
+		} finally {
+			inst.removeTransformer(transformer);
+		}
+
+		byte[] bytes = captured.get();
+		if (bytes == null || bytes.length == 0) {
+			throw new IllegalStateException("未能捕获目标类当前生效字节码（类加载器不匹配或 JVM 未回调）: " + targetClass.getName());
+		}
+		return bytes;
+	}
+
+	@Override
+	public void redefineClasses(ClassDefinition... definitions) throws Exception {
+		if (definitions == null || definitions.length == 0) {
+			throw new IllegalArgumentException("definitions 不能为空");
+		}
+		Instrumentation inst = resolveInstrumentation();
+		if (inst == null) {
+			throw new IllegalStateException("热更新 Agent 未挂载或 Instrumentation 不可用");
+		}
+		if (!inst.isRedefineClassesSupported()) {
+			throw new IllegalStateException("当前 JVM Instrumentation 不支持 redefineClasses");
+		}
+		inst.redefineClasses(definitions);
+	}
+}
