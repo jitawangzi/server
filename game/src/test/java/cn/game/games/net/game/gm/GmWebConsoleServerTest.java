@@ -393,7 +393,7 @@ public class GmWebConsoleServerTest {
 			Assertions.assertEquals(200, opsResp.statusCode());
 			JsonNode opsNode = MAPPER.readTree(opsResp.body());
 			Assertions.assertTrue(opsNode.path("ok").asBoolean());
-			Assertions.assertEquals(6, opsNode.path("data").path("operators").size());
+			Assertions.assertEquals(9, opsNode.path("data").path("operators").size());
 
 			HttpResponse<String> auditResp = httpClient.send(
 					HttpRequest.newBuilder().uri(URI.create(base + "/gm-console/api/ops/repair/audit?limit=10"))
@@ -546,6 +546,68 @@ public class GmWebConsoleServerTest {
 				PlayerManager.getInstance().deletePlayer(testPlayer);
 			} catch (Throwable ignored) {
 			}
+		}
+	}
+
+	@Test
+	public void testProductionCorsTighteningAndBodyLimitEnforcement() throws Exception {
+		System.setProperty(ServerContext.SERVER_RUN_MODE, "PRODUCTION");
+		ServerContext.getInstance().setRunMode();
+		System.setProperty(GmSecurityPolicy.PROP_OPS_TOKEN, "cors-test-token");
+		System.clearProperty(GmSecurityPolicy.PROP_HTTP_ALLOWED_ORIGINS);
+
+		GmWebConsoleServer prodServer = new GmWebConsoleServer(vertx);
+		int port = prodServer.start("127.0.0.1", 0).toCompletionStage().toCompletableFuture().get();
+		String base = "http://127.0.0.1:" + port;
+		try {
+			// 1. PRODUCTION 未配置 allowedOrigins 时绝不输出 Access-Control-Allow-Origin: *
+			HttpResponse<String> noWhitelistResp = httpClient.send(
+					HttpRequest.newBuilder().uri(URI.create(base + "/gm-console/api/bootstrap"))
+							.header("X-GM-Token", "cors-test-token")
+							.header("Origin", "https://evil.example.com")
+							.GET().build(),
+					HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+			Assertions.assertEquals(200, noWhitelistResp.statusCode());
+			Assertions.assertTrue(noWhitelistResp.headers().firstValue("Access-Control-Allow-Origin").isEmpty(),
+					"PRODUCTION 默认同源绝不可输出 Access-Control-Allow-Origin");
+
+			// 2. 配置精确白名单（忽略含 * 的非法项）：合法 Origin 精确回写 + Vary: Origin，非法 Origin 拒绝回写
+			System.setProperty(GmSecurityPolicy.PROP_HTTP_ALLOWED_ORIGINS, "https://ops.game.internal, *");
+			HttpResponse<String> allowedResp = httpClient.send(
+					HttpRequest.newBuilder().uri(URI.create(base + "/gm-console/api/bootstrap"))
+							.header("X-GM-Token", "cors-test-token")
+							.header("Origin", "https://ops.game.internal")
+							.GET().build(),
+					HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+			Assertions.assertEquals(200, allowedResp.statusCode());
+			Assertions.assertEquals("https://ops.game.internal",
+					allowedResp.headers().firstValue("Access-Control-Allow-Origin").orElse(""));
+			Assertions.assertEquals("Origin",
+					allowedResp.headers().firstValue("Vary").orElse(""));
+
+			HttpResponse<String> disallowedResp = httpClient.send(
+					HttpRequest.newBuilder().uri(URI.create(base + "/gm-console/api/bootstrap"))
+							.header("X-GM-Token", "cors-test-token")
+							.header("Origin", "https://attacker.example.com")
+							.GET().build(),
+					HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+			Assertions.assertEquals(200, disallowedResp.statusCode());
+			Assertions.assertTrue(disallowedResp.headers().firstValue("Access-Control-Allow-Origin").isEmpty(),
+					"未命中白名单的 Origin 绝不可回写 Access-Control-Allow-Origin");
+
+			// 3. 普通 API 超过 4MB BodyHandler 上限返回 413
+			String oversized = "{\"reason\":\"" + "x".repeat(4 * 1024 * 1024 + 2048) + "\"}";
+			HttpResponse<String> tooLargeResp = httpClient.send(
+					HttpRequest.newBuilder().uri(URI.create(base + "/gm-console/api/execute"))
+							.header("X-GM-Token", "cors-test-token")
+							.header("Content-Type", "application/json")
+							.POST(HttpRequest.BodyPublishers.ofString(oversized, StandardCharsets.UTF_8)).build(),
+					HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+			Assertions.assertEquals(413, tooLargeResp.statusCode(), "超过 4MB 的普通 API 请求体必须返回 413");
+		} finally {
+			System.clearProperty(GmSecurityPolicy.PROP_HTTP_ALLOWED_ORIGINS);
+			System.clearProperty(GmSecurityPolicy.PROP_OPS_TOKEN);
+			prodServer.stop().toCompletionStage().toCompletableFuture().get();
 		}
 	}
 }

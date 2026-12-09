@@ -48,6 +48,20 @@ public final class GmSecurityPolicy {
 	public static final String PROP_HOTUPDATE_MAX_HISTORY_PER_CLASS = "gm.hotupdate.maxHistoryPerClass";
 	public static final String PROP_HOTUPDATE_MAX_SNAPSHOT_CACHE_BYTES = "gm.hotupdate.maxSnapshotCacheBytes";
 	public static final String PROP_HOTUPDATE_ALLOW_DYNAMIC_ATTACH = "gm.hotupdate.allowDynamicAttach";
+	public static final String PROP_OPS_SCREENING_ENABLED = "gm.ops.screeningEnabled";
+	public static final String PROP_OPS_SCREENING_MAX_SCAN_ROWS = "gm.ops.screeningMaxScanRows";
+	public static final String PROP_OPS_SCREENING_MAX_MATCHES = "gm.ops.screeningMaxMatches";
+	public static final String PROP_OPS_SCREENING_MIN_THROTTLE_MS = "gm.ops.screeningMinThrottleMs";
+	public static final String PROP_OPS_SCREENING_TIMEOUT_MS = "gm.ops.screeningTimeoutMs";
+	public static final String PROP_REPAIR_RESOURCE_MAX_DELTA = "gm.repair.resourceMaxDelta";
+	public static final String PROP_REPAIR_MEGA_JOB_MAX_PLAYERS = "gm.repair.megaJobMaxPlayers";
+	public static final String PROP_HTTP_ALLOWED_ORIGINS = "gm.http.allowedOrigins";
+	public static final String PROP_REPAIR_SOURCE_COMPILE_ENABLED = "gm.repair.sourceCompileEnabled";
+	public static final String PROP_REPAIR_DUAL_APPROVAL_REQUIRED = "gm.repair.dualApprovalRequired";
+	public static final String PROP_REPAIR_ARTIFACT_MAX_BYTES = "gm.repair.artifactMaxBytes";
+	public static final String PROP_REPAIR_ARTIFACT_REDIS_TTL_MINUTES = "gm.repair.artifactRedisTtlMinutes";
+	public static final String PROP_OPS_CUSTOM_PANEL_ENABLED = "gm.ops.customPanelEnabled";
+	public static final String PROP_OPS_CUSTOM_PANEL_MAX_BYTES = "gm.ops.customPanelMaxBytes";
 	public static final String ENV_HTTP_ENABLED = "GM_HTTP_ENABLED";
 	public static final String ENV_HTTP_PORT = "GM_HTTP_PORT";
 	public static final String ENV_HTTP_HOST = "GM_HTTP_HOST";
@@ -66,6 +80,20 @@ public final class GmSecurityPolicy {
 	public static final String ENV_HOTUPDATE_MAX_HISTORY_PER_CLASS = "GM_HOTUPDATE_MAX_HISTORY_PER_CLASS";
 	public static final String ENV_HOTUPDATE_MAX_SNAPSHOT_CACHE_BYTES = "GM_HOTUPDATE_MAX_SNAPSHOT_CACHE_BYTES";
 	public static final String ENV_HOTUPDATE_ALLOW_DYNAMIC_ATTACH = "GM_HOTUPDATE_ALLOW_DYNAMIC_ATTACH";
+	public static final String ENV_OPS_SCREENING_ENABLED = "GM_OPS_SCREENING_ENABLED";
+	public static final String ENV_OPS_SCREENING_MAX_SCAN_ROWS = "GM_OPS_SCREENING_MAX_SCAN_ROWS";
+	public static final String ENV_OPS_SCREENING_MAX_MATCHES = "GM_OPS_SCREENING_MAX_MATCHES";
+	public static final String ENV_OPS_SCREENING_MIN_THROTTLE_MS = "GM_OPS_SCREENING_MIN_THROTTLE_MS";
+	public static final String ENV_OPS_SCREENING_TIMEOUT_MS = "GM_OPS_SCREENING_TIMEOUT_MS";
+	public static final String ENV_REPAIR_RESOURCE_MAX_DELTA = "GM_REPAIR_RESOURCE_MAX_DELTA";
+	public static final String ENV_REPAIR_MEGA_JOB_MAX_PLAYERS = "GM_REPAIR_MEGA_JOB_MAX_PLAYERS";
+	public static final String ENV_HTTP_ALLOWED_ORIGINS = "GM_HTTP_ALLOWED_ORIGINS";
+	public static final String ENV_REPAIR_SOURCE_COMPILE_ENABLED = "GM_REPAIR_SOURCE_COMPILE_ENABLED";
+	public static final String ENV_REPAIR_DUAL_APPROVAL_REQUIRED = "GM_REPAIR_DUAL_APPROVAL_REQUIRED";
+	public static final String ENV_REPAIR_ARTIFACT_MAX_BYTES = "GM_REPAIR_ARTIFACT_MAX_BYTES";
+	public static final String ENV_REPAIR_ARTIFACT_REDIS_TTL_MINUTES = "GM_REPAIR_ARTIFACT_REDIS_TTL_MINUTES";
+	public static final String ENV_OPS_CUSTOM_PANEL_ENABLED = "GM_OPS_CUSTOM_PANEL_ENABLED";
+	public static final String ENV_OPS_CUSTOM_PANEL_MAX_BYTES = "GM_OPS_CUSTOM_PANEL_MAX_BYTES";
 
 	public static final String DEFAULT_REPAIR_PATCH_DIR = "ops-repair-patches";
 	public static final String DEFAULT_REPAIR_PATCH_PACKAGE_PREFIX = "cn.game.games.net.game.gm.repair.patch.impl.";
@@ -75,6 +103,15 @@ public final class GmSecurityPolicy {
 	public static final long DEFAULT_HOTUPDATE_MAX_BYTES = 16L * 1024L * 1024L;
 	public static final int DEFAULT_HOTUPDATE_MAX_HISTORY_PER_CLASS = 5;
 	public static final long DEFAULT_HOTUPDATE_MAX_SNAPSHOT_CACHE_BYTES = 32L * 1024L * 1024L;
+	public static final int DEFAULT_OPS_SCREENING_MAX_SCAN_ROWS = 50_000;
+	public static final int DEFAULT_OPS_SCREENING_MAX_MATCHES = 10_000;
+	public static final int HARD_MIN_OPS_SCREENING_THROTTLE_MS = 50;
+	public static final long DEFAULT_OPS_SCREENING_TIMEOUT_MS = 60_000L;
+	public static final long DEFAULT_REPAIR_RESOURCE_MAX_DELTA = 1_000_000L;
+	public static final int DEFAULT_REPAIR_MEGA_JOB_MAX_PLAYERS = 50_000;
+	public static final long DEFAULT_REPAIR_ARTIFACT_MAX_BYTES = 2L * 1024L * 1024L;
+	public static final int DEFAULT_REPAIR_ARTIFACT_REDIS_TTL_MINUTES = 30;
+	public static final long DEFAULT_OPS_CUSTOM_PANEL_MAX_BYTES = 512L * 1024L;
 
 	public static final Set<String> FORBIDDEN_HOTUPDATE_PACKAGE_PREFIXES = Set.of(
 			"java.",
@@ -652,6 +689,140 @@ public final class GmSecurityPolicy {
 	public static long resolveCodeHotUpdateMaxSnapshotCacheBytes() {
 		return parsePositiveLongConfig(PROP_HOTUPDATE_MAX_SNAPSHOT_CACHE_BYTES,
 				ENV_HOTUPDATE_MAX_SNAPSHOT_CACHE_BYTES, DEFAULT_HOTUPDATE_MAX_SNAPSHOT_CACHE_BYTES);
+	}
+
+	/**
+	 * 判断是否启用受控全服只读筛查（默认 Fail-Closed 关闭）
+	 */
+	public static boolean isOpsScreeningEnabled() {
+		String val = readConfigValue(PROP_OPS_SCREENING_ENABLED, ENV_OPS_SCREENING_ENABLED);
+		return val != null && "true".equalsIgnoreCase(val.trim());
+	}
+
+	/**
+	 * 单次 DB 筛查物理扫描行数硬上限（默认 50,000）
+	 */
+	public static int resolveOpsScreeningMaxScanRows() {
+		long val = parsePositiveLongConfig(PROP_OPS_SCREENING_MAX_SCAN_ROWS,
+				ENV_OPS_SCREENING_MAX_SCAN_ROWS, DEFAULT_OPS_SCREENING_MAX_SCAN_ROWS);
+		return (int) Math.min(val, Integer.MAX_VALUE);
+	}
+
+	/**
+	 * 单次筛查最大命中人数硬上限（默认 10,000）
+	 */
+	public static int resolveOpsScreeningMaxMatches() {
+		long val = parsePositiveLongConfig(PROP_OPS_SCREENING_MAX_MATCHES,
+				ENV_OPS_SCREENING_MAX_MATCHES, DEFAULT_OPS_SCREENING_MAX_MATCHES);
+		return (int) Math.min(val, Integer.MAX_VALUE);
+	}
+
+	/**
+	 * DB 筛查页间最小节流毫秒数（硬钳位 >= 50ms）
+	 */
+	public static int resolveOpsScreeningMinThrottleMs() {
+		long val = parsePositiveLongConfig(PROP_OPS_SCREENING_MIN_THROTTLE_MS,
+				ENV_OPS_SCREENING_MIN_THROTTLE_MS, HARD_MIN_OPS_SCREENING_THROTTLE_MS);
+		return (int) Math.max(HARD_MIN_OPS_SCREENING_THROTTLE_MS, Math.min(val, 60_000L));
+	}
+
+	/**
+	 * 单次筛查硬超时毫秒数（默认 60,000ms）
+	 */
+	public static long resolveOpsScreeningTimeoutMs() {
+		return parsePositiveLongConfig(PROP_OPS_SCREENING_TIMEOUT_MS,
+				ENV_OPS_SCREENING_TIMEOUT_MS, DEFAULT_OPS_SCREENING_TIMEOUT_MS);
+	}
+
+	/**
+	 * adjustResourceOrItem 单次单玩家绝对数量上限（硬钳位 <= Integer.MAX_VALUE，默认 1,000,000）
+	 */
+	public static long resolveRepairResourceMaxDelta() {
+		long val = parsePositiveLongConfig(PROP_REPAIR_RESOURCE_MAX_DELTA,
+				ENV_REPAIR_RESOURCE_MAX_DELTA, DEFAULT_REPAIR_RESOURCE_MAX_DELTA);
+		return Math.min(val, Integer.MAX_VALUE);
+	}
+
+	/**
+	 * OpsRepairMegaJobManager 单作业去重后最大玩家数（默认 50,000）
+	 */
+	public static int resolveRepairMegaJobMaxPlayers() {
+		long val = parsePositiveLongConfig(PROP_REPAIR_MEGA_JOB_MAX_PLAYERS,
+				ENV_REPAIR_MEGA_JOB_MAX_PLAYERS, DEFAULT_REPAIR_MEGA_JOB_MAX_PLAYERS);
+		return (int) Math.min(val, Integer.MAX_VALUE);
+	}
+
+	/**
+	 * PRODUCTION 下允许的精确跨域 Origin 白名单（逗号分隔）；为空时仅同源，严禁通配符 *
+	 */
+	public static Set<String> resolveAllowedOrigins() {
+		String raw = readConfigValue(PROP_HTTP_ALLOWED_ORIGINS, ENV_HTTP_ALLOWED_ORIGINS);
+		if (raw == null || raw.isBlank()) {
+			return Collections.emptySet();
+		}
+		Set<String> origins = new LinkedHashSet<>();
+		for (String part : raw.split(",")) {
+			if (part == null || part.isBlank()) {
+				continue;
+			}
+			String trimmed = part.trim();
+			if ("*".equals(trimmed) || trimmed.contains("*")) {
+				log.warn("忽略非法跨域 Origin 通配符白名单项: {}", trimmed);
+				continue;
+			}
+			origins.add(trimmed);
+		}
+		return Collections.unmodifiableSet(origins);
+	}
+
+	/**
+	 * 判断是否启用 JDK 21 在线源码编译（默认 Fail-Closed 关闭）
+	 */
+	public static boolean isRepairSourceCompileEnabled() {
+		String val = readConfigValue(PROP_REPAIR_SOURCE_COMPILE_ENABLED, ENV_REPAIR_SOURCE_COMPILE_ENABLED);
+		return val != null && "true".equalsIgnoreCase(val.trim());
+	}
+
+	/**
+	 * 判断是否开启热补丁双人复核开关（PRODUCTION 默认 false；为 true 时强制不同 ADMIN 审批）
+	 */
+	public static boolean isRepairDualApprovalRequired() {
+		String val = readConfigValue(PROP_REPAIR_DUAL_APPROVAL_REQUIRED, ENV_REPAIR_DUAL_APPROVAL_REQUIRED);
+		return val != null && "true".equalsIgnoreCase(val.trim());
+	}
+
+	/**
+	 * 在线编译/上传 JAR 制品最大字节数（默认 2MB，硬钳位 <= patchMaxBytes）
+	 */
+	public static long resolveRepairArtifactMaxBytes() {
+		long val = parsePositiveLongConfig(PROP_REPAIR_ARTIFACT_MAX_BYTES,
+				ENV_REPAIR_ARTIFACT_MAX_BYTES, DEFAULT_REPAIR_ARTIFACT_MAX_BYTES);
+		return Math.min(val, resolveRepairPatchMaxBytes());
+	}
+
+	/**
+	 * Redis 制品槽与审批草稿槽 TTL（分钟，默认 30）
+	 */
+	public static int resolveRepairArtifactRedisTtlMinutes() {
+		long val = parsePositiveLongConfig(PROP_REPAIR_ARTIFACT_REDIS_TTL_MINUTES,
+				ENV_REPAIR_ARTIFACT_REDIS_TTL_MINUTES, DEFAULT_REPAIR_ARTIFACT_REDIS_TTL_MINUTES);
+		return (int) Math.min(val, 24L * 60L);
+	}
+
+	/**
+	 * 判断是否启用 M3 生产沙箱 iframe 自定义 HTML 运维面板（默认 Fail-Closed 关闭）
+	 */
+	public static boolean isOpsCustomPanelEnabled() {
+		String val = readConfigValue(PROP_OPS_CUSTOM_PANEL_ENABLED, ENV_OPS_CUSTOM_PANEL_ENABLED);
+		return val != null && "true".equalsIgnoreCase(val.trim());
+	}
+
+	/**
+	 * 单个自定义 HTML 面板体积硬上限（默认 512KB）
+	 */
+	public static long resolveOpsCustomPanelMaxBytes() {
+		return parsePositiveLongConfig(PROP_OPS_CUSTOM_PANEL_MAX_BYTES,
+				ENV_OPS_CUSTOM_PANEL_MAX_BYTES, DEFAULT_OPS_CUSTOM_PANEL_MAX_BYTES);
 	}
 
 	private static long parsePositiveLongConfig(String propKey, String envKey, long defaultValue) {

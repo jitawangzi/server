@@ -114,6 +114,29 @@ public interface GameServerInterface extends RemoteGameServerInterface {
 	public Future<String> listOpsRepairPatches();
 
 	/**
+	 * 集群点对点只读筛查：在虚拟线程扫描本节点在线玩家内存轻量摘要（不读 BLOB、不写状态、绝不阻塞 0 号邮箱）
+	 *
+	 * @param filterJson 结构化白名单标量筛查条件 JSON
+	 * @param traceId 链路追踪 ID
+	 * @return 本节点在线命中摘要 JSON 字符串
+	 */
+	public Future<String> screenOnlinePlayers(String filterJson, String traceId);
+
+	/**
+	 * 集群点对点免拷分发：目标节点在虚拟线程从 Redis 短 TTL 制品槽拉取热补丁 JAR 字节流，
+	 * 常量时间比对 SHA-256 并以内存隔离类加载器加载（绝不阻塞 0 号邮箱）
+	 *
+	 * @param artifactKey Redis 制品槽键（ops:repair:patch:artifact:<sha256>）
+	 * @param artifactName 制品名
+	 * @param expectedSha256 预期 64 位小写 SHA-256
+	 * @param operator 操作人标识
+	 * @param traceId 链路追踪 ID
+	 * @return 节点加载结果 JSON 字符串
+	 */
+	public Future<String> loadOpsRepairPatchFromArtifact(String artifactKey, String artifactName,
+			String expectedSha256, String operator, String traceId);
+
+	/**
 	 * 集群点对点预检：在虚拟线程异步执行受控字节码热更新 Phase 1 DryRun 结构兼容预检（绝不阻塞 0 号邮箱）
 	 *
 	 * @param requestJson 请求参数 JSON（artifactName / expectedSha256 / operator / reason / traceId）

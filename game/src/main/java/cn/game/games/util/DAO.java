@@ -132,10 +132,31 @@ public class DAO {
 	}
 
 	public static <T> Future<@Nullable T> execute(Callable<T> blockingCode) {
-		return VxHolder.executeBlockingWithTimeout(blockingCode);
+		if (blockingCode == null) {
+			return Future.succeededFuture(null);
+		}
+		boolean muted = cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted();
+		if (!muted) {
+			return VxHolder.executeBlockingWithTimeout(blockingCode);
+		}
+		return VxHolder.executeBlockingWithTimeout(() -> {
+			boolean prev = cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted();
+			cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.setSandboxThreadMuted(true);
+			try {
+				return blockingCode.call();
+			} finally {
+				cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.setSandboxThreadMuted(prev);
+			}
+		});
 	}
 
+	@SuppressWarnings("unchecked")
 	public static <T> T invoke(Class<?> mapperClass, String method, Object... args) {
+		if (cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.shouldBypassDaoMethod(method, args)) {
+			log.debug("SandboxExecutionGuard bypassed DAO.invoke: mapperClass[{}]method[{}]",
+					mapperClass != null ? mapperClass.getSimpleName() : "null", method);
+			return (T) defaultReturnValueForBypassedMethod(mapperClass, method);
+		}
 		if (log.isDebugEnabled()) {
 			log.debug("execute db operation: mapperClass[{}]method[{}]args[{}]", mapperClass.getSimpleName(), method,
 					JsonUtil.toJsonString(args));
@@ -149,6 +170,54 @@ public class DAO {
 			log.warn("Slow DB operation: mapperClass[{}]method[{}]args[{}] took {} ms", mapperClass.getSimpleName(), method,
 					args.getClass().getName(), (end - start));
 		}
-		return (T)result;
+		return (T) result;
+	}
+
+	private static Object defaultReturnValueForBypassedMethod(Class<?> mapperClass, String methodName) {
+		if (mapperClass == null || methodName == null) {
+			return null;
+		}
+		try {
+			Method targetMethod = MapperConstant.getMethod(mapperClass, methodName);
+			if (targetMethod == null) {
+				for (Method candidate : mapperClass.getMethods()) {
+					if (methodName.equals(candidate.getName())) {
+						targetMethod = candidate;
+						break;
+					}
+				}
+			}
+			if (targetMethod == null) {
+				return null;
+			}
+			Class<?> rt = targetMethod.getReturnType();
+			if (rt == boolean.class) {
+				return Boolean.FALSE;
+			}
+			if (rt == byte.class) {
+				return (byte) 0;
+			}
+			if (rt == short.class) {
+				return (short) 0;
+			}
+			if (rt == int.class) {
+				return 0;
+			}
+			if (rt == long.class) {
+				return 0L;
+			}
+			if (rt == float.class) {
+				return 0.0f;
+			}
+			if (rt == double.class) {
+				return 0.0d;
+			}
+			if (rt == char.class) {
+				return '\0';
+			}
+			return null;
+		} catch (Throwable ignored) {
+			return null;
+		}
 	}
 }

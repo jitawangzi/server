@@ -54,10 +54,18 @@ import cn.game.games.net.game.gm.proto.VirtualGameClient;
 import cn.game.games.net.game.gm.hotupdate.CodeHotUpdateManager;
 import cn.game.games.net.game.gm.hotupdate.HotUpdateClusterCoordinator;
 import cn.game.games.net.game.gm.hotupdate.HotUpdateClusterCoordinator.HotUpdateConflictException;
+import cn.game.games.net.game.gm.repair.OpsPlayerScreeningService;
+import cn.game.games.net.game.gm.repair.OpsPlayerScreeningService.ScreeningConflictException;
+import cn.game.games.net.game.gm.repair.OpsPlayerScreeningService.ScreeningFilter;
+import cn.game.games.net.game.gm.repair.OpsPlayerScreeningService.ScreeningMode;
 import cn.game.games.net.game.gm.repair.OpsRepairBatchManager;
+import cn.game.games.net.game.gm.repair.OpsRepairMegaJobManager;
 import cn.game.games.net.game.gm.repair.OpsRepairService;
+import cn.game.games.net.game.gm.repair.patch.HotRepairPatchBundle;
 import cn.game.games.net.game.gm.repair.patch.HotRepairPatchClusterCoordinator;
+import cn.game.games.net.game.gm.repair.patch.HotRepairPatchConflictException;
 import cn.game.games.net.game.gm.repair.patch.HotRepairPatchRegistry;
+import cn.game.games.net.game.gm.repair.patch.HotRepairSourceCompiler;
 import cn.game.games.net.game.manager.PlayerManager;
 import cn.game.protocol.manual.ErrorMsgEnum;
 import cn.game.util.ObjUtil;
@@ -188,11 +196,25 @@ public class GmWebConsoleServer {
 	private Router buildRouter(Vertx effectiveVertx) {
 		Router router = Router.router(effectiveVertx);
 
-		// 跨域支持 (OPTIONS放行)
+		// 跨域支持：非生产保持兼容；PRODUCTION 严禁通配符 *，默认仅同源，仅精确命中 gm.http.allowedOrigins 时回写单源 + Vary: Origin
 		router.route("/gm-console/*").handler(ctx -> {
-			ctx.response().putHeader("Access-Control-Allow-Origin", "*");
-			ctx.response().putHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-			ctx.response().putHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-GM-Token");
+			RunMode mode = GmSecurityPolicy.currentRunMode();
+			if (!mode.isProduction()) {
+				ctx.response().putHeader("Access-Control-Allow-Origin", "*");
+				ctx.response().putHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+				ctx.response().putHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-GM-Token");
+			} else {
+				String origin = ctx.request().getHeader("Origin");
+				if (origin != null && !origin.isBlank()) {
+					java.util.Set<String> allowedOrigins = GmSecurityPolicy.resolveAllowedOrigins();
+					if (allowedOrigins.contains(origin.trim())) {
+						ctx.response().putHeader("Access-Control-Allow-Origin", origin.trim());
+						ctx.response().putHeader("Vary", "Origin");
+						ctx.response().putHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+						ctx.response().putHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-GM-Token");
+					}
+				}
+			}
 			if (ctx.request().method() == HttpMethod.OPTIONS) {
 				ctx.response().setStatusCode(204).end();
 				return;
@@ -200,10 +222,24 @@ public class GmWebConsoleServer {
 			ctx.next();
 		});
 
-		// JSON请求体解析
-		router.route("/gm-console/api/*").handler(BodyHandler.create());
+		// 分级请求体体积上限（互斥单次分发，防大包 OOM 且绝不误杀合法 2MB Base64 JAR 上传）
+		final long standardBodyLimit = 4L * 1024L * 1024L;
+		final long uploadBodyLimit = Math.max(
+				(long) (GmSecurityPolicy.resolveRepairArtifactMaxBytes() * 1.5) + 524_288L,
+				8L * 1024L * 1024L);
+		final BodyHandler standardBodyHandler = BodyHandler.create().setBodyLimit(standardBodyLimit);
+		final BodyHandler uploadBodyHandler = BodyHandler.create().setBodyLimit(uploadBodyLimit);
+		router.route("/gm-console/api/*").handler(ctx -> {
+			String path = ctx.request().path();
+			if ("/gm-console/api/ops/repair/patches/upload-and-deploy".equals(path)
+					|| "/gm-console/api/ops/repair/patches/compile-and-deploy".equals(path)) {
+				uploadBodyHandler.handle(ctx);
+			} else {
+				standardBodyHandler.handle(ctx);
+			}
+		});
 
-		// 安全与鉴权拦截器
+		// 安全与鉴权拦截器（注意：/gm-console/ops-panels/:patchId/:panelId 独立挂载于 handleAuth 之外，通过一次性 ticket 鉴权）
 		router.route("/gm-console/api/*").handler(this::handleAuth);
 		router.route("/gm-console/panels/*").handler(this::handleAuth);
 
@@ -1149,10 +1185,17 @@ public class GmWebConsoleServer {
 			Map<String, Object> data = new LinkedHashMap<>();
 			data.put("operators", OpsRepairService.getInstance().list());
 			data.put("maxBatchSize", OpsRepairBatchManager.resolveEffectiveMaxBatchSize());
+			data.put("megaJobMaxPlayers", GmSecurityPolicy.resolveRepairMegaJobMaxPlayers());
 			data.put("serverId", ServerContext.getInstance().getServerId());
 			data.put("runMode", mode.name());
 			data.put("sandboxNotice", OpsRepairService.SANDBOX_NOTICE);
 			data.put("patchEnabled", GmSecurityPolicy.isRepairPatchEnabled());
+			data.put("screeningEnabled", GmSecurityPolicy.isOpsScreeningEnabled());
+			data.put("sourceCompileEnabled", GmSecurityPolicy.isRepairSourceCompileEnabled());
+			data.put("compilerAvailable", HotRepairSourceCompiler.getInstance().isJdkCompilerAvailable());
+			data.put("dualApprovalRequired", GmSecurityPolicy.isRepairDualApprovalRequired());
+			data.put("customPanelEnabled", GmSecurityPolicy.isOpsCustomPanelEnabled());
+			data.put("artifactMaxBytes", GmSecurityPolicy.resolveRepairArtifactMaxBytes());
 			sendJson(ctx, GmResult.success("ok", data));
 		});
 
@@ -1365,13 +1408,34 @@ public class GmWebConsoleServer {
 			});
 		});
 
-		// 28. GET /gm-console/api/ops/repair/batch/:batchId (查询批量修数进度与明细)
+		// 28. GET /gm-console/api/ops/repair/batch/:batchId (查询批量修数进度与明细，支持可选 offset/limit 分页)
 		router.get("/gm-console/api/ops/repair/batch/:batchId").handler(ctx -> {
 			if (!requireRole(ctx, GmRole.READONLY)) {
 				return;
 			}
 			String batchId = ctx.pathParam("batchId");
-			Map<String, Object> status = OpsRepairBatchManager.getInstance().getBatchStatus(batchId);
+			String offsetParam = ctx.request().getParam("offset");
+			String limitParam = ctx.request().getParam("limit");
+			Map<String, Object> status;
+			if ((offsetParam != null && !offsetParam.isBlank()) || (limitParam != null && !limitParam.isBlank())) {
+				int offset = 0;
+				int limit = 50;
+				try {
+					if (offsetParam != null && !offsetParam.isBlank()) {
+						offset = Integer.parseInt(offsetParam.trim());
+					}
+					if (limitParam != null && !limitParam.isBlank()) {
+						limit = Integer.parseInt(limitParam.trim());
+					}
+				} catch (NumberFormatException e) {
+					ctx.response().setStatusCode(400);
+					sendJson(ctx, GmResult.fail(ErrorMsgEnum.request_parameter_error, "offset/limit 必须为整数"));
+					return;
+				}
+				status = OpsRepairBatchManager.getInstance().getBatchStatus(batchId, offset, limit);
+			} else {
+				status = OpsRepairBatchManager.getInstance().getBatchStatus(batchId);
+			}
 			if (status == null) {
 				ctx.response().setStatusCode(404);
 				sendJson(ctx, GmResult.fail(ErrorMsgEnum.request_parameter_error, "批量修数任务不存在: " + batchId));
@@ -1565,6 +1629,9 @@ public class GmWebConsoleServer {
 							ok ? 0 : res.getErrorCode(), summary, 0, elapsedMs);
 					sendJson(ctx, res);
 				} else {
+					if (ar.cause() instanceof HotRepairPatchConflictException) {
+						ctx.response().setStatusCode(409);
+					}
 					log.error("加载热补丁异常 jarFileName={}", jarFileName, ar.cause());
 					GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/repair/patches/load",
 							"repair.patch.load", 0L, false, auditArgs, false,
@@ -1639,6 +1706,9 @@ public class GmWebConsoleServer {
 							ok ? 0 : res.getErrorCode(), summary, 0, elapsedMs);
 					sendJson(ctx, res);
 				} else {
+					if (ar.cause() instanceof HotRepairPatchConflictException) {
+						ctx.response().setStatusCode(409);
+					}
 					log.error("卸载热补丁异常 patchId={}", patchId, ar.cause());
 					GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/repair/patches/unload",
 							"repair.patch.unload", 0L, false, auditArgs, false,
@@ -1646,6 +1716,500 @@ public class GmWebConsoleServer {
 					sendJson(ctx, GmResult.fail(ErrorMsgEnum.unknown, "卸载热补丁异常: " + ar.cause().getMessage()));
 				}
 			});
+		});
+
+		// 34a. POST /gm-console/api/ops/screening (M1 受控全服只读筛查启动：在线聚合 / 单主库单飞切片游标)
+		router.post("/gm-console/api/ops/screening").handler(ctx -> {
+			if (!requireRole(ctx, GmRole.REPAIR)) {
+				return;
+			}
+			GmAuthPrincipal principal = getPrincipal(ctx);
+			if (!GmSecurityPolicy.isOpsScreeningEnabled()) {
+				String err = "全服只读筛查开关未启用 (gm.ops.screeningEnabled=false)";
+				ctx.response().setStatusCode(403);
+				sendJson(ctx, GmResult.fail(ErrorMsgEnum.production_gm_not_allow, err));
+				return;
+			}
+			JsonObject json = parseJsonBody(ctx, false);
+			if (json == null) {
+				return;
+			}
+			final ScreeningMode mode;
+			final ScreeningFilter filter;
+			final int windowSize;
+			final int throttleMs;
+			final int maxScanRows;
+			final int maxMatches;
+			final long timeoutMs;
+			try {
+				mode = ScreeningMode.parse(parseStrictString(json, "mode", "ONLINE_CLUSTER"));
+				JsonObject filterObj = json.getJsonObject("filter");
+				Map<String, Object> filterMap = filterObj != null ? filterObj.getMap() : json.getMap();
+				filter = ScreeningFilter.fromMap(filterMap);
+				windowSize = parseStrictInt(json, "windowSize", OpsPlayerScreeningService.HARD_MAX_WINDOW_SIZE);
+				throttleMs = parseStrictInt(json, "throttleMs", GmSecurityPolicy.resolveOpsScreeningMinThrottleMs());
+				maxScanRows = parseStrictInt(json, "maxScanRows", GmSecurityPolicy.resolveOpsScreeningMaxScanRows());
+				maxMatches = parseStrictInt(json, "maxMatches", GmSecurityPolicy.resolveOpsScreeningMaxMatches());
+				timeoutMs = parseStrictLong(json, "timeoutMs", GmSecurityPolicy.resolveOpsScreeningTimeoutMs());
+			} catch (IllegalArgumentException e) {
+				ctx.response().setStatusCode(400);
+				sendJson(ctx, GmResult.fail(ErrorMsgEnum.request_parameter_error, e.getMessage()));
+				return;
+			}
+
+			long startNs = System.nanoTime();
+			effectiveVertx.executeBlocking(() -> {
+				return OpsPlayerScreeningService.getInstance().startScreening(
+						mode, filter, windowSize, throttleMs, maxScanRows, maxMatches, timeoutMs, principal.getOperator());
+			}, false).onComplete(ar -> {
+				long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs);
+				if (ar.succeeded()) {
+					Map<String, Object> snap = ar.result();
+					GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/screening",
+							"ops.screening.start", 0L, true, Map.of("mode", mode.name(), "screenId", snap.getOrDefault("screenId", "")),
+							true, 0, "ok", 0, elapsedMs);
+					sendJson(ctx, GmResult.success("全服只读筛查任务已启动", snap));
+				} else if (ar.cause() instanceof ScreeningConflictException) {
+					ctx.response().setStatusCode(409);
+					GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/screening",
+							"ops.screening.start", 0L, true, Map.of("mode", mode.name()),
+							false, ErrorMsgEnum.unknown.getId(), ar.cause().getMessage(), 0, elapsedMs);
+					sendJson(ctx, GmResult.fail(ErrorMsgEnum.unknown, ar.cause().getMessage()));
+				} else if (ar.cause() instanceof IllegalStateException) {
+					ctx.response().setStatusCode(403);
+					sendJson(ctx, GmResult.fail(ErrorMsgEnum.production_gm_not_allow, ar.cause().getMessage()));
+				} else {
+					log.error("启动全服只读筛查异常", ar.cause());
+					sendJson(ctx, GmResult.fail(ErrorMsgEnum.unknown, "启动筛查失败: " + ar.cause().getMessage()));
+				}
+			});
+		});
+
+		// 34b. GET /gm-console/api/ops/screening/:screenId (分页查询筛查进度与命中摘要)
+		router.get("/gm-console/api/ops/screening/:screenId").handler(ctx -> {
+			if (!requireRole(ctx, GmRole.READONLY)) {
+				return;
+			}
+			String screenId = ctx.pathParam("screenId");
+			int offset = 0;
+			int limit = 50;
+			try {
+				String offStr = ctx.request().getParam("offset");
+				String limStr = ctx.request().getParam("limit");
+				if (offStr != null && !offStr.isBlank()) offset = Integer.parseInt(offStr.trim());
+				if (limStr != null && !limStr.isBlank()) limit = Integer.parseInt(limStr.trim());
+			} catch (NumberFormatException e) {
+				ctx.response().setStatusCode(400);
+				sendJson(ctx, GmResult.fail(ErrorMsgEnum.request_parameter_error, "offset/limit 必须为整数"));
+				return;
+			}
+			Map<String, Object> snap = OpsPlayerScreeningService.getInstance().getScreeningStatus(screenId, offset, limit);
+			if (snap == null) {
+				ctx.response().setStatusCode(404);
+				sendJson(ctx, GmResult.fail(ErrorMsgEnum.request_parameter_error, "筛查任务不存在: " + screenId));
+				return;
+			}
+			sendJson(ctx, GmResult.success("ok", snap));
+		});
+
+		// 34c. POST /gm-console/api/ops/screening/:screenId/cancel (主动取消在途筛查任务)
+		router.post("/gm-console/api/ops/screening/:screenId/cancel").handler(ctx -> {
+			if (!requireRole(ctx, GmRole.REPAIR)) {
+				return;
+			}
+			GmAuthPrincipal principal = getPrincipal(ctx);
+			String screenId = ctx.pathParam("screenId");
+			Map<String, Object> snap = OpsPlayerScreeningService.getInstance().cancelScreening(screenId, principal.getOperator());
+			if (snap == null) {
+				ctx.response().setStatusCode(404);
+				sendJson(ctx, GmResult.fail(ErrorMsgEnum.request_parameter_error, "筛查任务不存在: " + screenId));
+				return;
+			}
+			GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/screening/" + screenId + "/cancel",
+					"ops.screening.cancel", 0L, true, Map.of("screenId", screenId), true, 0, "cancelled", 0, 0L);
+			sendJson(ctx, GmResult.success("已请求取消筛查任务", snap));
+		});
+
+		// 34d. POST /gm-console/api/ops/repair/mega-batch (M1 万级自动分批串行修数提交)
+		router.post("/gm-console/api/ops/repair/mega-batch").handler(ctx -> {
+			if (!requireRole(ctx, GmRole.REPAIR)) {
+				return;
+			}
+			GmAuthPrincipal principal = getPrincipal(ctx);
+			JsonObject json = parseJsonBody(ctx, true);
+			if (json == null) {
+				return;
+			}
+			final String repairId;
+			final List<Long> playerIds;
+			final String screenId;
+			final List<Long> excludePlayerIds;
+			final String paramsJson;
+			final String reason;
+			final boolean dryRun;
+			final boolean kickAfterRepair;
+			final int sliceSize;
+			final int throttleMs;
+			final int batchIntervalMs;
+			final boolean failFast;
+			final int failFastThreshold;
+			final boolean abortOnBatchCircuitOpen;
+			final int maxTotalFailures;
+			final String expectedPatchSha256;
+			try {
+				repairId = parseStrictString(json, "repairId", "");
+				playerIds = parseStrictPlayerIds(json, "playerIds");
+				screenId = parseStrictString(json, "screenId", "");
+				excludePlayerIds = parseStrictPlayerIds(json, "excludePlayerIds");
+				paramsJson = parseParamsAsJsonString(json, "params");
+				reason = parseStrictString(json, "reason", "");
+				dryRun = parseStrictBoolean(json, "dryRun", false);
+				kickAfterRepair = parseStrictBoolean(json, "kickAfterRepair", false);
+				sliceSize = parseStrictInt(json, "sliceSize", OpsRepairMegaJobManager.DEFAULT_SLICE_SIZE);
+				throttleMs = parseStrictInt(json, "throttleMs", OpsRepairBatchManager.DEFAULT_THROTTLE_MS);
+				batchIntervalMs = parseStrictInt(json, "batchIntervalMs", OpsRepairMegaJobManager.DEFAULT_BATCH_INTERVAL_MS);
+				failFast = parseStrictBoolean(json, "failFast", false);
+				failFastThreshold = parseStrictInt(json, "failFastThreshold", OpsRepairBatchManager.DEFAULT_FAIL_FAST_THRESHOLD);
+				abortOnBatchCircuitOpen = parseStrictBoolean(json, "abortOnBatchCircuitOpen", true);
+				maxTotalFailures = parseStrictInt(json, "maxTotalFailures", 0);
+				expectedPatchSha256 = parseStrictString(json, "expectedPatchSha256", "");
+			} catch (IllegalArgumentException e) {
+				ctx.response().setStatusCode(400);
+				sendJson(ctx, GmResult.fail(ErrorMsgEnum.request_parameter_error, e.getMessage()));
+				return;
+			}
+
+			if (!repairId.isBlank() && !OpsRepairService.isBuiltInRepairId(repairId) && GmSecurityPolicy.currentRunMode().isProduction()) {
+				if (!requireRole(ctx, GmRole.ADMIN)) {
+					return;
+				}
+			}
+
+			long startNs = System.nanoTime();
+			effectiveVertx.executeBlocking(() -> {
+				OpsRepairService.setAuthenticatedOperator(principal.getOperator());
+				OpsRepairService.setAuthenticatedRole(principal.getRole());
+				try {
+					return OpsRepairMegaJobManager.getInstance().submitMegaJob(
+							repairId, playerIds, screenId, excludePlayerIds, paramsJson, reason,
+							dryRun, principal.getOperator(), kickAfterRepair,
+							sliceSize, throttleMs, batchIntervalMs,
+							failFast, failFastThreshold, abortOnBatchCircuitOpen, maxTotalFailures,
+							expectedPatchSha256);
+				} finally {
+					OpsRepairService.clearAuthenticatedRole();
+					OpsRepairService.clearAuthenticatedOperator();
+				}
+			}, false).onComplete(ar -> {
+				long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs);
+				if (ar.succeeded()) {
+					GmResult res = ar.result();
+					res.withElapsedMs(elapsedMs);
+					GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/repair/mega-batch",
+							"repair.megaBatch.submit", 0L, dryRun,
+							Map.of("repairId", repairId, "playerCount", playerIds.size(), "screenId", screenId, "reason", reason),
+							res.isOk(), res.getErrorCode(), res.getSummary(), 0, elapsedMs);
+					sendJson(ctx, res);
+				} else {
+					log.error("提交超大规模分批修数作业异常 repairId={}", repairId, ar.cause());
+					sendJson(ctx, GmResult.fail(ErrorMsgEnum.unknown, "提交万级分批修数异常: " + ar.cause().getMessage()));
+				}
+			});
+		});
+
+		// 34e. GET /gm-console/api/ops/repair/mega-batch/:jobId (分页查询万级作业汇总与子批摘要)
+		router.get("/gm-console/api/ops/repair/mega-batch/:jobId").handler(ctx -> {
+			if (!requireRole(ctx, GmRole.READONLY)) {
+				return;
+			}
+			String jobId = ctx.pathParam("jobId");
+			int batchPage = 1;
+			int batchPageSize = 20;
+			try {
+				String pStr = ctx.request().getParam("batchPage");
+				String sStr = ctx.request().getParam("batchPageSize");
+				if (pStr != null && !pStr.isBlank()) batchPage = Integer.parseInt(pStr.trim());
+				if (sStr != null && !sStr.isBlank()) batchPageSize = Integer.parseInt(sStr.trim());
+			} catch (NumberFormatException e) {
+				ctx.response().setStatusCode(400);
+				sendJson(ctx, GmResult.fail(ErrorMsgEnum.request_parameter_error, "batchPage/batchPageSize 必须为整数"));
+				return;
+			}
+			Map<String, Object> snap = OpsRepairMegaJobManager.getInstance().getJobStatus(jobId, batchPage, batchPageSize);
+			if (snap == null) {
+				ctx.response().setStatusCode(404);
+				sendJson(ctx, GmResult.fail(ErrorMsgEnum.request_parameter_error, "万级分批修数作业不存在: " + jobId));
+				return;
+			}
+			sendJson(ctx, GmResult.success("ok", snap));
+		});
+
+		// 34f. POST /gm-console/api/ops/repair/mega-batch/:jobId/cancel (紧急一键中止万级分批作业)
+		router.post("/gm-console/api/ops/repair/mega-batch/:jobId/cancel").handler(ctx -> {
+			if (!requireRole(ctx, GmRole.REPAIR)) {
+				return;
+			}
+			GmAuthPrincipal principal = getPrincipal(ctx);
+			String jobId = ctx.pathParam("jobId");
+			Map<String, Object> snap = OpsRepairMegaJobManager.getInstance().cancelJob(jobId, principal.getOperator());
+			if (snap == null) {
+				ctx.response().setStatusCode(404);
+				sendJson(ctx, GmResult.fail(ErrorMsgEnum.request_parameter_error, "万级分批修数作业不存在: " + jobId));
+				return;
+			}
+			GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/repair/mega-batch/" + jobId + "/cancel",
+					"repair.megaBatch.cancel", 0L, false, Map.of("jobId", jobId), true, 0, "已请求中止万级作业", 0, 0L);
+			sendJson(ctx, GmResult.success("已请求中止万级分批修数作业", snap));
+		});
+
+		// 34g. POST /gm-console/api/ops/repair/patches/compile-and-deploy (M2 ADMIN 在线 JDK 21 内存编译并免拷分发/落草稿)
+		router.post("/gm-console/api/ops/repair/patches/compile-and-deploy").handler(ctx -> {
+			if (!requireRole(ctx, GmRole.ADMIN)) {
+				return;
+			}
+			GmAuthPrincipal principal = getPrincipal(ctx);
+			JsonObject json = parseJsonBody(ctx, true);
+			if (json == null) {
+				return;
+			}
+			final String artifactName;
+			final List<String> sources;
+			final Map<String, String> customPanels;
+			final boolean syncCluster;
+			final String reason;
+			try {
+				artifactName = parseStrictString(json, "artifactName", "");
+				sources = parseSourceList(json);
+				customPanels = parseCustomPanelsMap(json);
+				syncCluster = parseStrictBoolean(json, "syncCluster", true);
+				reason = parseStrictString(json, "reason", "");
+			} catch (IllegalArgumentException e) {
+				ctx.response().setStatusCode(400);
+				sendJson(ctx, GmResult.fail(ErrorMsgEnum.request_parameter_error, e.getMessage()));
+				return;
+			}
+			if (sources.isEmpty() || reason.isBlank()) {
+				ctx.response().setStatusCode(400);
+				sendJson(ctx, GmResult.fail(ErrorMsgEnum.request_parameter_error, "sourceCode/sources 与 reason 均不能为空"));
+				return;
+			}
+
+			String traceId = UUID.randomUUID().toString();
+			long startNs = System.nanoTime();
+			effectiveVertx.executeBlocking(() -> {
+				return HotRepairPatchClusterCoordinator.getInstance().compileAndDeployCluster(
+						artifactName, sources, customPanels, syncCluster, principal.getOperator(), reason, traceId);
+			}, false).onComplete(ar -> {
+				long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs);
+				if (ar.succeeded()) {
+					Map<String, Object> report = ar.result();
+					boolean ok = Boolean.TRUE.equals(report.get("ok"));
+					String summary = String.valueOf(report.getOrDefault("summary", ok ? "ok" : "failed"));
+					GmResult res = ok ? GmResult.success(summary, report)
+							: GmResult.fail(ErrorMsgEnum.request_parameter_error, summary);
+					res.setData(report);
+					res.withTraceId(traceId).withElapsedMs(elapsedMs);
+					GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/repair/patches/compile-and-deploy",
+							"repair.patch.compileAndDeploy", 0L, false,
+							Map.of("artifactName", artifactName, "syncCluster", syncCluster, "reason", reason),
+							ok, ok ? 0 : res.getErrorCode(), summary, 0, elapsedMs);
+					sendJson(ctx, res);
+				} else {
+					if (ar.cause() instanceof HotRepairPatchConflictException) {
+						ctx.response().setStatusCode(409);
+					}
+					log.error("在线编译并分发热补丁异常 artifactName={}", artifactName, ar.cause());
+					sendJson(ctx, GmResult.fail(ErrorMsgEnum.unknown, "在线编译分发异常: " + ar.cause().getMessage()));
+				}
+			});
+		});
+
+		// 34h. POST /gm-console/api/ops/repair/patches/upload-and-deploy (M2 ADMIN 上传预编译 JAR 免拷分发/JRE 降级通道)
+		router.post("/gm-console/api/ops/repair/patches/upload-and-deploy").handler(ctx -> {
+			if (!requireRole(ctx, GmRole.ADMIN)) {
+				return;
+			}
+			GmAuthPrincipal principal = getPrincipal(ctx);
+			JsonObject json = parseJsonBody(ctx, true);
+			if (json == null) {
+				return;
+			}
+			final String artifactName;
+			final byte[] jarBytes;
+			final String expectedSha256;
+			final boolean syncCluster;
+			final String reason;
+			try {
+				artifactName = parseStrictString(json, "artifactName", parseStrictString(json, "jarFileName", ""));
+				String jarBase64 = parseStrictString(json, "jarBase64", "");
+				if (jarBase64.isBlank()) {
+					throw new IllegalArgumentException("jarBase64 不能为空");
+				}
+				jarBytes = java.util.Base64.getDecoder().decode(jarBase64);
+				expectedSha256 = parseStrictString(json, "expectedSha256", "");
+				syncCluster = parseStrictBoolean(json, "syncCluster", true);
+				reason = parseStrictString(json, "reason", "");
+			} catch (IllegalArgumentException e) {
+				ctx.response().setStatusCode(400);
+				sendJson(ctx, GmResult.fail(ErrorMsgEnum.request_parameter_error, "上传参数非法: " + e.getMessage()));
+				return;
+			}
+			if (artifactName.isBlank() || reason.isBlank()) {
+				ctx.response().setStatusCode(400);
+				sendJson(ctx, GmResult.fail(ErrorMsgEnum.request_parameter_error, "artifactName 与 reason 均不能为空"));
+				return;
+			}
+
+			String traceId = UUID.randomUUID().toString();
+			long startNs = System.nanoTime();
+			effectiveVertx.executeBlocking(() -> {
+				return HotRepairPatchClusterCoordinator.getInstance().deployPatchBytesCluster(
+						artifactName, jarBytes, expectedSha256, HotRepairPatchBundle.SOURCE_UPLOAD_JAR,
+						"", syncCluster, principal.getOperator(), reason, traceId);
+			}, false).onComplete(ar -> {
+				long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs);
+				if (ar.succeeded()) {
+					Map<String, Object> report = ar.result();
+					boolean ok = Boolean.TRUE.equals(report.get("ok"));
+					String summary = String.valueOf(report.getOrDefault("summary", ok ? "ok" : "failed"));
+					GmResult res = ok ? GmResult.success(summary, report)
+							: GmResult.fail(ErrorMsgEnum.request_parameter_error, summary);
+					res.setData(report);
+					res.withTraceId(traceId).withElapsedMs(elapsedMs);
+					GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/repair/patches/upload-and-deploy",
+							"repair.patch.uploadAndDeploy", 0L, false,
+							Map.of("artifactName", artifactName, "sizeBytes", jarBytes.length, "syncCluster", syncCluster, "reason", reason),
+							ok, ok ? 0 : res.getErrorCode(), summary, 0, elapsedMs);
+					sendJson(ctx, res);
+				} else {
+					if (ar.cause() instanceof HotRepairPatchConflictException) {
+						ctx.response().setStatusCode(409);
+					}
+					log.error("上传预编译 JAR 并分发异常 artifactName={}", artifactName, ar.cause());
+					sendJson(ctx, GmResult.fail(ErrorMsgEnum.unknown, "上传分发异常: " + ar.cause().getMessage()));
+				}
+			});
+		});
+
+		// 34i. GET /gm-console/api/ops/repair/patches/drafts (M2 ADMIN 查询待双人复核热补丁草稿)
+		router.get("/gm-console/api/ops/repair/patches/drafts").handler(ctx -> {
+			if (!requireRole(ctx, GmRole.ADMIN)) {
+				return;
+			}
+			Map<String, Object> data = new LinkedHashMap<>();
+			data.put("dualApprovalRequired", GmSecurityPolicy.isRepairDualApprovalRequired());
+			data.put("drafts", HotRepairPatchClusterCoordinator.getInstance().listPendingDrafts());
+			sendJson(ctx, GmResult.success("ok", data));
+		});
+
+		// 34j. POST /gm-console/api/ops/repair/patches/drafts/:draftId/approve (M2 ADMIN 异人审批并分发草稿)
+		router.post("/gm-console/api/ops/repair/patches/drafts/:draftId/approve").handler(ctx -> {
+			if (!requireRole(ctx, GmRole.ADMIN)) {
+				return;
+			}
+			GmAuthPrincipal principal = getPrincipal(ctx);
+			String draftId = ctx.pathParam("draftId");
+			JsonObject json = parseJsonBody(ctx, false);
+			if (json == null) {
+				return;
+			}
+			final String reason;
+			try {
+				reason = parseStrictString(json, "reason", "");
+			} catch (IllegalArgumentException e) {
+				ctx.response().setStatusCode(400);
+				sendJson(ctx, GmResult.fail(ErrorMsgEnum.request_parameter_error, e.getMessage()));
+				return;
+			}
+			String traceId = UUID.randomUUID().toString();
+			long startNs = System.nanoTime();
+			effectiveVertx.executeBlocking(() -> {
+				return HotRepairPatchClusterCoordinator.getInstance()
+						.approveDraft(draftId, principal.getOperator(), reason, traceId);
+			}, false).onComplete(ar -> {
+				long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs);
+				if (ar.succeeded()) {
+					Map<String, Object> report = ar.result();
+					boolean ok = Boolean.TRUE.equals(report.get("ok"));
+					String summary = String.valueOf(report.getOrDefault("summary", ok ? "ok" : "failed"));
+					GmResult res = ok ? GmResult.success(summary, report)
+							: GmResult.fail(ErrorMsgEnum.request_parameter_error, summary);
+					res.setData(report);
+					res.withTraceId(traceId).withElapsedMs(elapsedMs);
+					GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/repair/patches/drafts/" + draftId + "/approve",
+							"repair.patch.draft.approve", 0L, false, Map.of("draftId", draftId, "reason", reason),
+							ok, ok ? 0 : res.getErrorCode(), summary, 0, elapsedMs);
+					sendJson(ctx, res);
+				} else if (ar.cause() instanceof LogicException le) {
+					int status = le.getErrorCode() == ErrorMsgEnum.gm_not.getId() ? 403 : 400;
+					String msg = le.getErrorMessage() != null && !le.getErrorMessage().isBlank() ? le.getErrorMessage() : le.getMessage();
+					ctx.response().setStatusCode(status);
+					GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/repair/patches/drafts/" + draftId + "/approve",
+							"repair.patch.draft.approve", 0L, false, Map.of("draftId", draftId),
+							false, le.getErrorCode(), msg, 0, elapsedMs);
+					sendJson(ctx, GmResult.fail(le.getErrorCode(), "ERROR_" + le.getErrorCode(), msg));
+				} else if (ar.cause() instanceof HotRepairPatchConflictException) {
+					ctx.response().setStatusCode(409);
+					sendJson(ctx, GmResult.fail(ErrorMsgEnum.unknown, ar.cause().getMessage()));
+				} else {
+					log.error("审批热补丁草稿异常 draftId={}", draftId, ar.cause());
+					sendJson(ctx, GmResult.fail(ErrorMsgEnum.unknown, "审批热补丁草稿异常: " + ar.cause().getMessage()));
+				}
+			});
+		});
+
+		// 34k. POST /gm-console/api/ops/panels/:patchId/:panelId/ticket (M3 ADMIN 签发短效一次性自定义沙箱面板访问票据)
+		router.post("/gm-console/api/ops/panels/:patchId/:panelId/ticket").handler(ctx -> {
+			if (!requireRole(ctx, GmRole.ADMIN)) {
+				return;
+			}
+			GmAuthPrincipal principal = getPrincipal(ctx);
+			String patchId = ctx.pathParam("patchId");
+			String panelId = ctx.pathParam("panelId");
+			try {
+				Map<String, Object> ticketData = OpsCustomPanelService.getInstance()
+						.issueTicket(patchId, panelId, principal.getOperator());
+				GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/panels/" + patchId + "/" + panelId + "/ticket",
+						"ops.customPanel.ticket", 0L, true, Map.of("patchId", patchId, "panelId", panelId),
+						true, 0, "ticket issued", 0, 0L);
+				sendJson(ctx, GmResult.success("ok", ticketData));
+			} catch (LogicException le) {
+				int status = le.getErrorCode() == ErrorMsgEnum.production_gm_not_allow.getId()
+						|| le.getErrorCode() == ErrorMsgEnum.gm_not.getId() ? 403 : 400;
+				String msg = le.getErrorMessage() != null && !le.getErrorMessage().isBlank() ? le.getErrorMessage() : le.getMessage();
+				ctx.response().setStatusCode(status);
+				sendJson(ctx, GmResult.fail(le.getErrorCode(), "ERROR_" + le.getErrorCode(), msg));
+			} catch (Exception e) {
+				ctx.response().setStatusCode(500);
+				sendJson(ctx, GmResult.fail(ErrorMsgEnum.unknown, e.getMessage()));
+			}
+		});
+
+		// 34l. GET /gm-console/ops-panels/:patchId/:panelId?ticket=<ticket> (M3 独立挂载在 handleAuth 之外，原子消费一次性 ticket 并输出双重严格 CSP)
+		router.get("/gm-console/ops-panels/:patchId/:panelId").handler(ctx -> {
+			String patchId = ctx.pathParam("patchId");
+			String panelId = ctx.pathParam("panelId");
+			String ticket = ctx.request().getParam("ticket");
+			try {
+				OpsCustomPanelService.RenderedPanel rendered = OpsCustomPanelService.getInstance()
+						.consumeTicketAndRender(patchId, panelId, ticket);
+				ctx.response()
+						.putHeader("Content-Type", "text/html; charset=utf-8")
+						.putHeader("Content-Security-Policy", rendered.cspHeader())
+						.putHeader("X-Content-Type-Options", "nosniff")
+						.putHeader("Referrer-Policy", "no-referrer")
+						.putHeader("Cache-Control", "no-store")
+						.end(rendered.html());
+			} catch (LogicException le) {
+				String msg = le.getErrorMessage() != null && !le.getErrorMessage().isBlank() ? le.getErrorMessage() : le.getMessage();
+				ctx.response().setStatusCode(403)
+						.putHeader("Cache-Control", "no-store")
+						.putHeader("X-Content-Type-Options", "nosniff");
+				sendJson(ctx, GmResult.fail(le.getErrorCode(), "ERROR_" + le.getErrorCode(), msg));
+			} catch (Exception e) {
+				ctx.response().setStatusCode(500);
+				sendJson(ctx, GmResult.fail(ErrorMsgEnum.unknown, e.getMessage()));
+			}
 		});
 
 		// 35. GET /gm-console/api/ops/hotupdate/status (READONLY 查询本服/集群代码热更新脱敏状态，不泄露物理目录路径与原始字节码)
@@ -2198,6 +2762,73 @@ public class GmWebConsoleServer {
 			return s.trim().isEmpty() ? "{}" : s.trim();
 		}
 		throw new IllegalArgumentException("字段 " + key + " 必须为 JSON 对象或 JSON 字符串");
+	}
+
+	private List<String> parseSourceList(JsonObject json) {
+		List<String> out = new ArrayList<>();
+		Object single = json.getValue("sourceCode");
+		if (single != null) {
+			if (!(single instanceof String s)) {
+				throw new IllegalArgumentException("字段 sourceCode 必须为字符串类型");
+			}
+			if (!s.isBlank()) {
+				out.add(s);
+			}
+		}
+		Object multi = json.getValue("sources");
+		if (multi != null) {
+			if (multi instanceof JsonArray arr) {
+				for (int i = 0; i < arr.size(); i++) {
+					Object item = arr.getValue(i);
+					if (item instanceof String s && !s.isBlank()) {
+						out.add(s);
+					} else {
+						throw new IllegalArgumentException("sources[" + i + "] 必须为非空字符串");
+					}
+				}
+			} else if (multi instanceof JsonObject obj) {
+				for (String key : obj.fieldNames()) {
+					Object val = obj.getValue(key);
+					if (val instanceof String s && !s.isBlank()) {
+						out.add(s);
+					} else {
+						throw new IllegalArgumentException("sources[" + key + "] 必须为非空字符串");
+					}
+				}
+			} else {
+				throw new IllegalArgumentException("字段 sources 必须为字符串数组或对象");
+			}
+		}
+		return out;
+	}
+
+	private Map<String, String> parseCustomPanelsMap(JsonObject json) {
+		Object raw = json.getValue("customPanels");
+		Map<String, String> panels = new LinkedHashMap<>();
+		if (raw != null) {
+			if (!(raw instanceof JsonObject obj)) {
+				throw new IllegalArgumentException("字段 customPanels 必须为 JSON 对象 (panelId -> html)");
+			}
+			for (String panelId : obj.fieldNames()) {
+				Object val = obj.getValue(panelId);
+				if (!(val instanceof String html)) {
+					throw new IllegalArgumentException("customPanels[" + panelId + "] 必须为 HTML 字符串");
+				}
+				panels.put(panelId, html);
+			}
+		}
+		Object singlePanelId = json.getValue("panelId");
+		Object singlePanelHtml = json.getValue("panelHtml");
+		if (singlePanelHtml != null) {
+			if (!(singlePanelHtml instanceof String html)) {
+				throw new IllegalArgumentException("字段 panelHtml 必须为字符串");
+			}
+			if (!html.isBlank()) {
+				String pid = singlePanelId instanceof String s && !s.isBlank() ? s.trim() : "default";
+				panels.put(pid, html);
+			}
+		}
+		return panels;
 	}
 
 	private List<Long> parseStrictPlayerIds(JsonObject json, String key) {

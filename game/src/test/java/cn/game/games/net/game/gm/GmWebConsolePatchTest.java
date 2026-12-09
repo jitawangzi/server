@@ -169,11 +169,11 @@ public class GmWebConsolePatchTest {
 		Assertions.assertTrue(html.contains("btnOpsRepairBatchReal"));
 		Assertions.assertTrue(html.contains("expectedPatchSha256"));
 
-		// 2) 未加载补丁时 /operators 保持 6 个内置算子，带 patchEnabled 且绝不泄露 patchDir (A-006)
+		// 2) 未加载补丁时 /operators 保持 9 个内置算子，带 patchEnabled 且绝不泄露 patchDir (A-006)
 		HttpResponse<String> opsBefore = sendGet("/gm-console/api/ops/repair/operators", "tok_ro");
 		Assertions.assertEquals(200, opsBefore.statusCode());
 		JsonNode opsBeforeNode = MAPPER.readTree(opsBefore.body()).path("data");
-		Assertions.assertEquals(6, opsBeforeNode.path("operators").size());
+		Assertions.assertEquals(9, opsBeforeNode.path("operators").size());
 		Assertions.assertTrue(opsBeforeNode.path("patchEnabled").asBoolean());
 		Assertions.assertTrue(opsBeforeNode.path("patchDir").isMissingNode(), "/operators 不得暴露服务端 patchDir");
 
@@ -221,9 +221,9 @@ public class GmWebConsolePatchTest {
 		String patchId = loadNode.path("data").path("patchId").asText();
 		Assertions.assertFalse(patchId.isBlank());
 
-		// 加载后 /operators 增至 7 个，补丁项包含 source=PATCH 与 dryRunVerified=false
+		// 加载后 /operators 增至 10 个，补丁项包含 source=PATCH 与 dryRunVerified=false
 		JsonNode opsAfter = MAPPER.readTree(sendGet("/gm-console/api/ops/repair/operators", "tok_ro").body()).path("data").path("operators");
-		Assertions.assertEquals(7, opsAfter.size());
+		Assertions.assertEquals(10, opsAfter.size());
 
 		// 6) REPAIR 角色通过 /ops/repair/execute、/ops/repair/batch 及通用 /api/execute (action 与 cmd) 触发补丁全部返回 403！
 		long pid = testPlayer.getPlayerId();

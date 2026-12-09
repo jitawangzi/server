@@ -1,6 +1,7 @@
 package cn.game.games.net.game.gm.repair.patch;
 
 import java.io.BufferedReader;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -29,6 +30,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
+import java.util.jar.JarInputStream;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
@@ -39,6 +41,7 @@ import cn.game.core.exception.LogicException;
 import cn.game.games.net.game.gm.GmSecurityPolicy;
 import cn.game.games.net.game.gm.repair.OpsRepairService;
 import cn.game.games.net.game.gm.repair.patch.HotRepairPatchBundle.PatchOperatorEntry;
+import cn.game.games.net.game.gm.web.OpsCustomPanelService;
 import cn.game.protocol.manual.ErrorMsgEnum;
 import cn.game.util.DateUtil;
 import cn.game.util.JsonUtil;
@@ -273,8 +276,11 @@ public class HotRepairPatchRegistry {
 						"补丁 JAR SHA-256 摘要校验失败: expected=" + normalizedSha + ", actual=" + actualHex);
 			}
 
-			// 严格预扫描暂存 JAR（条目上限、解压总字节上限、ZipSlip、Multi-Release、module-info、越权包名与非法 SPI）
-			List<String> spiClassNames = prescanJarAndExtractSpiClasses(stagingJar, allowedPrefix);
+			// 严格预扫描暂存 JAR（条目上限、解压总字节上限、ZipSlip、Multi-Release、module-info、越权包名、自定义面板校验与非法 SPI）
+			PrescanResult prescan = prescanJarFile(stagingJar, allowedPrefix);
+
+			// 全路径零旁路：对本地磁盘 patchDir 路径同样执行 ASM9 字节码静态安全扫描
+			HotRepairStaticSecurityScanner.scanJarFile(stagingJar).throwIfFailed(trimmedFileName);
 
 			// 创建隔离 Parent-First + 白名单前缀 URLClassLoader 并加载实例化全部 SPI
 			URL stagingUrl = stagingJar.toUri().toURL();
@@ -283,27 +289,7 @@ public class HotRepairPatchRegistry {
 					HotRepairPatch.class.getClassLoader(),
 					allowedPrefix);
 
-			Map<String, PatchOperatorEntry> loadedOps = new LinkedHashMap<>();
-			Set<String> lowerIdsInJar = new HashSet<>();
-			for (String clsName : spiClassNames) {
-				Class<?> cls = patchClassLoader.loadClass(clsName);
-				if (cls.getClassLoader() != patchClassLoader) {
-					throw new LogicException(ErrorMsgEnum.request_parameter_error.getId(),
-							"补丁 SPI 类未由隔离类加载器加载（禁止复用/劫持父加载器类）: " + clsName);
-				}
-				if (!HotRepairPatch.class.isAssignableFrom(cls)) {
-					throw new LogicException(ErrorMsgEnum.request_parameter_error.getId(),
-							"补丁 SPI 类未实现 HotRepairPatch 接口: " + clsName);
-				}
-				HotRepairPatch patch = (HotRepairPatch) cls.getDeclaredConstructor().newInstance();
-				PatchOperatorEntry entry = validateAndWrapPatch(patch, clsName);
-				String lowerId = entry.getRepairId().toLowerCase(Locale.ROOT);
-				if (!lowerIdsInJar.add(lowerId)) {
-					throw new LogicException(ErrorMsgEnum.request_parameter_error.getId(),
-							"同一补丁 JAR 内声明了重复 repairId: " + entry.getRepairId());
-				}
-				loadedOps.put(entry.getRepairId(), entry);
-			}
+			Map<String, PatchOperatorEntry> loadedOps = instantiateAndValidateSpis(patchClassLoader, prescan.spiClassNames());
 
 			String patchId = trimmedFileName + "@" + normalizedSha.substring(0, 12);
 			HotRepairPatchBundle bundle = new HotRepairPatchBundle(
@@ -311,28 +297,19 @@ public class HotRepairPatchRegistry {
 					trimmedFileName,
 					normalizedSha,
 					stagingJar,
+					HotRepairPatchBundle.SOURCE_LOCAL_DIR,
 					patchClassLoader,
 					loadedOps,
+					prescan.customPanels(),
 					operator);
 
 			// 在注册锁下执行强碰撞检查、清理历史 DryRun 凭证并原子上架
-			registryLock.lock();
-			try {
-				validateNoCollisionsLocked(bundle);
-				for (String rid : bundle.getRepairIds()) {
-					clearDryRunCredential(rid, bundle.getSha256());
-				}
-				activeBundles.put(bundle.getPatchId(), bundle);
-				for (String rid : bundle.getRepairIds()) {
-					activeByRepairId.put(rid, bundle);
-				}
-				registered = true;
-			} finally {
-				registryLock.unlock();
-			}
+			registerBundleAtomic(bundle);
+			registered = true;
 
-			log.info("热补丁包加载成功 patchId={}, sha256={}, repairIds={}, operator={}",
-					bundle.getPatchId(), bundle.getSha256(), bundle.getRepairIds(), bundle.getLoadedBy());
+			log.info("热补丁包加载成功 patchId={}, sha256={}, sourceType={}, repairIds={}, panelIds={}, operator={}",
+					bundle.getPatchId(), bundle.getSha256(), bundle.getSourceType(),
+					bundle.getRepairIds(), bundle.getPanelIds(), bundle.getLoadedBy());
 			return bundle;
 		} catch (LogicException le) {
 			throw le;
@@ -345,6 +322,170 @@ public class HotRepairPatchRegistry {
 				closeQuietly(patchClassLoader);
 				deleteQuietly(stagingJar);
 			}
+		}
+	}
+
+	/**
+	 * 从内存 JAR 字节流直接加载热补丁（兼容 4 参签名，默认 sourceType=UPLOAD_JAR）
+	 */
+	public HotRepairPatchBundle loadPatchFromBytes(String artifactName, byte[] jarBytes, String expectedSha256, String operator) {
+		return loadPatchFromBytes(artifactName, jarBytes, expectedSha256, operator, HotRepairPatchBundle.SOURCE_UPLOAD_JAR);
+	}
+
+	/**
+	 * 零磁盘内存加载热补丁 JAR 字节流（用于 JDK 21 在线源码编译、HTTP 上传预编译 JAR 及 Redis 制品槽集群免拷分发）。
+	 * 复用完整体积/SHA-256 常量时间校验、ZipSlip/ZipBomb/Multi-Release/module-info/自定义面板预检、
+	 * ASM9 字节码静态安全扫描、内存隔离 ClassLoader、uiSchema 纯 JDK 深拷贝净化与原子排空卸载状态机。
+	 */
+	public HotRepairPatchBundle loadPatchFromBytes(
+			String artifactName,
+			byte[] jarBytes,
+			String expectedSha256,
+			String operator,
+			String sourceType) {
+
+		if (!GmSecurityPolicy.isRepairPatchEnabled()) {
+			throw new LogicException(ErrorMsgEnum.production_gm_not_allow.getId(),
+					"热补丁修数开关未启用 (gm.repair.patchEnabled=false)");
+		}
+		if (artifactName == null || artifactName.isBlank()) {
+			throw new LogicException(ErrorMsgEnum.request_parameter_error.getId(), "artifactName 不能为空");
+		}
+		String trimmedName = artifactName.trim();
+		if (!JAR_NAME_PATTERN.matcher(trimmedName).matches()
+				|| trimmedName.contains("..")
+				|| trimmedName.contains("/")
+				|| trimmedName.contains("\\")) {
+			throw new LogicException(ErrorMsgEnum.request_parameter_error.getId(), "非法补丁制品名: " + trimmedName);
+		}
+		if (jarBytes == null || jarBytes.length == 0) {
+			throw new LogicException(ErrorMsgEnum.request_parameter_error.getId(), "补丁 JAR 字节流不能为空");
+		}
+		if (expectedSha256 == null || !SHA256_HEX_PATTERN.matcher(expectedSha256.trim()).matches()) {
+			throw new LogicException(ErrorMsgEnum.request_parameter_error.getId(),
+					"expectedSha256 必须为 64 位小写十六进制字符串");
+		}
+		String normalizedSha = expectedSha256.trim();
+		byte[] expectedDigest = HexFormat.of().parseHex(normalizedSha);
+
+		String allowedPrefix;
+		long maxArtifactBytes;
+		try {
+			allowedPrefix = GmSecurityPolicy.resolveRepairPatchPackagePrefix();
+			maxArtifactBytes = GmSecurityPolicy.resolveRepairArtifactMaxBytes();
+		} catch (IllegalArgumentException e) {
+			throw new LogicException(ErrorMsgEnum.request_parameter_error.getId(), e.getMessage());
+		}
+		if (jarBytes.length > maxArtifactBytes) {
+			throw new LogicException(ErrorMsgEnum.request_parameter_error.getId(),
+					"内存补丁 JAR 体积超出上限: size=" + jarBytes.length + ", max=" + maxArtifactBytes);
+		}
+
+		// 常量时间比对 SHA-256
+		byte[] actualDigest = computeSha256Digest(jarBytes);
+		if (!MessageDigest.isEqual(actualDigest, expectedDigest)) {
+			String actualHex = HexFormat.of().formatHex(actualDigest);
+			throw new LogicException(ErrorMsgEnum.request_parameter_error.getId(),
+					"内存补丁 JAR SHA-256 摘要校验失败: expected=" + normalizedSha + ", actual=" + actualHex);
+		}
+
+		HotRepairPatchClassLoader patchClassLoader = null;
+		boolean registered = false;
+		try {
+			PrescanResult prescan = prescanJarBytes(jarBytes, allowedPrefix);
+
+			// ASM9 字节码静态安全扫描
+			HotRepairStaticSecurityScanner.scanClassMap(prescan.memoryClasses()).throwIfFailed(trimmedName);
+
+			// 创建零磁盘内存隔离 ClassLoader
+			patchClassLoader = new HotRepairPatchClassLoader(
+					prescan.memoryClasses(),
+					HotRepairPatch.class.getClassLoader(),
+					allowedPrefix);
+
+			Map<String, PatchOperatorEntry> loadedOps = instantiateAndValidateSpis(patchClassLoader, prescan.spiClassNames());
+
+			String patchId = trimmedName + "@" + normalizedSha.substring(0, 12);
+			HotRepairPatchBundle bundle = new HotRepairPatchBundle(
+					patchId,
+					trimmedName,
+					normalizedSha,
+					null,
+					sourceType,
+					patchClassLoader,
+					loadedOps,
+					prescan.customPanels(),
+					operator);
+
+			registerBundleAtomic(bundle);
+			registered = true;
+
+			log.info("内存热补丁包加载成功 patchId={}, sha256={}, sourceType={}, repairIds={}, panelIds={}, operator={}",
+					bundle.getPatchId(), bundle.getSha256(), bundle.getSourceType(),
+					bundle.getRepairIds(), bundle.getPanelIds(), bundle.getLoadedBy());
+			return bundle;
+		} catch (LogicException le) {
+			throw le;
+		} catch (Throwable t) {
+			log.error("加载内存热补丁 JAR 失败 artifact={}", trimmedName, t);
+			throw new LogicException(ErrorMsgEnum.request_parameter_error.getId(),
+					"加载内存热补丁失败: " + t.getClass().getSimpleName() + ": " + t.getMessage());
+		} finally {
+			if (!registered) {
+				closeQuietly(patchClassLoader);
+			}
+		}
+	}
+
+	private Map<String, PatchOperatorEntry> instantiateAndValidateSpis(
+			HotRepairPatchClassLoader patchClassLoader,
+			List<String> spiClassNames) throws Exception {
+		Map<String, PatchOperatorEntry> loadedOps = new LinkedHashMap<>();
+		Set<String> lowerIdsInJar = new HashSet<>();
+		for (String clsName : spiClassNames) {
+			Class<?> cls = patchClassLoader.loadClass(clsName);
+			if (cls.getClassLoader() != patchClassLoader) {
+				throw new LogicException(ErrorMsgEnum.request_parameter_error.getId(),
+						"补丁 SPI 类未由隔离类加载器加载（禁止复用/劫持父加载器类）: " + clsName);
+			}
+			if (!HotRepairPatch.class.isAssignableFrom(cls)) {
+				throw new LogicException(ErrorMsgEnum.request_parameter_error.getId(),
+						"补丁 SPI 类未实现 HotRepairPatch 接口: " + clsName);
+			}
+			HotRepairPatch patch = (HotRepairPatch) cls.getDeclaredConstructor().newInstance();
+			PatchOperatorEntry entry = validateAndWrapPatch(patch, clsName);
+			String lowerId = entry.getRepairId().toLowerCase(Locale.ROOT);
+			if (!lowerIdsInJar.add(lowerId)) {
+				throw new LogicException(ErrorMsgEnum.request_parameter_error.getId(),
+						"同一补丁 JAR 内声明了重复 repairId: " + entry.getRepairId());
+			}
+			loadedOps.put(entry.getRepairId(), entry);
+		}
+		return loadedOps;
+	}
+
+	private void registerBundleAtomic(HotRepairPatchBundle bundle) {
+		registryLock.lock();
+		try {
+			validateNoCollisionsLocked(bundle);
+			for (String rid : bundle.getRepairIds()) {
+				clearDryRunCredential(rid, bundle.getSha256());
+			}
+			activeBundles.put(bundle.getPatchId(), bundle);
+			for (String rid : bundle.getRepairIds()) {
+				activeByRepairId.put(rid, bundle);
+			}
+		} finally {
+			registryLock.unlock();
+		}
+	}
+
+	private static byte[] computeSha256Digest(byte[] bytes) {
+		try {
+			MessageDigest md = MessageDigest.getInstance("SHA-256");
+			return md.digest(bytes);
+		} catch (NoSuchAlgorithmException e) {
+			throw new IllegalStateException("JVM 缺少 SHA-256 算法", e);
 		}
 	}
 
@@ -376,8 +517,15 @@ public class HotRepairPatchRegistry {
 		return md.digest();
 	}
 
-	private List<String> prescanJarAndExtractSpiClasses(Path stagingJar, String allowedPrefix) throws IOException {
+	private record PrescanResult(
+			List<String> spiClassNames,
+			Map<String, byte[]> memoryClasses,
+			Map<String, String> customPanels) {
+	}
+
+	private PrescanResult prescanJarFile(Path stagingJar, String allowedPrefix) throws IOException {
 		Set<String> spiClasses = new LinkedHashSet<>();
+		Map<String, String> customPanels = new LinkedHashMap<>();
 		boolean foundSpiFile = false;
 		int entryCount = 0;
 		long totalUncompressed = 0L;
@@ -393,70 +541,25 @@ public class HotRepairPatchRegistry {
 							"补丁 JAR 条目数量超限 (max=" + MAX_JAR_ENTRIES + ")");
 				}
 				String name = entry.getName();
-				if (name == null || name.isEmpty()
-						|| name.startsWith("/") || name.startsWith("\\")
-						|| name.contains("\\") || containsPathTraversalSegment(name)) {
-					throw new LogicException(ErrorMsgEnum.request_parameter_error.getId(),
-							"补丁 JAR 包含非法路径条目: " + name);
-				}
+				validateJarEntryNameAndType(name, entry.isDirectory(), allowedPrefix);
 				String upper = name.toUpperCase(Locale.ROOT);
-				if (upper.startsWith("META-INF/VERSIONS/")) {
-					throw new LogicException(ErrorMsgEnum.request_parameter_error.getId(),
-							"禁止 Multi-Release JAR 条目 (META-INF/versions): " + name);
-				}
-				if ("module-info.class".equals(name) || name.endsWith("/module-info.class")) {
-					throw new LogicException(ErrorMsgEnum.request_parameter_error.getId(),
-							"禁止包含 module-info.class: " + name);
-				}
 				if (upper.startsWith("META-INF/SERVICES/") && !entry.isDirectory()) {
-					if (!SPI_RESOURCE.equals(name)) {
-						throw new LogicException(ErrorMsgEnum.request_parameter_error.getId(),
-								"禁止声明非目标 HotRepairPatch SPI 服务文件: " + name);
-					}
 					foundSpiFile = true;
 				}
-				if (name.endsWith(".class") && !entry.isDirectory()) {
-					String className = name.substring(0, name.length() - 6).replace('/', '.');
-					if (!className.startsWith(allowedPrefix)) {
-						throw new LogicException(ErrorMsgEnum.request_parameter_error.getId(),
-								"补丁 JAR 包含白名单前缀之外的越权类: " + className + " (allowedPrefix=" + allowedPrefix + ")");
-					}
-				}
-
 				if (!entry.isDirectory()) {
 					if (SPI_RESOURCE.equals(name)) {
 						try (InputStream is = jarFile.getInputStream(entry)) {
 							byte[] spiBytes = readBoundedEntry(is, MAX_JAR_UNCOMPRESSED_BYTES - totalUncompressed);
 							totalUncompressed += spiBytes.length;
-							if (totalUncompressed > MAX_JAR_UNCOMPRESSED_BYTES) {
-								throw new LogicException(ErrorMsgEnum.request_parameter_error.getId(),
-										"补丁 JAR 解压总字节超限 (max=" + MAX_JAR_UNCOMPRESSED_BYTES + ")");
-							}
-							try (BufferedReader reader = new BufferedReader(
-									new InputStreamReader(new java.io.ByteArrayInputStream(spiBytes), StandardCharsets.UTF_8))) {
-								String line;
-								boolean firstLine = true;
-								while ((line = reader.readLine()) != null) {
-									if (firstLine && line.startsWith("\uFEFF")) {
-										line = line.substring(1);
-									}
-									firstLine = false;
-									int commentIdx = line.indexOf('#');
-									if (commentIdx >= 0) {
-										line = line.substring(0, commentIdx);
-									}
-									String trimmed = line.trim();
-									if (trimmed.isEmpty()) {
-										continue;
-									}
-									if (!JAVA_CLASS_NAME_PATTERN.matcher(trimmed).matches()
-											|| !trimmed.startsWith(allowedPrefix)) {
-										throw new LogicException(ErrorMsgEnum.request_parameter_error.getId(),
-												"SPI 文件声明了非法或越权类名: " + trimmed + " (allowedPrefix=" + allowedPrefix + ")");
-									}
-									spiClasses.add(trimmed);
-								}
-							}
+							parseSpiClasses(spiBytes, allowedPrefix, spiClasses);
+						}
+					} else if (isCustomPanelEntry(name)) {
+						String panelId = extractCustomPanelId(name);
+						try (InputStream is = jarFile.getInputStream(entry)) {
+							byte[] panelBytes = readBoundedEntry(is, MAX_JAR_UNCOMPRESSED_BYTES - totalUncompressed);
+							totalUncompressed += panelBytes.length;
+							String html = OpsCustomPanelService.validateAndDecodePanelHtml(panelId, panelBytes);
+							customPanels.put(panelId, html);
 						}
 					} else {
 						try (InputStream is = jarFile.getInputStream(entry)) {
@@ -478,7 +581,141 @@ public class HotRepairPatchRegistry {
 			throw new LogicException(ErrorMsgEnum.request_parameter_error.getId(),
 					"补丁 JAR 缺少有效 SPI 声明文件或未声明任何 HotRepairPatch 实现类: " + SPI_RESOURCE);
 		}
-		return new ArrayList<>(spiClasses);
+		return new PrescanResult(new ArrayList<>(spiClasses), Collections.emptyMap(), customPanels);
+	}
+
+	private PrescanResult prescanJarBytes(byte[] jarBytes, String allowedPrefix) throws IOException {
+		Set<String> spiClasses = new LinkedHashSet<>();
+		Map<String, byte[]> memoryClasses = new LinkedHashMap<>();
+		Map<String, String> customPanels = new LinkedHashMap<>();
+		boolean foundSpiFile = false;
+		int entryCount = 0;
+		long totalUncompressed = 0L;
+		byte[] drainBuf = new byte[8192];
+
+		try (JarInputStream jis = new JarInputStream(new ByteArrayInputStream(jarBytes), false)) {
+			JarEntry entry;
+			while ((entry = jis.getNextJarEntry()) != null) {
+				entryCount++;
+				if (entryCount > MAX_JAR_ENTRIES) {
+					throw new LogicException(ErrorMsgEnum.request_parameter_error.getId(),
+							"补丁 JAR 条目数量超限 (max=" + MAX_JAR_ENTRIES + ")");
+				}
+				String name = entry.getName();
+				validateJarEntryNameAndType(name, entry.isDirectory(), allowedPrefix);
+				String upper = name.toUpperCase(Locale.ROOT);
+				if (upper.startsWith("META-INF/SERVICES/") && !entry.isDirectory()) {
+					foundSpiFile = true;
+				}
+				if (!entry.isDirectory()) {
+					if (SPI_RESOURCE.equals(name)) {
+						byte[] spiBytes = readBoundedEntry(jis, MAX_JAR_UNCOMPRESSED_BYTES - totalUncompressed);
+						totalUncompressed += spiBytes.length;
+						parseSpiClasses(spiBytes, allowedPrefix, spiClasses);
+					} else if (name.endsWith(".class")) {
+						String className = name.substring(0, name.length() - 6).replace('/', '.');
+						byte[] clsBytes = readBoundedEntry(jis, MAX_JAR_UNCOMPRESSED_BYTES - totalUncompressed);
+						totalUncompressed += clsBytes.length;
+						memoryClasses.put(className, clsBytes);
+					} else if (isCustomPanelEntry(name)) {
+						String panelId = extractCustomPanelId(name);
+						byte[] panelBytes = readBoundedEntry(jis, MAX_JAR_UNCOMPRESSED_BYTES - totalUncompressed);
+						totalUncompressed += panelBytes.length;
+						String html = OpsCustomPanelService.validateAndDecodePanelHtml(panelId, panelBytes);
+						customPanels.put(panelId, html);
+					} else {
+						int n;
+						while ((n = jis.read(drainBuf)) != -1) {
+							totalUncompressed += n;
+							if (totalUncompressed > MAX_JAR_UNCOMPRESSED_BYTES) {
+								throw new LogicException(ErrorMsgEnum.request_parameter_error.getId(),
+										"补丁 JAR 解压总字节超限 (max=" + MAX_JAR_UNCOMPRESSED_BYTES + ")");
+							}
+						}
+					}
+				}
+			}
+		}
+
+		if (!foundSpiFile || spiClasses.isEmpty()) {
+			throw new LogicException(ErrorMsgEnum.request_parameter_error.getId(),
+					"补丁 JAR 缺少有效 SPI 声明文件或未声明任何 HotRepairPatch 实现类: " + SPI_RESOURCE);
+		}
+		if (memoryClasses.isEmpty()) {
+			throw new LogicException(ErrorMsgEnum.request_parameter_error.getId(),
+					"内存补丁 JAR 中不包含任何 .class 文件");
+		}
+		return new PrescanResult(new ArrayList<>(spiClasses), memoryClasses, customPanels);
+	}
+
+	private void validateJarEntryNameAndType(String name, boolean isDirectory, String allowedPrefix) {
+		if (name == null || name.isEmpty()
+				|| name.startsWith("/") || name.startsWith("\\")
+				|| name.contains("\\") || containsPathTraversalSegment(name)) {
+			throw new LogicException(ErrorMsgEnum.request_parameter_error.getId(),
+					"补丁 JAR 包含非法路径条目: " + name);
+		}
+		String upper = name.toUpperCase(Locale.ROOT);
+		if (upper.startsWith("META-INF/VERSIONS/")) {
+			throw new LogicException(ErrorMsgEnum.request_parameter_error.getId(),
+					"禁止 Multi-Release JAR 条目 (META-INF/versions): " + name);
+		}
+		if ("module-info.class".equals(name) || name.endsWith("/module-info.class")) {
+			throw new LogicException(ErrorMsgEnum.request_parameter_error.getId(),
+					"禁止包含 module-info.class: " + name);
+		}
+		if (upper.startsWith("META-INF/SERVICES/") && !isDirectory) {
+			if (!SPI_RESOURCE.equals(name)) {
+				throw new LogicException(ErrorMsgEnum.request_parameter_error.getId(),
+						"禁止声明非目标 HotRepairPatch SPI 服务文件: " + name);
+			}
+		}
+		if (name.endsWith(".class") && !isDirectory) {
+			String className = name.substring(0, name.length() - 6).replace('/', '.');
+			if (!className.startsWith(allowedPrefix)) {
+				throw new LogicException(ErrorMsgEnum.request_parameter_error.getId(),
+						"补丁 JAR 包含白名单前缀之外的越权类: " + className + " (allowedPrefix=" + allowedPrefix + ")");
+			}
+		}
+	}
+
+	private boolean isCustomPanelEntry(String entryName) {
+		return entryName != null
+				&& entryName.startsWith(OpsCustomPanelService.PANEL_ENTRY_PREFIX)
+				&& entryName.endsWith(".html")
+				&& entryName.indexOf('/', OpsCustomPanelService.PANEL_ENTRY_PREFIX.length()) < 0;
+	}
+
+	private String extractCustomPanelId(String entryName) {
+		return entryName.substring(OpsCustomPanelService.PANEL_ENTRY_PREFIX.length(), entryName.length() - 5);
+	}
+
+	private void parseSpiClasses(byte[] spiBytes, String allowedPrefix, Set<String> spiClasses) throws IOException {
+		try (BufferedReader reader = new BufferedReader(
+				new InputStreamReader(new ByteArrayInputStream(spiBytes), StandardCharsets.UTF_8))) {
+			String line;
+			boolean firstLine = true;
+			while ((line = reader.readLine()) != null) {
+				if (firstLine && line.startsWith("\uFEFF")) {
+					line = line.substring(1);
+				}
+				firstLine = false;
+				int commentIdx = line.indexOf('#');
+				if (commentIdx >= 0) {
+					line = line.substring(0, commentIdx);
+				}
+				String trimmed = line.trim();
+				if (trimmed.isEmpty()) {
+					continue;
+				}
+				if (!JAVA_CLASS_NAME_PATTERN.matcher(trimmed).matches()
+						|| !trimmed.startsWith(allowedPrefix)) {
+					throw new LogicException(ErrorMsgEnum.request_parameter_error.getId(),
+							"SPI 文件声明了非法或越权类名: " + trimmed + " (allowedPrefix=" + allowedPrefix + ")");
+				}
+				spiClasses.add(trimmed);
+			}
+		}
 	}
 
 	private boolean containsPathTraversalSegment(String entryName) {
@@ -526,7 +763,91 @@ public class HotRepairPatchRegistry {
 		List<String> requiredParams = sanitizeStringList(patch.requiredParams());
 		List<String> optionalParams = sanitizeStringList(patch.optionalParams());
 		String description = patch.description() != null ? patch.description().trim() : "";
-		return new PatchOperatorEntry(repairId, description, requiredParams, optionalParams, affected, patch);
+		Map<String, Object> sanitizedUiSchema = sanitizeUiSchema(patch.uiSchema(), repairId);
+		return new PatchOperatorEntry(repairId, description, requiredParams, optionalParams, affected, sanitizedUiSchema, patch);
+	}
+
+	private static final int MAX_UI_SCHEMA_DEPTH = 8;
+	private static final int MAX_UI_SCHEMA_NODES = 256;
+
+	/**
+	 * 递归深拷贝并严格类型校验 uiSchema() 返回值：仅允许纯 JDK 不可变基础类型
+	 * （Map&lt;String, ?&gt;、List&lt;?&gt;、String、Number、Boolean、null），严禁补丁自定义类进入宿主缓存钉死 Metaspace。
+	 */
+	public static Map<String, Object> sanitizeUiSchema(Map<String, Object> rawSchema, String repairId) {
+		if (rawSchema == null || rawSchema.isEmpty()) {
+			return Collections.emptyMap();
+		}
+		int[] nodeCounter = new int[] { 0 };
+		Object sanitized = sanitizeUiSchemaValue(rawSchema, 0, nodeCounter, repairId);
+		if (!(sanitized instanceof Map<?, ?>)) {
+			throw new LogicException(ErrorMsgEnum.request_parameter_error.getId(),
+					"补丁 uiSchema() 根节点必须为 Map: " + repairId);
+		}
+		@SuppressWarnings("unchecked")
+		Map<String, Object> result = (Map<String, Object>) sanitized;
+		return result;
+	}
+
+	private static Object sanitizeUiSchemaValue(Object val, int depth, int[] nodeCounter, String repairId) {
+		if (depth > MAX_UI_SCHEMA_DEPTH) {
+			throw new LogicException(ErrorMsgEnum.request_parameter_error.getId(),
+					"补丁 uiSchema() 嵌套层级超出上限(" + MAX_UI_SCHEMA_DEPTH + "): " + repairId);
+		}
+		if (++nodeCounter[0] > MAX_UI_SCHEMA_NODES) {
+			throw new LogicException(ErrorMsgEnum.request_parameter_error.getId(),
+					"补丁 uiSchema() 节点总数超出上限(" + MAX_UI_SCHEMA_NODES + "): " + repairId);
+		}
+		if (val == null) {
+			return null;
+		}
+		if (val instanceof String s) {
+			return s;
+		}
+		if (val instanceof Boolean b) {
+			return b;
+		}
+		// 仅允许标准 JDK 数值基础包装类（拒绝补丁自定义 Number 子类！）
+		if (val.getClass() == Integer.class
+				|| val.getClass() == Long.class
+				|| val.getClass() == Double.class
+				|| val.getClass() == Float.class
+				|| val.getClass() == Short.class
+				|| val.getClass() == Byte.class) {
+			return val;
+		}
+		// 拒绝非 JDK 引导类加载器加载的自定义 Map/List 实现，避免类加载器逃逸；只复制标准数据并重建纯 LinkedHashMap/ArrayList
+		if (val instanceof Map<?, ?> map) {
+			if (map.getClass().getClassLoader() != null) {
+				throw new LogicException(ErrorMsgEnum.request_parameter_error.getId(),
+						"补丁 uiSchema() 禁止返回非 JDK 自定义 Map 类型（防 Metaspace 泄漏）: "
+								+ map.getClass().getName() + " in " + repairId);
+			}
+			Map<String, Object> copy = new LinkedHashMap<>(map.size());
+			for (Map.Entry<?, ?> entry : map.entrySet()) {
+				if (!(entry.getKey() instanceof String k)) {
+					throw new LogicException(ErrorMsgEnum.request_parameter_error.getId(),
+							"补丁 uiSchema() Map 的键必须为 String 类型: " + entry.getKey() + " in " + repairId);
+				}
+				copy.put(k, sanitizeUiSchemaValue(entry.getValue(), depth + 1, nodeCounter, repairId));
+			}
+			return Collections.unmodifiableMap(copy);
+		}
+		if (val instanceof List<?> list) {
+			if (list.getClass().getClassLoader() != null) {
+				throw new LogicException(ErrorMsgEnum.request_parameter_error.getId(),
+						"补丁 uiSchema() 禁止返回非 JDK 自定义 List 类型（防 Metaspace 泄漏）: "
+								+ list.getClass().getName() + " in " + repairId);
+			}
+			List<Object> copy = new ArrayList<>(list.size());
+			for (Object item : list) {
+				copy.add(sanitizeUiSchemaValue(item, depth + 1, nodeCounter, repairId));
+			}
+			return Collections.unmodifiableList(copy);
+		}
+		throw new LogicException(ErrorMsgEnum.request_parameter_error.getId(),
+				"补丁 uiSchema() 包含非法的非 JDK 基础类型（防 Metaspace 泄漏）: "
+						+ val.getClass().getName() + " in " + repairId);
 	}
 
 	private List<String> sanitizeStringList(List<String> raw) {
@@ -811,11 +1132,14 @@ public class HotRepairPatchRegistry {
 				map.put("optionalParams", entry.getOptionalParams());
 				map.put("supportsDryRun", true);
 				map.put("affectedModules", entry.getAffectedModules());
+				map.put("uiSchema", entry.getUiSchema());
 				map.put("globalScope", false);
 				map.put("source", "PATCH");
+				map.put("sourceType", bundle.getSourceType());
 				map.put("patchId", bundle.getPatchId());
 				map.put("patchSha256", bundle.getSha256());
 				map.put("jarFileName", bundle.getJarFileName());
+				map.put("panelIds", bundle.getPanelIds());
 				map.put("dryRunVerified", isDryRunVerified(entry.getRepairId(), bundle.getSha256()));
 				map.put("patchState", bundle.getState().name());
 				list.add(map);
@@ -870,9 +1194,11 @@ public class HotRepairPatchRegistry {
 		map.put("patchId", bundle.getPatchId());
 		map.put("jarFileName", bundle.getJarFileName());
 		map.put("sha256", bundle.getSha256());
+		map.put("sourceType", bundle.getSourceType());
 		map.put("state", bundle.getState().name());
 		map.put("inFlight", bundle.getInFlightCount());
 		map.put("repairIds", bundle.getRepairIds());
+		map.put("panelIds", bundle.getPanelIds());
 		map.put("loadedAt", bundle.getLoadedAt());
 		map.put("loadedAtMs", bundle.getLoadedAtMs());
 		map.put("loadedBy", bundle.getLoadedBy());

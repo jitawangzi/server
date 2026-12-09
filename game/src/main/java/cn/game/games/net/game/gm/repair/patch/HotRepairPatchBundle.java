@@ -19,12 +19,19 @@ import cn.game.util.DateUtil;
  */
 public final class HotRepairPatchBundle {
 
+	public static final String SOURCE_LOCAL_DIR = "LOCAL_DIR";
+	public static final String SOURCE_COMPILE = "SOURCE_COMPILE";
+	public static final String SOURCE_UPLOAD_JAR = "UPLOAD_JAR";
+
 	private final String patchId;
 	private final String jarFileName;
 	private final String sha256;
 	private final Path stagingJar;
+	private final String sourceType;
 	private final Map<String, PatchOperatorEntry> operators;
 	private final List<String> repairIds;
+	private final Map<String, String> customPanels;
+	private final List<String> panelIds;
 	private final long loadedAtMs;
 	private final String loadedAt;
 	private final String loadedBy;
@@ -45,16 +52,50 @@ public final class HotRepairPatchBundle {
 			HotRepairPatchClassLoader classLoader,
 			Map<String, PatchOperatorEntry> operators,
 			String loadedBy) {
+		this(patchId, jarFileName, sha256, stagingJar, SOURCE_LOCAL_DIR, classLoader, operators, Collections.emptyMap(), loadedBy);
+	}
+
+	public HotRepairPatchBundle(
+			String patchId,
+			String jarFileName,
+			String sha256,
+			Path stagingJar,
+			String sourceType,
+			HotRepairPatchClassLoader classLoader,
+			Map<String, PatchOperatorEntry> operators,
+			Map<String, String> customPanels,
+			String loadedBy) {
 		this.patchId = patchId;
 		this.jarFileName = jarFileName;
 		this.sha256 = sha256;
 		this.stagingJar = stagingJar;
+		this.sourceType = (sourceType != null && !sourceType.isBlank()) ? sourceType.trim() : SOURCE_LOCAL_DIR;
 		this.classLoader = classLoader;
 		this.operators = Collections.unmodifiableMap(new LinkedHashMap<>(operators));
 		this.repairIds = Collections.unmodifiableList(new ArrayList<>(this.operators.keySet()));
+		Map<String, String> safePanels = (customPanels != null && !customPanels.isEmpty())
+				? Collections.unmodifiableMap(new LinkedHashMap<>(customPanels))
+				: Collections.emptyMap();
+		this.customPanels = safePanels;
+		this.panelIds = Collections.unmodifiableList(new ArrayList<>(safePanels.keySet()));
 		this.loadedAtMs = DateUtil.currentTimeMillis();
 		this.loadedAt = DateUtil.nowDateTime().format(DateUtil.formatter);
 		this.loadedBy = (loadedBy != null && !loadedBy.isBlank()) ? loadedBy.trim() : "system";
+	}
+
+	public String getSourceType() {
+		return sourceType;
+	}
+
+	public List<String> getPanelIds() {
+		return panelIds;
+	}
+
+	public String getCustomPanelHtml(String panelId) {
+		if (panelId == null || panelId.isBlank()) {
+			return null;
+		}
+		return customPanels.get(panelId.trim());
 	}
 
 	public String getPatchId() {
@@ -145,6 +186,7 @@ public final class HotRepairPatchBundle {
 		private final List<String> requiredParams;
 		private final List<String> optionalParams;
 		private final List<String> affectedModules;
+		private final Map<String, Object> uiSchema;
 		private volatile HotRepairPatch instance;
 
 		public PatchOperatorEntry(
@@ -154,11 +196,23 @@ public final class HotRepairPatchBundle {
 				List<String> optionalParams,
 				List<String> affectedModules,
 				HotRepairPatch instance) {
+			this(repairId, description, requiredParams, optionalParams, affectedModules, Collections.emptyMap(), instance);
+		}
+
+		public PatchOperatorEntry(
+				String repairId,
+				String description,
+				List<String> requiredParams,
+				List<String> optionalParams,
+				List<String> affectedModules,
+				Map<String, Object> uiSchema,
+				HotRepairPatch instance) {
 			this.repairId = repairId;
 			this.description = description != null ? description : "";
 			this.requiredParams = Collections.unmodifiableList(requiredParams != null ? new ArrayList<>(requiredParams) : Collections.emptyList());
 			this.optionalParams = Collections.unmodifiableList(optionalParams != null ? new ArrayList<>(optionalParams) : Collections.emptyList());
 			this.affectedModules = Collections.unmodifiableList(affectedModules != null ? new ArrayList<>(affectedModules) : Collections.emptyList());
+			this.uiSchema = uiSchema != null ? uiSchema : Collections.emptyMap();
 			this.instance = instance;
 		}
 
@@ -180,6 +234,10 @@ public final class HotRepairPatchBundle {
 
 		public List<String> getAffectedModules() {
 			return affectedModules;
+		}
+
+		public Map<String, Object> getUiSchema() {
+			return uiSchema;
 		}
 
 		public HotRepairPatch getInstance() {

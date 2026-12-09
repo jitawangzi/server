@@ -143,6 +143,33 @@ public interface PlayerDataMapper {
 	List<PlayerData> searchSummaryFuzzy(@Param("keyword") String keyword, @Param("limit") int limit);
 
 	/**
+	 * 两步固定主键物理窗口切片游标 Step 1：仅走主键覆盖索引获取下一批物理 player_id 窗口（上限由调用方钳位 <= 200）
+	 */
+	List<Long> selectNextPlayerIdWindow(@Param("lastId") long lastId, @Param("windowSize") int windowSize);
+
+	/**
+	 * 两步固定主键物理窗口切片游标 Step 2：仅在 [minId, maxId] 物理主键区间内投影 Base_Column_List（严禁读取 modules BLOB）并应用结构化白名单标量过滤
+	 */
+	List<PlayerData> selectSummaryByIdWindow(
+			@Param("minId") long minId,
+			@Param("maxId") long maxId,
+			@Param("serverId") String serverId,
+			@Param("minLevel") Integer minLevel,
+			@Param("maxLevel") Integer maxLevel,
+			@Param("minVipLevel") Integer minVipLevel,
+			@Param("maxVipLevel") Integer maxVipLevel,
+			@Param("minFightPower") Integer minFightPower,
+			@Param("maxFightPower") Integer maxFightPower,
+			@Param("createDateFrom") String createDateFrom,
+			@Param("createDateTo") String createDateTo,
+			@Param("loginDateFrom") String loginDateFrom,
+			@Param("loginDateTo") String loginDateTo,
+			@Param("offlineTimeFrom") Long offlineTimeFrom,
+			@Param("offlineTimeTo") Long offlineTimeTo,
+			@Param("unionId") Long unionId,
+			@Param("channelId") String channelId);
+
+	/**
 	 * @Description 执行一条sql语句
 	 * @param sql
 	 * @return

@@ -665,4 +665,66 @@
     order by offLine_time desc
     limit #{limit,jdbcType=INTEGER}
   </select>
+
+  <select id="selectNextPlayerIdWindow" resultType="java.lang.Long">
+    select player_id
+    from t_player_data
+    where player_id &gt; #{lastId,jdbcType=BIGINT}
+    order by player_id asc
+    limit #{windowSize,jdbcType=INTEGER}
+  </select>
+
+  <select id="selectSummaryByIdWindow" resultMap="BaseResultMap">
+    select
+    <include refid="Base_Column_List" />
+    from t_player_data
+    where player_id &gt;= #{minId,jdbcType=BIGINT}
+      and player_id &lt;= #{maxId,jdbcType=BIGINT}
+    <if test="serverId != null and serverId != ''">
+      and server_id = #{serverId,jdbcType=VARCHAR}
+    </if>
+    <if test="minLevel != null">
+      and level &gt;= #{minLevel,jdbcType=INTEGER}
+    </if>
+    <if test="maxLevel != null">
+      and level &lt;= #{maxLevel,jdbcType=INTEGER}
+    </if>
+    <if test="minVipLevel != null">
+      and vip_level &gt;= #{minVipLevel,jdbcType=INTEGER}
+    </if>
+    <if test="maxVipLevel != null">
+      and vip_level &lt;= #{maxVipLevel,jdbcType=INTEGER}
+    </if>
+    <if test="minFightPower != null">
+      and fight_power &gt;= #{minFightPower,jdbcType=INTEGER}
+    </if>
+    <if test="maxFightPower != null">
+      and fight_power &lt;= #{maxFightPower,jdbcType=INTEGER}
+    </if>
+    <if test="createDateFrom != null and createDateFrom != ''">
+      and create_date &gt;= #{createDateFrom,jdbcType=CHAR}
+    </if>
+    <if test="createDateTo != null and createDateTo != ''">
+      and create_date &lt;= #{createDateTo,jdbcType=CHAR}
+    </if>
+    <if test="loginDateFrom != null and loginDateFrom != ''">
+      and login_date &gt;= #{loginDateFrom,jdbcType=CHAR}
+    </if>
+    <if test="loginDateTo != null and loginDateTo != ''">
+      and login_date &lt;= #{loginDateTo,jdbcType=CHAR}
+    </if>
+    <if test="offlineTimeFrom != null">
+      and offLine_time &gt;= #{offlineTimeFrom,jdbcType=BIGINT}
+    </if>
+    <if test="offlineTimeTo != null">
+      and offLine_time &lt;= #{offlineTimeTo,jdbcType=BIGINT}
+    </if>
+    <if test="unionId != null">
+      and union_id = #{unionId,jdbcType=BIGINT}
+    </if>
+    <if test="channelId != null and channelId != ''">
+      and channel_id = #{channelId,jdbcType=VARCHAR}
+    </if>
+    order by player_id asc
+  </select>
 </mapper>

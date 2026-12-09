@@ -15,6 +15,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -139,6 +140,42 @@ public class OpsRepairBatchManager {
 			boolean failFast,
 			int failFastThreshold,
 			String expectedPatchSha256) {
+		return submitBatchInternal(
+				repairId,
+				rawPlayerIds,
+				paramsJson,
+				reason,
+				dryRun,
+				operator,
+				OpsRepairService.getAuthenticatedRole(),
+				kickAfterRepair,
+				throttleMs,
+				failFast,
+				failFastThreshold,
+				expectedPatchSha256,
+				false,
+				null);
+	}
+
+	/**
+	 * 包级/受控内部批量提交入口：显式接收调用方角色、是否抑制子批 DryRun 凭证签发与终态回调，
+	 * 供上层 {@link OpsRepairMegaJobManager} 在虚拟线程内安全切片调度（零 ThreadLocal 丢失与零淘汰竞态）。
+	 */
+	GmResult submitBatchInternal(
+			String repairId,
+			List<Long> rawPlayerIds,
+			String paramsJson,
+			String reason,
+			boolean dryRun,
+			String operator,
+			GmRole explicitRole,
+			boolean kickAfterRepair,
+			int throttleMs,
+			boolean failFast,
+			int failFastThreshold,
+			String expectedPatchSha256,
+			boolean suppressDryRunCredentialGrant,
+			Consumer<ChunkCompletionSnapshot> onTerminalCallback) {
 
 		if (repairId == null || repairId.isBlank()) {
 			return GmResult.fail(ErrorMsgEnum.request_parameter_error, "repairId 不能为空");
@@ -151,11 +188,18 @@ public class OpsRepairBatchManager {
 			return GmResult.fail(ErrorMsgEnum.request_parameter_error, "修数原因 reason 不能为空");
 		}
 
-		GmRole callerRole = OpsRepairService.getAuthenticatedRole();
+		GmRole callerRole = explicitRole != null ? explicitRole : OpsRepairService.getAuthenticatedRole();
 		String trimmedExpectedSha = expectedPatchSha256 != null ? expectedPatchSha256.trim() : "";
 
 		OpsRepairService repairService = resolveRepairService();
-		GmResult precheck = repairService.validateOperatorAndParams(trimmedRepairId, paramsJson, dryRun, trimmedExpectedSha);
+		GmRole prevRole = OpsRepairService.getAuthenticatedRole();
+		OpsRepairService.setAuthenticatedRole(callerRole);
+		GmResult precheck;
+		try {
+			precheck = repairService.validateOperatorAndParams(trimmedRepairId, paramsJson, dryRun, trimmedExpectedSha);
+		} finally {
+			OpsRepairService.setAuthenticatedRole(prevRole);
+		}
 		if (precheck != null && !precheck.isOk()) {
 			return precheck;
 		}
@@ -202,7 +246,9 @@ public class OpsRepairBatchManager {
 				kickAfterRepair && !dryRun,
 				effectiveThrottleMs,
 				failFast,
-				effectiveThreshold);
+				effectiveThreshold,
+				suppressDryRunCredentialGrant,
+				onTerminalCallback);
 
 		registerTask(task);
 		Thread worker = Thread.ofVirtual()
@@ -216,7 +262,7 @@ public class OpsRepairBatchManager {
 	}
 
 	/**
-	 * 查询批量任务状态与逐人明细
+	 * 查询批量任务状态与逐人明细（向后兼容无分页签名）
 	 *
 	 * @param batchId 批次 ID
 	 * @return 状态快照，不存在返回 null
@@ -227,6 +273,49 @@ public class OpsRepairBatchManager {
 		}
 		BatchTask task = tasks.get(batchId.trim());
 		return task != null ? task.toSnapshotMap() : null;
+	}
+
+	/**
+	 * 分页查询批量任务状态与逐人明细（避免反复全量拷贝 items）
+	 *
+	 * @param batchId 批次 ID
+	 * @param offset 起始偏移量（>= 0）
+	 * @param limit 每页条数（1..HARD_MAX_BATCH_SIZE）
+	 * @return 包含 offset/limit/totalItems 元信息的状态快照，不存在返回 null
+	 */
+	public Map<String, Object> getBatchStatus(String batchId, int offset, int limit) {
+		if (batchId == null || batchId.isBlank()) {
+			return null;
+		}
+		BatchTask task = tasks.get(batchId.trim());
+		if (task == null) {
+			return null;
+		}
+		int safeOffset = Math.max(0, offset);
+		int safeLimit = limit > 0 ? Math.min(limit, HARD_MAX_BATCH_SIZE) : 50;
+		return task.toPagedSnapshotMap(safeOffset, safeLimit);
+	}
+
+	/**
+	 * 判断当前 retained 任务数（供测试校验内存淘汰边界）
+	 */
+	public int getRetainedBatchCount() {
+		return tasks.size();
+	}
+
+	/**
+	 * 判断单人失败摘要是否属于热补丁排空/卸载/版本漂移错误
+	 */
+	public static boolean isPatchUnavailableError(String summary) {
+		if (summary == null || summary.isBlank()) {
+			return false;
+		}
+		return summary.contains("DRAINING")
+				|| summary.contains("未知具名修数算子")
+				|| summary.contains("SHA-256 版本不一致")
+				|| summary.contains("排空卸载")
+				|| summary.contains("热补丁修数开关未启用")
+				|| summary.contains("补丁算子实例不可用");
 	}
 
 	/**
@@ -283,16 +372,23 @@ public class OpsRepairBatchManager {
 	private void registerTask(BatchTask task) {
 		tasks.put(task.batchId, task);
 		taskOrder.addLast(task.batchId);
-		while (taskOrder.size() > MAX_RETAINED_BATCHES) {
+		int maxChecks = taskOrder.size();
+		int checked = 0;
+		while (taskOrder.size() > MAX_RETAINED_BATCHES && checked < maxChecks) {
+			checked++;
 			String oldest = taskOrder.pollFirst();
-			if (oldest != null && !oldest.equals(task.batchId)) {
-				BatchTask candidate = tasks.get(oldest);
-				if (candidate != null && candidate.isTerminal()) {
-					tasks.remove(oldest);
-				} else if (candidate != null) {
-					taskOrder.addLast(oldest);
-					break;
-				}
+			if (oldest == null) {
+				break;
+			}
+			if (oldest.equals(task.batchId)) {
+				taskOrder.addLast(oldest);
+				continue;
+			}
+			BatchTask candidate = tasks.get(oldest);
+			if (candidate == null || candidate.isTerminal()) {
+				tasks.remove(oldest);
+			} else {
+				taskOrder.addLast(oldest);
 			}
 		}
 	}
@@ -305,6 +401,10 @@ public class OpsRepairBatchManager {
 		OpsRepairService.setCurrentBatchId(task.batchId);
 		int consecutiveFailures = 0;
 		String lastExecutedServerId = "";
+		boolean isPatchTask = !OpsRepairService.isBuiltInRepairId(task.repairId);
+		boolean abortedPatchUnloaded = false;
+		String abortPatchReason = "";
+		List<Map<String, Object>> failedSamples = new ArrayList<>();
 		try {
 			int total = task.playerIds.size();
 			for (int i = 0; i < total; i++) {
@@ -341,6 +441,28 @@ public class OpsRepairBatchManager {
 				}
 				long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - itemStartNs);
 
+				if (!itemResult.isOk() && isPatchTask && isPatchUnavailableError(itemResult.getSummary())) {
+					abortedPatchUnloaded = true;
+					abortPatchReason = itemResult.getSummary() != null ? itemResult.getSummary() : "补丁已排空卸载或版本不一致";
+					Map<String, Object> abortedItem = new LinkedHashMap<>();
+					abortedItem.put("playerId", pid);
+					abortedItem.put("ok", false);
+					abortedItem.put("status", "SKIPPED_PATCH_UNLOADED");
+					abortedItem.put("errorCode", itemResult.getErrorCode());
+					abortedItem.put("errorName", "SKIPPED_PATCH_UNLOADED");
+					abortedItem.put("summary", abortPatchReason);
+					abortedItem.put("traceId", itemResult.getTraceId());
+					abortedItem.put("diff", Collections.emptyList());
+					abortedItem.put("elapsedMs", elapsedMs);
+					task.items.add(abortedItem);
+					task.skippedCount.incrementAndGet();
+					task.processedCount.incrementAndGet();
+					markRemainingSkipped(task, i + 1, "SKIPPED_PATCH_UNLOADED", abortPatchReason);
+					log.warn("批量热补丁任务检测到补丁排空/卸载/版本不一致，立即中止本批 batchId={}, repairId={}, reason={}",
+							task.batchId, task.repairId, abortPatchReason);
+					break;
+				}
+
 				Map<String, Object> itemMap = new LinkedHashMap<>();
 				itemMap.put("playerId", pid);
 				itemMap.put("ok", itemResult.isOk());
@@ -374,6 +496,14 @@ public class OpsRepairBatchManager {
 					consecutiveFailures = 0;
 				} else {
 					task.failCount.incrementAndGet();
+					if (failedSamples.size() < OpsRepairMegaJobManager.MAX_FAILED_SAMPLES_PER_CHUNK) {
+						Map<String, Object> sample = new LinkedHashMap<>();
+						sample.put("playerId", pid);
+						sample.put("errorCode", itemResult.getErrorCode());
+						sample.put("errorName", itemResult.getErrorName());
+						sample.put("summary", itemResult.getSummary());
+						failedSamples.add(sample);
+					}
 					consecutiveFailures++;
 					if (consecutiveFailures >= task.failFastThreshold) {
 						task.circuitOpen.set(true);
@@ -397,7 +527,9 @@ public class OpsRepairBatchManager {
 				}
 			}
 
-			if (task.cancelled.get()) {
+			if (abortedPatchUnloaded) {
+				task.status = "ABORTED_PATCH_UNLOADED";
+			} else if (task.cancelled.get()) {
 				task.status = "CANCELLED";
 			} else if (task.circuitOpen.get()) {
 				task.status = "CIRCUIT_OPEN";
@@ -409,12 +541,13 @@ public class OpsRepairBatchManager {
 				task.status = "PARTIAL_FAILED";
 			}
 
-			// 批量 DryRun 凭证门禁：仅当 COMPLETED 且 failCount==0 且 successCount>0 时解锁，严禁 PARTIAL_FAILED/CIRCUIT_OPEN/CANCELLED 解锁
+			// 批量 DryRun 凭证门禁：仅当 COMPLETED 且 failCount==0 且 successCount>0 且未抑制签发时解锁，严禁 PARTIAL_FAILED/CIRCUIT_OPEN/CANCELLED/ABORTED 解锁
 			if (task.dryRun
+					&& !task.suppressDryRunCredentialGrant
 					&& "COMPLETED".equals(task.status)
 					&& task.failCount.get() == 0
 					&& task.successCount.get() > 0
-					&& !OpsRepairService.isBuiltInRepairId(task.repairId)
+					&& isPatchTask
 					&& !task.expectedPatchSha256.isBlank()) {
 				long samplePid = task.playerIds.isEmpty() ? 0L : task.playerIds.get(0);
 				repairService.recordBatchPatchDryRunVerified(
@@ -432,7 +565,46 @@ public class OpsRepairBatchManager {
 			OpsRepairService.clearCurrentBatchId();
 			OpsRepairService.clearAuthenticatedRole();
 			OpsRepairService.clearAuthenticatedOperator();
+			if (task.onTerminalCallback != null) {
+				try {
+					String chunkSummaryMsg = abortedPatchUnloaded
+							? abortPatchReason
+							: ("status=" + task.status + ", ok=" + task.successCount.get()
+									+ ", fail=" + task.failCount.get() + ", skipped=" + task.skippedCount.get());
+					task.onTerminalCallback.accept(new ChunkCompletionSnapshot(
+							task.batchId,
+							task.status,
+							task.processedCount.get(),
+							task.successCount.get(),
+							task.failCount.get(),
+							task.skippedCount.get(),
+							task.circuitOpen.get(),
+							task.cancelled.get(),
+							lastExecutedServerId,
+							Collections.unmodifiableList(failedSamples),
+							chunkSummaryMsg));
+				} catch (Throwable callbackErr) {
+					log.error("触发批量任务终态回调异常 batchId={}", task.batchId, callbackErr);
+				}
+			}
 		}
+	}
+
+	/**
+	 * 供上层超大规模分批调度器消费的子批终态轻量摘要快照（不含全量逐人 items，防止 OOM）。
+	 */
+	public record ChunkCompletionSnapshot(
+			String batchId,
+			String status,
+			int processed,
+			int successCount,
+			int failCount,
+			int skippedCount,
+			boolean circuitOpen,
+			boolean cancelled,
+			String lastExecutedServerId,
+			List<Map<String, Object>> failedSamples,
+			String summary) {
 	}
 
 	private void markRemainingSkipped(BatchTask task, int startIndex, String skipStatus, String reason) {
@@ -472,6 +644,8 @@ public class OpsRepairBatchManager {
 		final int throttleMs;
 		final boolean failFast;
 		final int failFastThreshold;
+		final boolean suppressDryRunCredentialGrant;
+		final Consumer<ChunkCompletionSnapshot> onTerminalCallback;
 		final String createdAt;
 
 		final Set<Long> processedPlayerIds = ConcurrentHashMap.newKeySet();
@@ -503,7 +677,9 @@ public class OpsRepairBatchManager {
 				boolean kickAfterRepair,
 				int throttleMs,
 				boolean failFast,
-				int failFastThreshold) {
+				int failFastThreshold,
+				boolean suppressDryRunCredentialGrant,
+				Consumer<ChunkCompletionSnapshot> onTerminalCallback) {
 			this.batchId = batchId;
 			this.repairId = repairId;
 			this.playerIds = Collections.unmodifiableList(playerIds);
@@ -518,16 +694,47 @@ public class OpsRepairBatchManager {
 			this.throttleMs = throttleMs;
 			this.failFast = failFast;
 			this.failFastThreshold = failFastThreshold;
+			this.suppressDryRunCredentialGrant = suppressDryRunCredentialGrant;
+			this.onTerminalCallback = onTerminalCallback;
 			this.createdAt = DateUtil.nowDateTime().format(DateUtil.formatter);
 		}
 
 		boolean isTerminal() {
 			String s = this.status;
 			return "COMPLETED".equals(s) || "PARTIAL_FAILED".equals(s)
-					|| "FAILED".equals(s) || "CIRCUIT_OPEN".equals(s) || "CANCELLED".equals(s);
+					|| "FAILED".equals(s) || "CIRCUIT_OPEN".equals(s)
+					|| "CANCELLED".equals(s) || "ABORTED_PATCH_UNLOADED".equals(s);
 		}
 
 		Map<String, Object> toSnapshotMap() {
+			Map<String, Object> map = buildBaseSnapshotMap();
+			List<Map<String, Object>> snapshotItems = new ArrayList<>(items);
+			map.put("totalItems", snapshotItems.size());
+			map.put("offset", 0);
+			map.put("limit", snapshotItems.size());
+			map.put("items", snapshotItems);
+			return map;
+		}
+
+		Map<String, Object> toPagedSnapshotMap(int offset, int limit) {
+			Map<String, Object> map = buildBaseSnapshotMap();
+			List<Map<String, Object>> snapshotItems = new ArrayList<>(items);
+			int totalItems = snapshotItems.size();
+			List<Map<String, Object>> pageItems;
+			if (offset >= totalItems) {
+				pageItems = Collections.emptyList();
+			} else {
+				int end = Math.min(totalItems, offset + limit);
+				pageItems = new ArrayList<>(snapshotItems.subList(offset, end));
+			}
+			map.put("totalItems", totalItems);
+			map.put("offset", offset);
+			map.put("limit", limit);
+			map.put("items", pageItems);
+			return map;
+		}
+
+		private Map<String, Object> buildBaseSnapshotMap() {
 			Map<String, Object> map = new LinkedHashMap<>();
 			map.put("batchId", batchId);
 			map.put("status", status);
@@ -555,7 +762,6 @@ public class OpsRepairBatchManager {
 			map.put("createdAt", createdAt);
 			map.put("startedAt", startedAt);
 			map.put("finishedAt", finishedAt);
-			map.put("items", new ArrayList<>(items));
 			return map;
 		}
 	}

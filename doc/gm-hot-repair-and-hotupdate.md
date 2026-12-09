@@ -1,6 +1,6 @@
 # `gm-console` 在线热修复与 JVM 代码热更新功能手册
 
-> 本文档整理近期已完成落地与实测验收的 **三期在线热修复与热更新能力**，清晰说明各自定位、支持到什么程度、不能做什么，以及生产启用配置与操作入口。  
+> 本文档整理近期已完成落地与实测验收的 **在线热修复与热更新能力（一期～四期演进）**，清晰说明各自定位、支持到什么程度、不能做什么，以及生产启用配置与操作入口。
 > 控制台默认地址：`http://127.0.0.1:18080/gm-console` → **运维诊断与治理中心 (`#tabOps`)**。
 
 ---
@@ -11,8 +11,9 @@
 
 | 阶段 | 能力名称 | 解决什么问题 | 典型能力边界（**不能做什么**） | 生产默认开关 / 权限 |
 | :--- | :--- | :--- | :--- | :--- |
-| **一期** | **受控具名在线修数**（单人 + 批量） | 修复**单玩家或一批玩家数据异常**（支持本服在线、跨服在线 RPC、离线加锁修数） | 仅能使用系统内置 6 个参数化算子，无法新增修复逻辑；批量上限 200 人且禁止 `dataFix` | `PRODUCTION` 仅开放 `OPS_SAFE` / `OPS_REPAIR`；控制台需 `REPAIR` / `ADMIN` |
-| **二期** | **`HotRepairPatch` 隔离补丁算子** | 线上紧急出现内置算子覆盖不了的**新修数场景**，无需重启即可加载外部预编译补丁 JAR | **只新增受控修数算子**（单玩家 `playerId > 0`），不能直接修改游戏已有业务类方法体；仅作用于 `GameServer` 集群 | `gm.repair.patchEnabled = false`（默认关闭）；`PRODUCTION` 强制 `ADMIN` + 同 SHA-256 先过 `DryRun` |
+| **一期** | **受控具名在线修数**（单人 + 批量 + 万级分批） | 修复**单玩家或大批量玩家数据异常**（9 个内置算子；本服/跨服/离线三路执行；在线与主库可控筛号导入 10,000+ 自动切片执行） | 仅能使用内置参数化算子或显式白名单筛查；单底层批次硬上限 200 人且禁止 `dataFix`（万级作业通过 `OpsRepairMegaJobManager` 串行自动切片） | `PRODUCTION` 仅开放 `OPS_SAFE` / `OPS_REPAIR`；筛查开关 `gm.ops.screeningEnabled = false` |
+| **二期 / 四期 M2** | **`HotRepairPatch` 隔离补丁 + 在线 JDK21 编译/上传** | 线上紧急出现内置算子覆盖不了的**新修数场景**，支持**浏览器内提交 JDK 21 源码在线编译免拷热部署**，或精简 JRE 下预编译 JAR 上传并发集群 | **只新增受控修数算子**（单玩家 `playerId > 0`），经 JavaParser AST + ASM9 双重静态安全扫描拦截危险调用；不能直接修改游戏已有业务类方法体 | `gm.repair.patchEnabled = false`、`gm.repair.sourceCompileEnabled = false`、`gm.repair.dualApprovalRequired = false`（可选开启双人复核） |
+| **四期 M3** | **生产沙箱自定义运维面板**（`iframe sandbox`） | 随热补丁 JAR（`META-INF/ops-panels/*.html`）或在线源码内联打包发布“类 JSP 体验但前后端安全解耦”的**热更新交互面板** | 严格运行在无 `allow-same-origin` 的不透明 `null` 源 `iframe`（双重 CSP 禁外链/表单/弹窗），无法读取宿主 Token；所有非 DryRun 写入强制弹出宿主强二次确认 | `gm.ops.customPanelEnabled = false`；60s 一次性 `ticket` 防重放，绑定 `channelNonce` + `expectedPatchSha256` |
 | **三期** | **受控 JVM 字节码热更新**（`HotUpdateAgent`） | **直接替换线上已加载 Java 类的方法体逻辑**，修复现有业务逻辑 Bug，无需重启与额外补丁类 | 严格受限于 JVM `Instrumentation.redefineClasses` 约束：**只能改已有方法体**，禁止增删字段/方法、改方法签名、改继承/接口/Record/Sealed/Lambda 合成签名；禁止热更系统核心包与 `gm`/`core` 包；不重跑 `<clinit>` 与调用方已内联 `static final` 常量；仅作用于 `GameServer` 集群 | `gm.hotupdate.enabled = false`（默认关闭）；推荐启动挂 `-javaagent:hotupdate-1.0.jar`；强制 `ADMIN` + `reason` + 全集群 DryRun 预检后才可 Apply |
 
 > 说明：`gm-console/panels/*.html` 外部运维/测试面板也独立支持免重启热重载（见 [deployment_guide.md](deployment_guide.md) 第 5.3 节），不在上述三期修数与代码热更开关约束之内。
@@ -22,8 +23,9 @@
 ## 2. 一期：受控具名在线修数与批量修数（`#tabOps -> repair`）
 
 ### 2.1 支持的功能
-1. **6 个内置修数算子**（`OpsRepairService`）：
-   - `tdlv`、`questState`、`battleHighest`、`recalcPower`、`deductDuplicateItem`、`dataFix`。
+1. **9 个内置修数算子**（`OpsRepairService`）：
+   - 原有 6 个：`tdlv`、`questState`、`battleHighest`、`recalcPower`、`deductDuplicateItem`、`dataFix`。
+   - 新增 3 个高频通用算子：`adjustResourceOrItem`（统一货币/道具增减与钳位）、`fixQuestStateGeneric`（通用任务状态修复）、`fixUnlockOrProgress`（通用系统解锁/关卡/副本进度修复），并支持元数据 `OpsRepairUiSchema` 驱动动态表单生成。
 2. **三路自动定位执行**：
    - **本服在线**：进入 `Processor.process(playerId, ...)` 邮箱 + `PlayerWriteGuard` 串行修改、持久化。
    - **跨服在线**：通过严格点对点代理 `ServerHelper.getGameServerProxy(serverId)`（`objectId=0` 防邮箱自死锁）路由至玩家所在节点 `GameServerInterface.executeOpsRepair(...)` 执行，并合并审计。
@@ -35,19 +37,28 @@
 5. **受控异步批量修数**（`OpsRepairBatchManager`）：
    - 异步提交返回 `batchId`，不阻塞 HTTP EventLoop；自动去重保序。
    - 默认单批硬上限 `HARD_MAX_BATCH_SIZE = 200`（可通过 `-Dgm.repair.batchMaxSize` 调低，不可突破 200）；默认节流 `100ms`（范围 `0..5000ms`）；默认连续失败阈值 `5`（`failFast=true` 时为 `1`）触发熔断并将剩余玩家标为 `SKIPPED_CIRCUIT_OPEN`；支持中途取消 (`cancelBatch`)；显式禁止批量调用 `dataFix`。
+6. **可控全服/主库玩家筛查**（`OpsPlayerScreeningService`）：
+   - 支持 **全集群在线筛查 (`ONLINE_CLUSTER`)** 与无从库环境下的 **MySQL 主库游标筛查 (`DB_CURSOR`)**（强制单飞锁、仅查 `Base_Column_List` 不拉取 `modules` 大字段 BLOB、带最大扫描行数/最大命中数/最小节流/超时保护），命中名单支持排除与一键导入大批量作业。
+7. **万级自动切片串行执行器**（`OpsRepairMegaJobManager`）：
+   - 保持底层 `HARD_MAX_BATCH_SIZE = 200` 约束不变，上层支持接收 10,000+（上限 `gm.repair.megaJobMaxPlayers` 默认 50,000）`playerIds` 或关联 `screenId`，自动去重保序并按 `<= 200` 人/批、间隔 `batchIntervalMs`（`50..10000ms`）在虚拟线程内自动串行提交，直到全批完成、熔断或被人工中止。
 
 ### 2.2 控制台与接口
 - `#tabOps -> 🔧 在线修数 (repair)`（支持从 `players` 玩家检索详情一键跳转预填 `playerId`）。
-- 接口：`GET /gm-console/api/ops/repair/operators`、`POST /gm-console/api/ops/repair/execute`、`POST /gm-console/api/ops/repair/batch`、`GET /gm-console/api/ops/repair/batch/:batchId`、`POST /gm-console/api/ops/repair/batch/:batchId/cancel`、`GET /gm-console/api/ops/repair/audit`。
+- 基础与单批接口：`GET /gm-console/api/ops/repair/operators`、`POST /gm-console/api/ops/repair/execute`、`POST /gm-console/api/ops/repair/batch`、`GET /gm-console/api/ops/repair/batch/:batchId`、`POST /gm-console/api/ops/repair/batch/:batchId/cancel`、`GET /gm-console/api/ops/repair/audit`。
+- 筛查与万级自动分批接口：`POST /gm-console/api/ops/screening`、`GET /gm-console/api/ops/screening/:screenId`、`POST /gm-console/api/ops/screening/:screenId/cancel`、`POST /gm-console/api/ops/repair/mega-batch`、`GET /gm-console/api/ops/repair/mega-batch/:jobId`、`POST /gm-console/api/ops/repair/mega-batch/:jobId/cancel`。
 
 ---
 
-## 3. 二期：`HotRepairPatch` 免重启隔离补丁算子
+## 3. 二期 / 四期 M2 & M3：`HotRepairPatch`、在线 JDK21 编译与沙箱自定义面板
 
 ### 3.1 支持到什么程度
-- 适用于“线上玩家数据异常需要自定义复杂修数脚本，但不想为了修数重启服务器”的场景。
-- **支持**：在离线本地编译实现 `cn.game.games.net.game.gm.repair.patch.HotRepairPatch` 接口的预编译 JAR，分发到各 `GameServer` 受控目录后，在控制台一键集群加载、先做 DryRun 预览、再针对单人或批量执行，用完可**非阻塞排空卸载**并释放 JAR 文件句柄与 `ClassLoader`。
-- **不支持 / 边界**：不支持在线提交 Groovy/Janino 等源码动态编译；只服务单玩家修数（`playerId > 0`），禁止 `globalScope` / `dataFix`；`affectedModules()` 必须显式非空声明受影响模块；暂不覆盖 `CrossServer` 与 `LoginServer`。
+- 适用于“线上玩家数据异常需要自定义复杂修数脚本 + 定制修复交互页面，且不想为了修数或改界面重启服务器”的场景。
+- **支持**：
+  - **三条零旁路加载路径**：本地目录加载、**浏览器提交 Java 源码在线 JDK 21 内存编译 (`-proc:none --release 21`) 与集群免拷分发**、**精简 JRE 环境回退（前端上传预编译 JAR + SHA-256 校验分发）**，并可选开启 `gm.repair.dualApprovalRequired`（默认 `false`）启用提交人/复核人互斥的草稿复核流程。
+  - **全路径 AST + ASM9 静态安全扫描 (`HotRepairStaticSecurityScanner`)**：基于 JavaParser + ByteBuddy ASM9 在源码/字节码层阻断 `System.exit`、反射/`MethodHandle`/`Unsafe`、`ClassLoader` 派生、线程构造、文件/网络/JDBC 直连及高危宿主类（含 `invokedynamic` / 方法引用绕过）。
+  - **沙箱自定义运维面板 (`OpsCustomPanelService`, M3)**：支持在补丁 JAR（`META-INF/ops-panels/*.html`）或在线编译表单内随补丁携带原生 HTML/JS 面板；以一次性 `ticket`（默认 60s TTL，阅后即焚）在无 `allow-same-origin` 的 `<iframe sandbox="allow-scripts">` 中运行，通过 `postMessage` 绑定 `channelNonce` + `repairIds` + `expectedPatchSha256`，并由宿主页面强制弹出不可绕过的二次确认弹窗。
+  - 完成后支持全集群**非阻塞排空卸载**并释放 JAR 文件句柄与 `ClassLoader`。
+- **不支持 / 边界**：只服务受控修数算子作用域（单人 `playerId > 0`），禁止直接篡改宿主业务类方法体（后者走第三期 `HotUpdateAgent`）；无 `jdk.compiler` 的精简 JRE 节点会自动返回 `JDK_COMPILER_UNAVAILABLE`，需走“预编译 JAR 上传”降级通道；自定义面板 HTML 禁止引用外链脚本/样式/框架（`http(s):`、`<iframe>`、`<script src>`）；暂不覆盖 `CrossServer` 与 `LoginServer`。
 
 ### 3.2 安全隔离与生命周期机制
 1. **隔离类加载 (`HotRepairPatchClassLoader`)**：
@@ -65,7 +76,10 @@
   - `gm.repair.patchDir` / `GM_REPAIR_PATCH_DIR`：受控补丁 JAR 目录（默认 `ops-repair-patches`）
   - `gm.repair.patchPackagePrefix` / `GM_REPAIR_PATCH_PACKAGE_PREFIX`：白名单包前缀（默认 `cn.game.games.net.game.gm.repair.patch.impl.`，禁止设为系统根包或宽泛宿主包）
   - `gm.repair.patchMaxBytes` / `GM_REPAIR_PATCH_MAX_BYTES`：单 JAR 上限（默认 `16MB`）
-- 路由：`GET /gm-console/api/ops/repair/patches`、`GET /gm-console/api/ops/repair/patches/available`、`POST /gm-console/api/ops/repair/patches/load`、`POST /gm-console/api/ops/repair/patches/unload`。
+  - `gm.repair.sourceCompileEnabled` / `gm.repair.dualApprovalRequired` / `gm.repair.artifactMaxBytes`：在线 JDK21 编译开关、可选双人复核开关与免拷分发制品大小限制
+  - `gm.ops.screeningEnabled` / `gm.repair.megaJobMaxPlayers`：全服/主库筛查开关与万级作业最大去重人数上限（默认 `50000`）
+  - `gm.ops.customPanelEnabled` / `gm.ops.customPanelMaxBytes`：沙箱 `iframe` 自定义运维面板开关与 HTML 体积限制
+- 路由：`GET /gm-console/api/ops/repair/patches`、`GET /gm-console/api/ops/repair/patches/available`、`POST /gm-console/api/ops/repair/patches/load`、`POST /gm-console/api/ops/repair/patches/unload`、`POST /gm-console/api/ops/repair/patches/compile-and-deploy`、`POST /gm-console/api/ops/repair/patches/upload-and-deploy`、`GET /gm-console/api/ops/repair/patches/drafts`、`POST /gm-console/api/ops/repair/patches/drafts/:draftId/approve`、`POST /gm-console/api/ops/panels/:patchId/:panelId/ticket`、`GET /gm-console/ops-panels/:patchId/:panelId?ticket=...`。
 
 ---
 
@@ -156,7 +170,7 @@
 4. **核心回归验证命令**：
    ```powershell
    mvn -B -pl hotupdate-agent clean package
-   pwsh -NoProfile -File .ai-workspace/scripts/run-java-tests.ps1 -Project game -Test *HotUpdate*Test,ClassFileCompatibilityCheckerTest,RuntimeIdentityInventoryTest,HotRepairPatch*Test,OpsRepair*Test,GmSecurityPolicyAnd0x77Test,GmWebConsole*Test,GmPlatformOptimizationTest,MiniClientGmWorkbenchHttpTest,GmSchemaCompletenessTest
+   pwsh -NoProfile -File .ai-workspace/scripts/run-java-tests.ps1 -Project game -Test *HotRepair*Test,*OpsRepair*Test,*PlayerScreening*Test,*CustomPanel*Test,*HotUpdate*Test,ClassFileCompatibilityCheckerTest,RuntimeIdentityInventoryTest,GmSecurityPolicyAnd0x77Test,GmWebConsole*Test,GmPlatformOptimizationTest,MiniClientGmWorkbenchHttpTest,GmSchemaCompletenessTest
    ```
 
 ---
@@ -167,7 +181,7 @@
 | :--- | :--- |
 | Agent | `hotupdate-agent/pom.xml`、`hotupdate-agent/src/main/java/cn/game/hotupdate/agent/HotUpdateAgent.java` |
 | Core 桥接与身份 | `core/src/main/java/cn/game/core/hotupdate/{ClassRedefiner,HotUpdateRuntimeState,HotUpdateInstrumentationBridge}.java`、`core/src/main/java/cn/game/core/base/ServerContext.java`、`core/src/main/java/cn/game/core/runtime/RuntimeIdentityInventory.java` |
-| 一期在线/批量修数 | `game/src/main/java/cn/game/games/net/game/gm/repair/{OpsRepairService,OpsRepairBatchManager}.java` |
-| 二期隔离热补丁 | `game/src/main/java/cn/game/games/net/game/gm/repair/patch/{HotRepairPatch,HotRepairPatchState,HotRepairPatchClassLoader,HotRepairPatchBundle,HotRepairPatchRegistry,HotRepairPatchClusterCoordinator}.java` |
+| 一期与万级分批/筛查 | `game/src/main/java/cn/game/games/net/game/gm/repair/{OpsRepairService,OpsRepairBatchManager,OpsRepairMegaJobManager,OpsPlayerScreeningService}.java` |
+| 二期/M2/M3 补丁与沙箱面板 | `game/src/main/java/cn/game/games/net/game/gm/repair/patch/{HotRepairPatch,HotRepairPatchState,HotRepairPatchClassLoader,HotRepairPatchBundle,HotRepairPatchRegistry,HotRepairPatchClusterCoordinator,HotRepairSourceCompiler,HotRepairStaticSecurityScanner,HotRepairQuerySpec,HotRepairPatchConflictException}.java`、`game/src/main/java/cn/game/games/net/game/gm/web/OpsCustomPanelService.java` |
 | 三期代码热更新 | `game/src/main/java/cn/game/games/net/game/gm/hotupdate/{HotUpdateArtifactLoader,ClassFileCompatibilityChecker,HotUpdateSnapshotStore,CodeHotUpdateManager,HotUpdateClusterCoordinator}.java` |
 | 安全、RPC 与控制台 | `game/src/main/java/cn/game/games/net/game/gm/GmSecurityPolicy.java`、`game/src/main/java/cn/game/games/net/game/remote/{GameServerInterface,GameServerImpl}.java`、`game/src/main/java/cn/game/games/net/game/gm/web/GmWebConsoleServer.java`、`game/src/main/resources/gm-console/index.html` |

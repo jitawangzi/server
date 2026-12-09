@@ -1,5 +1,6 @@
 package cn.game.games.net.game.gm.repair.patch;
 
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 
@@ -48,6 +49,16 @@ public interface HotRepairPatch {
 	 * @return 模块简名列表（如 DevelopModule、ItemModule）
 	 */
 	List<String> affectedModules();
+
+	/**
+	 * 声明式控制台 UI 表单 Schema（仅允许纯 JDK 基础类型：Map/List/String/Number/Boolean，
+	 * 由宿主加载阶段递归深拷贝净化，严禁返回补丁自定义类防止 Metaspace 泄漏）
+	 *
+	 * @return 声明式 UI Schema Map（默认空 Map，100% 兼容既有二期补丁 JAR）
+	 */
+	default Map<String, Object> uiSchema() {
+		return Collections.emptyMap();
+	}
 
 	/**
 	 * 对单个目标玩家（DryRun 为沙箱克隆，真实执行在 PlayerWriteGuard 内）执行数据修复逻辑

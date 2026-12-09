@@ -143,6 +143,26 @@ public class FuncModule extends BasePlayerModule {
 	}
 
 	/**
+	 * 精确解锁单个指定功能（规避 gmUnlockFunc(byte) 在 InitialUI.ID > 127 强转负数时误触发全解锁）
+	 *
+	 * @param type 目标功能枚举（不可为 null）
+	 * @return true 表示本次新解锁，false 表示原本已解锁
+	 */
+	public boolean unlockFunc(InitialUI type) {
+		if (type == null) {
+			throw new IllegalArgumentException("InitialUI type cannot be null");
+		}
+		if (!funcOpenMap.containsKey(type)) {
+			funcOpenMap.put(type, false);
+		}
+		if (Boolean.TRUE.equals(funcOpenMap.get(type))) {
+			return false;
+		}
+		setFuncOpen(type);
+		return Boolean.TRUE.equals(funcOpenMap.get(type));
+	}
+
+	/**
 	 * 非生产测试用：确保所有功能条目均已登记并一键解锁全部功能，同时正常触发 FuncOpen 事件（单功能监听异常隔离，避免阻断后续功能解锁）
 	 *
 	 * @return 本次新解锁的功能数量

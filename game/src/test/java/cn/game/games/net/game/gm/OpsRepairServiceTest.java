@@ -115,9 +115,9 @@ public class OpsRepairServiceTest {
 		// 在 DEV 模式下查询
 		List<Map<String, Object>> listDev = repairService.list();
 		Assertions.assertNotNull(listDev);
-		Assertions.assertEquals(6, listDev.size());
+		Assertions.assertEquals(9, listDev.size());
 
-		// 验证 6 个算子存在
+		// 验证 9 个内置算子存在且携带声明式 uiSchema
 		List<String> repairIds = listDev.stream().map(m -> (String) m.get("repairId")).toList();
 		Assertions.assertTrue(repairIds.contains("tdlv"));
 		Assertions.assertTrue(repairIds.contains("questState"));
@@ -125,6 +125,12 @@ public class OpsRepairServiceTest {
 		Assertions.assertTrue(repairIds.contains("recalcPower"));
 		Assertions.assertTrue(repairIds.contains("deductDuplicateItem"));
 		Assertions.assertTrue(repairIds.contains("dataFix"));
+		Assertions.assertTrue(repairIds.contains("adjustResourceOrItem"));
+		Assertions.assertTrue(repairIds.contains("fixQuestStateGeneric"));
+		Assertions.assertTrue(repairIds.contains("fixUnlockOrProgress"));
+		for (Map<String, Object> opMeta : listDev) {
+			Assertions.assertTrue(opMeta.get("uiSchema") instanceof Map, "内置算子应携带声明式 uiSchema: " + opMeta.get("repairId"));
+		}
 
 		// 切换到 PRODUCTION 模式，验证 repair.list (OPS_SAFE) 仍可调用
 		setRunMode(RunMode.PRODUCTION);
@@ -871,6 +877,141 @@ public class OpsRepairServiceTest {
 					}
 					return null;
 				});
+	}
+
+	@Test
+	@DisplayName("M1-1. adjustResourceOrItem 正负向校验、超限拒绝、扣减非负钳制与 DryRun 零污染")
+	public void testAdjustResourceOrItemOperator() throws Exception {
+		long pid = player.getPlayerId();
+		long initGold = player.getCurrencyModule().getCount(Asset.gold.ID);
+
+		// 1) 非法 configId 拒绝
+		GmResult badId = repairService.execute("adjustResourceOrItem", pid,
+				"{\"configId\":99999999,\"delta\":10}", "bad id", true, "tester");
+		Assertions.assertFalse(badId.isOk());
+
+		// 2) 超出单次绝对值上限拒绝
+		long overMax = GmSecurityPolicy.DEFAULT_REPAIR_RESOURCE_MAX_DELTA + 1;
+		GmResult overLimit = repairService.execute("adjustResourceOrItem", pid,
+				"{\"configId\":" + Asset.gold.ID + ",\"delta\":" + overMax + "}", "over limit", true, "tester");
+		Assertions.assertFalse(overLimit.isOk());
+
+		// 3) 非堆叠实体（Hero=3xxxxx）禁止负向扣减
+		GmResult heroDeduct = repairService.execute("adjustResourceOrItem", pid,
+				"{\"configId\":300001,\"delta\":-1}", "non-stackable deduct", true, "tester");
+		Assertions.assertFalse(heroDeduct.isOk());
+
+		// 4) DryRun 正向补发零副作用
+		GmResult dryAdd = repairService.execute("adjustResourceOrItem", pid,
+				"{\"configId\":" + Asset.gold.ID + ",\"delta\":200}", "dry add", true, "tester");
+		Assertions.assertTrue(dryAdd.isOk(), dryAdd.getSummary());
+		Assertions.assertEquals(initGold, player.getCurrencyModule().getCount(Asset.gold.ID));
+
+		// 5) 真实正向补发生效
+		GmResult realAdd = repairService.execute("adjustResourceOrItem", pid,
+				"{\"configId\":" + Asset.gold.ID + ",\"delta\":200}", "real add", false, "tester");
+		Assertions.assertTrue(realAdd.isOk(), realAdd.getSummary());
+		Assertions.assertEquals(initGold + 200, player.getCurrencyModule().getCount(Asset.gold.ID));
+
+		// 6) allowClampToZero=false 余额不足拒绝
+		GmResult strictDeduct = repairService.execute("adjustResourceOrItem", pid,
+				"{\"configId\":" + Asset.gold.ID + ",\"delta\":-99999,\"allowClampToZero\":false}",
+				"strict deduct", false, "tester");
+		Assertions.assertFalse(strictDeduct.isOk());
+		Assertions.assertEquals(initGold + 200, player.getCurrencyModule().getCount(Asset.gold.ID));
+
+		// 7) allowClampToZero=true 钳制扣至 0 绝不扣成负数
+		GmResult clampDeduct = repairService.execute("adjustResourceOrItem", pid,
+				"{\"configId\":" + Asset.gold.ID + ",\"delta\":-99999,\"allowClampToZero\":true}",
+				"clamp deduct", false, "tester");
+		Assertions.assertTrue(clampDeduct.isOk(), clampDeduct.getSummary());
+		Assertions.assertEquals(0L, player.getCurrencyModule().getCount(Asset.gold.ID));
+	}
+
+	@Test
+	@DisplayName("M1-2. fixUnlockOrProgress 精确单功能解锁(1001不触发全解锁)与主线进度校准 + fixQuestStateGeneric")
+	public void testFixUnlockOrProgressAndQuestGeneric() throws Exception {
+		long pid = player.getPlayerId();
+		player.getFuncModule().initFuncOpenData();
+		// 选一个高 ID（>127，强转 byte 会成负数）的未解锁功能：InitialUI.CardBook (200104) 或 Supervalue (100102)
+		Assertions.assertFalse(player.getFuncModule().isFuncOpen(cn.game.protocol.generated.enume.InitialUI.Supervalue));
+		Assertions.assertFalse(player.getFuncModule().isFuncOpen(cn.game.protocol.generated.enume.InitialUI.Build));
+
+		// 1) 非法 InitialUI ID 拒绝
+		GmResult badFunc = repairService.execute("fixUnlockOrProgress", pid,
+				"{\"mode\":\"UNLOCK_FUNC\",\"funcId\":9999999}", "bad func", false, "tester");
+		Assertions.assertFalse(badFunc.isOk());
+
+		// 2) 精确解锁 Supervalue(100102)，确认 Build(100112) 仍保持未解锁（绝不误触发全解锁）
+		GmResult unlockOne = repairService.execute("fixUnlockOrProgress", pid,
+				"{\"mode\":\"UNLOCK_FUNC\",\"funcId\":100102}", "unlock single func", false, "tester");
+		Assertions.assertTrue(unlockOne.isOk(), unlockOne.getSummary());
+		Assertions.assertTrue(player.getFuncModule().isFuncOpen(cn.game.protocol.generated.enume.InitialUI.Supervalue));
+		Assertions.assertFalse(player.getFuncModule().isFuncOpen(cn.game.protocol.generated.enume.InitialUI.Build),
+				"精确解锁单个功能绝不能误触发全功能解锁");
+
+		// 3) 校验 Main(1001) 精确解锁
+		GmResult unlockMain = repairService.execute("fixUnlockOrProgress", pid,
+				"{\"mode\":\"UNLOCK_FUNC\",\"funcId\":1001}", "unlock 1001", false, "tester");
+		Assertions.assertTrue(unlockMain.isOk(), unlockMain.getSummary());
+		Assertions.assertTrue(player.getFuncModule().isFuncOpen(cn.game.protocol.generated.enume.InitialUI.Main));
+
+		// 4) SET_BATTLE_HIGHEST 校验与执行
+		GmResult badBattle = repairService.execute("fixUnlockOrProgress", pid,
+				"{\"mode\":\"SET_BATTLE_HIGHEST\",\"highestBattleId\":0}", "bad battle", false, "tester");
+		Assertions.assertFalse(badBattle.isOk());
+		GmResult okBattle = repairService.execute("fixUnlockOrProgress", pid,
+				"{\"mode\":\"SET_BATTLE_HIGHEST\",\"highestBattleId\":110020,\"clearAttacking\":true}",
+				"set battle", false, "tester");
+		Assertions.assertTrue(okBattle.isOk(), okBattle.getSummary());
+		Assertions.assertEquals(110020, player.getBattleModule().getMainBattleHighest());
+
+		// 5) fixQuestStateGeneric 非法 action 拒绝 & 持有任务状态精确流转
+		GmResult badAction = repairService.execute("fixQuestStateGeneric", pid,
+				"{\"questId\":1001,\"action\":\"DROP_TABLE\"}", "bad action", false, "tester");
+		Assertions.assertFalse(badAction.isOk());
+
+		int targetQuestId = 777001;
+		int targetQuestType = cn.game.protocol.generated.enume.QuestTypeEnum.MainLine.ID;
+		if (cn.game.protocol.generated.manager.QuestManager.instance() != null
+				&& cn.game.protocol.generated.manager.QuestManager.instance().list() != null
+				&& !cn.game.protocol.generated.manager.QuestManager.instance().list().isEmpty()) {
+			GmResult missingQuest = repairService.execute("fixQuestStateGeneric", pid,
+					"{\"questId\":99999999,\"action\":\"SET_CAN_REWARD\"}", "missing quest", false, "tester");
+			Assertions.assertFalse(missingQuest.isOk());
+			cn.game.protocol.generated.config.QuestConfig chosen = null;
+			for (cn.game.protocol.generated.config.QuestConfig qc : cn.game.protocol.generated.manager.QuestManager.instance().list()) {
+				if (qc != null && player.getQuestModule().getGroup(qc.Type) != null) {
+					chosen = qc;
+					break;
+				}
+			}
+			if (chosen != null) {
+				targetQuestId = chosen.ID;
+				targetQuestType = chosen.Type;
+			}
+		}
+
+		cn.game.games.net.game.module.quest.Quest q = new cn.game.games.net.game.module.quest.Quest(pid, targetQuestId);
+		q.setState(cn.game.games.net.game.helper.QuestHelper.ACCEPTED);
+		Map<Integer, cn.game.games.net.game.module.quest.Quest> grp = player.getQuestModule().getGroup(targetQuestType);
+		if (grp != null) {
+			grp.put(targetQuestId, q);
+			GmResult setReward = repairService.execute("fixQuestStateGeneric", pid,
+					"{\"questId\":" + targetQuestId + ",\"action\":\"SET_CAN_REWARD\"}", "set reward", false, "tester");
+			Assertions.assertTrue(setReward.isOk(), setReward.getSummary());
+			Assertions.assertEquals(cn.game.games.net.game.helper.QuestHelper.CAN_GIVEWARD, q.getState());
+
+			GmResult resetQ = repairService.execute("fixQuestStateGeneric", pid,
+					"{\"questId\":" + targetQuestId + ",\"action\":\"RESET\"}", "reset quest", false, "tester");
+			Assertions.assertTrue(resetQ.isOk(), resetQ.getSummary());
+			Assertions.assertEquals(cn.game.games.net.game.helper.QuestHelper.ACCEPTED, q.getState());
+
+			GmResult removeQ = repairService.execute("fixQuestStateGeneric", pid,
+					"{\"questId\":" + targetQuestId + ",\"action\":\"REMOVE\"}", "remove quest", false, "tester");
+			Assertions.assertTrue(removeQ.isOk(), removeQ.getSummary());
+			Assertions.assertNull(grp.get(targetQuestId));
+		}
 	}
 
 	private void setRunMode(RunMode mode) throws Exception {

@@ -190,16 +190,23 @@ public class GameServerImpl implements GameServerInterface {
 	@Override
 	public Future<String> executeOpsRepair(String repairId, long playerId, String paramsJson, String reason,
 			boolean dryRun, String operator, boolean kickAfterRepair, String traceId) {
-		try {
-			cn.game.games.net.game.gm.GmResult result = cn.game.games.net.game.gm.repair.OpsRepairService.getInstance()
-					.executeOnlineRemote(repairId, playerId, paramsJson, reason, dryRun, operator, kickAfterRepair, traceId);
-			return Future.succeededFuture(JsonUtil.toJsonString(result));
-		} catch (Throwable t) {
-			cn.game.games.net.game.gm.GmResult fail = cn.game.games.net.game.gm.GmResult.fail(
-					ErrorMsgEnum.unknown, "远端节点执行在线修数异常: " + t.getMessage());
-			fail.withTraceId(traceId).withDryRun(dryRun);
-			return Future.succeededFuture(JsonUtil.toJsonString(fail));
-		}
+		Promise<String> promise = Promise.promise();
+		// 毫秒级切出 0 号邮箱，防止万级内置算子跨服转发阻塞目标服 0 号邮箱
+		Thread.ofVirtual()
+				.name("ops-repair-remote-exec-" + playerId)
+				.start(() -> {
+					try {
+						cn.game.games.net.game.gm.GmResult result = cn.game.games.net.game.gm.repair.OpsRepairService.getInstance()
+								.executeOnlineRemote(repairId, playerId, paramsJson, reason, dryRun, operator, kickAfterRepair, traceId);
+						promise.complete(JsonUtil.toJsonString(result));
+					} catch (Throwable t) {
+						cn.game.games.net.game.gm.GmResult fail = cn.game.games.net.game.gm.GmResult.fail(
+								ErrorMsgEnum.unknown, "远端节点执行在线修数异常: " + t.getMessage());
+						fail.withTraceId(traceId).withDryRun(dryRun);
+						promise.complete(JsonUtil.toJsonString(fail));
+					}
+				});
+		return promise.future();
 	}
 
 	@Override
@@ -285,6 +292,57 @@ public class GameServerImpl implements GameServerInterface {
 			fail.put("error", HotRepairPatchRegistry.describeThrowable(t));
 			return Future.succeededFuture(JsonUtil.toJsonString(fail));
 		}
+	}
+
+	@Override
+	public Future<String> screenOnlinePlayers(String filterJson, String traceId) {
+		Promise<String> promise = Promise.promise();
+		// 毫秒级切出 0 号邮箱，只读扫描本服在线内存玩家轻量摘要
+		Thread.ofVirtual()
+				.name("ops-screening-remote-" + (traceId != null ? traceId : "0"))
+				.start(() -> {
+					try {
+						String json = cn.game.games.net.game.gm.repair.OpsPlayerScreeningService.getInstance()
+								.screenLocalOnlinePlayers(filterJson, traceId);
+						promise.complete(json);
+					} catch (Throwable t) {
+						Map<String, Object> fail = new LinkedHashMap<>();
+						fail.put("serverId", resolveCurrentServerId());
+						fail.put("ok", false);
+						fail.put("error", HotRepairPatchRegistry.describeThrowable(t));
+						fail.put("items", List.of());
+						promise.complete(JsonUtil.toJsonString(fail));
+					}
+				});
+		return promise.future();
+	}
+
+	@Override
+	public Future<String> loadOpsRepairPatchFromArtifact(
+			String artifactKey,
+			String artifactName,
+			String expectedSha256,
+			String operator,
+			String traceId) {
+		Promise<String> promise = Promise.promise();
+		// 毫秒级切出 0 号邮箱，在独立虚拟线程拉取 Redis 制品槽并执行内存隔离加载
+		Thread.ofVirtual()
+				.name("ops-patch-remote-artifact-" + (artifactName != null ? artifactName : "unknown"))
+				.start(() -> {
+					try {
+						Map<String, Object> res = cn.game.games.net.game.gm.repair.patch.HotRepairPatchClusterCoordinator
+								.getInstance()
+								.loadFromArtifactSlot(artifactKey, artifactName, expectedSha256, operator, traceId);
+						promise.complete(JsonUtil.toJsonString(res));
+					} catch (Throwable t) {
+						Map<String, Object> fail = new LinkedHashMap<>();
+						fail.put("serverId", resolveCurrentServerId());
+						fail.put("ok", false);
+						fail.put("error", HotRepairPatchRegistry.describeThrowable(t));
+						promise.complete(JsonUtil.toJsonString(fail));
+					}
+				});
+		return promise.future();
 	}
 
 	@Override

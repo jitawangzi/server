@@ -52,9 +52,11 @@ import cn.game.games.net.game.gm.GmScope;
 import cn.game.games.net.game.gm.GmSecurityPolicy;
 import cn.game.games.net.game.gm.GmSecurityTier;
 import cn.game.games.net.game.gm.GmStateDiffUtil;
+import cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard;
 import cn.game.games.net.game.gm.repair.patch.HotRepairPatchBundle;
 import cn.game.games.net.game.gm.repair.patch.HotRepairPatchBundle.PatchOperatorEntry;
 import cn.game.games.net.game.gm.repair.patch.HotRepairPatchRegistry;
+import cn.game.games.net.game.gm.web.ConfigHealthService;
 import cn.game.games.net.game.helper.OfflinePlayerInitializationFailure;
 import cn.game.games.net.game.helper.PlayerHelper;
 import cn.game.games.net.game.helper.PlayerSaveCoordinator;
@@ -67,12 +69,18 @@ import cn.game.games.net.game.manager.PlayerManager;
 import cn.game.games.net.game.module.battle.BattleModule;
 import cn.game.games.net.game.module.currency.CurrencyModule;
 import cn.game.games.net.game.module.develop.DevelopModule;
+import cn.game.games.net.game.module.func.FuncModule;
 import cn.game.games.net.game.module.quest.Quest;
 import cn.game.games.net.game.module.quest.QuestModule;
 import cn.game.games.net.game.remote.GameServerInterface;
+import cn.game.protocol.generated.config.QuestConfig;
 import cn.game.protocol.generated.enume.Asset;
+import cn.game.protocol.generated.enume.InitialUI;
 import cn.game.protocol.generated.enume.QuestTypeEnum;
+import cn.game.protocol.generated.manager.ItemManager;
+import cn.game.protocol.generated.manager.QuestManager;
 import cn.game.protocol.manual.ErrorMsgEnum;
+import cn.game.protocol.manual.GoodsTypeEnum;
 import cn.game.protocol.manual.OpType;
 import cn.game.util.CborSnappyUtil;
 import cn.game.util.DateUtil;
@@ -102,7 +110,10 @@ public class OpsRepairService {
 			"battlehighest", "unlockstuckstage", "stuck_battle",
 			"recalcpower",
 			"deductduplicateitem",
-			"datafix");
+			"datafix",
+			"adjustresourceoritem",
+			"fixqueststategeneric",
+			"fixunlockorprogress");
 
 	private static final int MAX_IN_MEMORY_AUDIT_LOGS = 200;
 	private static final ThreadLocal<String> AUTHENTICATED_OPERATOR = new ThreadLocal<>();
@@ -237,6 +248,8 @@ public class OpsRepairService {
 				List.of("level"),
 				true,
 				List.of("DevelopModule"),
+				buildUiSchema("天道修为等级校准", List.of(
+						uiField("level", "目标天道等级", "number", false, null, 1, 99999, null, "留空则按当前等级重新校准"))),
 				(player, params) -> {
 					DevelopModule dev = player.getDevelopModule();
 					int oldLevel = dev.getHeavenlyDaoLevel();
@@ -262,12 +275,14 @@ public class OpsRepairService {
 				List.of("questId"),
 				true,
 				List.of("QuestModule"),
+				buildUiSchema("任务卡死扫描修复", List.of(
+						uiField("questId", "任务ID(可选)", "number", false, null, 1, null, null, "留空则扫描全部任务组"))),
 				(player, params) -> {
 					QuestModule qm = player.getQuestModule();
 					int targetQuestId = parseIntParam(params, "questId", 0, false);
 					int fixCount = 0;
 					if (targetQuestId > 0) {
-						Quest q = qm.get(targetQuestId);
+						Quest q = findQuestSafely(qm, targetQuestId);
 						if (q != null && q.getState() == (byte) QuestHelper.ACCEPTED) {
 							q.checkFinish();
 							if (q.getState() == (byte) QuestHelper.CAN_GIVEWARD) {
@@ -302,6 +317,9 @@ public class OpsRepairService {
 				List.of("highestBattleId", "dungeonType"),
 				true,
 				List.of("BattleModule"),
+				buildUiSchema("主线进度与卡死战斗清理", List.of(
+						uiField("highestBattleId", "最高主线关卡ID", "number", false, null, 1, null, null, "可选，填写后重设主线最高关卡"),
+						uiField("dungeonType", "副本类型(预留)", "number", false, null, 0, null, null, "可选"))),
 				(player, params) -> {
 					BattleModule bm = player.getBattleModule();
 					int fixed = 0;
@@ -325,6 +343,7 @@ public class OpsRepairService {
 				List.of(),
 				true,
 				List.of("AttrModule", "PlayerData"),
+				buildUiSchema("全模块属性与战力重算", List.of()),
 				(player, params) -> {
 					try {
 						player.getAttrModule().calcAllAttr();
@@ -343,6 +362,9 @@ public class OpsRepairService {
 				List.of(),
 				true,
 				List.of("ItemModule", "CurrencyModule"),
+				buildUiSchema("安全扣回多发道具/货币", List.of(
+						uiField("configId", "物品/货币配置ID", "number", true, null, 1, null, null, "例如 100001(金币)"),
+						uiField("count", "扣除数量", "number", true, null, 1, null, null, "不足时最多扣至0"))),
 				(player, params) -> {
 					int configId = parseIntParam(params, "configId", 0, true);
 					long count = parseLongParam(params, "count", 0L, true);
@@ -366,6 +388,8 @@ public class OpsRepairService {
 				List.of(),
 				false,
 				List.of(),
+				buildUiSchema("调用 DataFixManager 具名方法", List.of(
+						uiField("methodName", "DataFix 方法名", "text", true, null, null, null, null, "必须声明未废弃的 @DataFix 注解"))),
 				(player, params) -> {
 					String methodName = parseStringParam(params, "methodName", true);
 					DataFixManager dfm = DataFixManager.getInstance();
@@ -394,6 +418,405 @@ public class OpsRepairService {
 						throw new LogicException(ErrorMsgEnum.unknown.ID, "调用 DataFixManager 方法失败: " + e.getMessage());
 					}
 				}));
+
+		// 7. adjustResourceOrItem (M1 新增高频通用算子)
+		operators.put("adjustResourceOrItem", new RepairOperator(
+				"adjustResourceOrItem",
+				"通用受控补发/扣回货币或道具（强校验配表合法性、单次绝对值硬上限与非负钳制）",
+				List.of("configId", "delta"),
+				List.of("allowClampToZero"),
+				true,
+				List.of("ItemModule", "CurrencyModule"),
+				buildUiSchema("通用资源/道具增减修正", List.of(
+						uiField("configId", "资源/道具配置ID", "number", true, null, 1, null, null, "例如 100001(金币) / 100002(钻石) / 道具ID"),
+						uiField("delta", "变更数量(+补发/-扣回)", "number", true, null, null, null, null, "非0，绝对值受 gm.repair.resourceMaxDelta 限制"),
+						uiField("allowClampToZero", "扣减不足时钳制至0", "boolean", false, Boolean.TRUE, null, null, null, "false 时余额不足直接失败"))),
+				(player, params) -> {
+					int configId = parseIntParam(params, "configId", 0, true);
+					long delta = parseLongParam(params, "delta", 0L, true);
+					boolean allowClampToZero = parseBooleanParam(params, "allowClampToZero", true);
+					if (configId <= 0) {
+						throw new LogicException(ErrorMsgEnum.request_parameter_error.ID, "configId 必须为正整数: " + configId);
+					}
+					long maxDelta = Math.min(GmSecurityPolicy.resolveRepairResourceMaxDelta(), Integer.MAX_VALUE);
+					if (delta == 0L) {
+						throw new LogicException(ErrorMsgEnum.request_parameter_error.ID, "delta 不能为 0");
+					}
+					if (delta == Long.MIN_VALUE || Math.abs(delta) > maxDelta) {
+						throw new LogicException(ErrorMsgEnum.request_parameter_error.ID,
+								"delta 绝对值超出单次安全上限: delta=" + delta + ", maxDelta=" + maxDelta);
+					}
+					validateGoodsConfigId(player, configId);
+					if (delta > 0L) {
+						PlayerHelper.addResources(player, configId, (int) delta, OpType.GM, false);
+						GoodsModule<?> gmAfter = safeGetGoodsModule(player, configId);
+						long afterCount = gmAfter != null ? gmAfter.getCount(configId) : -1L;
+						return "补发资源/道具成功: configId=" + configId + ", delta=+" + delta
+								+ (afterCount >= 0 ? (", 当前数量=" + afterCount) : "");
+					} else {
+						if (!isStackableResourceOrItem(configId)) {
+							throw new LogicException(ErrorMsgEnum.request_parameter_error.ID,
+									"负向扣减仅允许货币或可堆叠道具，拒绝针对非堆叠实体扣减: configId=" + configId);
+						}
+						GoodsModule<?> gm = safeGetGoodsModule(player, configId);
+						if (gm == null) {
+							throw new LogicException(ErrorMsgEnum.request_parameter_error.ID,
+									"无法定位 configId 对应的货币/道具模块: " + configId);
+						}
+						long currentCount = Math.max(0L, gm.getCount(configId));
+						long requestedDeduct = -delta;
+						if (currentCount < requestedDeduct && !allowClampToZero) {
+							throw new LogicException(ErrorMsgEnum.request_parameter_error.ID,
+									"玩家持有量不足且 allowClampToZero=false: configId=" + configId
+											+ ", current=" + currentCount + ", requestedDeduct=" + requestedDeduct);
+						}
+						long actualDeduct = Math.min(currentCount, requestedDeduct);
+						if (actualDeduct > 0L) {
+							PlayerHelper.delResources(player, configId, actualDeduct, OpType.GM, false);
+						}
+						long remain = Math.max(0L, currentCount - actualDeduct);
+						return "安全扣回资源/道具完成: configId=" + configId + ", 申请扣减=" + requestedDeduct
+								+ ", 实际扣减=" + actualDeduct + ", 剩余=" + remain
+								+ (actualDeduct < requestedDeduct ? " (已钳制至0)" : "");
+					}
+				}));
+
+		// 8. fixQuestStateGeneric (M1 新增高频通用算子)
+		operators.put("fixQuestStateGeneric", new RepairOperator(
+				"fixQuestStateGeneric",
+				"通用任务状态精确修正（白名单动作：CHECK_FINISH / RESET / SET_CAN_REWARD / REMOVE）",
+				List.of("questId", "action"),
+				List.of("progress"),
+				true,
+				List.of("QuestModule"),
+				buildUiSchema("通用任务状态修正", List.of(
+						uiField("questId", "任务配置ID", "number", true, null, 1, null, null, "目标任务 ID"),
+						uiField("action", "执行动作", "enum", true, "CHECK_FINISH", null, null,
+								List.of("CHECK_FINISH", "RESET", "SET_CAN_REWARD", "REMOVE"), "严格白名单动作"),
+						uiField("progress", "目标进度值(可选)", "number", false, null, 0, null, null, "可选，用于 CHECK_FINISH/RESET 时校准条件计数"))),
+				(player, params) -> {
+					int questId = parseIntParam(params, "questId", 0, true);
+					if (questId <= 0) {
+						throw new LogicException(ErrorMsgEnum.request_parameter_error.ID, "questId 必须大于 0: " + questId);
+					}
+					String action = parseStringParam(params, "action", true).toUpperCase(Locale.ROOT);
+					if (!Set.of("CHECK_FINISH", "RESET", "SET_CAN_REWARD", "REMOVE").contains(action)) {
+						throw new LogicException(ErrorMsgEnum.request_parameter_error.ID,
+								"不支持的 action（允许 CHECK_FINISH / RESET / SET_CAN_REWARD / REMOVE）: " + action);
+					}
+					Integer progress = params.containsKey("progress") && params.get("progress") != null
+							? parseIntParam(params, "progress", 0, false)
+							: null;
+					if (progress != null && progress < 0) {
+						throw new LogicException(ErrorMsgEnum.request_parameter_error.ID, "progress 不能为负数: " + progress);
+					}
+					QuestModule qm = player.getQuestModule();
+					if (qm == null) {
+						throw new LogicException(ErrorMsgEnum.unknown.ID, "玩家缺少 QuestModule");
+					}
+					QuestConfig cfg = null;
+					boolean questTableLoaded = false;
+					try {
+						if (QuestManager.instance() != null && QuestManager.instance().list() != null
+								&& !QuestManager.instance().list().isEmpty()) {
+							questTableLoaded = true;
+							cfg = QuestManager.instance().getNullable(questId);
+						}
+					} catch (Throwable ignored) {
+					}
+					if (questTableLoaded && cfg == null) {
+						throw new LogicException(ErrorMsgEnum.request_parameter_error.ID, "任务配置不存在: questId=" + questId);
+					}
+
+					Quest quest = findQuestSafely(qm, questId);
+					byte oldState = quest != null && quest.getState() != null ? quest.getState() : -1;
+					switch (action) {
+					case "CHECK_FINISH": {
+						if (quest == null) {
+							throw new LogicException(ErrorMsgEnum.request_parameter_error.ID, "玩家当前未持有任务: questId=" + questId);
+						}
+						if (progress != null && quest.getConditionContainer() != null) {
+							quest.setConditionValue(progress);
+						} else {
+							quest.checkFinish();
+						}
+						return "任务 CHECK_FINISH 完成: questId=" + questId + ", state=" + oldState + " -> " + quest.getState();
+					}
+					case "RESET": {
+						if (quest == null) {
+							if (cfg != null) {
+								Map<Integer, Quest> grp = qm.getGroup(cfg.Type);
+								if (grp != null) {
+									Quest created = new Quest(player.getPlayerId(), questId);
+									created.setState(QuestHelper.ACCEPTED);
+									grp.put(questId, created);
+									quest = created;
+								}
+							}
+							if (quest == null) {
+								throw new LogicException(ErrorMsgEnum.request_parameter_error.ID,
+										"玩家当前未持有任务且无法按任务组创建: questId=" + questId);
+							}
+						} else {
+							quest.close();
+							quest.setParams(null);
+							quest.setFinishedTimes(0);
+							quest.setEndTime(0L);
+							quest.setStartTime(DateUtil.currentTimeMillis());
+							quest.setState(QuestHelper.ACCEPTED);
+						}
+						if (progress != null && quest.getConditionContainer() != null) {
+							quest.setConditionValue(progress);
+						}
+						return "任务 RESET 完成: questId=" + questId + ", state=" + oldState + " -> " + quest.getState();
+					}
+					case "SET_CAN_REWARD": {
+						if (quest == null) {
+							throw new LogicException(ErrorMsgEnum.request_parameter_error.ID, "玩家当前未持有任务: questId=" + questId);
+						}
+						quest.unregEvent();
+						quest.setState(QuestHelper.CAN_GIVEWARD);
+						return "任务 SET_CAN_REWARD 完成: questId=" + questId + ", state=" + oldState + " -> " + quest.getState();
+					}
+					case "REMOVE": {
+						Quest removed = removeQuestSafely(qm, questId, cfg);
+						if (removed == null) {
+							return "任务不存在，无需移除: questId=" + questId;
+						}
+						removed.close();
+						return "任务 REMOVE 完成: questId=" + questId + ", oldState=" + oldState;
+					}
+					default:
+						throw new LogicException(ErrorMsgEnum.request_parameter_error.ID, "未知 action: " + action);
+					}
+				}));
+
+		// 9. fixUnlockOrProgress (M1 新增高频通用算子)
+		operators.put("fixUnlockOrProgress", new RepairOperator(
+				"fixUnlockOrProgress",
+				"功能精确解锁、重刷开放状态与主线最高关卡进度校准",
+				List.of("mode"),
+				List.of("funcId", "highestBattleId", "clearAttacking"),
+				true,
+				List.of("FuncModule", "BattleModule"),
+				buildUiSchema("功能解锁与主线进度校准", List.of(
+						uiField("mode", "操作模式", "enum", true, "REFRESH_FUNC", null, null,
+								List.of("REFRESH_FUNC", "UNLOCK_FUNC", "SET_BATTLE_HIGHEST"), "选择功能重刷/精确单解锁/主线校准"),
+						uiField("funcId", "功能枚举ID (InitialUI.ID)", "number", false, null, 1, null, null, "mode=UNLOCK_FUNC 时必填，如 1001"),
+						uiField("highestBattleId", "主线最高关卡ID", "number", false, null, 1, null, null, "mode=SET_BATTLE_HIGHEST 时必填"),
+						uiField("clearAttacking", "同步清理卡死战斗态", "boolean", false, Boolean.FALSE, null, null, null, "mode=SET_BATTLE_HIGHEST 时可选"))),
+				(player, params) -> {
+					String mode = parseStringParam(params, "mode", true).toUpperCase(Locale.ROOT);
+					switch (mode) {
+					case "REFRESH_FUNC": {
+						FuncModule fm = player.getFuncModule();
+						if (fm == null) {
+							throw new LogicException(ErrorMsgEnum.unknown.ID, "玩家缺少 FuncModule");
+						}
+						fm.refreshFuncOpen();
+						return "已执行 FuncModule.refreshFuncOpen()";
+					}
+					case "UNLOCK_FUNC": {
+						FuncModule fm = player.getFuncModule();
+						if (fm == null) {
+							throw new LogicException(ErrorMsgEnum.unknown.ID, "玩家缺少 FuncModule");
+						}
+						int funcId = parseIntParam(params, "funcId", 0, true);
+						InitialUI ui = InitialUI.getNullable(funcId);
+						if (ui == null) {
+							throw new LogicException(ErrorMsgEnum.request_parameter_error.ID,
+									"非法功能枚举 InitialUI funcId=" + funcId);
+						}
+						boolean newlyUnlocked = fm.unlockFunc(ui);
+						return "精确功能解锁完成: funcId=" + funcId + " (" + ui.name() + "), newlyUnlocked=" + newlyUnlocked;
+					}
+					case "SET_BATTLE_HIGHEST": {
+						BattleModule bm = player.getBattleModule();
+						if (bm == null) {
+							throw new LogicException(ErrorMsgEnum.unknown.ID, "玩家缺少 BattleModule");
+						}
+						int highestBattleId = parseIntParam(params, "highestBattleId", 0, true);
+						if (highestBattleId <= 0) {
+							throw new LogicException(ErrorMsgEnum.request_parameter_error.ID,
+									"highestBattleId 必须为正整数: " + highestBattleId);
+						}
+						boolean clearAttacking = parseBooleanParam(params, "clearAttacking", false);
+						int oldHighest = bm.getMainBattleHighest();
+						bm.setMainBattleHighest(highestBattleId);
+						if (clearAttacking) {
+							bm.setAttackingData(0, 0, 0, 0, 0L, 0L);
+						}
+						return "主线最高进度校准完成: " + oldHighest + " -> " + highestBattleId + ", clearAttacking=" + clearAttacking;
+					}
+					default:
+						throw new LogicException(ErrorMsgEnum.request_parameter_error.ID,
+								"不支持的 mode（允许 REFRESH_FUNC / UNLOCK_FUNC / SET_BATTLE_HIGHEST）: " + mode);
+					}
+				}));
+	}
+
+	private static Map<String, Object> buildUiSchema(String title, List<Map<String, Object>> fields) {
+		Map<String, Object> schema = new LinkedHashMap<>();
+		schema.put("title", title);
+		schema.put("fields", Collections.unmodifiableList(new ArrayList<>(fields)));
+		return Collections.unmodifiableMap(schema);
+	}
+
+	private static Map<String, Object> uiField(
+			String name,
+			String label,
+			String type,
+			boolean required,
+			Object defaultValue,
+			Number min,
+			Number max,
+			List<String> options,
+			String hint) {
+		Map<String, Object> f = new LinkedHashMap<>();
+		f.put("name", name);
+		f.put("label", label);
+		f.put("type", type);
+		f.put("required", required);
+		if (defaultValue != null) {
+			f.put("default", defaultValue);
+		}
+		if (min != null) {
+			f.put("min", min);
+		}
+		if (max != null) {
+			f.put("max", max);
+		}
+		if (options != null && !options.isEmpty()) {
+			f.put("options", Collections.unmodifiableList(new ArrayList<>(options)));
+		}
+		if (hint != null && !hint.isBlank()) {
+			f.put("hint", hint);
+		}
+		return Collections.unmodifiableMap(f);
+	}
+
+	private void validateGoodsConfigId(Player player, int configId) {
+		if (Asset.getNullable(configId) != null) {
+			return;
+		}
+		GoodsTypeEnum goodsType = GoodsTypeEnum.getNullable(configId / 100000);
+		if (goodsType == null) {
+			throw new LogicException(ErrorMsgEnum.request_parameter_error.ID, "非法资源/道具 configId: " + configId);
+		}
+		boolean itemTableLoaded = false;
+		try {
+			itemTableLoaded = ItemManager.instance() != null
+					&& ItemManager.instance().list() != null
+					&& !ItemManager.instance().list().isEmpty();
+		} catch (Throwable ignored) {
+		}
+		if (itemTableLoaded) {
+			if (!new ConfigHealthService().existsGoodsId(configId)) {
+				throw new LogicException(ErrorMsgEnum.request_parameter_error.ID,
+						"配表中不存在的物品/资源 configId: " + configId);
+			}
+		} else {
+			if (safeGetGoodsModule(player, configId) == null) {
+				throw new LogicException(ErrorMsgEnum.request_parameter_error.ID,
+						"未加载全量配表且玩家缺少对应物品模块: configId=" + configId);
+			}
+			log.warn("未加载全量静态配表，adjustResourceOrItem 对 configId={} 执行模块兜底校验", configId);
+		}
+	}
+
+	private boolean isStackableResourceOrItem(int configId) {
+		if (Asset.getNullable(configId) != null) {
+			return true;
+		}
+		GoodsTypeEnum type = GoodsTypeEnum.getNullable(configId / 100000);
+		return type == GoodsTypeEnum.Resource || type == GoodsTypeEnum.Item;
+	}
+
+	private GoodsModule<?> safeGetGoodsModule(Player player, int configId) {
+		if (player == null) {
+			return null;
+		}
+		try {
+			GoodsModule<?> gm = player.getGoodsModule(configId);
+			if (gm != null) {
+				return gm;
+			}
+		} catch (Throwable ignored) {
+		}
+		if (Asset.getNullable(configId) != null) {
+			return player.getCurrencyModule();
+		}
+		GoodsTypeEnum type = GoodsTypeEnum.getNullable(configId / 100000);
+		if (type == GoodsTypeEnum.Item) {
+			return player.getItemModule();
+		}
+		return null;
+	}
+
+	private Quest findQuestSafely(QuestModule qm, int questId) {
+		if (qm == null) {
+			return null;
+		}
+		try {
+			QuestConfig cfg = QuestManager.instance() != null ? QuestManager.instance().getNullable(questId) : null;
+			if (cfg != null) {
+				Map<Integer, Quest> grp = qm.getGroup(cfg.Type);
+				if (grp != null) {
+					return grp.get(questId);
+				}
+			}
+		} catch (Throwable ignored) {
+		}
+		for (QuestTypeEnum type : QuestTypeEnum.values()) {
+			Map<Integer, Quest> grp = qm.getGroup(type);
+			if (grp != null && grp.containsKey(questId)) {
+				return grp.get(questId);
+			}
+		}
+		return null;
+	}
+
+	private Quest removeQuestSafely(QuestModule qm, int questId, QuestConfig cfg) {
+		if (qm == null) {
+			return null;
+		}
+		if (cfg != null) {
+			Map<Integer, Quest> grp = qm.getGroup(cfg.Type);
+			if (grp != null) {
+				Quest removed = grp.remove(questId);
+				if (removed != null) {
+					return removed;
+				}
+			}
+		}
+		for (QuestTypeEnum type : QuestTypeEnum.values()) {
+			Map<Integer, Quest> grp = qm.getGroup(type);
+			if (grp != null && grp.containsKey(questId)) {
+				return grp.remove(questId);
+			}
+		}
+		return null;
+	}
+
+	private boolean parseBooleanParam(Map<String, Object> params, String key, boolean defaultValue) {
+		Object raw = params != null ? params.get(key) : null;
+		if (raw == null) {
+			return defaultValue;
+		}
+		if (raw instanceof Boolean b) {
+			return b;
+		}
+		String str = String.valueOf(raw).trim();
+		if (str.isEmpty()) {
+			return defaultValue;
+		}
+		if ("true".equalsIgnoreCase(str)) {
+			return true;
+		}
+		if ("false".equalsIgnoreCase(str)) {
+			return false;
+		}
+		throw new LogicException(ErrorMsgEnum.request_parameter_error.ID, "参数 " + key + " 必须为布尔值: " + raw);
 	}
 
 	/**
@@ -519,6 +942,7 @@ public class OpsRepairService {
 				map.put("supportsDryRun", op.supportsDryRun);
 				map.put("affectedModules", op.affectedModules);
 				map.put("globalScope", isGlobalOperator(op));
+				map.put("uiSchema", op.uiSchema);
 				results.add(map);
 			}
 		}
@@ -1392,7 +1816,13 @@ public class OpsRepairService {
 		try {
 			final Player finalTarget = target;
 			if (dryRun) {
-				summary = op.handler.apply(finalTarget, params);
+				boolean prevMuted = SandboxExecutionGuard.isSandboxThreadMuted();
+				SandboxExecutionGuard.setSandboxThreadMuted(true);
+				try {
+					summary = op.handler.apply(finalTarget, params);
+				} finally {
+					SandboxExecutionGuard.setSandboxThreadMuted(prevMuted);
+				}
 			} else {
 				summary = PlayerWriteGuard.call(finalTarget, () -> {
 					try {
@@ -2000,15 +2430,21 @@ public class OpsRepairService {
 		public final List<String> optionalParams;
 		public final boolean supportsDryRun;
 		public final List<String> affectedModules;
+		public final Map<String, Object> uiSchema;
 		public final RepairHandler handler;
 
 		public RepairOperator(String repairId, String description, List<String> requiredParams, List<String> optionalParams, boolean supportsDryRun, List<String> affectedModules, RepairHandler handler) {
+			this(repairId, description, requiredParams, optionalParams, supportsDryRun, affectedModules, Collections.emptyMap(), handler);
+		}
+
+		public RepairOperator(String repairId, String description, List<String> requiredParams, List<String> optionalParams, boolean supportsDryRun, List<String> affectedModules, Map<String, Object> uiSchema, RepairHandler handler) {
 			this.repairId = repairId;
 			this.description = description;
 			this.requiredParams = requiredParams;
 			this.optionalParams = optionalParams;
 			this.supportsDryRun = supportsDryRun;
 			this.affectedModules = affectedModules;
+			this.uiSchema = uiSchema != null ? uiSchema : Collections.emptyMap();
 			this.handler = handler;
 		}
 	}
