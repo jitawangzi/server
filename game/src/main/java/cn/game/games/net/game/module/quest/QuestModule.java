@@ -19,7 +19,6 @@ import cn.game.games.net.game.module.player.pointreward.PointRewardModule;
 import cn.game.games.net.game.module.player.pointreward.PointRewardType;
 import cn.game.protocol.generated.config.QuestConfig;
 import cn.game.protocol.generated.enume.Asset;
-import cn.game.protocol.generated.enume.ConditionTypeEnum;
 import cn.game.protocol.generated.enume.InitialUI;
 import cn.game.protocol.generated.enume.QuestTypeEnum;
 import cn.game.protocol.generated.manager.QuestManager;
@@ -30,8 +29,6 @@ import cn.game.protocol.protobuf.QuestMsg.QuestGroupInfo;
 import cn.game.protocol.protobuf.QuestMsg.QuestGroupPointRewardInfo;
 import cn.game.protocol.protobuf.QuestMsg.QuestGroupPush_20100008;
 import cn.game.protocol.protobuf.RewardMsg.RewardInfo;
-import cn.game.util.IntMapWrapper;
-import cn.game.util.StringMapWrapper;
 
 /**
  * @Description
@@ -48,15 +45,6 @@ public class QuestModule extends BasePlayerModule {
 	@JsonIgnore
 	// 支线任务保留最后一个任务id
 	private Map<Integer, QuestChallenge> challenges;
-
-	/** 一些累计的计数， 类型->数量*/
-	@JsonIgnore
-	@Deprecated
-	private IntMapWrapper cumulativeCountMap = new IntMapWrapper();
-	@JsonIgnore
-	@Deprecated
-	/** 一些累计的计数,类型->数量 ，类型带额外参数的 */
-	private StringMapWrapper cumulativeCountExtMap = new StringMapWrapper();
 
 	/*@SuppressWarnings("unchecked")
 	@Override
