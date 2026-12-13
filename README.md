@@ -55,8 +55,9 @@ server/                           # [宿主主仓 server.git]
 | `.ai-sop/`、`tools/ai-sop/` | `agent-sop.git`（Git Submodule + 锁文件，`server.git` 跟踪） | **禁止在宿主直接修改** | 通用 SOP 引擎，由 `tools/ai-sop/ai-sop.lock.json` 锁版本 |
 | `ANTIGRAVITY.md`、`GEMINI.md`、`ai-sop.ps1` | 投影生成（**由 `server.git` 跟踪**） | **禁止手工编辑** | 随 SOP 升版由 `install-ai-sop.ps1` 重新投影，变更需随 `server.git` 提交 |
 | `AGENTS.md`、`CLAUDE.md`、`.agents/`、`.claude/`、`.codex/`、`.cursor/`、`.github/`、`.pi/` | 投影生成（**由 `.gitignore` 忽略**） | **禁止手工编辑** | 本机安装器投影生成；自建 Skill 请改 `.ai-workspace/skills/` 后重投（历史遗留的少量 `.claude/skills/*` 若仍被跟踪亦不得手改） |
-| `.ai-workspace/`（不含 `specs/`） | `ai-workspace.git`（独立仓库） | 可修改 | 存放本服领域知识、验证配置、自建 Skill 真源与脚本；提交使用其独立 Git / `commit.cmd` |
-| `.ai-workspace/specs/` | `game_specs.git`（独立仓库） | 可修改（状态由引擎写入） | 仅保存**本服功能/平台**的设计文档、任务与 `.artifacts/`；外层 `.ai-workspace/.gitignore` 隔离 |
+| `.ai-stack/` | `agent-sop-java-game.git`（独立只读挂载） | **禁止在宿主直接修改** | 第 2 层 Java 游戏服通用规则、双轨验收方法论与 JVM 测试门禁；通过 `ai-sop.ps1 SyncStack` 更新 |
+| `.ai-workspace/` | `ai-workspace.git`（独立仓库） | 可修改 | 存放本服领域知识、验证配置、自建 Skill 真源与脚本；提交使用其独立 Git / `commit.cmd` |
+| `.ai-specs/` | `game_specs.git`（独立仓库） | 可修改（状态由引擎写入） | 根目录平铺，仅保存**本服功能/平台**的设计文档、任务与 `.artifacts/`；由宿主 `.gitignore` 隔离 |
 
 ---
 
@@ -67,8 +68,9 @@ server/                           # [宿主主仓 server.git]
 | 层级 / 目录 | 唯一职责（放什么） | 绝对不放什么 | 主要读者 |
 |---|---|---|---|
 | **`.ai-sop/`** | 跨项目通用工作流引擎、T1~T4 档位与门禁规则 | 任何本服具体包名、类名、表名或架构细则 | AI 编排引擎 |
+| **`.ai-stack/`** | Java 游戏服通用编码/架构/缺陷规则、双轨验收方法论与 JVM 测试门禁 | 任何本服私有类名、包名或端口 | AI 编排与审核 |
 | **`.ai-workspace/context/`** | **AI 开发知识唯一真源（SSOT）**：架构与并发红线、模块全景地图、业务实战配方、协议/配表/测试/排障规范与工具链 | 历史改造流水账、一次性需求细节、人类环境安装图文教程 | **AI 为主**（人类研发可查） |
-| **`.ai-workspace/specs/`** | 具体业务功能与长期专项的需求规则、设计契约、测试计划、任务留痕与跨任务 Findings | 跨模块通用的架构规范或公共框架用法（成熟后沉淀回 `context/`） | AI（改该功能时）+ 人工审阅 |
+| **`.ai-specs/`** | 具体业务功能与长期专项的需求规则、设计契约、测试计划、任务留痕与跨任务 Findings | 跨模块通用的架构规范或公共框架用法（成熟后沉淀回 `context/`） | AI（改该功能时）+ 人工审阅 |
 | **`doc/`** | **人类运维/部署手册与历史专项技术档案**（本地部署、GM 热修热更、支付加固技术档案、新人图文手册；`doc/01`、`doc/02` 作为人类阶段性全景汇读本） | 日常编码规范、新增模块 API 配方（一律收敛到 `.ai-workspace/context/`，不再双边同步） | **人类研发 / 运维为主**（AI 仅做部署/运维/专项时按需查阅） |
 
 ### 3.1 我是 AI Agent（冷启动阅读顺序）
@@ -76,7 +78,7 @@ server/                           # [宿主主仓 server.git]
    - 纯问答 / 只读审查：直接按需读文档与代码，**不启动 Task**。
    - 准备修改代码/配置/文档：按 `AGENTS.md` 执行 `Task Discover` → `Start/Resume`（默认 T2）。
 2. **领域知识总索引（唯一真源入口）**：加载 [.ai-workspace/context/README.md](.ai-workspace/context/README.md)（包含 4 篇“始终加载”精简核心文档 + 按任务意图路由的“按需加载”表）。
-3. **本服功能设计与任务**：查阅 [.ai-workspace/specs/README.md](.ai-workspace/specs/README.md) 定位 `.ai-workspace/specs/features/<FeatureName>/`（仅收录本服自有功能与平台基建）。
+3. **本服功能设计与任务**：查阅 [.ai-specs/README.md](.ai-specs/README.md) 定位 `.ai-specs/features/<FeatureName>/`（仅收录本服自有功能与平台基建）。
 
 ### 3.2 我是人类研发 / 运维人员
 | 需求 | 目标文档 |
