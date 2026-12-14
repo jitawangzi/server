@@ -26,20 +26,24 @@ server/                           # [宿主主仓 server.git]
 ├── doc/                          # 面向人类研发与运维的部署/热修热更手册、历史专项档案与阶段性全景汇读本
 ├── tools/                        # 工具 JAR 与 AI-SOP 版本锁（tools/ai-sop/ai-sop.lock.json）
 │
-├── .ai-sop/                      # [Git Submodule: agent-sop.git] 通用 AI 开发工作流引擎（严禁宿主手改）
+├── .ai-sop/                      # [Git Submodule: agent-sop.git] 第 1 层通用 AI 开发工作流引擎（只读治理层，严禁宿主手改）
+├── .ai-stack/                    # [独立只读挂载: agent-sop-java-game.git] 第 2 层 Java 游戏服通用规则与 JVM 测试门禁（SyncStack 更新）
 ├── AGENTS.md / ANTIGRAVITY.md    # [投影生成] AI 公共与各工具入口指令（严禁手改）
 ├── CLAUDE.md / GEMINI.md         # [投影生成] Claude / Legacy Gemini 入口指令（严禁手改）
 ├── ai-sop.ps1                    # [投影生成] SOP CLI 统一入口（严禁手改）
 ├── .agents/ .claude/ .codex/     # [投影生成] 各 AI 客户端 Hook 与 Skill 投影目录（严禁手改）
 ├── .cursor/ .github/ .pi/        # [投影生成] 其余 AI 客户端 Hook/扩展投影（严禁手改）
 │
-└── .ai-workspace/                # [独立 Git: ai-workspace.git] 本服领域上下文、自建 Skill 与校验脚本
-    ├── context/                  # [AI 唯一知识真源 / SSOT] 编码规范、业务模式、模块地图、实战配方与排障手册
-    ├── skills/                   # 本服自建 Skill 真源（如 module-acceptance-tester，安装后投影至 .agents/.claude）
-    ├── scripts/                  # 本服工作区校验、JUnit 报告门禁、本地运行时与回归脚本
-    ├── templates/                # 本服标准资产骨架模板（如 GM 业务测试页四段式填空骨架）
-    ├── workflows/                # 并行开发、发布恢复与迁移记录
-    └── specs/                    # [独立 Git: game_specs.git] 本服功能设计文档、任务记录与验证证据
+├── .ai-workspace/                # [独立 Git: ai-workspace.git] 第 3 层本服领域上下文、自建 Skill 与校验脚本
+│   ├── context/                  # [AI 唯一知识真源 / SSOT] 编码规范、业务模式、模块地图、实战配方与排障手册
+│   ├── skills/                   # 本服自建 Skill 真源（如 module-acceptance-tester，安装后投影至 .agents/.claude）
+│   ├── scripts/                  # 本服工作区校验、真服双轨验收与回归脚本
+│   ├── templates/                # 本服标准资产骨架模板（如 GM 业务测试页四段式填空骨架）
+│   └── workflows/                # 并行开发、发布恢复与迁移记录
+│
+└── .ai-specs/                    # [独立 Git: game_specs.git] 根目录平铺，本服功能设计文档、任务记录与验证证据
+    ├── features/                 # 各业务功能/专项规格（01/04/05/06/07 与 tasks/）
+    └── .artifacts/               # 不可变输入清单（inputs/）与变更清单（changes/）
 ```
 
 ---
@@ -115,7 +119,7 @@ pwsh -NoProfile -File ./ai-sop.ps1 Task -Operation Run -Feature <Feature> -TaskI
 
 # 4. 协议生成 / 定向 JUnit 5 单测 / 模拟客户端 / 本地启停
 .\protocol.bat
-pwsh -NoProfile -File ./.ai-workspace/scripts/run-java-tests.ps1 -Project game -Test <测试类名>
+pwsh -NoProfile -File ./.ai-stack/scripts/run-jvm-tests.ps1 -Project game -Test <测试类名>
 pwsh -NoProfile -File ./run_client.ps1 -TestClass <完整测试类名>
 .\run_cross.bat   # 联调公会/跨服活动时按需拉起 CrossServer；GM 控制台默认 http://127.0.0.1:18080/gm-console
 ```
