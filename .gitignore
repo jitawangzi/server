@@ -31,16 +31,14 @@ target
 .metadata
 #ai
 
-.ai-sop
 .agents
 .ai-workspace
 .claude
 .codex
 .cursor
-.github
+.github/hooks/ai-sop.json
+.github/hook-wrapper.ps1
 .pi
-AGENTS.md
-CLAUDE.md
 .ai-stack
 .ai-specs
 .ai-sop-staging

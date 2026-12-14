@@ -377,7 +377,7 @@ S3A 审查修复验证：关联任务 `s3a-payment-review-fixes` 保留原任务
 
 任务 `s3c-payment-capacity-monitoring`（T2）只完成每玩家保留订单数、完整 modules UTF-8 字节、可配置预算和有界限频告警，以及只读诊断容量信息；配置键、默认值、等值触发、无效回退、指标口径和人工处置见本文 S3C 架构章节。归档、安全删除、持久去重索引和平台终态证明仍待另行任务，不能把原 `payment-evidence-capacity-and-archive` 全部关闭。
 
-独立入口：`pwsh -NoProfile -File ./.ai-workspace/specs/features/ServerArchitectureAndAgentReadiness/tasks/s3c-payment-capacity-monitoring/evidence/run-review-tests.ps1`。默认 All 运行六模块真实 test-compile，再运行 Game/Login 定向测试；`-Mode Compile` 与 `-Mode Test` 可由 Task Run 分别登记 compile-tests/payment-capacity。Test 同样执行 test-compile，不使用旧 class 代替编译。只跳过 Git 元数据 exec 插件，显式开启测试并固定 Surefire 3.5.2。
+独立入口：`pwsh -NoProfile -File ./.ai-specs/features/ServerArchitectureAndAgentReadiness/tasks/s3c-payment-capacity-monitoring/evidence/run-review-tests.ps1`。默认 All 运行六模块真实 test-compile，再运行 Game/Login 定向测试；`-Mode Compile` 与 `-Mode Test` 可由 Task Run 分别登记 compile-tests/payment-capacity。Test 同样执行 test-compile，不使用旧 class 代替编译。只跳过 Git 元数据 exec 插件，显式开启测试并固定 Surefire 3.5.2。
 
 每次由当前执行者在 `.ai-workspace/.runtime/payment-capacity-review/<随机ID>` 创建自己的目录，Windows ACL 仅授予该执行者，不依赖其他用户/旧执行者的私有目录，也不修改既有 ACL。完整日志、fresh XML 副本及 gate.json 保留于该目录；控制台输出短脱敏摘要，任何失败保持非零退出。运行前删除明确选中类的旧 XML，逐个要求新报告；按完整类名#方法名核对 expected，全部方法恰好执行一次，suite/testcase 计数一致且无 failed/error/skipped，额外/漏跑/计数不符均失败。源码和清单指纹随本轮 gate 保存，用于审核对齐同一快照。
 
@@ -481,7 +481,7 @@ Database 每轮从 Apollo Game/Login 只读 HTTP 端点 `-NoProxy` 获取新配�
 
 分类、严格解析和无授权语义见架构Task5段。先核对Game/Login身份、完整V1或历史风险及依赖，再由人工收集独立平台终态、旧写入者/UNKNOWN隔离、实际可信证据；需要归档时使用原payment-archive的HMAC流程。即使完整当前receipt/claim，canDelete/canResend/canBackfill仍恒false；禁止自动回填/重放/删除/退款/解冻。本任务没有执行真实业务清单，只对本轮新建Game/Login随机归属表验收。
 
-Task5 独立验收入口：`pwsh -NoProfile -File ./.ai-workspace/specs/features/ServerArchitectureAndAgentReadiness/tasks/s3e-payment-legacy-inventory/evidence/run-review-tests.ps1 -Mode All`。Compile 为六模块 fresh clean test-compile；Test 保留既有 181 Game + 13 Login 并加入 13 个新单元方法；Database 保留既有 37 Game + 4 Login 并加入 7 个真实两库方法（总 255）。逐方法 expected 严格核对一一执行、无额外/缺失/重复/skip；新 fixture 只创建本轮 32hex 表，核对 comment 后清理并新连接查不存在，源全字段字节前后相等，实际子 JVM 验证退出码和 Player/PlayerModule 不初始化。每轮 fresh Apollo 只读配置仅供隔离验收，私有日志/配置 finally 删除/输入哈希稳定检查沿用 Task4 安全方法；原失败证据保留，不能以旧成功替代，提交时排除 `.ai-workspace/.runtime/` 产物。
+Task5 独立验收入口：`pwsh -NoProfile -File ./.ai-specs/features/ServerArchitectureAndAgentReadiness/tasks/s3e-payment-legacy-inventory/evidence/run-review-tests.ps1 -Mode All`。Compile 为六模块 fresh clean test-compile；Test 保留既有 181 Game + 13 Login 并加入 13 个新单元方法；Database 保留既有 37 Game + 4 Login 并加入 7 个真实两库方法（总 255）。逐方法 expected 严格核对一一执行、无额外/缺失/重复/skip；新 fixture 只创建本轮 32hex 表，核对 comment 后清理并新连接查不存在，源全字段字节前后相等，实际子 JVM 验证退出码和 Player/PlayerModule 不初始化。每轮 fresh Apollo 只读配置仅供隔离验收，私有日志/配置 finally 删除/输入哈希稳定检查沿用 Task4 安全方法；原失败证据保留，不能以旧成功替代，提交时排除 `.ai-workspace/.runtime/` 产物。
 
 ### S4：请求计时诊断与可复现基线
 
@@ -490,7 +490,7 @@ Task5 独立验收入口：`pwsh -NoProfile -File ./.ai-workspace/specs/features
 独立验收门禁入口：
 
 ```powershell
-pwsh -NoProfile -File ./.ai-workspace/specs/features/ServerArchitectureAndAgentReadiness/tasks/s4-request-timing-baseline/evidence/run-review-tests.ps1 -Mode All
+pwsh -NoProfile -File ./.ai-specs/features/ServerArchitectureAndAgentReadiness/tasks/s4-request-timing-baseline/evidence/run-review-tests.ps1 -Mode All
 ```
 
 All执行六模块fresh clean test-compile、完整原255逐方法服务端回归（Game194/Login13/DatabaseGame44/DatabaseLogin4）、六个core历史清单去重并将类目标展开成精确方法、新计时用例、新真实保存计时冷读及新JVM基准。Compile/Test/Database/Benchmark和开发定向Metrics可分别定位；每次使用新私有ACL目录，不复用成功XML或配置。JUnit实际方法必须各一次，无重复/缺失/额外/skip；不默认跑无关Redis/网络集成测试。测试条件仅判定真实结果、次数、分位数计算、资源回收与输入稳定，不以宿主延迟达标率作随机门禁。stdout小于12000字符，原始日志/XML/完整benchmark.json/gate.json留私有runtime；失败证据保留。同批次范围扩展须以Reason登记。

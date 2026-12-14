@@ -120,7 +120,7 @@ public class ModuleAcceptancePlatformTest {
         Assertions.assertTrue(lines.size() > 100, "SKILL.md 规范文本行数需大于 100 行");
 
         Assertions.assertTrue(content.contains("name: module-acceptance-tester"), "必须包含 Skill 规范标识");
-        Assertions.assertTrue(content.contains(".ai-workspace/specs/features/"), "必须包含规格目录引用");
+        Assertions.assertTrue(content.contains(".ai-specs/features/"), "必须包含规格目录引用");
         Assertions.assertTrue(content.contains("SPEC_CODE_MISMATCH"), "必须包含 SPEC_CODE_MISMATCH 冲突标识");
         Assertions.assertTrue(content.contains("DOC_DRIFT_WARNING"), "必须包含 DOC_DRIFT_WARNING 漂移告警标识");
         Assertions.assertTrue(content.contains("LEGACY_CODE_INFERRED"), "必须包含 LEGACY_CODE_INFERRED 遗留推导标识");

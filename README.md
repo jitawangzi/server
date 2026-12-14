@@ -57,8 +57,8 @@ server/                           # [宿主主仓 server.git]
 | `server/` 业务代码、`doc/`、`README.md` | `server.git`（宿主主仓跟踪） | 可修改 | 宿主已忽略 `.ai-workspace/`、`protocol/` 等独立仓 |
 | `protocol/` | `protocol.git`（独立仓库） | 改 `.proto` 后由 `protocol.bat` 生成 | 单独检查 `git -C protocol status` 与提交 |
 | `.ai-sop/`、`tools/ai-sop/` | `agent-sop.git`（Git Submodule + 锁文件，`server.git` 跟踪） | **禁止在宿主直接修改** | 通用 SOP 引擎，由 `tools/ai-sop/ai-sop.lock.json` 锁版本 |
-| `ANTIGRAVITY.md`、`GEMINI.md`、`ai-sop.ps1` | 投影生成（**由 `server.git` 跟踪**） | **禁止手工编辑** | 随 SOP 升版由 `install-ai-sop.ps1` 重新投影，变更需随 `server.git` 提交 |
-| `AGENTS.md`、`CLAUDE.md`、`.agents/`、`.claude/`、`.codex/`、`.cursor/`、`.github/`、`.pi/` | 投影生成（**由 `.gitignore` 忽略**） | **禁止手工编辑** | 本机安装器投影生成；自建 Skill 请改 `.ai-workspace/skills/` 后重投（历史遗留的少量 `.claude/skills/*` 若仍被跟踪亦不得手改） |
+| `AGENTS.md`、`CLAUDE.md`、`ANTIGRAVITY.md`、`GEMINI.md`、`ai-sop.ps1` | 投影生成（**由 `server.git` 跟踪**） | **禁止手工编辑** | 随 SOP 升版由 `install-ai-sop.ps1` 重新投影，变更需随 `server.git` 提交 |
+| `.agents/`、`.claude/`、`.codex/`、`.cursor/`、`.github/hooks/ai-sop.json`、`.github/hook-wrapper.ps1`、`.pi/` | 投影生成（**由 `.gitignore` 忽略**） | **禁止手工编辑** | 本机安装器按 `L1 -> L2 -> L3` 叠加投影生成；自建 Skill 请改 `.ai-workspace/skills/` 后重投 |
 | `.ai-stack/` | `agent-sop-java-game.git`（独立只读挂载） | **禁止在宿主直接修改** | 第 2 层 Java 游戏服通用规则、双轨验收方法论与 JVM 测试门禁；通过 `ai-sop.ps1 SyncStack` 更新 |
 | `.ai-workspace/` | `ai-workspace.git`（独立仓库） | 可修改 | 存放本服领域知识、验证配置、自建 Skill 真源与脚本；提交使用其独立 Git / `commit.cmd` |
 | `.ai-specs/` | `game_specs.git`（独立仓库） | 可修改（状态由引擎写入） | 根目录平铺，仅保存**本服功能/平台**的设计文档、任务与 `.artifacts/`；由宿主 `.gitignore` 隔离 |
@@ -81,7 +81,7 @@ server/                           # [宿主主仓 server.git]
 1. **流程入口与红线**：先遵循 [AGENTS.md](AGENTS.md)（Antigravity 同步看 [ANTIGRAVITY.md](ANTIGRAVITY.md)，Claude Code 同步看 [CLAUDE.md](CLAUDE.md)）。
    - 纯问答 / 只读审查：直接按需读文档与代码，**不启动 Task**。
    - 准备修改代码/配置/文档：按 `AGENTS.md` 执行 `Task Discover` → `Start/Resume`（默认 T2）。
-2. **领域知识总索引（唯一真源入口）**：加载 [.ai-workspace/context/README.md](.ai-workspace/context/README.md)（包含 4 篇“始终加载”精简核心文档 + 按任务意图路由的“按需加载”表）。
+2. **领域知识总索引（唯一真源入口）**：加载 [.ai-workspace/context/README.md](.ai-workspace/context/README.md)（包含 5 篇“始终加载”精简核心文档 + 按任务意图路由的“按需加载”表）。
 3. **本服功能设计与任务**：查阅 [.ai-specs/README.md](.ai-specs/README.md) 定位 `.ai-specs/features/<FeatureName>/`（仅收录本服自有功能与平台基建）。
 
 ### 3.2 我是人类研发 / 运维人员
