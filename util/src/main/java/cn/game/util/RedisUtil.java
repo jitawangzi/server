@@ -24,6 +24,7 @@ import com.ctrip.framework.apollo.Config;
 import com.ctrip.framework.apollo.ConfigService;
 
 import cn.game.util.ai.annotation.AiExport;
+import cn.game.util.perf.PerfTelemetry;
 
 
 /**
@@ -90,7 +91,7 @@ public class RedisUtil {
 				logger.error("redisson set error " + "key" + key + "value " + value, v);
 			}
 		});
-		return futrue;
+		return PerfTelemetry.observeRedisFuture("SET", key, futrue);
 	}
 
 	/**
@@ -111,7 +112,7 @@ public class RedisUtil {
 				logger.error("redisson set error " + "key" + key + "value " + value, v);
 			}
 		});
-		return futrue;
+		return PerfTelemetry.observeRedisFuture("SET", key, futrue);
 	}
 	
 	/**
@@ -124,7 +125,7 @@ public class RedisUtil {
 	 */
 	public static <V> RFuture<Boolean> trySetAsync(String key, V value, int expire, TimeUnit timeUnit) {
 		RBucket<V> bucket = redis.getBucket(key);
-		return bucket.trySetAsync(value, expire, timeUnit);
+		return PerfTelemetry.observeRedisFuture("TRY_SET", key, bucket.trySetAsync(value, expire, timeUnit));
 	}
 
 	/**
@@ -136,8 +137,17 @@ public class RedisUtil {
 	 * @return 
 	 */
 	public static <V> boolean trySet(String key, V value, int expire, TimeUnit timeUnit) {
-		RBucket<V> bucket = redis.getBucket(key);
-		return bucket.trySet(value, expire, timeUnit);
+		long startNs = System.nanoTime();
+		PerfTelemetry.RedisOpEvent jfr = PerfTelemetry.beginRedisJfr();
+		boolean ok = false;
+		try {
+			RBucket<V> bucket = redis.getBucket(key);
+			boolean res = bucket.trySet(value, expire, timeUnit);
+			ok = true;
+			return res;
+		} finally {
+			PerfTelemetry.recordRedisSync("TRY_SET_SYNC", key, startNs, jfr, ok);
+		}
 	}
 	/** 
 	 * 同步设置，key不存在才设置
@@ -147,13 +157,22 @@ public class RedisUtil {
 	 * @return
 	 */
 	public static <V> boolean trySet(String key, V value) {
-		RBucket<V> bucket = redis.getBucket(key);
-		return bucket.trySet(value);
+		long startNs = System.nanoTime();
+		PerfTelemetry.RedisOpEvent jfr = PerfTelemetry.beginRedisJfr();
+		boolean ok = false;
+		try {
+			RBucket<V> bucket = redis.getBucket(key);
+			boolean res = bucket.trySet(value);
+			ok = true;
+			return res;
+		} finally {
+			PerfTelemetry.recordRedisSync("TRY_SET_SYNC", key, startNs, jfr, ok);
+		}
 	}
 
 	public static <V> RFuture<Boolean> compareAndSetAsync(String key, V expect, V update) {
 		RBucket<V> bucket = redis.getBucket(key);
-		return bucket.compareAndSetAsync(expect, update);
+		return PerfTelemetry.observeRedisFuture("CAS", key, bucket.compareAndSetAsync(expect, update));
 	}
 
 	/**
@@ -165,7 +184,7 @@ public class RedisUtil {
 	 */
 	public static <V> void setAsyncAndRun(String key, V value, Consumer<Boolean> consumer) {
 		RBucket<V> bucket = redis.getBucket(key);
-		RFuture<Void> futrue = bucket.setAsync(value);
+		RFuture<Void> futrue = PerfTelemetry.observeRedisFuture("SET", key, bucket.setAsync(value));
 		futrue.onComplete((k, v) -> {
 			if (v != null) {
 				v.printStackTrace();
@@ -181,8 +200,16 @@ public class RedisUtil {
 	 * @param value
 	 */
 	public static <V> void set(String key, V value) {
-		RBucket<V> bucket = redis.getBucket(key);
-		bucket.set(value);
+		long startNs = System.nanoTime();
+		PerfTelemetry.RedisOpEvent jfr = PerfTelemetry.beginRedisJfr();
+		boolean ok = false;
+		try {
+			RBucket<V> bucket = redis.getBucket(key);
+			bucket.set(value);
+			ok = true;
+		} finally {
+			PerfTelemetry.recordRedisSync("SET_SYNC", key, startNs, jfr, ok);
+		}
 	}
 	/**
 	 * 同步设置值,带过期时间(尽量用异步方法)
@@ -193,8 +220,16 @@ public class RedisUtil {
 	 * @param timeUnit
 	 */
 	public static <V> void set(String key, V value, int expire, TimeUnit timeUnit) {
-		RBucket<V> bucket = redis.getBucket(key);
-		bucket.set(value, expire, timeUnit);
+		long startNs = System.nanoTime();
+		PerfTelemetry.RedisOpEvent jfr = PerfTelemetry.beginRedisJfr();
+		boolean ok = false;
+		try {
+			RBucket<V> bucket = redis.getBucket(key);
+			bucket.set(value, expire, timeUnit);
+			ok = true;
+		} finally {
+			PerfTelemetry.recordRedisSync("SET_SYNC", key, startNs, jfr, ok);
+		}
 	}
 
 	/**
@@ -248,7 +283,8 @@ public class RedisUtil {
 		for (int i = 0; i < keys.size(); i++) {
 			batch.getBucket(keys.get(i)).setAsync(values.get(i));
 		}
-		RFuture<BatchResult<?>> executeAsync = batch.executeAsync();
+		String sampleKey = keys.isEmpty() ? "*" : keys.get(0);
+		RFuture<BatchResult<?>> executeAsync = PerfTelemetry.observeRedisFuture("BATCH_SET", sampleKey, batch.executeAsync());
 		executeAsync.onComplete((r, e) -> {
 			if (e != null) {
 				logger.error("set keys[{}]  error [{}]", keys, e);
@@ -269,19 +305,28 @@ public class RedisUtil {
 		for (int i = 0; i < keys.size(); i++) {
 			batch.getBucket(keys.get(i)).setAsync(values.get(i));
 		}
-		RFuture<BatchResult<?>> executeAsync = batch.executeAsync();
-		return executeAsync;
+		String sampleKey = keys.isEmpty() ? "*" : keys.get(0);
+		return PerfTelemetry.observeRedisFuture("BATCH_SET", sampleKey, batch.executeAsync());
 
 	}
 	
 	public static <V> RFuture<Boolean> deleteAsync(String key) {
 		RBucket<V> bucket = redis.getBucket(key);
-		return bucket.deleteAsync();
+		return PerfTelemetry.observeRedisFuture("DEL", key, bucket.deleteAsync());
 	}
 
 	public static <V> boolean delete(String key) {
-		RBucket<V> bucket = redis.getBucket(key);
-		return bucket.delete();
+		long startNs = System.nanoTime();
+		PerfTelemetry.RedisOpEvent jfr = PerfTelemetry.beginRedisJfr();
+		boolean ok = false;
+		try {
+			RBucket<V> bucket = redis.getBucket(key);
+			boolean res = bucket.delete();
+			ok = true;
+			return res;
+		} finally {
+			PerfTelemetry.recordRedisSync("DEL_SYNC", key, startNs, jfr, ok);
+		}
 	}
 
 	/**
@@ -298,7 +343,7 @@ public class RedisUtil {
 		for (int i = 0; i < keys.length; i++) {
 			batch.getBucket(keys[i]).getAsync();
 		}
-		return batch.executeAsync();
+		return PerfTelemetry.observeRedisFuture("BATCH_GET", keys[0], batch.executeAsync());
 	}
 	/**
 	 * 异步获取key
@@ -308,7 +353,7 @@ public class RedisUtil {
 	 */
 	public static <V> RFuture<V> getAsync(String key) {
 		RBucket<V> bucket = redis.getBucket(key);
-		return bucket.getAsync();
+		return PerfTelemetry.observeRedisFuture("GET", key, bucket.getAsync());
 	}
 
 	/**
@@ -345,8 +390,17 @@ public class RedisUtil {
 	 * @return
 	 */
 	public static <V> V get(String key) {
-		RBucket<V> bucket = redis.getBucket(key);
-		return bucket.get();
+		long startNs = System.nanoTime();
+		PerfTelemetry.RedisOpEvent jfr = PerfTelemetry.beginRedisJfr();
+		boolean ok = false;
+		try {
+			RBucket<V> bucket = redis.getBucket(key);
+			V val = bucket.get();
+			ok = true;
+			return val;
+		} finally {
+			PerfTelemetry.recordRedisSync("GET_SYNC", key, startNs, jfr, ok);
+		}
 	}
 	
 	private static void printConfig(org.redisson.config.Config config) {

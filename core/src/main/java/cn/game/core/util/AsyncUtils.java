@@ -18,6 +18,8 @@ import org.slf4j.LoggerFactory;
 
 import cn.game.core.net.vertx.VxHolder;
 import cn.game.util.ai.annotation.AiExport;
+import cn.game.util.perf.PerfTelemetry;
+import org.redisson.api.RFuture;
 import io.vertx.core.Context;
 import io.vertx.core.Future;
 import io.vertx.core.Promise;
@@ -314,6 +316,9 @@ public class AsyncUtils {
 			return (Future<T>) otherFuture;
 		}
 		if (otherFuture instanceof CompletionStage) {
+			if (otherFuture instanceof RFuture<?>) {
+				PerfTelemetry.observeDirectRedisStageIfUnseen((CompletionStage<?>) otherFuture);
+			}
 			return (Future<T>) VertxFutureConverter.completionStageConverter().apply((CompletionStage<Object>) otherFuture);
 		}
 		if (otherFuture instanceof java.util.concurrent.Future) {

@@ -91,6 +91,7 @@ server/                           # [宿主主仓 server.git]
 | 了解研发流程与工程规范全景（人类阶段性汇读本；AI 开发细则以 `context/` 为准） | [doc/02_开发流程与研发规范手册.md](doc/02_开发流程与研发规范手册.md) |
 | 搭建 Windows 本地环境（MySQL/Redis/ZK/Apollo）、启停服务与 GM 控制台（`18080`） | [doc/deployment_guide.md](doc/deployment_guide.md) |
 | 查看 `gm-console` 一/二/三期在线修数、隔离补丁与 JVM 代码热更新功能边界与使用指南 | [doc/gm-hot-repair-and-hotupdate.md](doc/gm-hot-repair-and-hotupdate.md) |
+| 了解 Java 游戏服分层压测（L1~L4）、云 DB/Redis 客户端侧观测与 AI 协同性能调优方法论 | [doc/server-loadtest-and-perf-methodology.md](doc/server-loadtest-and-perf-methodology.md) |
 | 快速定位 27 个 Game 业务模块、5 个 Cross 子系统与 Login 入口 | [.ai-workspace/context/module-map.md](.ai-workspace/context/module-map.md) |
 | 新增常规功能/独立表（`DbEntity`）/Login 路由/Redis 与面板配方 | [.ai-workspace/context/dev-recipes.md](.ai-workspace/context/dev-recipes.md) |
 | 新人图文快速上手配置文档（**仅面向开发者人工阅读，AI 无需加载**） | [doc/Party项目服务端快速上手配置文档.docx](doc/Party项目服务端快速上手配置文档.docx) |

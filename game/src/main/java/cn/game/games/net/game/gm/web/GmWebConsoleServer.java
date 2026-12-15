@@ -943,6 +943,51 @@ public class GmWebConsoleServer {
 			});
 		});
 
+		// 16b. GET /gm-console/api/ops/perf (只读采集服务端 I/O 放大系数、SQL/Redis/RPC、HikariCP 与邮箱积压快照)
+		router.get("/gm-console/api/ops/perf").handler(ctx -> {
+			if (!requireRole(ctx, GmRole.READONLY)) {
+				return;
+			}
+			effectiveVertx.executeBlocking(() -> {
+				return new ServerDiagnosticsService().buildPerfSnapshot();
+			}, false).onComplete(ar -> {
+				if (ar.succeeded()) {
+					sendJson(ctx, GmResult.success("ok", ar.result()));
+				} else {
+					log.error("采集服务端性能遥测快照异常", ar.cause());
+					sendJson(ctx, GmResult.fail(ErrorMsgEnum.unknown, "采集性能遥测快照异常: " + ar.cause().getMessage()));
+				}
+			});
+		});
+
+		// 16c. POST /gm-console/api/ops/perf/reset (非生产专用：重置并开启/关闭压测遥测窗口)
+		router.post("/gm-console/api/ops/perf/reset").handler(ctx -> {
+			if (GmSecurityPolicy.currentRunMode().isProduction()) {
+				ctx.response().setStatusCode(403);
+				sendJson(ctx, GmResult.fail(ErrorMsgEnum.production_gm_not_allow, "生产环境禁止动态重置性能采样窗口"));
+				return;
+			}
+			if (!requireRole(ctx, GmRole.READONLY)) {
+				return;
+			}
+			JsonObject body = null;
+			try {
+				body = ctx.body() != null ? ctx.body().asJsonObject() : null;
+			} catch (Exception ignore) {
+			}
+			boolean enabled = body == null || !body.containsKey("enabled") || body.getBoolean("enabled", true);
+			effectiveVertx.executeBlocking(() -> {
+				return new ServerDiagnosticsService().resetPerfWindow(enabled);
+			}, false).onComplete(ar -> {
+				if (ar.succeeded()) {
+					sendJson(ctx, GmResult.success("perf window reset (enabled=" + enabled + ")", ar.result()));
+				} else {
+					log.error("重置服务端性能遥测窗口异常", ar.cause());
+					sendJson(ctx, GmResult.fail(ErrorMsgEnum.unknown, "重置性能遥测窗口异常: " + ar.cause().getMessage()));
+				}
+			});
+		});
+
 		// 17. GET /gm-console/api/ops/players/search
 		router.get("/gm-console/api/ops/players/search").handler(ctx -> {
 			if (!requireRole(ctx, GmRole.READONLY)) {

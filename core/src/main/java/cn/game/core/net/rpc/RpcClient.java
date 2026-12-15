@@ -17,6 +17,7 @@ import cn.game.core.net.transport.Command;
 import cn.game.core.net.vertx.VxHolder;
 import cn.game.core.util.ExceptionHelper;
 import cn.game.core.execute.TimingMetrics;
+import cn.game.util.perf.PerfTelemetry;
 import cn.game.util.Config;
 import cn.game.util.DateUtil;
 import cn.game.util.GameUtil;
@@ -149,15 +150,29 @@ public interface RpcClient {
 	private Future<?> handleVertxFuture(CallType callType, Command command, String targetAddr, long startLong) {
 		if (callType == CallType.LoadBalancer || callType == CallType.PointToPoint) {
 			TimingMetrics.Span timing = TimingMetrics.start(TimingMetrics.Stage.RPC_WAIT);
+			final long rpcStartNs = System.nanoTime();
+			final PerfTelemetry.RpcOpEvent jfr = PerfTelemetry.beginRpcJfr();
 			boolean observed = false;
 			try {
 			Future<Message<Object>> request = request(targetAddr, command, VxHolder.universalOptions);
 			Future<Object> result = request.map(r -> decodeResponse(r.body()))
 					.onFailure(t -> logError(targetAddr, command, startLong, t));
 			timing.observe(result, result);
+			result.onComplete(ar -> {
+				boolean ok = ar.succeeded();
+				boolean to = !ok && TimingMetrics.failureOutcome(ar.cause()) == TimingMetrics.Outcome.TIMEOUT;
+				PerfTelemetry.recordRpc(targetAddr, callType.name(), System.nanoTime() - rpcStartNs, ok, to);
+				PerfTelemetry.commitRpcJfr(jfr, targetAddr, callType.name(), ok, to);
+			});
 			observed = true;
 			return result;
-			} finally { if (!observed) { timing.end(TimingMetrics.Outcome.FAILURE); } }
+			} finally {
+				if (!observed) {
+					timing.end(TimingMetrics.Outcome.FAILURE);
+					PerfTelemetry.recordRpc(targetAddr, callType.name(), System.nanoTime() - rpcStartNs, false, false);
+					PerfTelemetry.commitRpcJfr(jfr, targetAddr, callType.name(), false, false);
+				}
+			}
 		} else if (callType == CallType.Broadcast) {
 			broadcast(targetAddr, command, VxHolder.universalOptions);
 			// 广播没有返回结果
@@ -200,6 +215,8 @@ public interface RpcClient {
 		}
 		DeliveryOptions options = new DeliveryOptions().setSendTimeout(timeout * 1000).setCodecName(VxHolder.universalMessageCodec.name());
 		TimingMetrics.Span timing = TimingMetrics.start(TimingMetrics.Stage.RPC_WAIT);
+		final long rpcStartNs = System.nanoTime();
+		final PerfTelemetry.RpcOpEvent jfr = PerfTelemetry.beginRpcJfr();
 		boolean succeeded = false;
 		TimingMetrics.Outcome failedOutcome = TimingMetrics.Outcome.FAILURE;
 		try {
@@ -220,7 +237,12 @@ public interface RpcClient {
 		    log.error("远程调用过程中发生本地致命错误(Error): targetAddr[{}] command[{}] thread[{}]",
 		            targetAddr, command, Thread.currentThread().getName(), err);
 		    throw err;
-		} finally { timing.end(succeeded ? TimingMetrics.Outcome.SUCCESS : failedOutcome); }
+		} finally {
+			timing.end(succeeded ? TimingMetrics.Outcome.SUCCESS : failedOutcome);
+			boolean to = !succeeded && failedOutcome == TimingMetrics.Outcome.TIMEOUT;
+			PerfTelemetry.recordRpc(targetAddr, "SYNC", System.nanoTime() - rpcStartNs, succeeded, to);
+			PerfTelemetry.commitRpcJfr(jfr, targetAddr, "SYNC", succeeded, to);
+		}
 		// never reach
 	}
 
