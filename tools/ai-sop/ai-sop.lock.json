@@ -1,18 +1,18 @@
 {
   "schemaVersion": "1.0",
   "sourceUrl": "https://github.com/jitawangzi/agent-sop.git",
-  "commit": "241591761852b2b11cb82e25abd94dca4785e761",
+  "commit": "22e7ff08165ed51d9a7e425848511fe2543d6d8b",
   "manifest": {
     "path": "distribution/project-manifest.json",
-    "blobSha256": "ade42bcf6f2ba2db4422416c46ff1f5add42c66be38bb18e173a3e1c8625d45b"
+    "blobSha256": "1869506920ba8736d3c744d59d96f1e51c0f4fc51cb7714f501382294108fa99"
   },
   "core": {
     "path": "distribution/install-ai-sop-core.ps1",
-    "blobSha256": "337f7380cff072898fca7df1d85d84230d7a870d83c4bac4e6c87d889c14cb3d"
+    "blobSha256": "0bedc84b8d0705aa53efefcb06ba7ae27afd597d09a28f3e2872dcbf68dd7094"
   },
   "bootstrap": {
     "path": "distribution/bootstrap/install-ai-sop.ps1",
-    "blobSha256": "940f280309a36438ec4114f6b27febf66b385a34780e46ae06fdd495255bc188"
+    "blobSha256": "a0099b8e174f871e5bfda52323055ad9e81b26842f576cfd499b85273e48fb66"
   },
   "certification": {
     "path": "distribution/harness-certification.json",

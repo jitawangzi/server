@@ -24,7 +24,7 @@ server/                           # [宿主主仓 server.git]
 ├── simulationclient/             # 模拟客户端（协议场景测试、白盒测试 SDK、压测）
 ├── gm-console/                   # GM Web 控制台外部热重载面板（panels/）
 ├── doc/                          # 面向人类研发与运维的部署/热修热更手册、历史专项档案与阶段性全景汇读本
-├── tools/                        # 工具 JAR 与 AI-SOP 版本锁（tools/ai-sop/ai-sop.lock.json）
+├── tools/                        # 工具 JAR 与 AI-SOP/Stack 版本锁（tools/ai-sop/ai-sop.lock.json、ai-stack.lock.json）
 │
 ├── .ai-sop/                      # [Git Submodule: agent-sop.git] 第 1 层通用 AI 开发工作流引擎（只读治理层，严禁宿主手改）
 ├── .ai-stack/                    # [独立只读挂载: agent-sop-java-game.git] 第 2 层 Java 游戏服通用规则与 JVM 测试门禁（SyncStack -StackRef main 升级）
@@ -56,7 +56,7 @@ server/                           # [宿主主仓 server.git]
 |---|---|---|---|
 | `server/` 业务代码、`doc/`、`README.md` | `server.git`（宿主主仓跟踪） | 可修改 | 宿主已忽略 `.ai-workspace/`、`protocol/` 等独立仓 |
 | `protocol/` | `protocol.git`（独立仓库） | 改 `.proto` 后由 `protocol.bat` 生成 | 单独检查 `git -C protocol status` 与提交 |
-| `.ai-sop/`、`tools/ai-sop/` | `agent-sop.git`（Git Submodule + 锁文件，`server.git` 跟踪） | **禁止在宿主直接修改** | 通用 SOP 引擎，由 `tools/ai-sop/ai-sop.lock.json` 锁版本 |
+| `.ai-sop/`、`tools/ai-sop/` | `agent-sop.git`（Git Submodule + 锁文件，`server.git` 跟踪） | **禁止在宿主直接修改** | 通用 SOP 引擎与技术栈版本锁（`ai-sop.lock.json`、`ai-stack.lock.json`） |
 | `AGENTS.md`、`CLAUDE.md`、`ANTIGRAVITY.md`、`GEMINI.md`、`ai-sop.ps1` | 投影生成（**由 `server.git` 跟踪**） | **禁止手工编辑** | 随 SOP 升版由 `install-ai-sop.ps1` 重新投影，变更需随 `server.git` 提交 |
 | `.agents/`、`.claude/`、`.codex/`、`.cursor/`、`.github/hooks/ai-sop.json`、`.github/hook-wrapper.ps1`、`.pi/` | 投影生成（**由 `.gitignore` 忽略**） | **禁止手工编辑** | 本机安装器按 `L1 -> L2 -> L3` 叠加投影生成；自建 Skill 请改 `.ai-workspace/skills/` 后重投 |
 | `.ai-stack/` | `agent-sop-java-game.git`（独立只读挂载） | **禁止在宿主直接修改** | 第 2 层 Java 游戏服通用规则、双轨验收方法论与 JVM 测试门禁；升级版本通过 `ai-sop.ps1 SyncStack -StackRef main`（无参在 detached HEAD 下仅刷新当前投影） |
@@ -102,7 +102,24 @@ server/                           # [宿主主仓 server.git]
 
 ---
 
-## 4. 高频命令速查（均在 `server/` 根目录执行）
+## 4. 新机器冷启动与高频命令速查（均在 `server/` 根目录执行）
+
+新机器首次拉取完整开发与 AI 研发环境（避免先 `Install` 漏投 L3 Skill，按以下顺序执行）：
+
+```powershell
+# 1. 克隆宿主与独立协作仓（protocol / .ai-workspace / .ai-specs）
+git clone <server-repo-url> server
+cd server
+git clone <protocol-repo-url> protocol
+git clone https://github.com/jitawangzi/ai-workspace.git .ai-workspace
+git clone https://github.com/jitawangzi/game_specs.git .ai-specs
+
+# 2. 一键初始化 L1 子模块、按 ai-stack.lock.json 恢复 L2 .ai-stack、生成 L1->L2->L3 投影并自检
+pwsh -NoProfile -File ./ai-sop.ps1 Install
+# （若不慎先执行了 Install 后再克隆 .ai-workspace，补执行 ./ai-sop.ps1 Update 刷新 L3 Skill 投影）
+```
+
+日常高频命令：
 
 ```powershell
 # 1. Maven 编译（根 POM 默认 skipTests=true，构建成功不代表执行了测试）
