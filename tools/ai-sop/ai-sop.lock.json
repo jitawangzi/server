@@ -1,10 +1,10 @@
 {
   "schemaVersion": "1.0",
   "sourceUrl": "https://github.com/jitawangzi/agent-sop.git",
-  "commit": "35fcd0267a2c0ec65812cf281d080a473968d14d",
+  "commit": "1c25ac8c287fcd62240e6dc0c36e744cb43ae9d0",
   "manifest": {
     "path": "distribution/project-manifest.json",
-    "blobSha256": "980780f72a1546c278e89cafd3e6a8ed7b1263ef7920947f6dbcf0c6055fa020"
+    "blobSha256": "e3c2ea8ee34f58ca2b2f9a7ec4d418e82b091b614cba44f68bd20bef1b818d2a"
   },
   "core": {
     "path": "distribution/install-ai-sop-core.ps1",
