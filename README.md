@@ -27,7 +27,7 @@ server/                           # [宿主主仓 server.git]
 ├── tools/                        # 工具 JAR 与 AI-SOP 版本锁（tools/ai-sop/ai-sop.lock.json）
 │
 ├── .ai-sop/                      # [Git Submodule: agent-sop.git] 第 1 层通用 AI 开发工作流引擎（只读治理层，严禁宿主手改）
-├── .ai-stack/                    # [独立只读挂载: agent-sop-java-game.git] 第 2 层 Java 游戏服通用规则与 JVM 测试门禁（SyncStack 更新）
+├── .ai-stack/                    # [独立只读挂载: agent-sop-java-game.git] 第 2 层 Java 游戏服通用规则与 JVM 测试门禁（SyncStack -StackRef main 升级）
 ├── AGENTS.md / ANTIGRAVITY.md    # [投影生成] AI 公共与各工具入口指令（严禁手改）
 ├── CLAUDE.md / GEMINI.md         # [投影生成] Claude / Legacy Gemini 入口指令（严禁手改）
 ├── ai-sop.ps1                    # [投影生成] SOP CLI 统一入口（严禁手改）
@@ -59,7 +59,7 @@ server/                           # [宿主主仓 server.git]
 | `.ai-sop/`、`tools/ai-sop/` | `agent-sop.git`（Git Submodule + 锁文件，`server.git` 跟踪） | **禁止在宿主直接修改** | 通用 SOP 引擎，由 `tools/ai-sop/ai-sop.lock.json` 锁版本 |
 | `AGENTS.md`、`CLAUDE.md`、`ANTIGRAVITY.md`、`GEMINI.md`、`ai-sop.ps1` | 投影生成（**由 `server.git` 跟踪**） | **禁止手工编辑** | 随 SOP 升版由 `install-ai-sop.ps1` 重新投影，变更需随 `server.git` 提交 |
 | `.agents/`、`.claude/`、`.codex/`、`.cursor/`、`.github/hooks/ai-sop.json`、`.github/hook-wrapper.ps1`、`.pi/` | 投影生成（**由 `.gitignore` 忽略**） | **禁止手工编辑** | 本机安装器按 `L1 -> L2 -> L3` 叠加投影生成；自建 Skill 请改 `.ai-workspace/skills/` 后重投 |
-| `.ai-stack/` | `agent-sop-java-game.git`（独立只读挂载） | **禁止在宿主直接修改** | 第 2 层 Java 游戏服通用规则、双轨验收方法论与 JVM 测试门禁；通过 `ai-sop.ps1 SyncStack` 更新 |
+| `.ai-stack/` | `agent-sop-java-game.git`（独立只读挂载） | **禁止在宿主直接修改** | 第 2 层 Java 游戏服通用规则、双轨验收方法论与 JVM 测试门禁；升级版本通过 `ai-sop.ps1 SyncStack -StackRef main`（无参在 detached HEAD 下仅刷新当前投影） |
 | `.ai-workspace/` | `ai-workspace.git`（独立仓库） | 可修改 | 存放本服领域知识、验证配置、自建 Skill 真源与脚本；提交使用其独立 Git / `commit.cmd` |
 | `.ai-specs/` | `game_specs.git`（独立仓库） | 可修改（状态由引擎写入） | 根目录平铺，仅保存**本服功能/平台**的设计文档、任务与 `.artifacts/`；由宿主 `.gitignore` 隔离 |
 
