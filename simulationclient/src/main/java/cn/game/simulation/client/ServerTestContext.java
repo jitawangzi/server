@@ -81,6 +81,13 @@ public class ServerTestContext {
 
 	// 并发登录数
 	public static int loginConcurrency = 8;
+	/** 稳态统计前的预热秒数（>0 时预热期内发出的消息不计入稳态 CSV） */
+	public static int warmupSeconds = 0;
+	/** 协议随机基础种子（!=0 时为每个 botId 派生独立确定性随机源） */
+	public static long randomSeed = 0L;
+
+	private static volatile long runStartNano = 0L;
+	private static volatile long steadyStartNano = 0L;
 
 	public static boolean init = false;
 
@@ -187,7 +194,25 @@ public class ServerTestContext {
 	                logoutAllClients();
 	                
 	                // 3) 统计与收尾
-	                GlobalMessageStatistics.getInstance().calculateStatisticsAndSaveResult(clients);
+	                GlobalMessageStatistics stats = GlobalMessageStatistics.getInstance();
+	                stats.calculateStatisticsAndSaveResult(clients);
+
+	                long endNano = System.nanoTime();
+	                double steadySec = steadyStartNano > 0L
+	                        ? Math.max(0.0, (endNano - steadyStartNano) / 1_000_000_000.0)
+	                        : (runStartNano > 0L ? Math.max(0.0, (endNano - runStartNano) / 1_000_000_000.0) : 0.0);
+	                long totalResends = 0L;
+	                long readyBots = 0L;
+	                for (Client c : clients) {
+	                    totalResends += c.getTotalResendCount();
+	                    if (c.getInit()) {
+	                        readyBots++;
+	                    }
+	                }
+	                System.out.println(String.format(java.util.Locale.ROOT,
+	                        "[LoadGen Summary] steadyWindowSec=%.2f, steadyRequests=%d, steadyResponses=%d, warmupExcluded=%d, totalResends=%d, readyBots=%d, sendIntervalMs=%d, seed=%d",
+	                        steadySec, stats.getSteadyRequestCount(), stats.getSteadyResponseCount(),
+	                        stats.getWarmupExcludedCount(), totalResends, readyBots, sendInterval, randomSeed));
 	                
 	                long totalTime = System.currentTimeMillis() - startTime;
 	                System.out.println("优雅关闭流程完成,总耗时: " + totalTime + "ms" + ",保存玩家数："+ clients.size());
@@ -360,7 +385,13 @@ public class ServerTestContext {
 
 		System.out.println();
 		System.out.println("start to run bots,id start : " + botIdStart + " , count : " + botCount);
-		System.out.println("login concurrency: " + loginConcurrency + ", login interval: " + loginInterval + "ms");
+		System.out.println("login concurrency: " + loginConcurrency + ", login interval: " + loginInterval
+				+ "ms, sendInterval: " + sendInterval + "ms, warmupSeconds: " + warmupSeconds + "s, seed: " + randomSeed);
+
+		runStartNano = System.nanoTime();
+		steadyStartNano = warmupSeconds > 0 ? (runStartNano + warmupSeconds * 1_000_000_000L) : 0L;
+		GlobalMessageStatistics.getInstance().reset();
+		GlobalMessageStatistics.getInstance().setSteadyStartNano(steadyStartNano);
 
 		// 异步启动并发登录，不等待完成
 		startConcurrentLogin();
@@ -389,29 +420,42 @@ public class ServerTestContext {
 
 					lastStatisticsTime = System.currentTimeMillis();
 				}
-				  // 全局发送节流
-				if (System.currentTimeMillis() - lastSendTime < sendInterval) {
-					Thread.sleep(1);
-					continue;
-				}
-
 				// 如果还没有任何客户端，等待一下
 				if (clients.isEmpty()) {
 					Thread.sleep(100);
 					continue;
 				}
-		        if (iterator.hasNext()) {
-		            Client client = iterator.next();
 
-		            // 对该 client 在本轮就地尝试直到发出或确定无可发
-		            boolean	sent = trySendOneMessage(beansMap, client);
-		            if (sent) {
-		                lastSendTime = System.currentTimeMillis();
-		            }
-		            // 无论 sent 与否，都继续迭代到下一个 client
-		        } else {
-		            iterator = clients.iterator();
-		        }
+				if (sendInterval > 0) {
+					// 兼容显式配置全局节流 (>0 ms)
+					if (System.currentTimeMillis() - lastSendTime < sendInterval) {
+						Thread.sleep(1);
+						continue;
+					}
+					if (iterator.hasNext()) {
+						Client client = iterator.next();
+						boolean sent = trySendOneMessage(beansMap, client);
+						if (sent) {
+							lastSendTime = System.currentTimeMillis();
+						}
+					} else {
+						iterator = clients.iterator();
+					}
+				} else {
+					// sendInterval <= 0：解除全局单包串行节流，整轮遍历就绪客户端批量发包；仅当整轮无任何包可发时休眠 1ms 防空转
+					int sentInPass = 0;
+					for (Client client : clients) {
+						if (!run) {
+							break;
+						}
+						if (trySendOneMessage(beansMap, client)) {
+							sentInPass++;
+						}
+					}
+					if (sentInPass == 0) {
+						Thread.sleep(1);
+					}
+				}
 			} catch (Throwable e) {
 				logger.error("main loop error", e);
 			}
@@ -454,9 +498,9 @@ public class ServerTestContext {
 	        CSVMessage randomMessage;
 
 	        if (singleMessage > 0) {
-	            randomMessage = CSVMessagesReader.randomGroupMessage(msgGroup, client.sendingGroupIndex);
+	            randomMessage = CSVMessagesReader.randomGroupMessage(msgGroup, client.sendingGroupIndex, client.getProtocolRandom());
 	        } else {
-	            randomMessage = CSVMessagesReader.randomGroupMessage(client.sendingGroup, client.sendingGroupIndex);
+	            randomMessage = CSVMessagesReader.randomGroupMessage(client.sendingGroup, client.sendingGroupIndex, client.getProtocolRandom());
 	        }
 
 	        if (randomMessage == null) {
@@ -575,6 +619,9 @@ public class ServerTestContext {
 							long loginTimeStart = System.currentTimeMillis();
 
 							Client client = new Client(botId + "", "", serverId, version);
+							if (randomSeed != 0L) {
+								client.setProtocolSeed(mixBotSeed(randomSeed, botId));
+							}
 
 							// 同步登陆账号服务器
 							client.loginPassportProto(loginServerUrl);
@@ -762,6 +809,12 @@ public class ServerTestContext {
 		// 读取登录并发数配置
 		loginConcurrency = initialProp.getProperty("loginConcurrency") == null ? 8
 				: Integer.parseInt(initialProp.getProperty("loginConcurrency"));
+		warmupSeconds = parseIntConfig(System.getProperty("pressure.warmupSeconds"),
+				initialProp.getProperty("warmupSeconds"), 0);
+		randomSeed = parseLongConfig(System.getProperty("pressure.seed"),
+				initialProp.getProperty("randomSeed"), 0L);
+		sendInterval = parseIntConfig(System.getProperty("pressure.sendInterval"),
+				String.valueOf(sendInterval), sendInterval);
 
 		String sourceIpsString = initialProp.getProperty("sourceIps");
 		if (!StringUtils.isEmpty(sourceIpsString)) {
@@ -786,5 +839,36 @@ public class ServerTestContext {
 			throw new IllegalArgumentException("client cannot be null");
 		}
 		return client.gm(action, jsonArgs);
+	}
+
+	/**
+	 * 基于 SplitMix64 为单个 botId 派生互不干扰的确定性种子
+	 *
+	 * @param baseSeed 基础随机种子
+	 * @param botId 机器人账号ID
+	 * @return 混合后的64位种子
+	 * @author shuyongqiang
+	 */
+	public static long mixBotSeed(long baseSeed, int botId) {
+		long z = baseSeed + ((long) botId * 0x9E3779B97F4A7C15L);
+		z = (z ^ (z >>> 30)) * 0xBF58476D1CE4E5B9L;
+		z = (z ^ (z >>> 27)) * 0x94D049BB133111EBL;
+		return z ^ (z >>> 31);
+	}
+
+	private static int parseIntConfig(String sysVal, String propVal, int defaultVal) {
+		String candidate = !StringUtils.isEmpty(sysVal) ? sysVal.trim() : (!StringUtils.isEmpty(propVal) ? propVal.trim() : null);
+		if (StringUtils.isEmpty(candidate)) {
+			return defaultVal;
+		}
+		return Integer.parseInt(candidate);
+	}
+
+	private static long parseLongConfig(String sysVal, String propVal, long defaultVal) {
+		String candidate = !StringUtils.isEmpty(sysVal) ? sysVal.trim() : (!StringUtils.isEmpty(propVal) ? propVal.trim() : null);
+		if (StringUtils.isEmpty(candidate)) {
+			return defaultVal;
+		}
+		return Long.parseLong(candidate);
 	}
 }

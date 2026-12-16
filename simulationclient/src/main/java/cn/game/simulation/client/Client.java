@@ -213,6 +213,8 @@ public class Client extends AbstractNetClient {
 	public AtomicInteger seq = new AtomicInteger(1);
 
 	private volatile int resendCount = 0;
+	private final AtomicInteger totalResendCount = new AtomicInteger(0);
+	private java.util.Random protocolRandom;
 	/** 当前处理的消息序号 */
 	private volatile int lastMessageSeq;
 	/** 最后一次发消息的时间 */
@@ -281,6 +283,18 @@ public class Client extends AbstractNetClient {
 		this.serverId = serverId;
 		this.version = version;
 		startTime = System.currentTimeMillis();
+	}
+
+	public void setProtocolSeed(long seed) {
+		this.protocolRandom = new java.util.Random(seed);
+	}
+
+	public java.util.Random getProtocolRandom() {
+		return this.protocolRandom;
+	}
+
+	public int getTotalResendCount() {
+		return this.totalResendCount.get();
 	}
 
 	public Client() {
@@ -734,7 +748,7 @@ public class Client extends AbstractNetClient {
 			future.addListeners(f -> {
 				if (f.isSuccess()) {
 //					System.out.print("==============================消息发送成功==========================");
-					if (!msg.getClass().getSimpleName().equals("PlayerHeartbeatRequest_01000005")) {
+					if (netLogger.isInfoEnabled() && !msg.getClass().getSimpleName().equals("PlayerHeartbeatRequest_01000005")) {
 						netLogger.info("opType[send]playerId[{}]name[{}]msgName[{}]msgData[{}]seq[{}]", playerId, name,
 								msg.getClass().getSimpleName(), TextFormat.shortDebugString(msg), seqSend);
 					}
@@ -804,7 +818,7 @@ public class Client extends AbstractNetClient {
 	    // 5) 回调：只记录“成功发送”的统计与日志
 	    future.addListener(f -> {
 	        if (f.isSuccess()) {
-	            if (!"PlayerHeartbeatRequest_01000005".equals(msgName)) {
+	            if (netLogger.isInfoEnabled() && !"PlayerHeartbeatRequest_01000005".equals(msgName)) {
 	                netLogger.info("opType[send]playerId[{}]name[{}]msgName[{}]msgData[{}]seq[{}]",
 	                        playerId, name, msgName, TextFormat.shortDebugString(msg), seqSend);
 	            }
@@ -841,6 +855,7 @@ public class Client extends AbstractNetClient {
 		if (this.channel != null && this.channel.isActive() && this.channel.isWritable()) {
 			ChannelFuture future = this.channel.writeAndFlush(binaryWebSocketFrame);
 		}
+		totalResendCount.incrementAndGet();
 		logger.warn("[{}]resend message[{}]seq[{}],count[{}]", this,lastSendMessage,seq.get(), resendCount);
 		return true; 
 	}

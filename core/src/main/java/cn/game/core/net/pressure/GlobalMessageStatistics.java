@@ -16,6 +16,7 @@ import java.util.Map;
 import java.util.NavigableMap;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 
 import org.apache.commons.csv.CSVFormat;
 import org.apache.commons.csv.CSVPrinter;
@@ -29,21 +30,64 @@ public class GlobalMessageStatistics {
 	private static final Logger log = LoggerFactory.getLogger(GlobalMessageStatistics.class);
 	private static final GlobalMessageStatistics instance = new GlobalMessageStatistics();
 
-	// 消息统计窗口大小(毫秒)
-	private static long STATISTICS_WINDOW = 5 * 60 * 1000;
+	// 消息统计窗口大小(毫秒)与纳秒换算（recordMessage 传入的 sendTime/recvTime 为 System.nanoTime()）
+	private static final long STATISTICS_WINDOW = 5 * 60 * 1000L;
+	private static final long STATISTICS_WINDOW_NANOS = STATISTICS_WINDOW * 1_000_000L;
 
-	// 消息记录：消息名 -> 时间窗口 -> 统计数据
+	// 消息记录：消息名 -> 时间窗口(纳秒起点) -> 统计数据
 	private final Map<String, NavigableMap<Long, MessageStats>> messageStatsMap = new ConcurrentHashMap<>();
+
+	// 稳态测量起始纳秒时间戳（<=0 表示不剔除预热期；>0 时所有 sendTime < steadyStartNano 的请求均视为预热样本剔除）
+	private volatile long steadyStartNano = 0L;
+	private final AtomicLong warmupExcludedCount = new AtomicLong(0);
+	private final AtomicLong steadyRequestCount = new AtomicLong(0);
+	private final AtomicLong steadyResponseCount = new AtomicLong(0);
 
 	public static GlobalMessageStatistics getInstance() {
 		return instance;
 	}
 
+	/**
+	 * 重置全部统计窗口与计数器
+	 */
+	public void reset() {
+		messageStatsMap.clear();
+		steadyStartNano = 0L;
+		warmupExcludedCount.set(0L);
+		steadyRequestCount.set(0L);
+		steadyResponseCount.set(0L);
+	}
+
+	/**
+	 * 设置稳态统计起始时间（System.nanoTime 基准），早于该时间点发出的预热/登录消息不计入稳态 CSV
+	 *
+	 * @param steadyStartNano 稳态窗口起始纳秒时间戳
+	 */
+	public void setSteadyStartNano(long steadyStartNano) {
+		this.steadyStartNano = steadyStartNano;
+	}
+
+	public long getSteadyStartNano() {
+		return steadyStartNano;
+	}
+
+	public long getWarmupExcludedCount() {
+		return warmupExcludedCount.get();
+	}
+
+	public long getSteadyRequestCount() {
+		return steadyRequestCount.get();
+	}
+
+	public long getSteadyResponseCount() {
+		return steadyResponseCount.get();
+	}
+
 	// 单个消息的统计数据
 	private static class MessageStats {
-		List<Double> responseTimes = new ArrayList<>();
+		final List<Double> responseTimes = new ArrayList<>();
 		long requestCount = 0;
-		long windowStartTime;
+		final long windowStartTime;
 
 		MessageStats(long windowStartTime) {
 			this.windowStartTime = windowStartTime;
@@ -51,21 +95,40 @@ public class GlobalMessageStatistics {
 	}
 
 	public void recordMessage(String msgName, long sendTime, long recvTime) {
-		long windowKey = sendTime / STATISTICS_WINDOW * STATISTICS_WINDOW;
+		long cutoff = this.steadyStartNano;
+		if (cutoff > 0L && sendTime < cutoff) {
+			warmupExcludedCount.incrementAndGet();
+			return;
+		}
 
-		messageStatsMap.computeIfAbsent(msgName, k -> new TreeMap<>()).computeIfAbsent(windowKey, k -> new MessageStats(k)).requestCount++;
+		long windowKey = Math.floorDiv(sendTime, STATISTICS_WINDOW_NANOS) * STATISTICS_WINDOW_NANOS;
+		NavigableMap<Long, MessageStats> windowMap = messageStatsMap.computeIfAbsent(msgName,
+				k -> Collections.synchronizedNavigableMap(new TreeMap<>()));
+		MessageStats stats;
+		synchronized (windowMap) {
+			stats = windowMap.computeIfAbsent(windowKey, MessageStats::new);
+		}
 
-		if (recvTime > 0) {
-			double responseTime = (recvTime - sendTime) / 1_000_000.0;
-			if (responseTime >= 0) {
-				messageStatsMap.get(msgName).get(windowKey).responseTimes.add(responseTime);
-			} else {
-				log.error("响应时间小于0，消息名：{}，发送时间：{}，接收时间：{}", msgName, sendTime, recvTime);
+		steadyRequestCount.incrementAndGet();
+		synchronized (stats) {
+			stats.requestCount++;
+			if (recvTime > 0) {
+				double responseTime = (recvTime - sendTime) / 1_000_000.0;
+				if (responseTime >= 0) {
+					stats.responseTimes.add(responseTime);
+					steadyResponseCount.incrementAndGet();
+				} else {
+					log.error("响应时间小于0，消息名：{}，发送时间：{}，接收时间：{}", msgName, sendTime, recvTime);
+				}
 			}
 		}
 	}
 
 	public void mergeClientData(Collection<? extends AbstractNetClient> clients) {
+		mergeClientData(clients, System.nanoTime());
+	}
+
+	public void mergeClientData(Collection<? extends AbstractNetClient> clients, long currentNano) {
 		for (AbstractNetClient client : clients) {
 			client.sendMessages.forEach((seq, sendPair) -> {
 				String msgName = sendPair.getLeft();
@@ -82,16 +145,17 @@ public class GlobalMessageStatistics {
 			client.recvMessages.clear();
 		}
 
-		// 清理过期数据
-		cleanExpiredData();
+		// 清理过期数据（统一使用单调纳秒时间轴）
+		cleanExpiredData(currentNano);
 	}
 
-	private void cleanExpiredData() {
-		long currentTime = System.currentTimeMillis();
-		long expireTime = currentTime - STATISTICS_WINDOW;
+	void cleanExpiredData(long currentNano) {
+		long expireNano = currentNano - STATISTICS_WINDOW_NANOS;
 
 		messageStatsMap.values().forEach(windowMap -> {
-			windowMap.headMap(expireTime).clear();
+			synchronized (windowMap) {
+				windowMap.headMap(expireNano).clear();
+			}
 		});
 	}
 
@@ -136,9 +200,13 @@ public class GlobalMessageStatistics {
 					long totalRequests = 0;
 
 					// 合并所有时间窗口的数据
-					for (MessageStats stats : timeWindowMap.values()) {
-						allTimes.addAll(stats.responseTimes);
-						totalRequests += stats.requestCount;
+					synchronized (timeWindowMap) {
+						for (MessageStats stats : timeWindowMap.values()) {
+							synchronized (stats) {
+								allTimes.addAll(stats.responseTimes);
+								totalRequests += stats.requestCount;
+							}
+						}
 					}
 					if (!allTimes.isEmpty()) {
 						try {

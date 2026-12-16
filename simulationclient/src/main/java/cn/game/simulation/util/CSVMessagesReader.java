@@ -4,6 +4,8 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
+import java.util.TreeMap;
 
 import org.apache.commons.lang3.StringUtils;
 
@@ -13,10 +15,16 @@ import cn.game.util.Rnd;
 public class CSVMessagesReader {
 
     public static List<CSVMessage> messages = new ArrayList<>();
-    /** 组 -> 按顺序排列的消息列表 */
-    public static Map<Integer, List<CSVMessage>> groupMessageMap = new java.util.HashMap<>();
-    /** 组 -> 组权重（由每条消息的 weight 聚合而来） */
-    public static Map<Integer, Integer> groupWeights = new java.util.HashMap<>();
+    /** 组 -> 按顺序排列的消息列表（使用 TreeMap 保证跨 JVM 迭代顺序确定性） */
+    public static Map<Integer, List<CSVMessage>> groupMessageMap = new TreeMap<>();
+    /** 组 -> 组权重（由每条消息的 weight 聚合而来，使用 TreeMap 保证加权随机顺序确定性） */
+    public static Map<Integer, Integer> groupWeights = new TreeMap<>();
+
+    public static void clear() {
+        messages.clear();
+        groupMessageMap.clear();
+        groupWeights.clear();
+    }
 
     public static void main(String[] args) {
         String filePath = System.getProperty("user.dir") + "/messages" + ".csv";
@@ -29,6 +37,18 @@ public class CSVMessagesReader {
      * @return 命中的消息；若未命中返回 null；调用方据此决定是否发送以及如何推进 index
      */
     public static CSVMessage randomGroupMessage(int sendingGroup, int sendingGroupIndex) {
+        return randomGroupMessage(sendingGroup, sendingGroupIndex, null);
+    }
+
+    /**
+     * 支持传入每机器人独立 Random 的消息组抽取方法，消除多机器人异步回包抖动引起的全局随机序列错位
+     *
+     * @param sendingGroup 当前绑定的组（>0 表示已在某组内轮转；<=0 表示需抽组）
+     * @param sendingGroupIndex 当前组内正在尝试的索引
+     * @param rng 机器人独立随机源（为 null 时回退使用全局 Rnd）
+     * @return 命中的消息；若未命中返回 null
+     */
+    public static CSVMessage randomGroupMessage(int sendingGroup, int sendingGroupIndex, Random rng) {
         List<CSVMessage> list;
 
         // 若已有绑定组，则仅在该组内尝试当前 index，不跨组
@@ -37,33 +57,39 @@ public class CSVMessagesReader {
             if (list == null || list.isEmpty()) {
                 // 当前组无消息，清空绑定，走抽组
             } else {
-                return nextMessage(list, sendingGroupIndex);
+                return nextMessage(list, sendingGroupIndex, rng);
             }
         }
 
         // 没有绑定组 或 绑定组无消息：按“组权重”抽一个组
-        int group = randomGroupByWeight();
+        int group = randomGroupByWeight(rng);
         list = groupMessageMap.get(group);
         if (list == null || list.isEmpty()) {
             return null;
         }
         // 新组从 index=0 开始尝试
-        return nextMessage(list, 0);
+        return nextMessage(list, 0, rng);
     }
-    private static CSVMessage nextMessage(List<CSVMessage> list, int index) {
+
+    private static CSVMessage nextMessage(List<CSVMessage> list, int index, Random rng) {
         if (list == null || list.isEmpty()) return null;
         if (index < 0 || index >= list.size()) return null;
 
         CSVMessage csvMessage = list.get(index);
         // 概率语义：0 或空（读入时已处理为 0）= 必发；>0 则按百分比命中
-        if (csvMessage.probability == 0 || Rnd.hitPercentage(csvMessage.probability)) {
+        boolean hit;
+        if (csvMessage.probability == 0) {
+            hit = true;
+        } else if (rng != null) {
+            hit = csvMessage.probability > 0 && rng.nextInt(100) < csvMessage.probability;
+        } else {
+            hit = Rnd.hitPercentage(csvMessage.probability);
+        }
+        if (hit) {
             return csvMessage;
         }
-//        if (csvMessage.probability < 0 ) {
-//        	return null; 
-//        }
         // 概率百分比没有命中，找下一个消息
-        return nextMessage(list, index + 1);
+        return nextMessage(list, index + 1, rng);
     }
 
     /**
@@ -79,6 +105,7 @@ public class CSVMessagesReader {
     }
 
     public static void read(String filePath) {
+        clear();
         String[] headers = new String[] { "序号", "协议名", "协议号", "模块", "功能组", "组顺序", "权重", "描述" };
 
         List<List<String>> list = CSVUtil.read(filePath, headers);
@@ -137,7 +164,7 @@ public class CSVMessagesReader {
      * - 如果有组的总权重>0，则按权重加权随机
      * - 如果所有组权重总和=0，则在现有的有消息的组中均匀随机
      */
-    private static int randomGroupByWeight() {
+    private static int randomGroupByWeight(Random rng) {
         if (groupMessageMap == null || groupMessageMap.isEmpty()) {
             return 0;
         }
@@ -161,10 +188,11 @@ public class CSVMessagesReader {
                 }
             }
             if (groups.isEmpty()) return 0;
-            return groups.get(Rnd.nextInt(groups.size()));
+            int idx = rng != null ? rng.nextInt(groups.size()) : Rnd.nextInt(groups.size());
+            return groups.get(idx);
         }
 
-        int r = Rnd.nextInt((int) total);
+        int r = rng != null ? rng.nextInt((int) total) : Rnd.nextInt((int) total);
         int acc = 0;
         for (Map.Entry<Integer, Integer> e : groupWeights.entrySet()) {
             int g = e.getKey();
