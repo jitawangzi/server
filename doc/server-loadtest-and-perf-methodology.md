@@ -1,7 +1,7 @@
 # Java 游戏服务器压力测试与 AI 协同性能优化方法论
 
-> **定位**：面向服务端研发与运维人员的宏观性能工程指南，结合本项目实际架构（**JDK 21/25 虚拟线程 + Vert.x 5 + 实体串行邮箱 `ActorMailbox`/`TaskExecutorService` + `AsyncUtils.await` + 定时全量快照保存 `PlayerSaveCoordinator`**）定义标准化压测分级、云数据库/云缓存无宿主机权限观测方法与 AI 自主闭环调优范式。  
-> **AI 实操真源**：具体命令参数与自主调优 SOP 见 [.ai-workspace/context/linux-ops-and-perf.md](../.ai-workspace/context/linux-ops-and-perf.md) 与 [.ai-workspace/skills/perf-tuning-loop/SKILL.md](../.ai-workspace/skills/perf-tuning-loop/SKILL.md)。
+> **定位**：面向服务端研发与运维人员的宏观性能工程指南，结合本项目实际架构（**全面采用 OpenJDK 25 LTS 运行时 + Vert.x 5 + 实体串行邮箱 `ActorMailbox`/`TaskExecutorService` + `AsyncUtils.await` + 定时全量快照保存 `PlayerSaveCoordinator`**）定义标准化压测分级、测量工具选型、云数据库/云缓存无宿主机权限观测方法与 AI 协同调优范式。  
+> **单一真源约定（SSOT）**：本文档聚焦架构因果模型与方法论原理；日常运维与压测命令速查见 [.ai-workspace/context/linux-ops-and-perf.md](../.ai-workspace/context/linux-ops-and-perf.md)；**AI 自主调优的硬性红线、测量契约、A/B 类问题分流、噪声标定与两阶段裁决细则以 [.ai-workspace/skills/perf-tuning-loop/SKILL.md](../.ai-workspace/skills/perf-tuning-loop/SKILL.md) 为唯一维护真源**。
 
 ---
 
@@ -23,7 +23,9 @@ $$
 T_{\text{协议RT}} = T_{\text{网络/EventLoop}} + T_{\text{邮箱排队(Mailbox Queue)}} + T_{\text{CPU计算/序列化}} + T_{\text{虚拟线程调度/Pinning}} + T_{\text{外部I/O(MySQL/Redis/Cross RPC)}} + T_{\text{GC/Safepoint停顿}}
 $$
 
-**性能调优的第一性原理**：先通过压测客户端锁定 $T_{\text{协议RT}}$（尤其是 P99）超标的目标协议，再通过服务端 JFR 与运行时探针将耗时精确归因到上述 **6 项中的主导项**，每次只针对占比最高的单一瓶颈做可证伪优化。
+**性能调优的第一性原理**：
+1. **按延迟分解归因**：先锁定 $T_{\text{协议RT}}$（P50/P90，样本充足时看 P99）超标的目标协议，再通过服务端 JFR 与运行时探针将耗时精确归因到上述 **6 项中的主导项**；
+2. **以「单请求资源成本」为核心效率标尺**：在机器人按固定间隔发包的受控负载下，客户端吞吐（RPS）由发压速率决定而非服务端上限。因此除探顶找容量上限外，衡量优化是否有效应优先看 **每请求 CPU 毫秒数（`cpuMsPerRequest`）、每请求分配字节数（`allocBytesPerRequest`）、每请求 I/O 次数（`sqlPerRequest` / `redisPerRequest` / `rpcPerRequest`）** 与目标协议分位延迟是否显著下降。
 
 ---
 
@@ -64,16 +66,23 @@ $$
 | **L3** | **共享状态热点争用压测（Contention）** | 多机器人同时针对**同一共享实体**发起操作（同公会、同跨服活动、世界聊天广播、同排行榜刷新） | 专门暴露单实体邮箱（如热点 `guildId` 的 `ActorMailbox`）队列积压、Redisson 分布式锁排队与跨服 EventBus 吞吐上限 |
 | **L4** | **稳态混压与浸泡压测（Soak & Save-Storm）** | 按真实在线行为权重持续运行 `30min ~ 2h+`，覆盖多个定时全量存库周期与整点/跨天重置 | 检验老年代（Old Gen）与物理内存（RSS）是否存在内存泄漏、`PlayerSaveCoordinator` 批量写库是否引发协议 P99 周期性毛刺、是否存在虚拟线程永久挂起泄漏 |
 
+### 压测工具演进与针对性测试用例开发（M1 / M2 / M3）
+
+现有的 `simulationclient`（`ServerTestContext` + `messages.csv`）早期主要面向**协议级随机混压**快速构建，适合宏观端到端体检（**M1**），但面对需要复杂前置业务状态、多机器人并发争抢同一公会/活动实体（L3）或局部底层算法/序列化热点时，直接跑随机协议往往打不到痛点或信噪比极低。因此性能优化应**按问题选工具**：
+- **M1（协议级通用远端压测）**：使用 `run-loadtest.ps1` / `run-stepload.ps1` 跑全协议混压、`-ProtocolFilter` 单模块压测或长时浸泡，并可按需独立迭代增强 `simulationclient` 本身的发压与统计能力；
+- **M2（针对性业务场景压测）**：由 AI 复用 `simulationclient` 客户端测试 SDK 编写专门的场景压测类（例如构造 50 个账号加入同一公会并发砍价/刷榜，或高并发集中登录），在独立压测机 `129` 上精准复现热点；
+- **M3（进程内组件微基准）**：针对纯 CPU / 内存分配热点（如配表检索、快照压缩、高频时间/集合工具），编写带预热与分配统计的独立 JUnit 基准（`*PerfBenchmark`），在毫秒级低噪声下验证微观收益。
+
 ---
 
 ## 四、结合本服架构的「六维服务端体检清单」
 
 每次压测采样后，按以下 6 个维度逐项过筛：
 
-1. **虚拟线程与实体邮箱层（最高优先级）**
-   - **Carrier Pinning（平台线程钉住）**：检查 JFR `pinned-threads` 与虚拟线程 Dump 中持锁阻塞项。一旦虚拟线程在 `synchronized` 块内触发阻塞 I/O，会钉死底层 Carrier 线程（数量通常等于 CPU 核数），引发全服吞吐骤降而 CPU 利用率偏低。
+1. **虚拟线程、锁竞争与实体邮箱层（最高优先级，对齐 JDK 25 JEP 491）**
+   - **热点邮箱积压与锁竞争（Mailbox Backlog & Monitor Contention）**：优先检查 `MAILBOX_QUEUE` 分位耗时、单邮箱 `queueSize` 与 JFR `contention-by-site`。本项目统一运行在 **OpenJDK 25 LTS** 上，得益于 JDK 24 引入的 **JEP 491**，纯 Java `synchronized` 块内阻塞 I/O 已可正常卸载虚拟线程而**不再常规钉死（Pin）底层 Carrier 平台线程**；因此调优重点应放在**真正的锁竞争串行等待与公共邮箱（如 `0` 号邮箱、热门公会邮箱）阻塞**，切勿盲目为“防 Pinning”把 `synchronized` 机械替换为 `ReentrantLock`。
+   - **残余 Native / `<clinit>` Pinning**：仅当 JFR `pinned-threads`（`VirtualThreadPinned`）实际计数 `> 0` 时，定向排查 JNI/本地栈帧或类初始化期阻塞。
    - **虚拟线程挂起泄漏（等效死锁）**：检查 `ExecutionMonitor` 超时告警与 `vthreads-end.json` 中大量停留在同一 `cn.game.*` 栈帧的 `WAITING` 虚拟线程（常见于外部 Future 未完成或死等回调，导致对应玩家邮箱永久停摆）。
-   - **热点邮箱积压（Mailbox Backlog）**：检查单邮箱 `queueSize` 与 `MAILBOX_QUEUE` 分位耗时，识别公共业务单点串行瓶颈。
 2. **Netty / Vert.x EventLoop 接入层**
    - 确保 `vert.x-eventloop-thread` 无重度业务逻辑、无同步文件/网络阻塞；关注广播型协议（聊天、视野、全服推送）引起的序列化放大与写缓冲积压。
 3. **CPU 计算与序列化层（JDK 25 JEP 509 `cpu-time-hot-methods`）**
@@ -88,44 +97,16 @@ $$
 
 ---
 
-## 五、AI 协同的「双机物理隔离 + 取舍确认 + 单问题实证闭环」工作流
+## 五、AI 协同的双机物理隔离与闭环调优架构
 
 ### 1. 物理隔离三端拓扑
-- **Windows 开发控制机**：AI 主控端（代码修改、本地编译与 JUnit/双轨正确性门禁、下发部署与压测指令、汇总对比报告）；
-- **Linux 压测客户端（`192.168.109.129` / `loadgen`）**：独立运行 `simulationclient`（`/server/stress` + `/server/jdk25`），消除发压端与被测端争抢 CPU/网卡以及 Windows 本机后台干扰；
-- **Linux 游戏服务端（`192.168.109.128` / `test`）**：独立运行中间件与 `LoginServer`/`CrossServer`/`GameServer`，由 `/server/ops/bin/profile.sh` 采集无干扰运行时画像。
+- **Windows 开发控制机**：AI 主控端（热点归因、A/B 类问题分流与开发者取舍确认、单问题代码修改、表征单测与本地编译门禁、下发部署与压测指令、执行规则化对比裁决）；
+- **Linux 压测客户端（`192.168.109.129` / `loadgen`）**：独立运行 OpenJDK 25 LTS 与 M1/M2 压测负载（`/server/stress`），消除发压端与被测端争抢 CPU/网卡以及 Windows 本机后台干扰；
+- **Linux 游戏服务端（`192.168.109.128` / `test`）**：独立运行 OpenJDK 25 LTS、中间件与 `LoginServer`/`CrossServer`/`GameServer`，由 `/server/ops/bin/profile.sh` 与 `/gm-console/api/ops/perf` 采集对齐稳态窗口的运行时画像。
 
-### 2. 两大核心调优纪律（动刀前必守）
+### 2. 闭环调优执行规程（单一真源引用）
 
-#### 纪律一：区分「纯 Bug 直修」与「设计取舍先和开发者确认」
-游戏服务器中的许多“性能开销”并非低级编码错误，而是架构师在**数据一致性、弱网容错、并发安全、排障可观测性**与**极致性能**之间有意识做出的设计取舍。因此 AI 在动手修改前必须先定性分流：
+AI 与研发协作开展性能调优时，核心遵循**「测量有效性契约先行 → A/A 噪声标定 → 可证伪假设 → 纯 Bug 直修 vs B 类设计取舍一次性向开发者确认 → 严格一次只改一个问题（压测工具改造与服务端改动分轮隔离）→ 两阶段自适应复测与规则化裁决（保留滚动基线 / 补丁级精准回退）」**。
 
-| 问题分类 | 判定准则 | 典型案例 | 处置规则 |
-|---|---|---|---|
-| **A 类：纯实现缺陷 / 无损等价优化** | 修改后对外协议语义、实时一致性、并发串行保护边界、断线重放能力及日常排障体验**100% 不变** | 分页参数漏传、每次 SQL 重复查找不变的 Spring Mapper Bean、同语义无锁 `java.time` 替代高频 `Calendar` 分配、Log4j2 `additivity="true"` 误配导致同一条日志重复写 3 个文件 | AI 说明根因后，可直接进入单问题修改与压测验证闭环 |
-| **B 类：设计取舍 / 架构与运维契约变更** | 触及实时性、可观测性、内存换容错、串行锁粒度或落盘安全窗口的折中权衡 | 关闭测试服 `Net` 协议明文日志（影响客户端联调抓包）、对公会列表/排行榜加本地 TTL 缓存（牺牲强实时可见性）、裁剪 `GameClient.recentMessages` 弱网重放包缓存、拆分 `playerId == 0` 登录串行邮箱、修改 `DAO` 线程模型/连接池并发度或存档脏标记窗口 | **严禁 AI 擅自修改**；必须先向开发者说明「原设计意图 → 拟改/折中方案 → 预期收益与副作用」，由开发者拍板确认后再执行 |
-
-#### 纪律二：严格「一次只改一个问题」+「用测试数据证明实际有效（滚动基线）」
-1. **单变量控制（禁止打包混改）**：即便火焰图同时暴露了多个瓶颈，每一轮构建、部署与压测**只允许修改唯一 1 个问题**。若把两个优化打包在同一轮上线压测，将无法归因各自贡献比例，甚至可能出现“A 优化提升了 30%，B 改动实际负优化了 10%，合起来看似提升 20% 却把劣化代码永久留在了主干”的隐患。
-2. **双端数据实证（拒绝“理论上更快”）**：每一项修改必须在完全相同的压测负载参数下复测，并**同时在两端测试数据中得到证实**：
-   - **客户端体感证据**：目标协议平均耗时 / P99 显著下降或整体 RPS 提升，且响应率不降、零报错；
-   - **服务端病灶证据**：该问题直接对应的 JFR 采样热点帧、`MAILBOX_QUEUE` 排队、`sqlPerRequest`/`redisPerRequest`、锁等待或 GC 暂停占比同步显著下降。
-3. **滚动基线（Rolling Baseline）与无实证即回滚**：
-   - `Baseline_0` $\rightarrow$ 仅改问题 1 $\rightarrow$ 复测 `Iter_1` 实证有效（`KEEP`）$\rightarrow$ **将 `Iter_1` 锁定为新基线 `Baseline_1`** $\rightarrow$ 再仅改问题 2 $\rightarrow$ 复测 `Iter_2`（对比 `Baseline_1`）；
-   - 若复测数据落在噪声区间（如 ±3% 内且服务端目标病灶未明显消除）或出现退化，说明**测试数据未能证明该修改实际有效**，立即执行回退（`REVERT`），绝不保留未经数据证实的复杂代码。
-
-### 3. 标准五步闭环流程
-1. **阶梯探顶找拐点（Step-Load Knee-Point Discovery）**：
-   - 使用 `ops/deploy/run-stepload.ps1` 按阶梯（如 `20 -> 50 -> 100 -> 200 -> 400` 机器人）自动递增施压；
-   - 找到**吞吐量（RPS）增速放缓或持平、同时 P99 延迟开始陡增（或 CPU 达到 60%~80%）的拐点负载**——只有在拐点附近抓取 JFR，热点才是真正的容量瓶颈。
-2. **锁定基线与五维分诊（Baseline & Triage）**：
-   - 在拐点负载跑出干净基线 `perf-report.json`，结合 JFR 视图与服务端 `/gm-console/api/ops/perf` I/O 放大指标列出瓶颈清单，并锁定**当前排第 1 的单一问题**。
-3. **纯 Bug / 设计取舍定性与开发者确认（Classification & Confirmation Gate）**：
-   - 判定该单一问题属于 **A 类（纯缺陷/无损等价优化）** 还是 **B 类（设计取舍）**；凡属 B 类或边界存疑项，先与开发者对齐取舍方案（如通过压测开关隔离调试日志 vs 压测性能）。
-4. **单问题修改与本地正确性硬门禁（Single-Problem Edit & Correctness Gate）**：
-   - **只落地这 1 个问题**的代码或配置变更；
-   - **严禁牺牲业务正确性换取跑分**（不删校验、不破持久化语义、不引并发竞态）；部署前必须先在本地通过 `mvn compile` 与相关 JUnit / 模块验收回归。
-5. **重部署同口径复测、数据实证与滚动基线（Prove, Keep & Roll Baseline, or Revert）**：
-   - 部署至 `test` 服后，由 `loadgen` 以与当前活动基线**完全相同**的负载参数复测并自动对比：
-   - 双端数据同时证实该单项优化显著有效 → **保留（KEEP），并将本轮报告设为下一问题的滚动新基线**；
-   - 测试数据未能证实有效或出现延迟/错误率退化 → **立即回退（REVERT）**代码与远端版本，杜绝无效复杂代码残留。
+为避免多处文档规则漂移，上述全部执行红线、判定阈值、`state.json` 状态持久化与 Phase 0 ~ Phase 7 操作细则统一维护于唯一真源：
+- **[.ai-workspace/skills/perf-tuning-loop/SKILL.md](../.ai-workspace/skills/perf-tuning-loop/SKILL.md)**
