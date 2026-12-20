@@ -38,7 +38,7 @@ public class WechatPushBean {
         public int OrderSource;
     }
     
-    public class Payload {
+    public static class Payload {
         public String OpenId;
         public String OutTradeNo;
         public WeChatPayInfo WeChatPayInfo;

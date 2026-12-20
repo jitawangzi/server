@@ -150,21 +150,33 @@ public class IOSPayOrderProcessor extends BasePayOrderProcessor {
                     || !PaymentOrderState.matches(order.getMchOrderNo(), transaction.getOutTradeNo())) {
                 onFail(response, 500, "payment mismatch"); return;
             }
-            beforeShip.accept(transaction, order);
-            // thirdOrderId 是创单 prepayId，不能与支付 transactionId 比较或覆盖。
-            order.setTransactionId(transaction.getTransactionId()); order.setMchOrderNo(transaction.getOutTradeNo());
-            updatePayOrder(order, body);
-            PaymentOrderState.record(mapper, order, false);
-            var message = ServerMsg.PaymentOrderShipRequest_7d000022.newBuilder().setPlayerId(order.getPlayerId()).setUid(order.getId())
-                    .setSdkOrderId(PaymentOrderState.sdkOrderId(order)).build();
-            ship.apply(message).map(result -> {
-                PaymentOrderState.record(mapper, order, result.getSuccess()); return result.getSuccess();
-            }).onSuccess(success -> {
-                if (success) { onSuccess(response); } else { onFail(response, 500, "发货未确认"); }
-            }).onFailure(failure -> {
-                log.warn("微信支付发货或订单保存未确认 orderId={}", order.getId(), failure);
-                onFail(response, 500, "发货未确认");
-            });
+            cn.game.login.net.clientpacket.vertx.VertxRouterConfig.bindAccount(context, order.getThirdUid());
+            String orderPlayerId = order.getPlayerId() != null ? Long.toString(order.getPlayerId()) : null;
+            try (cn.game.util.log.LogContext.Scope payScope = cn.game.util.log.LogContext.push(
+                    orderPlayerId, order.getThirdUid(), null, null, null, null)) {
+                cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
+                beforeShip.accept(transaction, order);
+                // thirdOrderId 是创单 prepayId，不能与支付 transactionId 比较或覆盖。
+                order.setTransactionId(transaction.getTransactionId()); order.setMchOrderNo(transaction.getOutTradeNo());
+                updatePayOrder(order, body);
+                PaymentOrderState.record(mapper, order, false);
+                var message = ServerMsg.PaymentOrderShipRequest_7d000022.newBuilder().setPlayerId(order.getPlayerId()).setUid(order.getId())
+                        .setSdkOrderId(PaymentOrderState.sdkOrderId(order)).build();
+                ship.apply(message).map(result -> {
+                    try (cn.game.util.log.LogContext.Scope s = logSnap.attach()) {
+                        PaymentOrderState.record(mapper, order, result.getSuccess()); return result.getSuccess();
+                    }
+                }).onSuccess(success -> {
+                    try (cn.game.util.log.LogContext.Scope s = logSnap.attach()) {
+                        if (success) { onSuccess(response); } else { onFail(response, 500, "发货未确认"); }
+                    }
+                }).onFailure(failure -> {
+                    try (cn.game.util.log.LogContext.Scope s = logSnap.attach()) {
+                        log.warn("微信支付发货或订单保存未确认 orderId={}", order.getId(), failure);
+                        onFail(response, 500, "发货未确认");
+                    }
+                });
+            }
         } catch (Exception failure) {
             log.warn("微信支付回执受理失败", failure);
             onFail(response, 500, "invalid payment notification");

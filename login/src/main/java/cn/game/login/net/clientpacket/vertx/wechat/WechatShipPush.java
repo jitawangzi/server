@@ -66,18 +66,32 @@ public class WechatShipPush implements BaseVertxHandler {
                     || !PaymentOrderState.matches(order.getTransactionId(), info.TransactionId)) {
                 reply(response, 99999); return;
             }
-            updatePayOrder(bean, order);
-            // 先以条件 SQL 绑定支付事实，冲突并发回执不得先到 Game 再被 Login 拒绝。
-            PaymentOrderState.record(mapper, order, false);
-            var ship = PaymentOrderShipRequest_7d000022.newBuilder().setPlayerId(order.getPlayerId()).setUid(order.getId())
-                    .setSdkOrderId(PaymentOrderState.sdkOrderId(order)).build();
-            shipOrder(ship).map(result -> {
-                PaymentOrderState.record(mapper, order, result.getSuccess());
-                return result.getSuccess() ? 0 : 99999;
-            }).onSuccess(code -> reply(response, code)).onFailure(failure -> {
-                log.warn("微信发货或订单保存未确认 orderId={}", order.getId(), failure);
-                reply(response, 99999);
-            });
+            cn.game.login.net.clientpacket.vertx.VertxRouterConfig.bindAccount(context, order.getThirdUid());
+            String orderPlayerId = order.getPlayerId() != null ? Long.toString(order.getPlayerId()) : null;
+            try (cn.game.util.log.LogContext.Scope payScope = cn.game.util.log.LogContext.push(
+                    orderPlayerId, order.getThirdUid(), null, null, null, null)) {
+                cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
+                updatePayOrder(bean, order);
+                // 先以条件 SQL 绑定支付事实，冲突并发回执不得先到 Game 再被 Login 拒绝。
+                PaymentOrderState.record(mapper, order, false);
+                var ship = PaymentOrderShipRequest_7d000022.newBuilder().setPlayerId(order.getPlayerId()).setUid(order.getId())
+                        .setSdkOrderId(PaymentOrderState.sdkOrderId(order)).build();
+                shipOrder(ship).map(result -> {
+                    try (cn.game.util.log.LogContext.Scope s = logSnap.attach()) {
+                        PaymentOrderState.record(mapper, order, result.getSuccess());
+                        return result.getSuccess() ? 0 : 99999;
+                    }
+                }).onSuccess(code -> {
+                    try (cn.game.util.log.LogContext.Scope s = logSnap.attach()) {
+                        reply(response, code);
+                    }
+                }).onFailure(failure -> {
+                    try (cn.game.util.log.LogContext.Scope s = logSnap.attach()) {
+                        log.warn("微信发货或订单保存未确认 orderId={}", order.getId(), failure);
+                        reply(response, 99999);
+                    }
+                });
+            }
         } catch (Exception failure) {
             log.warn("微信回执解析或受理失败", failure);
             reply(response, 99999);

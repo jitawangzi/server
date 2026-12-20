@@ -69,41 +69,55 @@ public class GmPayOrderSuccessReq implements BaseVertxHandler {
             return;
         }
 
-         ServerMsg.PaymentOrderShipRequest_7d000022 paymentOrderShipRequest_7d000022 =
-        ServerMsg.PaymentOrderShipRequest_7d000022.newBuilder()
-            .setPlayerId(payOrder.getPlayerId())
-            .setUid(payOrder.getId())
-            .setSdkOrderId(cn.game.login.net.clientpacket.vertx.wechat.PaymentOrderState.sdkOrderId(payOrder))
-            .build();
-			Future<ServerMsg.PaymentOrderShipResponse_7d000023> future;
-        future = shipOrder(paymentOrderShipRequest_7d000022);
-        // 派生 Future 接住订单合并异常，避免成功回调抛错后 HTTP 永远不结束。
-        future.map(r -> {
-			if (r.getSuccess()) {
-                if (!Boolean.TRUE.equals(payOrder.getIsDeliver())) {
-                    payOrder.setIsDeliver(true);
-                    payOrder.setCompleteDate(DateUtil.nowDateStr());
-                    payOrder.setCompleteTime(DateUtil.nowTimeStr()) ;
-                }
-                log.info(String.format("补单成功 payOrder:%s", payOrder.toString()));
-                payOrder.setPayState((byte) 2);
-                payOrder.setPayDate(DateUtil.nowDateStr());
-                payOrder.setPayTime(DateUtil.nowTimeStr()) ;
-                cn.game.login.net.clientpacket.vertx.wechat.PaymentOrderState.record(mapper, payOrder, true);
-                audit(id, true);
+         cn.game.login.net.clientpacket.vertx.VertxRouterConfig.bindAccount(context, payOrder.getThirdUid());
+         String orderPlayerId = payOrder.getPlayerId() != null ? Long.toString(payOrder.getPlayerId()) : null;
+         try (cn.game.util.log.LogContext.Scope payScope = cn.game.util.log.LogContext.push(
+                 orderPlayerId, payOrder.getThirdUid(), null, null, null, null)) {
+             cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
+             ServerMsg.PaymentOrderShipRequest_7d000022 paymentOrderShipRequest_7d000022 =
+            ServerMsg.PaymentOrderShipRequest_7d000022.newBuilder()
+                .setPlayerId(payOrder.getPlayerId())
+                .setUid(payOrder.getId())
+                .setSdkOrderId(cn.game.login.net.clientpacket.vertx.wechat.PaymentOrderState.sdkOrderId(payOrder))
+                .build();
+             Future<ServerMsg.PaymentOrderShipResponse_7d000023> future;
+             future = shipOrder(paymentOrderShipRequest_7d000022);
+             // 派生 Future 接住订单合并异常，避免成功回调抛错后 HTTP 永远不结束。
+             future.map(r -> {
+                 try (cn.game.util.log.LogContext.Scope s = logSnap.attach()) {
+                     if (r.getSuccess()) {
+                         if (!Boolean.TRUE.equals(payOrder.getIsDeliver())) {
+                             payOrder.setIsDeliver(true);
+                             payOrder.setCompleteDate(DateUtil.nowDateStr());
+                             payOrder.setCompleteTime(DateUtil.nowTimeStr()) ;
+                         }
+                         log.info(String.format("补单成功 payOrder:%s", payOrder.toString()));
+                         payOrder.setPayState((byte) 2);
+                         payOrder.setPayDate(DateUtil.nowDateStr());
+                         payOrder.setPayTime(DateUtil.nowTimeStr()) ;
+                         cn.game.login.net.clientpacket.vertx.wechat.PaymentOrderState.record(mapper, payOrder, true);
+                         audit(id, true);
 
-            } else {
-                result.put("result", "fail");
-                // 人工补单失败没有新的支付凭据，不修改支付事实或交付状态。
-                log.error(String.format("补单失败 payOrder：%s",payOrder.toString()));
-                audit(id, false);
-            }
-            return result.toString();
-        }).onSuccess(body -> response.end(body)).onFailure(err->{
-            log.warn("人工补单发货或订单合并未确认 orderId={}", id, err);
-            result.put("result", "fail");
-            response.end(result.toString());
-        });
+                     } else {
+                         result.put("result", "fail");
+                         // 人工补单失败没有新的支付凭据，不修改支付事实或交付状态。
+                         log.error(String.format("补单失败 payOrder：%s",payOrder.toString()));
+                         audit(id, false);
+                     }
+                     return result.toString();
+                 }
+             }).onSuccess(body -> {
+                 try (cn.game.util.log.LogContext.Scope s = logSnap.attach()) {
+                     response.end(body);
+                 }
+             }).onFailure(err -> {
+                 try (cn.game.util.log.LogContext.Scope s = logSnap.attach()) {
+                     log.warn("人工补单发货或订单合并未确认 orderId={}", id, err);
+                     result.put("result", "fail");
+                     response.end(result.toString());
+                 }
+             });
+         }
         } catch (Exception failure) {
             log.warn("人工补单受理失败", failure);
             result.put("result", "fail");

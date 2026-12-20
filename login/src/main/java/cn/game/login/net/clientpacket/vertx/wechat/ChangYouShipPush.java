@@ -45,9 +45,15 @@ public class ChangYouShipPush implements BaseVertxHandler {
         var response = context.response().putHeader("content-type", "text/json");
         try {
             ChangYouPaymentNotification notification = ChangYouSdk.getInstance().parsePaymentNotification(context.body().asString());
+            if (notification != null && notification.getReceipt() != null) {
+                cn.game.login.net.clientpacket.vertx.VertxRouterConfig.bindAccount(context, notification.getReceipt().getUserid());
+            }
+            cn.game.util.log.LogContext.Snapshot reqSnap = cn.game.util.log.LogContext.capture();
             processNotification(notification).onComplete(result -> {
-                if (result.failed()) { log.warn("畅游回执未完成，返回失败等待平台核对或重试", result.cause()); }
-                response.end(new JSONObject().fluentPut("status", result.succeeded() ? 1 : 0).toJSONString());
+                try (cn.game.util.log.LogContext.Scope s = reqSnap.attach()) {
+                    if (result.failed()) { log.warn("畅游回执未完成，返回失败等待平台核对或重试", result.cause()); }
+                    response.end(new JSONObject().fluentPut("status", result.succeeded() ? 1 : 0).toJSONString());
+                }
             });
         } catch (Exception failure) {
             log.warn("畅游回执解析失败", failure);
@@ -73,20 +79,29 @@ public class ChangYouShipPush implements BaseVertxHandler {
                     || (StringUtils.isNotEmpty(order.getTransactionId()) && !order.getTransactionId().equals(receipt.getOrgOrderId()))) {
                 return Future.failedFuture("PAYMENT_NOTIFICATION_MISMATCH");
             }
-            return verifyOrder(notification).compose(raw -> {
-                JSONObject verified = JSON.parseObject(raw);
-                if (!Integer.valueOf(200).equals(verified.getInteger("state")) || !"0".equals(verified.getString("data"))) {
-                    return Future.failedFuture("PAYMENT_VERIFICATION_FAILED");
-                }
-                return shipOrder(PaymentOrderShipRequest_7d000022.newBuilder().setPlayerId(order.getPlayerId())
-                        .setUid(order.getId()).setSdkOrderId(receipt.getOrderId()).build());
-            }).compose(result -> {
-                updatePayOrder(notification, order);
-                // 失败也仅记录支付事实，不可回退已由其他通知完成的交付状态。
-                PaymentOrderState.record(mapper, order, result.getSuccess());
-                return result.getSuccess() ? notifyUpdateOrder(notification).mapEmpty()
-                        : Future.failedFuture("PAYMENT_GAME_NOT_COMMITTED");
-            });
+            String orderPlayerId = order.getPlayerId() != null ? Long.toString(order.getPlayerId()) : null;
+            try (cn.game.util.log.LogContext.Scope payScope = cn.game.util.log.LogContext.push(
+                    orderPlayerId, order.getThirdUid(), null, null, null, null)) {
+                cn.game.util.log.LogContext.Snapshot paySnap = cn.game.util.log.LogContext.capture();
+                return verifyOrder(notification).compose(raw -> {
+                    try (cn.game.util.log.LogContext.Scope s = paySnap.attach()) {
+                        JSONObject verified = JSON.parseObject(raw);
+                        if (!Integer.valueOf(200).equals(verified.getInteger("state")) || !"0".equals(verified.getString("data"))) {
+                            return Future.failedFuture("PAYMENT_VERIFICATION_FAILED");
+                        }
+                        return shipOrder(PaymentOrderShipRequest_7d000022.newBuilder().setPlayerId(order.getPlayerId())
+                                .setUid(order.getId()).setSdkOrderId(receipt.getOrderId()).build());
+                    }
+                }).compose(result -> {
+                    try (cn.game.util.log.LogContext.Scope s = paySnap.attach()) {
+                        updatePayOrder(notification, order);
+                        // 失败也仅记录支付事实，不可回退已由其他通知完成的交付状态。
+                        PaymentOrderState.record(mapper, order, result.getSuccess());
+                        return result.getSuccess() ? notifyUpdateOrder(notification).mapEmpty()
+                                : Future.failedFuture("PAYMENT_GAME_NOT_COMMITTED");
+                    }
+                });
+            }
         } catch (Exception failure) {
             log.warn("畅游回执受理失败", failure);
             return Future.failedFuture(failure);
