@@ -11,17 +11,17 @@ import org.apache.logging.log4j.Logger;
 public enum LoggerType {
 
     /* *********************** 公共 ************************* */
-    System,                                                                     // 系统日志，用来输出系统级别的信息，以及工具组件信息
-    Info,                                                                       // Info级别日志
-    Warn,                                                                       // Warn级别日志
-    Error,                                                                      // Error级别日志
-    Net,                                                                        // 网络日志
-    Elapsed,                                                                    // 时间统计日志
-    Combat,                                                                     // 战斗日志
-    NetCheck,                                                                     // 网络监控
-	SystemOut,
-	Stdout,
-	Monitor,
+    System(false),                                                              // 系统日志，用来输出系统级别的信息，以及工具组件信息
+    Info(false),                                                                // Info级别日志
+    Warn(false),                                                                // Warn级别日志
+    Error(false),                                                               // Error级别日志
+    Net(false),                                                                 // 网络日志
+    Elapsed(false),                                                             // 时间统计日志
+    Combat(false),                                                              // 战斗日志
+    NetCheck(false),                                                            // 网络监控
+	SystemOut(false),
+	Stdout(false),
+	Monitor(false),
 
     /* *********************** 一级 ************************* */
     heart("v4"),                                                     // 心跳
@@ -126,13 +126,31 @@ public enum LoggerType {
 
     public final String version;
 
+    private final boolean biLog;
+
     LoggerType() {
         // 现在默认v4版本了
 		this("v4");
     }
 
+    LoggerType(boolean biLog) {
+        logger = LogManager.getLogger(this.name());
+        this.version = "v4";
+        this.biLog = biLog;
+    }
+
     LoggerType(String version) {
         logger = LogManager.getLogger(this.name());
         this.version = version;
+        this.biLog = true;
+    }
+
+    /**
+     * 判断当前日志类型是否属于 BI 业务流水日志（启动预热仅针对此类日志）。
+     *
+     * @return true 表示 BI 流水日志；false 表示系统/公共日志
+     */
+    public boolean isBiLog() {
+        return biLog;
     }
 }

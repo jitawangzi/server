@@ -69,7 +69,7 @@ public class GmPayOrderSuccessReq implements BaseVertxHandler {
             return;
         }
 
-         cn.game.login.net.clientpacket.vertx.VertxRouterConfig.bindAccount(context, payOrder.getThirdUid());
+         cn.game.login.net.clientpacket.vertx.VertxRouterConfig.bindPlayer(context, payOrder.getPlayerId(), payOrder.getThirdUid());
          String orderPlayerId = payOrder.getPlayerId() != null ? Long.toString(payOrder.getPlayerId()) : null;
          try (cn.game.util.log.LogContext.Scope payScope = cn.game.util.log.LogContext.push(
                  orderPlayerId, payOrder.getThirdUid(), null, null, null, null)) {

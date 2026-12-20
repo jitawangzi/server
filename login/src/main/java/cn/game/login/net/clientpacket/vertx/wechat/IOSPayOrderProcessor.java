@@ -150,7 +150,7 @@ public class IOSPayOrderProcessor extends BasePayOrderProcessor {
                     || !PaymentOrderState.matches(order.getMchOrderNo(), transaction.getOutTradeNo())) {
                 onFail(response, 500, "payment mismatch"); return;
             }
-            cn.game.login.net.clientpacket.vertx.VertxRouterConfig.bindAccount(context, order.getThirdUid());
+            cn.game.login.net.clientpacket.vertx.VertxRouterConfig.bindPlayer(context, order.getPlayerId(), order.getThirdUid());
             String orderPlayerId = order.getPlayerId() != null ? Long.toString(order.getPlayerId()) : null;
             try (cn.game.util.log.LogContext.Scope payScope = cn.game.util.log.LogContext.push(
                     orderPlayerId, order.getThirdUid(), null, null, null, null)) {
@@ -303,7 +303,8 @@ public class IOSPayOrderProcessor extends BasePayOrderProcessor {
 		}
 		IOSPayOrderProcessor.jsapiTicket = jsapiTicket;
 		IOSPayOrderProcessor.jsapiTicketExpiresTimer = l;
-		log.info(String.format("更新jsapiTicket成功 jsapiTicket:%s, jsapiTicketExpiresTimer:%s", jsapiTicket, jsapiTicketExpiresTimer));
+		log.info(String.format("更新jsapiTicket成功 jsapiTicket:%s, jsapiTicketExpiresTimer:%s",
+				cn.game.util.log.LogContext.maskSecret(jsapiTicket), jsapiTicketExpiresTimer));
 
 	}
 
@@ -313,7 +314,8 @@ public class IOSPayOrderProcessor extends BasePayOrderProcessor {
 		}
 		IOSPayOrderProcessor.accessToken = accessToken;
 		IOSPayOrderProcessor.accessTokenExpiresTimer = accessTokenExpiresTimer;
-		log.info(String.format("更新access_token成功 accessToken:%s, accessTokenExpiresTimer:%s", accessToken, accessTokenExpiresTimer));
+		log.info(String.format("更新access_token成功 accessToken:%s, accessTokenExpiresTimer:%s",
+				cn.game.util.log.LogContext.maskSecret(accessToken), accessTokenExpiresTimer));
 	}
 
 	@Override

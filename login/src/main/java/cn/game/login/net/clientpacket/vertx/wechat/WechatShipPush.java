@@ -66,7 +66,7 @@ public class WechatShipPush implements BaseVertxHandler {
                     || !PaymentOrderState.matches(order.getTransactionId(), info.TransactionId)) {
                 reply(response, 99999); return;
             }
-            cn.game.login.net.clientpacket.vertx.VertxRouterConfig.bindAccount(context, order.getThirdUid());
+            cn.game.login.net.clientpacket.vertx.VertxRouterConfig.bindPlayer(context, order.getPlayerId(), order.getThirdUid());
             String orderPlayerId = order.getPlayerId() != null ? Long.toString(order.getPlayerId()) : null;
             try (cn.game.util.log.LogContext.Scope payScope = cn.game.util.log.LogContext.push(
                     orderPlayerId, order.getThirdUid(), null, null, null, null)) {

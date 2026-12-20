@@ -202,4 +202,21 @@ public class LogContextAndJsonLayoutTest {
 		Assertions.assertEquals("loginserver", LoggerManager.resolveDefaultService(cn.game.util.ServerType.Login));
 		Assertions.assertEquals("app", LoggerManager.resolveDefaultService(null));
 	}
+
+	@Test
+	public void testMaskSecretAndBiLogFlag() {
+		Assertions.assertNull(LogContext.maskSecret(null));
+		Assertions.assertEquals("", LogContext.maskSecret(""));
+		Assertions.assertEquals("***", LogContext.maskSecret("12345678"));
+		Assertions.assertEquals("abcd***wxyz", LogContext.maskSecret("abcdef123456wxyz"));
+
+		Assertions.assertFalse(LoggerType.System.isBiLog());
+		Assertions.assertFalse(LoggerType.Stdout.isBiLog());
+		Assertions.assertFalse(LoggerType.Warn.isBiLog());
+		Assertions.assertFalse(LoggerType.Error.isBiLog());
+		Assertions.assertFalse(LoggerType.Monitor.isBiLog());
+		Assertions.assertTrue(LoggerType.login.isBiLog());
+		Assertions.assertTrue(LoggerType.recharge.isBiLog());
+		Assertions.assertTrue(LoggerType.rank.isBiLog());
+	}
 }

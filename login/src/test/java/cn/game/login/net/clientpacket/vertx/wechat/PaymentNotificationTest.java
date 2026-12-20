@@ -208,6 +208,50 @@ class PaymentNotificationTest {
         f.wechat().handle(conflict.context); Assertions.assertEquals(2, f.ships.get()); Assertions.assertEquals(1, conflict.ends.get());
     }
 
+    /** 支付入口均须将 player_id 与 account_id 回填至 RoutingContext，供结束/失败日志复用。 */
+    @Test void paymentEntriesBindPlayerAndAccountToRoutingContext() {
+        org.apache.logging.log4j.ThreadContext.clearMap();
+        try {
+            var gmFix = new EntryFixture();
+            try (var s = cn.game.util.log.LogContext.push(null, null, "login_test", "tr_gm", null, "POST /gm/payOrderSuccess")) {
+                gmFix.gm().handle(gmFix.http.context);
+                Assertions.assertEquals("8291", gmFix.http.attrs.get(cn.game.login.net.clientpacket.vertx.VertxRouterConfig.CTX_PLAYER_ID));
+                Assertions.assertEquals("user-91", gmFix.http.attrs.get(cn.game.login.net.clientpacket.vertx.VertxRouterConfig.CTX_ACCOUNT_ID));
+            }
+            Assertions.assertNull(cn.game.util.log.LogContext.currentPlayerId());
+            Assertions.assertNull(cn.game.util.log.LogContext.currentAccountId());
+
+            var wxFix = new EntryFixture();
+            try (var s = cn.game.util.log.LogContext.push(null, null, "login_test", "tr_wx", null, "POST /wechat/ship/push")) {
+                wxFix.wechat().handle(wxFix.http.context);
+                Assertions.assertEquals("8291", wxFix.http.attrs.get(cn.game.login.net.clientpacket.vertx.VertxRouterConfig.CTX_PLAYER_ID));
+                Assertions.assertEquals("user-91", wxFix.http.attrs.get(cn.game.login.net.clientpacket.vertx.VertxRouterConfig.CTX_ACCOUNT_ID));
+            }
+            Assertions.assertNull(cn.game.util.log.LogContext.currentPlayerId());
+
+            var iosFix = new EntryFixture();
+            try (var s = cn.game.util.log.LogContext.push(null, null, "login_test", "tr_ios", null, "POST /wechat/notify")) {
+                iosFix.ios();
+                Assertions.assertEquals("8291", iosFix.http.attrs.get(cn.game.login.net.clientpacket.vertx.VertxRouterConfig.CTX_PLAYER_ID));
+                Assertions.assertEquals("user-91", iosFix.http.attrs.get(cn.game.login.net.clientpacket.vertx.VertxRouterConfig.CTX_ACCOUNT_ID));
+            }
+            Assertions.assertNull(cn.game.util.log.LogContext.currentPlayerId());
+
+            var cyFix = new Fixture();
+            var cyHttp = new HttpFixture();
+            try (var s = cn.game.util.log.LogContext.push(null, null, "login_test", "tr_cy", null, "POST /changyou/ship/push")) {
+                cyFix.handler.processNotification(cyFix.notification, cyHttp.context);
+                Assertions.assertEquals("8291", cyHttp.attrs.get(cn.game.login.net.clientpacket.vertx.VertxRouterConfig.CTX_PLAYER_ID));
+                Assertions.assertEquals("user-91", cyHttp.attrs.get(cn.game.login.net.clientpacket.vertx.VertxRouterConfig.CTX_ACCOUNT_ID));
+                Assertions.assertEquals("8291", cn.game.util.log.LogContext.currentPlayerId());
+                Assertions.assertEquals("user-91", cn.game.util.log.LogContext.currentAccountId());
+            }
+            Assertions.assertNull(cn.game.util.log.LogContext.currentPlayerId());
+        } finally {
+            org.apache.logging.log4j.ThreadContext.clearMap();
+        }
+    }
+
     /** 仅替换存储、Game RPC、GM 审计和签名边界，入口参数与响应真实执行。 */
     private static final class EntryFixture {
         final HttpFixture http = new HttpFixture();
@@ -266,6 +310,7 @@ class PaymentNotificationTest {
         String id = "91", body = "";
         String payload = "{\"OutTradeNo\":\"91\",\"OpenId\":\"user-91\",\"WeChatPayInfo\":{\"MchOrderNo\":\"mch-91\",\"TransactionId\":\"txn-91\"},\"GoodsInfo\":{\"OrigPrice\":1200,\"ActualPrice\":1200,\"Quantity\":2}}";
         int status = 200; final AtomicInteger ends = new AtomicInteger();
+        final java.util.Map<String, Object> attrs = new java.util.HashMap<>();
         final io.vertx.core.http.HttpServerResponse response = proxy(io.vertx.core.http.HttpServerResponse.class, (p,m,a) -> {
             if (m.getName().equals("end")) { ends.incrementAndGet(); body = a == null || a.length == 0 ? "" : a[0].toString(); return Future.succeededFuture(); }
             if (m.getName().equals("setStatusCode")) { status = (int)a[0]; }
@@ -279,7 +324,12 @@ class PaymentNotificationTest {
             if (m.getName().equals("asString")) { return com.alibaba.fastjson2.JSON.toJSONString(java.util.Map.of("MiniGame", java.util.Map.of("Payload", payload))); } return null;
         });
         final io.vertx.ext.web.RoutingContext context = proxy(io.vertx.ext.web.RoutingContext.class, (p,m,a) -> switch(m.getName()) {
-            case "response" -> response; case "request" -> request; case "body" -> requestBody; default -> null;
+            case "response" -> response;
+            case "request" -> request;
+            case "body" -> requestBody;
+            case "put" -> { attrs.put(String.valueOf(a[0]), a[1]); yield p; }
+            case "get" -> attrs.get(String.valueOf(a[0]));
+            default -> null;
         });
         /** @param type HTTP 接口类型 @param handler 调用记录器 @return 无网络接口实例 */
         private static <T> T proxy(Class<T> type, java.lang.reflect.InvocationHandler handler) {

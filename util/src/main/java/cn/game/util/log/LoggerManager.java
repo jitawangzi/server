@@ -29,10 +29,13 @@ public class LoggerManager {
 	 * @param serverType 服务类型，用于区分是否预热 BI 流水日志
 	 * @throws Exception 找不到配置文件或路径解析失败时抛出
 	 */
-	public static void init(String nodeId, ServerType serverType) throws Exception {
+	public static synchronized void init(String nodeId, ServerType serverType) throws Exception {
 		if (initialized) {
 			return;
 		}
+		// 提前设置异步 Logger 上下文选择器，避免 configureLog4j2() 之后的本地/单测首次初始化落回同步模式
+		setDefaultProperty("Log4jContextSelector", "org.apache.logging.log4j.core.async.AsyncLoggerContextSelector");
+
 		String logPath = ConfigUtil.getConfig("SEVER_PATH");
 		if (logPath == null) {
 			logPath = "..";
@@ -61,9 +64,6 @@ public class LoggerManager {
 
 		// 配置log4j2配置文件路径
 		configureLog4j2();
-
-		// 使用异步日志
-		System.setProperty("Log4jContextSelector", "org.apache.logging.log4j.core.async.AsyncLoggerContextSelector");
 
 		// 仅游戏服需要预热 BI 流水文件，避免 LoginServer/CrossServer 向 Root 和 app.jsonl 刷出大量 null 行。
 		if (serverType == null || serverType == ServerType.Game) {
@@ -154,7 +154,13 @@ public class LoggerManager {
 
     private static void flushAll() {
         for (LoggerType loggerType : LoggerType.values()) {
-			loggerType.logger.info("null");
+            if (!loggerType.isBiLog()) {
+                continue;
+            }
+            if (loggerType.logger instanceof org.apache.logging.log4j.core.Logger coreLogger && coreLogger.isAdditive()) {
+                continue;
+            }
+            loggerType.logger.info("null");
         }
     }
 }

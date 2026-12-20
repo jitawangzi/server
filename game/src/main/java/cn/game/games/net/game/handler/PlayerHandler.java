@@ -912,7 +912,7 @@ public class PlayerHandler extends GameBaseHandler {
 		String passportSessionId = req.getSessionId();
 //		String serverId = req.getServerId();
 		boolean reconnect = req.getReconnect();
-		log.info("passportSessionId : " + passportSessionId + " start login");
+		log.info("passportSessionId : " + cn.game.util.log.LogContext.maskSecret(passportSessionId) + " start login");
 		int canLogin = GameServerStatus.getInstance().canLogin(req.getVerstion());
 		if (canLogin > 0) {
 //			handleLoginFailure(null, ErrorMsgEnum.version_mismatch.ID, (GameClient) client, passportSessionId);
@@ -922,6 +922,10 @@ public class PlayerHandler extends GameBaseHandler {
 		GameClient newGameClient = (GameClient) client;
 
 		Account account = new Account(req);
+		cn.game.util.log.LogContext.updatePlayer(
+				reconnect && oldGameClient != null ? oldGameClient.getPlayerId() : 0L,
+				account.accountId,
+				account.serverId);
 		LoginPlayerUidResponse_7d000019 uidResponse = AsyncUtils.await(getPlayerUid(passportSessionId)); 
 		long uid = uidResponse.getUid();
 		if (PlayerManager.getInstance().isForbidAccount(newGameClient.getPlayerId())) {
@@ -933,10 +937,6 @@ public class PlayerHandler extends GameBaseHandler {
 //		account.deviceId = uidResponse.getDeviceId();
 
 		newGameClient.setSessionId(passportSessionId);
-		cn.game.util.log.LogContext.updatePlayer(
-				reconnect && oldGameClient != null ? oldGameClient.getPlayerId() : 0L,
-				account.accountId,
-				account.serverId);
 		if (reconnect) { // 客户端主动重连
 			boolean isReallyReconnect = PlayerHelper.reconnect(newGameClient, reconnect,
 					oldGameClient == null ? 0 : oldGameClient.getPlayerId(), account);
@@ -998,7 +998,7 @@ public class PlayerHandler extends GameBaseHandler {
 		PlayerMsg.PlayerLoginRequest_01000001 req = (PlayerLoginRequest_01000001) message;
 		String passportSessionId = req.getSessionId();
 		boolean reconnect = req.getReconnect();
-		log.info("passportSessionId : " + passportSessionId + " start login");
+		log.info("passportSessionId : " + cn.game.util.log.LogContext.maskSecret(passportSessionId) + " start login");
 		int canLogin = GameServerStatus.getInstance().canLogin(req.getVerstion());
 		if (canLogin > 0) {
 //			handleLoginFailure(null, ErrorMsgEnum.version_mismatch.ID, (GameClient) client, passportSessionId);
@@ -1010,6 +1010,7 @@ public class PlayerHandler extends GameBaseHandler {
 		GameClient newGameClient = (GameClient) client;
 
 		Account account = new Account(req);
+		cn.game.util.log.LogContext.updatePlayer(playerId, account.accountId, account.serverId);
 		String sererId = account.serverId; 
 		if (!StringUtils.isEmpty(sererId)) {
 			boolean checkValidServer = ServerContext.getInstance().getValidGameService().checkValidServer(sererId); 
@@ -1025,7 +1026,6 @@ public class PlayerHandler extends GameBaseHandler {
 
 		try {
 			newGameClient.setSessionId(passportSessionId);
-			cn.game.util.log.LogContext.updatePlayer(playerId, account.accountId, account.serverId);
 			if (reconnect) { // 客户端主动重连
 				boolean isReallyReconnect = PlayerHelper.reconnect(newGameClient, reconnect, playerId, account);
 //			if (!isReallyReconnect) {
@@ -1171,7 +1171,7 @@ public class PlayerHandler extends GameBaseHandler {
 
 	private void handleLoginFailure(Throwable throwable, int errorCode, GameClient client, String passportSessionId) {
 
-		log.error("player session  " + passportSessionId + " login error ", throwable);
+		log.error("player session  " + cn.game.util.log.LogContext.maskSecret(passportSessionId) + " login error ", throwable);
 		// 没有手动指定错误码
 		if (errorCode <= 0) {
 			if (throwable instanceof LogicException) {

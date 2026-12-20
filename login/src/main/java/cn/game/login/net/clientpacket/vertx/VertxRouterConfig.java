@@ -33,6 +33,9 @@ public class VertxRouterConfig {
 	/** RoutingContext 中保存已解析账号 ID 的键名，供 endHandler 与 failureHandler 复用。 */
 	public static final String CTX_ACCOUNT_ID = "accountId";
 
+	/** RoutingContext 中保存已解析玩家 ID 的键名，供 endHandler 与 failureHandler 复用。 */
+	public static final String CTX_PLAYER_ID = "playerId";
+
 	/** 外部透传 X-Trace-Id 白名单，防止超长或特殊字符日志注入。 */
 	private static final java.util.regex.Pattern SAFE_TRACE_ID_PATTERN = java.util.regex.Pattern.compile("^[A-Za-z0-9_-]{1,64}$");
 
@@ -70,6 +73,25 @@ public class VertxRouterConfig {
 		if (ctx != null) {
 			ctx.put(CTX_ACCOUNT_ID, trimmed);
 		}
+	}
+
+	/**
+	 * 绑定已解析的玩家 ID 与账号 ID 到当前线程日志上下文与 HTTP RoutingContext，
+	 * 供响应结束日志、失败日志及外层回调复用。
+	 *
+	 * @param ctx       HTTP 路由上下文，可为空
+	 * @param playerId  玩家 ID，大于 0 时写入
+	 * @param accountId 账号标识，非空时写入
+	 */
+	public static void bindPlayer(RoutingContext ctx, Long playerId, String accountId) {
+		if (playerId != null && playerId > 0) {
+			String pid = Long.toString(playerId);
+			LogContext.updatePlayer(playerId, accountId, null);
+			if (ctx != null) {
+				ctx.put(CTX_PLAYER_ID, pid);
+			}
+		}
+		bindAccount(ctx, accountId);
 	}
 
 	@Autowired
@@ -131,8 +153,9 @@ public class VertxRouterConfig {
 			// 响应结束回调
 			ctx.response().endHandler(v -> {
 				long duration = System.currentTimeMillis() - startTime;
+				String playerId = ctx.get(CTX_PLAYER_ID);
 				String accountId = ctx.get(CTX_ACCOUNT_ID);
-				try (LogContext.Scope logScope = LogContext.push(null, accountId, serverId, requestId, null, msgName)) {
+				try (LogContext.Scope logScope = LogContext.push(playerId, accountId, serverId, requestId, null, msgName)) {
 					logger.info("[{}] Response {} ({} ms) [Size: {}b]", requestId, ctx.response().getStatusCode(), duration,
 							ctx.response().bytesWritten());
 				}
@@ -158,11 +181,12 @@ public class VertxRouterConfig {
 		return ctx -> {
 			Throwable error = ctx.failure();
 			String requestId = ctx.get("requestId");
+			String playerId = ctx.get(CTX_PLAYER_ID);
 			String accountId = ctx.get(CTX_ACCOUNT_ID);
 			String serverId = ServerContext.getInstance().getServerId();
 			String msgName = ctx.request().method() + " " + ctx.request().path();
 
-			try (LogContext.Scope logScope = LogContext.push(null, accountId, serverId, requestId, null, msgName)) {
+			try (LogContext.Scope logScope = LogContext.push(playerId, accountId, serverId, requestId, null, msgName)) {
 				// 记录完整错误堆栈
 				logger.error("[{}] Request failed: {} {}", requestId, ctx.statusCode(), error != null ? error.getMessage() : "unknown", error);
 			}
@@ -194,10 +218,11 @@ public class VertxRouterConfig {
 	private Handler<RoutingContext> wrapWithLogContext(Handler<RoutingContext> handler) {
 		return ctx -> {
 			String requestId = ctx.get("requestId");
+			String playerId = ctx.get(CTX_PLAYER_ID);
 			String accountId = ctx.get(CTX_ACCOUNT_ID);
 			String serverId = ServerContext.getInstance().getServerId();
 			String msgName = ctx.request().method() + " " + ctx.request().path();
-			try (LogContext.Scope logScope = LogContext.push(null, accountId, serverId, requestId, null, msgName)) {
+			try (LogContext.Scope logScope = LogContext.push(playerId, accountId, serverId, requestId, null, msgName)) {
 				handler.handle(ctx);
 			}
 		};

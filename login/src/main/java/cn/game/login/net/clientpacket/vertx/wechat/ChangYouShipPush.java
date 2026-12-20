@@ -48,8 +48,10 @@ public class ChangYouShipPush implements BaseVertxHandler {
             if (notification != null && notification.getReceipt() != null) {
                 cn.game.login.net.clientpacket.vertx.VertxRouterConfig.bindAccount(context, notification.getReceipt().getUserid());
             }
+            Future<Void> future = processNotification(notification, context);
+            // 在解析订单并绑定 player_id/account_id 后再捕获快照，确保外层失败日志包含完整玩家上下文
             cn.game.util.log.LogContext.Snapshot reqSnap = cn.game.util.log.LogContext.capture();
-            processNotification(notification).onComplete(result -> {
+            future.onComplete(result -> {
                 try (cn.game.util.log.LogContext.Scope s = reqSnap.attach()) {
                     if (result.failed()) { log.warn("畅游回执未完成，返回失败等待平台核对或重试", result.cause()); }
                     response.end(new JSONObject().fluentPut("status", result.succeeded() ? 1 : 0).toJSONString());
@@ -63,6 +65,11 @@ public class ChangYouShipPush implements BaseVertxHandler {
 
     /** @param notification 已解析回执 @return 验单、Game 保存、Login 单调落库及平台更新均成功后的结果 */
     protected Future<Void> processNotification(ChangYouPaymentNotification notification) {
+        return processNotification(notification, null);
+    }
+
+    /** @param notification 已解析回执 @param context HTTP 路由上下文，可为空；非空时将订单玩家身份回填至外层日志与响应结束日志 @return 验单、Game 保存、Login 单调落库及平台更新均成功后的结果 */
+    protected Future<Void> processNotification(ChangYouPaymentNotification notification, RoutingContext context) {
         try {
             PayOrderMapper mapper = paymentMapper();
             PayOrder order = mapper.selectByPrimaryKey(notification.getPushInfo().getGameOrderId());
@@ -78,6 +85,9 @@ public class ChangYouShipPush implements BaseVertxHandler {
                     || (StringUtils.isNotEmpty(order.getThirdOrderId()) && !order.getThirdOrderId().equals(receipt.getOrderId()))
                     || (StringUtils.isNotEmpty(order.getTransactionId()) && !order.getTransactionId().equals(receipt.getOrgOrderId()))) {
                 return Future.failedFuture("PAYMENT_NOTIFICATION_MISMATCH");
+            }
+            if (context != null) {
+                cn.game.login.net.clientpacket.vertx.VertxRouterConfig.bindPlayer(context, order.getPlayerId(), order.getThirdUid());
             }
             String orderPlayerId = order.getPlayerId() != null ? Long.toString(order.getPlayerId()) : null;
             try (cn.game.util.log.LogContext.Scope payScope = cn.game.util.log.LogContext.push(

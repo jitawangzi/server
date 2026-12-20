@@ -176,6 +176,23 @@ public final class LogContext {
 	}
 
 	/**
+	 * 对敏感凭据做本地日志脱敏（仅保留前 4 后 4 位，短串统一掩码为 {@code ***}），
+	 * 避免明文落入应用磁盘文件。
+	 *
+	 * @param raw 原始凭据字符串
+	 * @return 脱敏后的字符串
+	 */
+	public static String maskSecret(String raw) {
+		if (raw == null || raw.isEmpty()) {
+			return raw;
+		}
+		if (raw.length() <= 8) {
+			return "***";
+		}
+		return raw.substring(0, 4) + "***" + raw.substring(raw.length() - 4);
+	}
+
+	/**
 	 * 读取当前线程的 trace_id。
 	 *
 	 * @return 当前 trace_id，未设置时返回 null
