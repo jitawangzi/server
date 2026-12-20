@@ -50,7 +50,7 @@ public class VertxRegisterReq implements BaseVertxHandler {
 //		}
 		String account = from.getAccount();
 		String pwd = from.getPwd();
-		cn.game.util.log.LogContext.updateAccount(account);
+		VertxRouterConfig.bindAccount(context, account);
 //		System.err.println(account);
 //		System.err.println(pwd);
 //		JsonObject bodyAsJson = context.getBodyAsJson();
@@ -64,28 +64,31 @@ public class VertxRegisterReq implements BaseVertxHandler {
 			return;
 		}
 
-		RedisUtil.getAndRunAsync(CacheType.F_USER_NAME_ID.key(account), ret -> {
+		cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
+		RedisUtil.getAndRunAsync(CacheType.F_USER_NAME_ID.key(account), logSnap.wrapConsumer(ret -> {
 			if (ret != null) {
 				HttpResult httpResult = HttpResult.newBuilder().setErrorMsg("账号已经存在").setErrorCode(AccountErrorCode.ACCOUNT_EXIST).build();
 				response.end(Buffer.buffer(resp.setResult(httpResult).build().toByteArray()));
 				return;
 			}
-			VxHolder.vertx.executeBlocking(() -> {
+			VxHolder.vertx.executeBlocking(logSnap.wrapCallable(() -> {
 				return UserHelper.createUser(account, pwd, "official", account, "");
-			}, false).onComplete(ar -> {
-				if (ar.succeeded()) {
-					response.end(Buffer.buffer(resp.build().toByteArray()));
-				} else {
-					log.error("createUser error ", ar.cause());
-					HttpResult httpResult = HttpResult.newBuilder()
-							.setErrorMsg("账号可能已经存在")
-							.setErrorCode(AccountErrorCode.ACCOUNT_EXIST)
-							.build();
-					response.end(Buffer.buffer(resp.setResult(httpResult).build().toByteArray()));
-					context.fail(ar.cause());
+			}), false).onComplete(ar -> {
+				try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
+					if (ar.succeeded()) {
+						response.end(Buffer.buffer(resp.build().toByteArray()));
+					} else {
+						log.error("createUser error ", ar.cause());
+						HttpResult httpResult = HttpResult.newBuilder()
+								.setErrorMsg("账号可能已经存在")
+								.setErrorCode(AccountErrorCode.ACCOUNT_EXIST)
+								.build();
+						response.end(Buffer.buffer(resp.setResult(httpResult).build().toByteArray()));
+						context.fail(ar.cause());
+					}
 				}
 			});
-		});
+		}));
 	}
 
 //	@Override

@@ -55,11 +55,12 @@ public class LoginServer {
 	public void start(String[] args) throws Exception {
 		long start = System.currentTimeMillis();
 		String serverId = GameUtil.parseServerId(args, ServerType.Login);
-        cn.game.core.runtime.RuntimeStartup.verify(serverId);
 		if ("apollo".equalsIgnoreCase(System.getProperty("log4j2.source"))) {
+			cn.game.core.runtime.RuntimeStartup.verify(serverId);
 			Log4j2ApolloLoader.getInstance().init();
 		} else {
 			cn.game.util.log.LoggerManager.init(serverId, ServerType.Login);
+			cn.game.core.runtime.RuntimeStartup.verify(serverId);
 		}
 
 		LoggerType.Stdout.logger.info("正在启动登录服...");

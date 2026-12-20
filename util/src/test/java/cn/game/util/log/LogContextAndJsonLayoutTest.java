@@ -1,6 +1,7 @@
 package cn.game.util.log;
 
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.apache.logging.log4j.Level;
 import org.apache.logging.log4j.core.LogEvent;
@@ -96,5 +97,101 @@ public class LogContextAndJsonLayoutTest {
 		Assertions.assertTrue(node.get("stack").asText().contains("IllegalStateException: boom"));
 		Assertions.assertTrue(node.get("stack").asText().contains("at cn.game.util.log.LogContextAndJsonLayoutTest"),
 				"stack 必须保留完整栈帧而不是在首行换行处被截断");
+	}
+
+	@Test
+	public void testUpdatePlayerAndAccountCleanedOnScopeClose() {
+		Assertions.assertNull(LogContext.currentPlayerId());
+		Assertions.assertNull(LogContext.currentAccountId());
+		Assertions.assertNull(LogContext.currentServerId());
+
+		// 登录服场景：push 传入 accountId=null，作用域内通过 updateAccount 写入，离开后必须被清除
+		try (LogContext.Scope scope = LogContext.push(null, null, "login_test", "trace_login_1", null, "POST /account/register")) {
+			Assertions.assertNull(LogContext.currentAccountId());
+			LogContext.updateAccount("acc_leak");
+			Assertions.assertEquals("acc_leak", LogContext.currentAccountId());
+		}
+		Assertions.assertNull(LogContext.currentAccountId());
+		Assertions.assertNull(LogContext.currentServerId());
+		Assertions.assertNull(LogContext.currentTraceId());
+		Assertions.assertNull(LogContext.currentMsgName());
+
+		// 游戏服登录场景：push 传入 playerId=null/accountId=null，作用域内 updatePlayer 后离开必须全部恢复
+		try (LogContext.Scope scope = LogContext.push(null, null, "game_test", "trace_game_1", "0x01000001", "PlayerLoginRequest")) {
+			LogContext.updatePlayer(8888L, "acc_8888", "s2");
+			Assertions.assertEquals("8888", LogContext.currentPlayerId());
+			Assertions.assertEquals("acc_8888", LogContext.currentAccountId());
+			Assertions.assertEquals("s2", LogContext.currentServerId());
+		}
+		Assertions.assertNull(LogContext.currentPlayerId());
+		Assertions.assertNull(LogContext.currentAccountId());
+		Assertions.assertNull(LogContext.currentServerId());
+		Assertions.assertNull(LogContext.currentTraceId());
+		Assertions.assertNull(LogContext.currentMsgId());
+		Assertions.assertNull(LogContext.currentMsgName());
+
+		// MailboxProcessor 场景：pushPlayer(0L) 与 pushPlayer(1001L) 内 updatePlayer 后离开也必须清理
+		try (LogContext.Scope scope = LogContext.pushPlayer(0L)) {
+			LogContext.updatePlayer(1001L, "acc_x", "s_x");
+			Assertions.assertEquals("1001", LogContext.currentPlayerId());
+		}
+		Assertions.assertNull(LogContext.currentPlayerId());
+		Assertions.assertNull(LogContext.currentAccountId());
+		Assertions.assertNull(LogContext.currentServerId());
+
+		try (LogContext.Scope scope = LogContext.pushPlayer(1001L)) {
+			LogContext.updatePlayer(1001L, "acc_y", "s_y");
+			Assertions.assertEquals("acc_y", LogContext.currentAccountId());
+		}
+		Assertions.assertNull(LogContext.currentPlayerId());
+		Assertions.assertNull(LogContext.currentAccountId());
+		Assertions.assertNull(LogContext.currentServerId());
+	}
+
+	@Test
+	public void testSnapshotCaptureAndAsyncWrap() throws Exception {
+		LogContext.Snapshot snap;
+		try (LogContext.Scope scope = LogContext.push("9527", "acc_9527", "s9", "0123456789abcdef", "0x01000002", "POST /login")) {
+			snap = LogContext.capture();
+		}
+		Assertions.assertNull(LogContext.currentTraceId());
+
+		// 在已有其他上下文的线程中执行 wrap 任务，执行期间为快照值，结束后精确恢复原线程上下文
+		try (LogContext.Scope other = LogContext.push("1111", "acc_other", "s1", "fedcba9876543210", "0x02000001", "OtherMsg")) {
+			snap.wrap(() -> {
+				Assertions.assertEquals("9527", LogContext.currentPlayerId());
+				Assertions.assertEquals("acc_9527", LogContext.currentAccountId());
+				Assertions.assertEquals("s9", LogContext.currentServerId());
+				Assertions.assertEquals("0123456789abcdef", LogContext.currentTraceId());
+				Assertions.assertEquals("0x01000002", LogContext.currentMsgId());
+				Assertions.assertEquals("POST /login", LogContext.currentMsgName());
+			}).run();
+			Assertions.assertEquals("1111", LogContext.currentPlayerId());
+			Assertions.assertEquals("acc_other", LogContext.currentAccountId());
+			Assertions.assertEquals("s1", LogContext.currentServerId());
+			Assertions.assertEquals("fedcba9876543210", LogContext.currentTraceId());
+			Assertions.assertEquals("0x02000001", LogContext.currentMsgId());
+			Assertions.assertEquals("OtherMsg", LogContext.currentMsgName());
+		}
+
+		// 验证 wrapConsumer / wrapBiConsumer / wrapCallable 跨线程透传
+		AtomicReference<String> captured = new AtomicReference<>();
+		Thread t = new Thread(() -> {
+			snap.wrapConsumer(v -> captured.set(LogContext.currentTraceId() + "|" + LogContext.currentAccountId() + "|" + v)).accept("ok");
+			Assertions.assertNull(LogContext.currentTraceId());
+			Assertions.assertNull(LogContext.currentAccountId());
+		});
+		t.start();
+		t.join();
+		Assertions.assertEquals("0123456789abcdef|acc_9527|ok", captured.get());
+
+		String callResult = snap.wrapCallable(() -> LogContext.currentMsgName() + ":" + LogContext.currentPlayerId()).call();
+		Assertions.assertEquals("POST /login:9527", callResult);
+		Assertions.assertNull(LogContext.currentTraceId());
+
+		AtomicReference<String> biCaptured = new AtomicReference<>();
+		snap.wrapBiConsumer((a, b) -> biCaptured.set(LogContext.currentServerId() + ":" + a + ":" + b)).accept("x", "y");
+		Assertions.assertEquals("s9:x:y", biCaptured.get());
+		Assertions.assertNull(LogContext.currentServerId());
 	}
 }

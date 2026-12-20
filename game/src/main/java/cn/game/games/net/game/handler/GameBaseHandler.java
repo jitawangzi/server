@@ -25,9 +25,6 @@ public abstract class GameBaseHandler extends BaseHandler {
     public void dispatch(NetClient client, IProtocol<?> protocol) {
         long playerId = client != null ? client.getPlayerId() : 0L;
         int msgId = protocol != null ? protocol.getMsgID() : 0;
-        String msgName = protocol != null
-                ? (protocol.getData() != null ? protocol.getData().getClass().getSimpleName() : protocol.getClass().getSimpleName())
-                : "UnknownProtocol";
         String accountId = null;
         String serverId = ServerContext.getInstance().getServerId();
         if (playerId > 0) {
@@ -39,12 +36,20 @@ public abstract class GameBaseHandler extends BaseHandler {
                 }
             }
         }
-        String traceId = LogContext.currentTraceId();
-        if (traceId == null) {
-            traceId = LogContext.newTraceId();
-        }
+        String existingTraceId = LogContext.currentTraceId();
+        boolean hasOuterProtocolContext = existingTraceId != null
+                && LogContext.currentMsgId() != null
+                && LogContext.currentMsgName() != null;
         boolean hasExistingTrace = RequestTraceService.getInstance().getCurrentBuilder() != null;
         boolean record = !hasExistingTrace && RequestTraceService.getInstance().isRecording(playerId);
+        // 外层 IdVirtualThreadProcessor 已压入 traceId/msgId/msgName 时跳过重复计算，仅补充账号与真实逻辑区服。
+        String msgName = (record || !hasOuterProtocolContext)
+                ? (protocol != null
+                        ? (protocol.getData() != null ? protocol.getData().getClass().getSimpleName() : protocol.getClass().getSimpleName())
+                        : "UnknownProtocol")
+                : null;
+        String traceId = hasOuterProtocolContext ? null : (existingTraceId != null ? existingTraceId : LogContext.newTraceId());
+        String msgIdHex = (!hasOuterProtocolContext && msgId != 0) ? HexUtil.toHexString(msgId) : null;
         RequestTraceService.TraceBuilder trace = null;
         if (record) {
             int seq = protocol != null ? protocol.getSeq() : 0;
@@ -58,7 +63,7 @@ public abstract class GameBaseHandler extends BaseHandler {
                 accountId,
                 serverId,
                 traceId,
-                msgId != 0 ? HexUtil.toHexString(msgId) : null,
+                msgIdHex,
                 msgName)) {
             super.dispatch(client, protocol);
         }

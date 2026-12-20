@@ -1,15 +1,17 @@
 package cn.game.util.log;
 
-import java.util.HashMap;
-import java.util.Map;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 
 import org.apache.logging.log4j.ThreadContext;
 
 /**
  * 统一结构化日志上下文工具，基于 Log4j2 {@link ThreadContext} 维护请求与玩家维度追踪字段。
- * 所有 {@code push*} 方法返回 {@link Scope}，在 {@code try-with-resources} 结束时精确恢复旧值，
- * 避免虚拟线程或线程池复用导致的串号污染。
+ * 所有 {@code push*} 方法返回 {@link Scope}，在进入时无条件快照全部 6 个追踪键，
+ * 在 {@code try-with-resources} 结束时精确恢复或清理旧值，避免虚拟线程、线程池复用或
+ * 作用域内原地 {@code updatePlayer}/{@code updateAccount} 导致的串号污染。
  */
 public final class LogContext {
 
@@ -56,7 +58,8 @@ public final class LogContext {
 	}
 
 	/**
-	 * 进入完整的请求级日志上下文作用域，仅覆盖非空参数并在关闭时恢复原值。
+	 * 进入完整的请求级日志上下文作用域：无条件快照全部 6 个追踪键旧值，仅覆盖非空参数，
+	 * 并在关闭时精确恢复原值（包括作用域内通过 {@code updatePlayer}/{@code updateAccount} 补充的字段）。
 	 *
 	 * @param playerId  玩家 ID，为空或非正数时不覆盖已有值
 	 * @param accountId 账号 ID，为空时不覆盖已有值
@@ -67,28 +70,29 @@ public final class LogContext {
 	 * @return 可自动恢复原上下文的作用域对象
 	 */
 	public static Scope push(String playerId, String accountId, String serverId, String traceId, String msgId, String msgName) {
-		Map<String, String> previous = null;
-		previous = putIfPresent(previous, KEY_PLAYER_ID, normalizePositiveOrText(playerId));
-		previous = putIfPresent(previous, KEY_ACCOUNT_ID, normalizeText(accountId));
-		previous = putIfPresent(previous, KEY_SERVER_ID, normalizeText(serverId));
-		previous = putIfPresent(previous, KEY_TRACE_ID, normalizeText(traceId));
-		previous = putIfPresent(previous, KEY_MSG_ID, normalizeText(msgId));
-		previous = putIfPresent(previous, KEY_MSG_NAME, normalizeText(msgName));
-		return new Scope(previous);
+		Scope scope = Scope.captureCurrent();
+		putIfNonNull(KEY_PLAYER_ID, normalizePositiveOrText(playerId));
+		putIfNonNull(KEY_ACCOUNT_ID, normalizeText(accountId));
+		putIfNonNull(KEY_SERVER_ID, normalizeText(serverId));
+		putIfNonNull(KEY_TRACE_ID, normalizeText(traceId));
+		putIfNonNull(KEY_MSG_ID, normalizeText(msgId));
+		putIfNonNull(KEY_MSG_NAME, normalizeText(msgName));
+		return scope;
 	}
 
 	/**
-	 * 仅将正数玩家 ID 压入当前线程日志上下文。
+	 * 仅将正数玩家 ID 压入当前线程日志上下文；即使 {@code playerId <= 0} 仍快照全部 6 个键，
+	 * 确保作用域内调用 {@link #updatePlayer} 或 {@link #updateAccount} 后在退出时能精确回收。
 	 *
 	 * @param playerId 实体或玩家 ID，大于 0 时写入
 	 * @return 可自动恢复原上下文的作用域对象
 	 */
 	public static Scope pushPlayer(long playerId) {
-		if (playerId <= 0) {
-			return Scope.NOOP;
+		Scope scope = Scope.captureCurrent();
+		if (playerId > 0) {
+			ThreadContext.put(KEY_PLAYER_ID, Long.toString(playerId));
 		}
-		Map<String, String> previous = putIfPresent(null, KEY_PLAYER_ID, Long.toString(playerId));
-		return new Scope(previous);
+		return scope;
 	}
 
 	/**
@@ -147,6 +151,31 @@ public final class LogContext {
 	}
 
 	/**
+	 * 捕获当前线程的全部 6 个日志追踪键，生成可跨线程/异步回调透传的不可变快照。
+	 *
+	 * @return 当前线程日志上下文快照
+	 */
+	public static Snapshot capture() {
+		return new Snapshot(
+				ThreadContext.get(KEY_PLAYER_ID),
+				ThreadContext.get(KEY_ACCOUNT_ID),
+				ThreadContext.get(KEY_SERVER_ID),
+				ThreadContext.get(KEY_TRACE_ID),
+				ThreadContext.get(KEY_MSG_ID),
+				ThreadContext.get(KEY_MSG_NAME));
+	}
+
+	/**
+	 * 使用当前线程的日志上下文快照包装 {@link Runnable}，便于跨异步回调透传追踪字段。
+	 *
+	 * @param task 待包装任务
+	 * @return 带有上下文恢复语义的包装任务
+	 */
+	public static Runnable wrap(Runnable task) {
+		return capture().wrap(task);
+	}
+
+	/**
 	 * 读取当前线程的 trace_id。
 	 *
 	 * @return 当前 trace_id，未设置时返回 null
@@ -182,16 +211,38 @@ public final class LogContext {
 		return normalizeText(ThreadContext.get(KEY_SERVER_ID));
 	}
 
-	private static Map<String, String> putIfPresent(Map<String, String> previous, String key, String value) {
+	/**
+	 * 读取当前线程的 msg_id。
+	 *
+	 * @return 当前 msg_id，未设置时返回 null
+	 */
+	public static String currentMsgId() {
+		return normalizeText(ThreadContext.get(KEY_MSG_ID));
+	}
+
+	/**
+	 * 读取当前线程的 msg_name。
+	 *
+	 * @return 当前 msg_name，未设置时返回 null
+	 */
+	public static String currentMsgName() {
+		return normalizeText(ThreadContext.get(KEY_MSG_NAME));
+	}
+
+	private static void putIfNonNull(String key, String value) {
+		if (value != null) {
+			ThreadContext.put(key, value);
+		}
+	}
+
+	private static void setOrRemove(String key, String value) {
 		if (value == null) {
-			return previous;
+			if (ThreadContext.containsKey(key)) {
+				ThreadContext.remove(key);
+			}
+		} else if (!value.equals(ThreadContext.get(key))) {
+			ThreadContext.put(key, value);
 		}
-		if (previous == null) {
-			previous = new HashMap<>(4);
-		}
-		previous.put(key, ThreadContext.get(key));
-		ThreadContext.put(key, value);
-		return previous;
 	}
 
 	private static String normalizeText(String raw) {
@@ -211,31 +262,147 @@ public final class LogContext {
 	}
 
 	/**
-	 * 可嵌套的 MDC 上下文作用域，关闭时仅恢复本次写入过的键。
+	 * 不可变的日志上下文快照，用于在异步回调或跨线程投递时精确还原全部 6 个追踪键。
+	 */
+	public static final class Snapshot {
+		private final String playerId;
+		private final String accountId;
+		private final String serverId;
+		private final String traceId;
+		private final String msgId;
+		private final String msgName;
+
+		private Snapshot(String playerId, String accountId, String serverId, String traceId, String msgId, String msgName) {
+			this.playerId = playerId;
+			this.accountId = accountId;
+			this.serverId = serverId;
+			this.traceId = traceId;
+			this.msgId = msgId;
+			this.msgName = msgName;
+		}
+
+		/**
+		 * 将当前快照精确应用到调用线程（快照中为空的键会从当前线程清除，防止串号），
+		 * 并在返回的作用域关闭时恢复调用线程原有的 6 个追踪键。
+		 *
+		 * @return 可自动恢复调用线程原上下文的作用域对象
+		 */
+		public Scope attach() {
+			Scope scope = Scope.captureCurrent();
+			setOrRemove(KEY_PLAYER_ID, playerId);
+			setOrRemove(KEY_ACCOUNT_ID, accountId);
+			setOrRemove(KEY_SERVER_ID, serverId);
+			setOrRemove(KEY_TRACE_ID, traceId);
+			setOrRemove(KEY_MSG_ID, msgId);
+			setOrRemove(KEY_MSG_NAME, msgName);
+			return scope;
+		}
+
+		/**
+		 * 包装 {@link Runnable}，执行期间挂载快照并在结束时恢复目标线程原上下文。
+		 *
+		 * @param task 待执行任务
+		 * @return 包装后的任务
+		 */
+		public Runnable wrap(Runnable task) {
+			return () -> {
+				try (Scope scope = attach()) {
+					task.run();
+				}
+			};
+		}
+
+		/**
+		 * 包装 {@link Callable}，执行期间挂载快照并在结束时恢复目标线程原上下文。
+		 *
+		 * @param task 待执行任务
+		 * @param <T>  返回值类型
+		 * @return 包装后的任务
+		 */
+		public <T> Callable<T> wrapCallable(Callable<T> task) {
+			return () -> {
+				try (Scope scope = attach()) {
+					return task.call();
+				}
+			};
+		}
+
+		/**
+		 * 包装 {@link Consumer}，执行期间挂载快照并在结束时恢复目标线程原上下文。
+		 *
+		 * @param consumer 待执行回调
+		 * @param <T>      回调参数类型
+		 * @return 包装后的回调
+		 */
+		public <T> Consumer<T> wrapConsumer(Consumer<T> consumer) {
+			return value -> {
+				try (Scope scope = attach()) {
+					consumer.accept(value);
+				}
+			};
+		}
+
+		/**
+		 * 包装 {@link BiConsumer}，执行期间挂载快照并在结束时恢复目标线程原上下文。
+		 *
+		 * @param consumer 待执行双参回调
+		 * @param <T>      第一参数类型
+		 * @param <U>      第二参数类型
+		 * @return 包装后的双参回调
+		 */
+		public <T, U> BiConsumer<T, U> wrapBiConsumer(BiConsumer<T, U> consumer) {
+			return (first, second) -> {
+				try (Scope scope = attach()) {
+					consumer.accept(first, second);
+				}
+			};
+		}
+	}
+
+	/**
+	 * 可嵌套的 MDC 上下文作用域，使用定长字段快照全部 6 个追踪键，避免热路径 Map 扩容与节点分配。
 	 */
 	public static final class Scope implements AutoCloseable {
-		static final Scope NOOP = new Scope(null);
-		private final Map<String, String> previous;
+		private final String prevPlayerId;
+		private final String prevAccountId;
+		private final String prevServerId;
+		private final String prevTraceId;
+		private final String prevMsgId;
+		private final String prevMsgName;
 		private boolean closed;
 
-		private Scope(Map<String, String> previous) {
-			this.previous = previous;
+		private Scope(String prevPlayerId, String prevAccountId, String prevServerId,
+				String prevTraceId, String prevMsgId, String prevMsgName) {
+			this.prevPlayerId = prevPlayerId;
+			this.prevAccountId = prevAccountId;
+			this.prevServerId = prevServerId;
+			this.prevTraceId = prevTraceId;
+			this.prevMsgId = prevMsgId;
+			this.prevMsgName = prevMsgName;
+		}
+
+		private static Scope captureCurrent() {
+			return new Scope(
+					ThreadContext.get(KEY_PLAYER_ID),
+					ThreadContext.get(KEY_ACCOUNT_ID),
+					ThreadContext.get(KEY_SERVER_ID),
+					ThreadContext.get(KEY_TRACE_ID),
+					ThreadContext.get(KEY_MSG_ID),
+					ThreadContext.get(KEY_MSG_NAME));
 		}
 
 		@Override
 		public void close() {
-			if (closed || previous == null) {
+			if (closed) {
 				return;
 			}
 			closed = true;
-			for (Map.Entry<String, String> entry : previous.entrySet()) {
-				String oldValue = entry.getValue();
-				if (oldValue == null) {
-					ThreadContext.remove(entry.getKey());
-				} else {
-					ThreadContext.put(entry.getKey(), oldValue);
-				}
-			}
+			setOrRemove(KEY_PLAYER_ID, prevPlayerId);
+			setOrRemove(KEY_ACCOUNT_ID, prevAccountId);
+			setOrRemove(KEY_SERVER_ID, prevServerId);
+			setOrRemove(KEY_TRACE_ID, prevTraceId);
+			setOrRemove(KEY_MSG_ID, prevMsgId);
+			setOrRemove(KEY_MSG_NAME, prevMsgName);
 		}
 	}
 }

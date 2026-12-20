@@ -107,9 +107,10 @@ public class VertxThirdPartyConfirmReq implements BaseVertxHandler {
 
 			String username = credentials[0];
 			String password = credentials.length > 1 ? credentials[1] : "";
-			cn.game.util.log.LogContext.updateAccount(username);
+			VertxRouterConfig.bindAccount(context, username);
+			cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
 
-			RedisUtil.getAsync(CacheType.F_USER_NAME_ID.key(username)).onComplete((asyncResult, e) -> {
+			RedisUtil.getAsync(CacheType.F_USER_NAME_ID.key(username)).onComplete(logSnap.wrapBiConsumer((asyncResult, e) -> {
 				if (e != null) {
 					callback.accept(null, new AccountError("Cache load failed", AccountErrorCode.SYSTEM_ERROR));
 					return;
@@ -131,7 +132,7 @@ public class VertxThirdPartyConfirmReq implements BaseVertxHandler {
 				}
 				updateLoginInfo(user);
 				callback.accept(user, null);
-			});
+			}));
 		}
 	}
 
@@ -139,23 +140,30 @@ public class VertxThirdPartyConfirmReq implements BaseVertxHandler {
 		@Override
 		public void handleAuth(RoutingContext context, String token, BiConsumer<User, AccountError> callback) {
 			String url = String.format(WechatHelper.WX_AUTH_URL_STRING, Config.wechat_appid, Config.wechat_secret, token);
+			cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
 
 			VxHolder.get(url, authResult -> {
-				Integer errcode = authResult.getInteger("errcode");
-				if (errcode != null && errcode != 0) {
-					// -1 系统繁忙，此时请开发者稍候再试
+				try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
+					Integer errcode = authResult.getInteger("errcode");
+					if (errcode != null && errcode != 0) {
+						// -1 系统繁忙，此时请开发者稍候再试
 //					0	请求成功	
 //					40029	code 无效	
 //					45011	频率限制，每个用户每分钟100次	
 //					40226	高风险等级用户，小程序登录拦截 。风险等级详见用户安全解方案
-					callback.accept(null, new AccountError("Wechat auth failed: " + errcode, AccountErrorCode.CHANNEL_CHECK_FAIL));
-					return;
-				}
+						callback.accept(null, new AccountError("Wechat auth failed: " + errcode, AccountErrorCode.CHANNEL_CHECK_FAIL));
+						return;
+					}
 
-				String openid = authResult.getString("openid");
-				processThirdPartyAuth(context, openid, AccountChannelType.WECHAT, authResult.getString("session_key"),
-						authResult.getString("unionid"), openid, callback);
-			}, error -> handleChannelCommunicationError(error, callback));
+					String openid = authResult.getString("openid");
+					processThirdPartyAuth(context, openid, AccountChannelType.WECHAT, authResult.getString("session_key"),
+							authResult.getString("unionid"), openid, callback);
+				}
+			}, error -> {
+				try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
+					handleChannelCommunicationError(error, callback);
+				}
+			});
 		}
 	}
 
@@ -167,10 +175,19 @@ public class VertxThirdPartyConfirmReq implements BaseVertxHandler {
 			tokenObject.remove("channel_id");
 			tokenObject.remove("opcode");
 
+			cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
 			ChangYouSdk.getInstance()
 					.accountVerification(channelId, 0, tokenObject.toJSONString())
-					.onSuccess(response -> processChangyouResponse(response, context, callback))
-					.onFailure(error -> handleChannelCommunicationError(error, callback));
+					.onSuccess(response -> {
+						try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
+							processChangyouResponse(response, context, callback);
+						}
+					})
+					.onFailure(error -> {
+						try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
+							handleChannelCommunicationError(error, callback);
+						}
+					});
 		}
 
 		private void processChangyouResponse(String response, RoutingContext context, BiConsumer<User, AccountError> callback) {
@@ -200,20 +217,31 @@ public class VertxThirdPartyConfirmReq implements BaseVertxHandler {
 	private class NoneAuthHandler implements ThirdPartyAuthHandler {
 		@Override
 		public void handleAuth(RoutingContext context, String token, BiConsumer<User, AccountError> callback) {
+			cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
 			SteamAPI.ISteamUserAuth.AuthenticateUserTicket(SteamAPI.KEY, SteamAPI.APP_ID, token,
-					result -> processSteamResponse(result, callback), error -> handleChannelCommunicationError(error, callback));
+					result -> {
+						try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
+							processSteamResponse(context, result, callback);
+						}
+					}, error -> {
+						try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
+							handleChannelCommunicationError(error, callback);
+						}
+					});
 		}
 
-		private void processSteamResponse(JsonObject result, BiConsumer<User, AccountError> callback) {
+		private void processSteamResponse(RoutingContext context, JsonObject result, BiConsumer<User, AccountError> callback) {
 			JsonObject params = result.getJsonObject("response").getJsonObject("params");
 			String steamId = params.getString("steamid");
-			processThirdPartyAuth(null, steamId, AccountChannelType.CHANNEL_TYPE_NONE, "", steamId, "", callback);
+			processThirdPartyAuth(context, steamId, AccountChannelType.CHANNEL_TYPE_NONE, "", steamId, "", callback);
 		}
 	}
 
 	private void processThirdPartyAuth(RoutingContext context, String username, AccountChannelType channel, String sessionKey,
 			String unionId, String ext, BiConsumer<User, AccountError> callback) {
-		RedisUtil.getAsync(CacheType.F_USER_NAME_ID.key(username)).onComplete((asyncResult, e) -> {
+		VertxRouterConfig.bindAccount(context, username);
+		cn.game.util.log.LogContext.Snapshot authSnap = cn.game.util.log.LogContext.capture();
+		RedisUtil.getAsync(CacheType.F_USER_NAME_ID.key(username)).onComplete(authSnap.wrapBiConsumer((asyncResult, e) -> {
 			User user = (User) asyncResult;
 			if (user != null) {
 				user.setExtInfo(ext);
@@ -223,12 +251,13 @@ public class VertxThirdPartyConfirmReq implements BaseVertxHandler {
 			} else {
 				createOrLoadUser(username, channel, unionId, sessionKey, ext, callback);
 			}
-		});
+		}));
 	}
 
 	private void createOrLoadUser(String username, AccountChannelType channel, String unionId, String sessionKey, String ext,
 			BiConsumer<User, AccountError> callback) {
-		VxHolder.vertx.executeBlocking(() -> {
+		cn.game.util.log.LogContext.Snapshot createSnap = cn.game.util.log.LogContext.capture();
+		VxHolder.vertx.executeBlocking(createSnap.wrapCallable(() -> {
 			User user = userMapper.selectByNameAndChannel(username, channel.name().toLowerCase());
 			if (user == null) {
 				user = UserHelper.createUser(username, "", channel.name().toLowerCase(), unionId, sessionKey);
@@ -238,10 +267,17 @@ public class VertxThirdPartyConfirmReq implements BaseVertxHandler {
 			user.setExtInfo(ext);
 			updateLoginInfo(user);
 			return user;
-		}, false)
-				.onSuccess(user -> callback.accept((User) user, null))
-				.onFailure(
-						error -> callback.accept(null, new AccountError("Account creation failed", AccountErrorCode.ACCOUNT_CREATE_FAIL)));
+		}), false)
+				.onSuccess(user -> {
+					try (cn.game.util.log.LogContext.Scope logScope = createSnap.attach()) {
+						callback.accept((User) user, null);
+					}
+				})
+				.onFailure(error -> {
+					try (cn.game.util.log.LogContext.Scope logScope = createSnap.attach()) {
+						callback.accept(null, new AccountError("Account creation failed", AccountErrorCode.ACCOUNT_CREATE_FAIL));
+					}
+				});
 	}
 
 	private void updateSessionIfNeeded(User user, String newSessionKey) {

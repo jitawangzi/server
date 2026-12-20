@@ -945,17 +945,24 @@ public class PlayerHandler extends GameBaseHandler {
 			// 客户端新登陆
 			boolean isReallyReconnect = PlayerHelper.reconnect(newGameClient, reconnect, uid, account);
 			if (!isReallyReconnect) {
+				cn.game.util.log.LogContext.Snapshot loginSnap = cn.game.util.log.LogContext.capture();
 				checkOtherServer(uid).compose(r -> loadOrCreatePlayerData(uid, account, newGameClient))
 						.compose(playerData -> handlePlayerData(playerData,  account, newGameClient))
 //						.compose(PlayerHelper::saveSimplePlayer)
 						.compose(r -> {
 							return ServerContext.getInstance().getProcessor().process(r.getPlayerId(), () -> {
 								// 这里可能有阻塞操作
-								PlayerWriteGuard.run(r, () -> handleLoginSuccess(newGameClient, r));
+								try (cn.game.util.log.LogContext.Scope logScope = loginSnap.attach()) {
+									PlayerWriteGuard.run(r, () -> handleLoginSuccess(newGameClient, r));
+								}
 								return null;
 							}, null);
 						})
-						.onFailure(t -> handleLoginFailure(t, 0, newGameClient, passportSessionId));
+						.onFailure(t -> {
+							try (cn.game.util.log.LogContext.Scope logScope = loginSnap.attach()) {
+								handleLoginFailure(t, 0, newGameClient, passportSessionId);
+							}
+						});
 			}
 		}
 //		uidFuture.map(uid -> {}).onFailure(t -> handleLoginFailure(t, 0, newGameClient, passportSessionId));
@@ -1010,17 +1017,24 @@ public class PlayerHandler extends GameBaseHandler {
 			// 客户端新登陆,或者主动重连失败，都重新加载
 			boolean isReallyReconnect = PlayerHelper.reconnect(newGameClient, false, playerId, account);
 			if (!isReallyReconnect) {
+				cn.game.util.log.LogContext.Snapshot loginSnap = cn.game.util.log.LogContext.capture();
 				checkOtherServer(playerId).compose(r -> loadOrCreatePlayerData(userId, account, newGameClient))
 						.compose(playerData -> handlePlayerData(playerData, account, newGameClient))
 //					.compose(PlayerHelper::saveSimplePlayer)
 						.compose(r -> {
 							return ServerContext.getInstance().getProcessor().process(r.getPlayerId(), () -> {
 								// 这里可能有阻塞操作
-								PlayerWriteGuard.run(r, () -> handleLoginSuccess(newGameClient, r));
+								try (cn.game.util.log.LogContext.Scope logScope = loginSnap.attach()) {
+									PlayerWriteGuard.run(r, () -> handleLoginSuccess(newGameClient, r));
+								}
 								return null;
 							}, null);
 						})
-						.onFailure(t -> handleLoginFailure(t, 0, newGameClient, passportSessionId));
+						.onFailure(t -> {
+							try (cn.game.util.log.LogContext.Scope logScope = loginSnap.attach()) {
+								handleLoginFailure(t, 0, newGameClient, passportSessionId);
+							}
+						});
 			}
 		} catch (Exception e) {
 			handleLoginFailure(e, 0, (GameClient) client, passportSessionId);

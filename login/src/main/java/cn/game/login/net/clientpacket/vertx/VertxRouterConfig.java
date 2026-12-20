@@ -30,6 +30,29 @@ public class VertxRouterConfig {
 
 	private static final Logger logger = LoggerFactory.getLogger(VertxRouterConfig.class);
 
+	/** RoutingContext 中保存已解析账号 ID 的键名，供 endHandler 与 failureHandler 复用。 */
+	public static final String CTX_ACCOUNT_ID = "accountId";
+
+	/**
+	 * 绑定已解析的账号 ID 到当前线程日志上下文与 HTTP RoutingContext，避免后续异步回调/结束日志丢失 account_id。
+	 *
+	 * @param ctx       HTTP 路由上下文，可为空
+	 * @param accountId 账号标识
+	 */
+	public static void bindAccount(RoutingContext ctx, String accountId) {
+		if (accountId == null) {
+			return;
+		}
+		String trimmed = accountId.trim();
+		if (trimmed.isEmpty()) {
+			return;
+		}
+		LogContext.updateAccount(trimmed);
+		if (ctx != null) {
+			ctx.put(CTX_ACCOUNT_ID, trimmed);
+		}
+	}
+
 	@Autowired
 	private List<BaseVertxHandler> handlers;
 
@@ -89,7 +112,8 @@ public class VertxRouterConfig {
 			// 响应结束回调
 			ctx.response().endHandler(v -> {
 				long duration = System.currentTimeMillis() - startTime;
-				try (LogContext.Scope logScope = LogContext.push(null, null, serverId, requestId, null, msgName)) {
+				String accountId = ctx.get(CTX_ACCOUNT_ID);
+				try (LogContext.Scope logScope = LogContext.push(null, accountId, serverId, requestId, null, msgName)) {
 					logger.info("[{}] Response {} ({} ms) [Size: {}b]", requestId, ctx.response().getStatusCode(), duration,
 							ctx.response().bytesWritten());
 				}
@@ -115,10 +139,11 @@ public class VertxRouterConfig {
 		return ctx -> {
 			Throwable error = ctx.failure();
 			String requestId = ctx.get("requestId");
+			String accountId = ctx.get(CTX_ACCOUNT_ID);
 			String serverId = ServerContext.getInstance().getServerId();
 			String msgName = ctx.request().method() + " " + ctx.request().path();
 
-			try (LogContext.Scope logScope = LogContext.push(null, null, serverId, requestId, null, msgName)) {
+			try (LogContext.Scope logScope = LogContext.push(null, accountId, serverId, requestId, null, msgName)) {
 				// 记录完整错误堆栈
 				logger.error("[{}] Request failed: {} {}", requestId, ctx.statusCode(), error != null ? error.getMessage() : "unknown", error);
 			}
