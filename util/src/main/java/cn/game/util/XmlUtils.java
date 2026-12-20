@@ -51,8 +51,25 @@ public class XmlUtils {
 	 * @return Document
 	 * @throws Exception
 	 */
+	private static void applyJdkXmlLimits(javax.xml.parsers.DocumentBuilderFactory factory) {
+		// JDK 24/25 收紧了 JAXP 默认上限（例如 elementAttributeLimit=200），本地配表 GlobalConst.xml 超过该阈值
+		String[][] limits = {
+				{ "http://www.oracle.com/xml/jaxp/properties/elementAttributeLimit", "0" },
+				{ "http://www.oracle.com/xml/jaxp/properties/entityExpansionLimit", "0" },
+				{ "http://www.oracle.com/xml/jaxp/properties/totalEntitySizeLimit", "0" }
+		};
+		for (String[] limit : limits) {
+			try {
+				factory.setAttribute(limit[0], limit[1]);
+			} catch (IllegalArgumentException ignored) {
+				// 非 JDK 默认 XML 解析器可能不支持 Oracle JAXP 属性
+			}
+		}
+	}
+
 	public static Document load(String xmlfile) throws Exception {
 		javax.xml.parsers.DocumentBuilderFactory factory = javax.xml.parsers.DocumentBuilderFactory.newInstance();
+		applyJdkXmlLimits(factory);
 		factory.setIgnoringComments(false);
 		factory.setIgnoringElementContentWhitespace(false);
 		factory.setValidating(false);
@@ -63,6 +80,7 @@ public class XmlUtils {
 	}
 	public static Document load(InputStream inputStream) throws Exception {
 		javax.xml.parsers.DocumentBuilderFactory factory = javax.xml.parsers.DocumentBuilderFactory.newInstance();
+		applyJdkXmlLimits(factory);
 		factory.setIgnoringComments(false);
 		factory.setIgnoringElementContentWhitespace(false);
 		factory.setValidating(false);
@@ -83,6 +101,7 @@ public class XmlUtils {
 	 */
 	public static Document load(File xmlfile) throws Exception {
 		javax.xml.parsers.DocumentBuilderFactory factory = javax.xml.parsers.DocumentBuilderFactory.newInstance();
+		applyJdkXmlLimits(factory);
 		factory.setIgnoringComments(false);
 		factory.setIgnoringElementContentWhitespace(false);
 		factory.setValidating(false);
@@ -131,6 +150,7 @@ public class XmlUtils {
 	 */
 	public static Document loadString(String domContent) throws Exception {
 		javax.xml.parsers.DocumentBuilderFactory factory = javax.xml.parsers.DocumentBuilderFactory.newInstance();
+		applyJdkXmlLimits(factory);
 		factory.setIgnoringComments(false);
 		factory.setIgnoringElementContentWhitespace(false);
 		factory.setValidating(false);

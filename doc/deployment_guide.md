@@ -30,7 +30,7 @@
 
 | 组件 / 服务 | 最新路径 / 端口 | 说明 |
 | :--- | :--- | :--- |
-| **JDK 版本** | **JDK 21** (`D:\Java\jdk-21`) | 默认环境变量可保留 JDK 8，启动脚本内独立切换 JDK 21 |
+| **JDK 版本** | **JDK 25** (`D:\Java\jdk-25.0.5.0.2`) | 默认环境变量可保留其他版本，启动脚本内未设置 `JAVA_HOME` 时自动回退 JDK 25 |
 | **Maven** | `D:\maven` | 阿里云镜像，本地仓库 `D:\maven\repository` |
 | **MySQL** | **MySQL 8.0** (`127.0.0.1:3306`) | 用户名/密码：`root` / `root` |
 | **中间件根目录** | `D:\work-all\game\app` | 包含 apollo, redis, zkui, zookeeper |

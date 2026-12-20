@@ -235,11 +235,21 @@ public final class FrozenApollo implements ConfigManager {
         return config;
     }
 
+    @Override public Config getConfig(String appId, String namespace) {
+        requireFrozen();
+        throw new IllegalStateException("RUNTIME_CONFIG_UNDECLARED_NAMESPACE");
+    }
+
     @Override public ConfigFile getConfigFile(String namespace, ConfigFileFormat format) {
         requireFrozen();
         ConfigFile file = files.get(namespace);
         if (format != ConfigFileFormat.XML || file == null) { throw new IllegalStateException("RUNTIME_CONFIG_UNDECLARED_FILE"); }
         return file;
+    }
+
+    @Override public ConfigFile getConfigFile(String appId, String namespace, ConfigFileFormat format) {
+        requireFrozen();
+        throw new IllegalStateException("RUNTIME_CONFIG_UNDECLARED_FILE");
     }
 
     /** 保留 Apollo 的枚举语义，系统/环境回退值也在启动时固定。 */

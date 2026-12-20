@@ -52,10 +52,10 @@ import net.bytebuddy.jar.asm.ClassVisitor;
 import net.bytebuddy.jar.asm.Opcodes;
 
 /**
- * JDK 21 全内存热补丁源码编译器（支持 JRE 精简环境 Fail-Closed 降级引导上传预编译 JAR）：
+ * JDK 25 全内存热补丁源码编译器（支持 JRE 精简环境 Fail-Closed 降级引导上传预编译 JAR）：
  * <ul>
  *   <li>受 {@code gm.repair.sourceCompileEnabled}（默认 false）门禁保护，在独立虚拟线程执行编译；</li>
- *   <li>强制携带 {@code -proc:none -release 21 -encoding UTF-8 -g:lines,vars,source}，彻底阻断编译期注解处理器任意代码执行；</li>
+ *   <li>强制携带 {@code -proc:none --release 25 -encoding UTF-8 -g:lines,vars,source}，彻底阻断编译期注解处理器任意代码执行；</li>
  *   <li>使用 {@link SimpleJavaFileObject} + {@link ForwardingJavaFileManager} 全内存读写，不落临时源码或 .class 文件；</li>
  *   <li>编译期 classpath 自动兼容 IDE/Surefire 的 {@code java.class.path} 与 {@code game/package.xml} 生产解压目录（{@code classes + lib/*.jar}）；</li>
  *   <li>JavaParser AST + ASM9 双重校验包前缀、禁用危险 API 与 {@link HotRepairPatch} SPI 实现类，自动打包为紧凑内存 JAR（含可选 M3 面板 HTML）并计算 SHA-256。</li>
@@ -71,7 +71,7 @@ public class HotRepairSourceCompiler {
 
 	public static final List<String> MANDATORY_COMPILER_FLAGS = List.of(
 			"-proc:none",
-			"--release", "21",
+			"--release", "25",
 			"-encoding", "UTF-8",
 			"-g:lines,vars,source");
 
@@ -139,7 +139,7 @@ public class HotRepairSourceCompiler {
 
 		if (!GmSecurityPolicy.isRepairSourceCompileEnabled()) {
 			return CompileResult.fail("SOURCE_COMPILE_DISABLED",
-					"JDK 21 在线源码编译开关未启用 (gm.repair.sourceCompileEnabled=false)", Collections.emptyList());
+					"JDK 25 在线源码编译开关未启用 (gm.repair.sourceCompileEnabled=false)", Collections.emptyList());
 		}
 		if (sources == null || sources.isEmpty()) {
 			return CompileResult.fail("EMPTY_SOURCE", "Java 源码不能为空", Collections.emptyList());
@@ -245,7 +245,7 @@ public class HotRepairSourceCompiler {
 			List<String> diagMessages = formatDiagnostics(diagnostics);
 			if (!Boolean.TRUE.equals(ok)) {
 				return CompileResult.fail("JAVAC_COMPILE_FAILED",
-						"JDK 21 在线编译失败: " + String.join(" | ", diagMessages), diagMessages);
+						"JDK 25 在线编译失败: " + String.join(" | ", diagMessages), diagMessages);
 			}
 		}
 

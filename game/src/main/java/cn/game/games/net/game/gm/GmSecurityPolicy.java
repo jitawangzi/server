@@ -776,7 +776,7 @@ public final class GmSecurityPolicy {
 	}
 
 	/**
-	 * 判断是否启用 JDK 21 在线源码编译（默认 Fail-Closed 关闭）
+	 * 判断是否启用 JDK 25 在线源码编译（默认 Fail-Closed 关闭）
 	 */
 	public static boolean isRepairSourceCompileEnabled() {
 		String val = readConfigValue(PROP_REPAIR_SOURCE_COMPILE_ENABLED, ENV_REPAIR_SOURCE_COMPILE_ENABLED);

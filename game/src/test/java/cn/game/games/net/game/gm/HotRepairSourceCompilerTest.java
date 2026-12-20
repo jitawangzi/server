@@ -16,12 +16,12 @@ import cn.game.games.net.game.gm.repair.patch.HotRepairSourceCompiler;
 import cn.game.games.net.game.gm.repair.patch.HotRepairSourceCompiler.CompileResult;
 
 /**
- * M2 JDK 21 内存编译器（强制 -proc:none、AST+字节码包前缀校验、JRE 无 javac Fail-Closed 降级与可选面板打包）测试 (A-005, A-011)
+ * M2 JDK 25 内存编译器（强制 -proc:none、AST+字节码包前缀校验、JRE 无 javac Fail-Closed 降级与可选面板打包）测试 (A-005, A-011)
  *
  * @author shuyongqiang
  */
 @Isolated
-@DisplayName("HotRepairSourceCompilerTest JDK21在线编译与JRE降级测试")
+@DisplayName("HotRepairSourceCompilerTest JDK25在线编译与JRE降级测试")
 public class HotRepairSourceCompilerTest {
 
 	@BeforeEach
@@ -74,7 +74,7 @@ public class HotRepairSourceCompilerTest {
 				"mem-compile-01.jar", List.of(src), Map.of("default", safePanel));
 		Assertions.assertTrue(res.ok(), res.message());
 		Assertions.assertTrue(res.compilerOptions().contains("-proc:none"), "必须强制启用 -proc:none 禁用注解处理器");
-		Assertions.assertTrue(res.compilerOptions().contains("--release") && res.compilerOptions().contains("21"));
+		Assertions.assertTrue(res.compilerOptions().contains("--release") && res.compilerOptions().contains("25"));
 		Assertions.assertEquals(64, res.sha256().length());
 		Assertions.assertTrue(res.jarBytes().length > 0);
 		Assertions.assertEquals(List.of("cn.game.games.net.game.gm.repair.patch.impl.MemCompileValidPatch"), res.spiClasses());

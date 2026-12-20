@@ -63,7 +63,7 @@ public class HotUpdateBridgeAndStartupTest {
 		AttachStatus failedStatus = ServerContext.getInstance().runDynamicAttachSync(
 				() -> "/fake/hotupdate-1.0.jar",
 				(pid, path) -> {
-					throw new IOException("Can not attach to current VM (JDK 21 self-attach disabled)");
+					throw new IOException("Can not attach to current VM (JDK 25 self-attach disabled)");
 				});
 		Assertions.assertEquals(AttachStatus.ATTACH_FAILED, failedStatus);
 		Assertions.assertEquals(AttachStatus.ATTACH_FAILED, HotUpdateRuntimeState.getStatus());

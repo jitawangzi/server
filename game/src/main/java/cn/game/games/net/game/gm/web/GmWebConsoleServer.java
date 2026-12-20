@@ -2007,7 +2007,7 @@ public class GmWebConsoleServer {
 			sendJson(ctx, GmResult.success("已请求中止万级分批修数作业", snap));
 		});
 
-		// 34g. POST /gm-console/api/ops/repair/patches/compile-and-deploy (M2 ADMIN 在线 JDK 21 内存编译并免拷分发/落草稿)
+		// 34g. POST /gm-console/api/ops/repair/patches/compile-and-deploy (M2 ADMIN 在线 JDK 25 内存编译并免拷分发/落草稿)
 		router.post("/gm-console/api/ops/repair/patches/compile-and-deploy").handler(ctx -> {
 			if (!requireRole(ctx, GmRole.ADMIN)) {
 				return;

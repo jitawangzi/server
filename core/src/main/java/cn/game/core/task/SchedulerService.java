@@ -1,6 +1,7 @@
 package cn.game.core.task;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 
@@ -100,9 +101,10 @@ public class SchedulerService {
 	 * @return ScheduledFuture<?> 可用于控制任务的执行
 	 */
 	public ScheduledFuture<?> scheduleAtFixedRate(Runnable task, long initialDelay, long period, TimeUnit timeUnit) {
-		return taskScheduler
-				.scheduleAtFixedRate(new ErrorHandlingRunnable(task),
-						new java.util.Date(System.currentTimeMillis() + timeUnit.toMillis(initialDelay)), period);
+		return taskScheduler.scheduleAtFixedRate(
+				new ErrorHandlingRunnable(task),
+				Instant.now().plusMillis(timeUnit.toMillis(initialDelay)),
+				toDuration(period, timeUnit));
 	}
 
 	/**
@@ -114,9 +116,9 @@ public class SchedulerService {
 	 * @return ScheduledFuture<?> 可用于控制任务的执行
 	 */
 	public ScheduledFuture<?> scheduleWithFixedDelay(Runnable task, long initialDelay, long delay, TimeUnit timeUnit) {
-		PeriodicTrigger trigger = new PeriodicTrigger(delay, timeUnit);
+		PeriodicTrigger trigger = new PeriodicTrigger(toDuration(delay, timeUnit));
 		// 设置初始延迟
-		trigger.setInitialDelay(initialDelay);
+		trigger.setInitialDelay(toDuration(initialDelay, timeUnit));
 		// 关键配置：设置为 false 表示使用固定延迟模式（任务结束后间隔）
 		trigger.setFixedRate(false);
 		return taskScheduler.schedule(new ErrorHandlingRunnable(task), trigger);

@@ -2065,7 +2065,7 @@
 
       body.innerHTML = `
         <div style="font-size:0.82rem; color:var(--text-muted); margin-bottom:12px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
-          <div>当前节点: <b>${escapeHtmlInline(d.serverId || "--")}</b> | 模式: <b>${escapeHtmlInline(d.runMode || "--")}</b> | 单批上限: <b>${opsRepairState.maxBatchSize}</b> 人 | 万级作业上限: <b>${opsRepairState.megaJobMaxPlayers}</b> 人 | 热补丁: <span class="badge ${opsRepairState.patchEnabled ? "badge-clock" : "badge-prod"}">${opsRepairState.patchEnabled ? "ENABLED" : "DISABLED"}</span> | 在线编译: <span class="badge ${opsRepairState.sourceCompileEnabled && opsRepairState.compilerAvailable ? "badge-clock" : "badge-prod"}">${opsRepairState.compilerAvailable ? (opsRepairState.sourceCompileEnabled ? "JDK21" : "OFF") : "JRE降级"}</span> | 沙箱面板: <span class="badge ${opsRepairState.customPanelEnabled ? "badge-clock" : "badge-prod"}">${opsRepairState.customPanelEnabled ? "ON" : "OFF"}</span></div>
+          <div>当前节点: <b>${escapeHtmlInline(d.serverId || "--")}</b> | 模式: <b>${escapeHtmlInline(d.runMode || "--")}</b> | 单批上限: <b>${opsRepairState.maxBatchSize}</b> 人 | 万级作业上限: <b>${opsRepairState.megaJobMaxPlayers}</b> 人 | 热补丁: <span class="badge ${opsRepairState.patchEnabled ? "badge-clock" : "badge-prod"}">${opsRepairState.patchEnabled ? "ENABLED" : "DISABLED"}</span> | 在线编译: <span class="badge ${opsRepairState.sourceCompileEnabled && opsRepairState.compilerAvailable ? "badge-clock" : "badge-prod"}">${opsRepairState.compilerAvailable ? (opsRepairState.sourceCompileEnabled ? "JDK25" : "OFF") : "JRE降级"}</span> | 沙箱面板: <span class="badge ${opsRepairState.customPanelEnabled ? "badge-clock" : "badge-prod"}">${opsRepairState.customPanelEnabled ? "ON" : "OFF"}</span></div>
           <button class="btn btn-secondary" style="padding:4px 10px; font-size:0.78rem;" onclick="opsRenderRepairView()">🔄 刷新算子</button>
         </div>
         ${opsRepairState.sandboxNotice ? `<div style="background:var(--surface-subtle); border-left:3px solid var(--primary); padding:8px 10px; border-radius:6px; font-size:0.8rem; color:var(--text-muted); margin-bottom:14px;">ℹ️ ${escapeHtmlInline(opsRepairState.sandboxNotice)}</div>` : ""}
@@ -2109,12 +2109,12 @@
             </div>
           </div>
 
-          <!-- M2 在线 JDK 21 源码编译 + JRE 降级上传预编译 JAR -->
+          <!-- M2 在线 JDK 25 源码编译 + JRE 降级上传预编译 JAR -->
           <details style="background:var(--surface-subtle); border:1px solid var(--border-color); border-radius:8px; padding:10px; margin-bottom:10px;" ${!opsRepairState.compilerAvailable ? "open" : ""}>
-            <summary style="cursor:pointer; font-size:0.82rem; font-weight:600;">⚡ M2 在线 JDK 21 编译 / 预编译 JAR 免拷集群分发 ${!opsRepairState.compilerAvailable ? "(检测到 JRE 无 javac，已高亮上传 JAR 通道)" : ""}</summary>
+            <summary style="cursor:pointer; font-size:0.82rem; font-weight:600;">⚡ M2 在线 JDK 25 编译 / 预编译 JAR 免拷集群分发 ${!opsRepairState.compilerAvailable ? "(检测到 JRE 无 javac，已高亮上传 JAR 通道)" : ""}</summary>
             <div style="margin-top:8px; display:grid; grid-template-columns:1fr 1fr; gap:12px;">
               <div style="border:1px solid var(--border-color); border-radius:6px; padding:8px;">
-                <div style="font-size:0.78rem; font-weight:600; margin-bottom:6px;">① JDK 21 在线源码内存编译 (-proc:none + AST/ASM9)</div>
+                <div style="font-size:0.78rem; font-weight:600; margin-bottom:6px;">① JDK 25 在线源码内存编译 (-proc:none + AST/ASM9)</div>
                 ${!opsRepairState.compilerAvailable ? `<div style="color:var(--danger-text); font-size:0.75rem; margin-bottom:6px;">⚠️ 当前环境为精简 JRE，不支持在线编译，请使用右侧「上传预编译 JAR 集群分发」。</div>` : ""}
                 <div class="form-group" style="margin-bottom:6px;">
                   <label style="font-size:0.74rem;">制品名 (artifactName, .jar):</label>
@@ -3017,7 +3017,7 @@ SHA-256: ${expectedSha256}
         body.panelHtml = panelHtml;
       }
       const outEl = document.getElementById("opsCompileDeployResult");
-      if (outEl) outEl.innerHTML = "正在虚拟线程执行 JDK 21 内存编译与 AST/ASM9 安全扫描...";
+      if (outEl) outEl.innerHTML = "正在虚拟线程执行 JDK 25 内存编译与 AST/ASM9 安全扫描...";
       const res = await apiRequest("/gm-console/api/ops/repair/patches/compile-and-deploy", "POST", body);
       if (outEl) outEl.innerHTML = `<pre style="max-height:180px;">${escapeHtmlInline(JSON.stringify(res, null, 2))}</pre>`;
       showToast(res.ok ? ("编译分发完成: " + (res.summary || "")) : ("编译分发失败: " + (res.summary || res.message || "")), res.ok ? "ok" : "error");

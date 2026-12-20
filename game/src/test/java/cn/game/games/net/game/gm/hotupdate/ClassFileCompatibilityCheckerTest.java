@@ -12,11 +12,11 @@ import cn.game.games.net.game.gm.hotupdate.ClassFileCompatibilityChecker.ClassSt
 import cn.game.games.net.game.gm.hotupdate.ClassFileCompatibilityChecker.CompatibilityReport;
 
 /**
- * JDK 21 (ClassFile v65) 字节码结构兼容预检器正负样本测试 (A-004)。
+ * JDK 25 (ClassFile v69) 字节码结构兼容预检器正负样本测试 (A-004)。
  *
  * @author shuyongqiang
  */
-@DisplayName("ClassFileCompatibilityCheckerTest JDK21 字节码结构兼容预检测试")
+@DisplayName("ClassFileCompatibilityCheckerTest JDK25 字节码结构兼容预检测试")
 public class ClassFileCompatibilityCheckerTest {
 
 	@TempDir
@@ -63,7 +63,7 @@ public class ClassFileCompatibilityCheckerTest {
 		Map<String, byte[]> v2 = HotUpdateTestCompiler.compile(tempDir.resolve("normal_v2"), Map.of(fqcn, srcV2));
 
 		ClassStructureFingerprint fp = checker.parse(v1.get("cn/game/games/sample/NormalCalc"));
-		Assertions.assertEquals(65, fp.getMajorVersion());
+		Assertions.assertEquals(69, fp.getMajorVersion());
 
 		CompatibilityReport outerReport = checker.checkCompatibility(
 				v1.get("cn/game/games/sample/NormalCalc"), v2.get("cn/game/games/sample/NormalCalc"));
@@ -75,7 +75,7 @@ public class ClassFileCompatibilityCheckerTest {
 				v1.get("cn/game/games/sample/NormalCalc$Inner"), v2.get("cn/game/games/sample/NormalCalc$Inner"));
 		Assertions.assertTrue(innerReport.isCompatible(), "内部类仅改方法体应兼容: " + innerReport.getErrors());
 
-		// 2) JDK 21 Record 仅改方法体
+		// 2) JDK 25 Record 仅改方法体
 		String recName = "cn.game.games.sample.RewardRecord";
 		byte[] recV1 = HotUpdateTestCompiler.compileSingle(tempDir.resolve("rec_v1"), recName, """
 				package cn.game.games.sample;
@@ -92,7 +92,7 @@ public class ClassFileCompatibilityCheckerTest {
 		CompatibilityReport recReport = checker.checkCompatibility(recV1, recV2);
 		Assertions.assertTrue(recReport.isCompatible(), "Record 仅改方法体应兼容: " + recReport.getErrors());
 
-		// 3) JDK 21 Sealed 类仅改方法体
+		// 3) JDK 25 Sealed 类仅改方法体
 		String sealedName = "cn.game.games.sample.BaseSkill";
 		String subName = "cn.game.games.sample.FireSkill";
 		Map<String, byte[]> sealedV1 = HotUpdateTestCompiler.compile(tempDir.resolve("sealed_v1"), Map.of(
@@ -151,7 +151,7 @@ public class ClassFileCompatibilityCheckerTest {
 		byte[] previewBytes = valid.clone();
 		previewBytes[4] = (byte) 0xFF;
 		previewBytes[5] = (byte) 0xFF;
-		ClassFileCompatibilityChecker strictNoPreview = new ClassFileCompatibilityChecker(65, false);
+		ClassFileCompatibilityChecker strictNoPreview = new ClassFileCompatibilityChecker(69, false);
 		IllegalArgumentException previewEx = Assertions.assertThrows(IllegalArgumentException.class,
 				() -> strictNoPreview.parse(previewBytes));
 		Assertions.assertTrue(previewEx.getMessage().contains("UNSUPPORTED_CLASSFILE_PREVIEW"));

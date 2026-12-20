@@ -333,7 +333,7 @@ public class HotRepairPatchRegistry {
 	}
 
 	/**
-	 * 零磁盘内存加载热补丁 JAR 字节流（用于 JDK 21 在线源码编译、HTTP 上传预编译 JAR 及 Redis 制品槽集群免拷分发）。
+	 * 零磁盘内存加载热补丁 JAR 字节流（用于 JDK 25 在线源码编译、HTTP 上传预编译 JAR 及 Redis 制品槽集群免拷分发）。
 	 * 复用完整体积/SHA-256 常量时间校验、ZipSlip/ZipBomb/Multi-Release/module-info/自定义面板预检、
 	 * ASM9 字节码静态安全扫描、内存隔离 ClassLoader、uiSchema 纯 JDK 深拷贝净化与原子排空卸载状态机。
 	 */

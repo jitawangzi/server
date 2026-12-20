@@ -149,7 +149,11 @@ public class FrozenApolloTest {
         @Override public Config create(String namespace) {
             return namespace.equals("jdbc") ? jdbc : new MutableConfig(namespace.equals("application") ? Map.of("springArgs", springArgs) : Map.of());
         }
+        @Override public Config create(String appId, String namespace) {
+            return create(namespace);
+        }
         @Override public ConfigFile createConfigFile(String namespace, ConfigFileFormat format) { return xml; }
+        @Override public ConfigFile createConfigFile(String appId, String namespace, ConfigFileFormat format) { return xml; }
     }
 
     private static final class MutableConfig extends AbstractConfig {
@@ -160,8 +164,8 @@ public class FrozenApolloTest {
         /** @param value 下一版本存储目标，使用真实 Apollo 事件派发器通知。 */
         void update(String value) {
             String old = values.put("dburl", value);
-            var change = new com.ctrip.framework.apollo.model.ConfigChange("jdbc", "dburl", old, value, com.ctrip.framework.apollo.enums.PropertyChangeType.MODIFIED);
-            fireConfigChange(new ConfigChangeEvent("jdbc", Map.of("dburl", change)));
+            var change = new com.ctrip.framework.apollo.model.ConfigChange("fixture-app", "jdbc", "dburl", old, value, com.ctrip.framework.apollo.enums.PropertyChangeType.MODIFIED);
+            fireConfigChange(new ConfigChangeEvent("fixture-app", "jdbc", Map.of("dburl", change)));
         }
         @Override public String getProperty(String key, String defaultValue) { return values.getOrDefault(key, defaultValue); }
         @Override public Set<String> getPropertyNames() { return values.keySet(); }
@@ -176,7 +180,7 @@ public class FrozenApolloTest {
         /** @param value 下一版本 XML 正文。 */
         void update(String value) {
             String old = content; content = value;
-            listeners.forEach(listener -> listener.onChange(new ConfigFileChangeEvent("fixture.xml", old, value, com.ctrip.framework.apollo.enums.PropertyChangeType.MODIFIED)));
+            listeners.forEach(listener -> listener.onChange(new ConfigFileChangeEvent("fixture-app", "fixture.xml", old, value, com.ctrip.framework.apollo.enums.PropertyChangeType.MODIFIED)));
         }
         @Override public String getContent() { return content; }
         @Override public boolean hasContent() { return true; }

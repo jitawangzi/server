@@ -249,7 +249,7 @@ public class ServerContext {
 
 		HotUpdateRuntimeState.markAttaching("正在异步执行受控动态 Attach: " + HOTUPDATE_AGENT_JAR);
 		log.warn("未检测到 -javaagent 启动挂载，正在回退尝试受控动态 VirtualMachine.attach ({})；"
-				+ "JDK 21 自附加需配置 -Djdk.attach.allowAttachSelf=true，生产环境强烈推荐改用 -javaagent:{}",
+				+ "JDK 25 自附加需配置 -Djdk.attach.allowAttachSelf=true，生产环境强烈推荐改用 -javaagent:{}",
 				HOTUPDATE_AGENT_JAR, HOTUPDATE_AGENT_JAR);
 
 		Thread attachThread = new Thread(() -> runDynamicAttachSync(
@@ -299,7 +299,7 @@ public class ServerContext {
 		} catch (Throwable e) {
 			String err = e.getClass().getSimpleName() + (e.getMessage() != null ? ": " + e.getMessage() : "");
 			HotUpdateRuntimeState.markAttachFailed(err);
-			log.error("受控动态 Attach {} 失败，已降级放行服务启动（生产请使用 -javaagent:{}，JDK 21 自附加需 -Djdk.attach.allowAttachSelf=true）",
+			log.error("受控动态 Attach {} 失败，已降级放行服务启动（生产请使用 -javaagent:{}，JDK 25 自附加需 -Djdk.attach.allowAttachSelf=true）",
 					HOTUPDATE_AGENT_JAR, HOTUPDATE_AGENT_JAR, e);
 			return HotUpdateRuntimeState.getStatus();
 		}

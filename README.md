@@ -14,7 +14,7 @@
 ../dic_generate/                  # [外部] 配表生成器源码及《配置表AI编码规范.md》
 
 server/                           # [宿主主仓 server.git]
-├── pom.xml                       # JDK 21 七模块聚合工程（含独立 hotupdate-agent，默认 skipTests=true）
+├── pom.xml                       # JDK 25 七模块聚合工程（含独立 hotupdate-agent，默认 skipTests=true）
 ├── hotupdate-agent/              # 零第三方依赖 JVM 热更新 Agent（产出独立 hotupdate-1.0.jar）
 ├── util/                         # 公共基础工具（时间/随机/配置/日志）
 ├── protocol/                     # [独立 Git: protocol.git] Protobuf 真源与生成代码、配置生成类

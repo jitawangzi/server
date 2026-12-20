@@ -1,7 +1,10 @@
 package cn.game.core.util;
 
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.MethodOrderer;
+import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestMethodOrder;
 
 import cn.game.core.task.SchedulerService;
 
@@ -11,6 +14,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+@TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 public class SchedulerServiceTest {
     private final SchedulerService scheduler = SchedulerService.getInstance();
 
@@ -99,6 +103,7 @@ public class SchedulerServiceTest {
     }
 
     @Test
+    @Order(Integer.MAX_VALUE)
     void testShutdownAndReuse() {
         // shutdown then create new via singleton should still be operable if reinitialized internally
         scheduler.shutdown();

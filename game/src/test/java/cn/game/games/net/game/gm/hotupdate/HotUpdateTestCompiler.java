@@ -28,7 +28,7 @@ import javax.tools.ToolProvider;
 import cn.game.core.hotupdate.ClassRedefiner;
 
 /**
- * 三期代码热更新单元测试公共夹具：JDK 21 运行期 {@code javac} 编译器与内存 Fake {@link ClassRedefiner}。
+ * 三期代码热更新单元测试公共夹具：JDK 25 运行期 {@code javac} 编译器与内存 Fake {@link ClassRedefiner}。
  *
  * @author shuyongqiang
  */
@@ -38,7 +38,7 @@ final class HotUpdateTestCompiler {
 	}
 
 	/**
-	 * 使用当前 JDK 21 编译器在指定目录现场编译一个或多个源码文件并返回全部产出的 {@code internalName -> bytes}。
+	 * 使用当前 JDK 25 编译器在指定目录现场编译一个或多个源码文件并返回全部产出的 {@code internalName -> bytes}。
 	 */
 	static Map<String, byte[]> compile(Path workDir, Map<String, String> fqcnToSource) throws IOException {
 		JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
@@ -61,7 +61,7 @@ final class HotUpdateTestCompiler {
 		DiagnosticCollector<JavaFileObject> diagnostics = new DiagnosticCollector<>();
 		try (StandardJavaFileManager fm = compiler.getStandardFileManager(diagnostics, null, StandardCharsets.UTF_8)) {
 			Iterable<? extends JavaFileObject> units = fm.getJavaFileObjectsFromPaths(sourceFiles);
-			List<String> options = List.of("--release", "21", "-d", outDir.toAbsolutePath().toString());
+			List<String> options = List.of("--release", "25", "-d", outDir.toAbsolutePath().toString());
 			Boolean ok = compiler.getTask(null, fm, diagnostics, options, null, units).call();
 			if (!Boolean.TRUE.equals(ok)) {
 				StringBuilder sb = new StringBuilder("编译测试样本失败:\n");

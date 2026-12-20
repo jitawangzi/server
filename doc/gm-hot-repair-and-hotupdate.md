@@ -12,7 +12,7 @@
 | 阶段 | 能力名称 | 解决什么问题 | 典型能力边界（**不能做什么**） | 生产默认开关 / 权限 |
 | :--- | :--- | :--- | :--- | :--- |
 | **一期** | **受控具名在线修数**（单人 + 批量 + 万级分批） | 修复**单玩家或大批量玩家数据异常**（9 个内置算子；本服/跨服/离线三路执行；在线与主库可控筛号导入 10,000+ 自动切片执行） | 仅能使用内置参数化算子或显式白名单筛查；单底层批次硬上限 200 人且禁止 `dataFix`（万级作业通过 `OpsRepairMegaJobManager` 串行自动切片） | `PRODUCTION` 仅开放 `OPS_SAFE` / `OPS_REPAIR`；筛查开关 `gm.ops.screeningEnabled = false` |
-| **二期 / 四期 M2** | **`HotRepairPatch` 隔离补丁 + 在线 JDK21 编译/上传** | 线上紧急出现内置算子覆盖不了的**新修数场景**，支持**浏览器内提交 JDK 21 源码在线编译免拷热部署**，或精简 JRE 下预编译 JAR 上传并发集群 | **只新增受控修数算子**（单玩家 `playerId > 0`），经 JavaParser AST + ASM9 双重静态安全扫描拦截危险调用；不能直接修改游戏已有业务类方法体 | `gm.repair.patchEnabled = false`、`gm.repair.sourceCompileEnabled = false`、`gm.repair.dualApprovalRequired = false`（可选开启双人复核） |
+| **二期 / 四期 M2** | **`HotRepairPatch` 隔离补丁 + 在线 JDK25 编译/上传** | 线上紧急出现内置算子覆盖不了的**新修数场景**，支持**浏览器内提交 JDK 25 源码在线编译免拷热部署**，或精简 JRE 下预编译 JAR 上传并发集群 | **只新增受控修数算子**（单玩家 `playerId > 0`），经 JavaParser AST + ASM9 双重静态安全扫描拦截危险调用；不能直接修改游戏已有业务类方法体 | `gm.repair.patchEnabled = false`、`gm.repair.sourceCompileEnabled = false`、`gm.repair.dualApprovalRequired = false`（可选开启双人复核） |
 | **四期 M3** | **生产沙箱自定义运维面板**（`iframe sandbox`） | 随热补丁 JAR（`META-INF/ops-panels/*.html`）或在线源码内联打包发布“类 JSP 体验但前后端安全解耦”的**热更新交互面板** | 严格运行在无 `allow-same-origin` 的不透明 `null` 源 `iframe`（双重 CSP 禁外链/表单/弹窗），无法读取宿主 Token；所有非 DryRun 写入强制弹出宿主强二次确认 | `gm.ops.customPanelEnabled = false`；60s 一次性 `ticket` 防重放，绑定 `channelNonce` + `expectedPatchSha256` |
 | **三期** | **受控 JVM 字节码热更新**（`HotUpdateAgent`） | **直接替换线上已加载 Java 类的方法体逻辑**，修复现有业务逻辑 Bug，无需重启与额外补丁类 | 严格受限于 JVM `Instrumentation.redefineClasses` 约束：**只能改已有方法体**，禁止增删字段/方法、改方法签名、改继承/接口/Record/Sealed/Lambda 合成签名；禁止热更系统核心包与 `gm`/`core` 包；不重跑 `<clinit>` 与调用方已内联 `static final` 常量；仅作用于 `GameServer` 集群 | `gm.hotupdate.enabled = false`（默认关闭）；推荐启动挂 `-javaagent:hotupdate-1.0.jar`；强制 `ADMIN` + `reason` + 全集群 DryRun 预检后才可 Apply |
 
@@ -49,12 +49,12 @@
 
 ---
 
-## 3. 二期 / 四期 M2 & M3：`HotRepairPatch`、在线 JDK21 编译与沙箱自定义面板
+## 3. 二期 / 四期 M2 & M3：`HotRepairPatch`、在线 JDK25 编译与沙箱自定义面板
 
 ### 3.1 支持到什么程度
 - 适用于“线上玩家数据异常需要自定义复杂修数脚本 + 定制修复交互页面，且不想为了修数或改界面重启服务器”的场景。
 - **支持**：
-  - **三条零旁路加载路径**：本地目录加载、**浏览器提交 Java 源码在线 JDK 21 内存编译 (`-proc:none --release 21`) 与集群免拷分发**、**精简 JRE 环境回退（前端上传预编译 JAR + SHA-256 校验分发）**，并可选开启 `gm.repair.dualApprovalRequired`（默认 `false`）启用提交人/复核人互斥的草稿复核流程。
+  - **三条零旁路加载路径**：本地目录加载、**浏览器提交 Java 源码在线 JDK 25 内存编译 (`-proc:none --release 25`) 与集群免拷分发**、**精简 JRE 环境回退（前端上传预编译 JAR + SHA-256 校验分发）**，并可选开启 `gm.repair.dualApprovalRequired`（默认 `false`）启用提交人/复核人互斥的草稿复核流程。
   - **全路径 AST + ASM9 静态安全扫描 (`HotRepairStaticSecurityScanner`)**：基于 JavaParser + ByteBuddy ASM9 在源码/字节码层阻断 `System.exit`、反射/`MethodHandle`/`Unsafe`、`ClassLoader` 派生、线程构造、文件/网络/JDBC 直连及高危宿主类（含 `invokedynamic` / 方法引用绕过）。
   - **沙箱自定义运维面板 (`OpsCustomPanelService`, M3)**：支持在补丁 JAR（`META-INF/ops-panels/*.html`）或在线编译表单内随补丁携带原生 HTML/JS 面板；以一次性 `ticket`（默认 60s TTL，阅后即焚）在无 `allow-same-origin` 的 `<iframe sandbox="allow-scripts">` 中运行，通过 `postMessage` 绑定 `channelNonce` + `repairIds` + `expectedPatchSha256`，并由宿主页面强制弹出不可绕过的二次确认弹窗。
   - 完成后支持全集群**非阻塞排空卸载**并释放 JAR 文件句柄与 `ClassLoader`。
@@ -76,7 +76,7 @@
   - `gm.repair.patchDir` / `GM_REPAIR_PATCH_DIR`：受控补丁 JAR 目录（默认 `ops-repair-patches`）
   - `gm.repair.patchPackagePrefix` / `GM_REPAIR_PATCH_PACKAGE_PREFIX`：白名单包前缀（默认 `cn.game.games.net.game.gm.repair.patch.impl.`，禁止设为系统根包或宽泛宿主包）
   - `gm.repair.patchMaxBytes` / `GM_REPAIR_PATCH_MAX_BYTES`：单 JAR 上限（默认 `16MB`）
-  - `gm.repair.sourceCompileEnabled` / `gm.repair.dualApprovalRequired` / `gm.repair.artifactMaxBytes`：在线 JDK21 编译开关、可选双人复核开关与免拷分发制品大小限制
+  - `gm.repair.sourceCompileEnabled` / `gm.repair.dualApprovalRequired` / `gm.repair.artifactMaxBytes`：在线 JDK25 编译开关、可选双人复核开关与免拷分发制品大小限制
   - `gm.ops.screeningEnabled` / `gm.repair.megaJobMaxPlayers`：全服/主库筛查开关与万级作业最大去重人数上限（默认 `50000`）
   - `gm.ops.customPanelEnabled` / `gm.ops.customPanelMaxBytes`：沙箱 `iframe` 自定义运维面板开关与 HTML 体积限制
 - 路由：`GET /gm-console/api/ops/repair/patches`、`GET /gm-console/api/ops/repair/patches/available`、`POST /gm-console/api/ops/repair/patches/load`、`POST /gm-console/api/ops/repair/patches/unload`、`POST /gm-console/api/ops/repair/patches/compile-and-deploy`、`POST /gm-console/api/ops/repair/patches/upload-and-deploy`、`GET /gm-console/api/ops/repair/patches/drafts`、`POST /gm-console/api/ops/repair/patches/drafts/:draftId/approve`、`POST /gm-console/api/ops/panels/:patchId/:panelId/ticket`、`GET /gm-console/ops-panels/:patchId/:panelId?ticket=...`。
@@ -89,7 +89,7 @@
 
 ### 4.1 独立 Agent 与旧版兼容（`hotupdate-agent` & `loadagent`）
 1. **仓内独立子模块 `hotupdate-agent`**：
-   - `hotupdate-agent/pom.xml` 脱离父 POM 依赖继承（**零第三方依赖**，仅用 JDK 21 标准库与 `java.lang.System.Logger`），产物为 `hotupdate-agent/target/hotupdate-1.0.jar`。
+   - `hotupdate-agent/pom.xml` 脱离父 POM 依赖继承（**零第三方依赖**，仅用 JDK 25 标准库与 `java.lang.System.Logger`），产物为 `hotupdate-agent/target/hotupdate-1.0.jar`。
    - Manifest 完整声明：`Premain-Class: cn.game.hotupdate.agent.HotUpdateAgent`、`Agent-Class: cn.game.hotupdate.agent.HotUpdateAgent`、`Can-Redefine-Classes: true`、`Can-Retransform-Classes: true`。
    - **安全化改造**：仅捕获并持有 `Instrumentation`，彻底禁用旧版自动扫描工作目录 `./cn` 的 `WatchDir` 无人值守 `redefineClasses`。
    - 注意：`hotupdate-1.0.jar` 严禁放入 `game/target/lib` 类路径，生产通过 JVM 参数 `-javaagent:/path/to/hotupdate-1.0.jar` 挂载。
@@ -101,14 +101,14 @@
    - 保留既有启动参数拦截（Apollo `config/hot.update = true` 时拒绝）；
    - 仅当进程**实际执行过 `redefineClasses`**（`HotUpdateRuntimeState.redefineGeneration()` 单调递增）后，严格运行身份校验才会不可逆拒绝（`RUNTIME_CODE_HOT_UPDATED`）；**仅预挂 `-javaagent` 但未发生热更的进程仍可正常通过严格身份校验**。
 
-### 4.2 支持更新什么 & 严格结构预检规则（JDK 21 v65）
+### 4.2 支持更新什么 & 严格结构预检规则（JDK 25 v69）
 1. **支持制品格式**：
    - 位于各 `GameServer` 本机受控目录 `gm.hotupdate.dir` 内的单个 `.class` 文件（按文件名或包路径存放），以及多类联合热更包 `.zip` / `.jar`（适合主类连同静态内部类/匿名类或关联多类一次原子替换）。
 2. **包名与类边界限制**：
    - **白名单前缀**：必须匹配 `gm.hotupdate.allowedPackages`（默认 `cn.game.games.`）。
    - **不可覆盖的硬黑名单**：拒绝 `java.`、`javax.`、`jdk.`、`sun.`、`com.sun.`、`io.vertx.`、`org.springframework.`、`cn.game.core.`、`cn.game.hotupdate.`、`cn.syq.hot.`、`cn.game.games.net.game.gm.`、`cn.game.games.core.runtime.`、`cn.game.games.net.game.remote.`，以及动态代理类（`$Proxy`、`$$ByteBuddy$$`、`$$SpringCGLIB$$`）。
    - 仅替换 `GameServer` 宿主类加载器**已加载且 `isModifiableClass` 为 `true`** 的类（绝不调用 `Class.forName` 触发 `<clinit>`，排除二期补丁类加载器内的类）。
-3. **JDK 21 结构兼容预检 (`ClassFileCompatibilityChecker`)**：
+3. **JDK 25 结构兼容预检 (`ClassFileCompatibilityChecker`)**：
    - 基于 ByteBuddy shaded ASM9 (`Opcodes.ASM9`) 与原始字节头校验，要求：
      - 魔数必须为 `0xCAFEBABE`，主版本号 ∈ `[45, 当前 JVM 主版本]`，未启用 `--enable-preview` 时拒绝预览次版本 `65535`。
      - 与当前线上内存字节码相比，**类名、父类、接口列表、类/字段/方法访问修饰符、全部字段名与描述符、全部方法名与描述符（含 Lambda 合成方法）、`NestHost` / `NestMembers` / `PermittedSubclasses` (sealed) / `RecordComponents` 必须完全一致**。

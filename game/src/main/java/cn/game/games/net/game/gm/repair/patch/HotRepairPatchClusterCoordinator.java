@@ -704,7 +704,7 @@ public class HotRepairPatchClusterCoordinator {
 	// ==================== M2：在线编译 / 上传 JAR 免拷集群分发 + 可选双人复核 ====================
 
 	/**
-	 * 在线 JDK 21 内存编译并集群免拷分发（当 gm.repair.dualApprovalRequired=true 时仅落草稿槽等待异人 ADMIN 审批）。
+	 * 在线 JDK 25 内存编译并集群免拷分发（当 gm.repair.dualApprovalRequired=true 时仅落草稿槽等待异人 ADMIN 审批）。
 	 */
 	public Map<String, Object> compileAndDeployCluster(
 			String artifactName,
@@ -723,7 +723,7 @@ public class HotRepairPatchClusterCoordinator {
 		}
 		if (!GmSecurityPolicy.isRepairSourceCompileEnabled()) {
 			return buildDeniedDeployReport("SOURCE_COMPILE_DISABLED",
-					"JDK 21 在线源码编译开关未启用 (gm.repair.sourceCompileEnabled=false)",
+					"JDK 25 在线源码编译开关未启用 (gm.repair.sourceCompileEnabled=false)",
 					artifactName, "", syncCluster, effectiveTrace, cleanOp, "patch.compile", reason);
 		}
 		if (reason == null || reason.isBlank()) {

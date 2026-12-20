@@ -54,7 +54,7 @@ import de.javakaffee.kryoserializers.guava.UnmodifiableNavigableSetSerializer;
 import de.javakaffee.kryoserializers.protobuf.ProtobufSerializer;
 
 /**
- * 支持JDK 21虚拟线程的Kryo工具类,不要直接使用。
+ * 支持JDK 25虚拟线程的Kryo工具类,不要直接使用。
  * 一般用来序列化普通的java对象，不要序列化protobuf类
  */
 public class KryoUtils {

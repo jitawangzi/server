@@ -26,12 +26,12 @@ import net.bytebuddy.jar.asm.Opcodes;
 import net.bytebuddy.jar.asm.RecordComponentVisitor;
 
 /**
- * JDK 21 (ClassFile v65) 字节码结构兼容预检器。
+ * JDK 25 (ClassFile v69) 字节码结构兼容预检器。
  * <p>
  * 1. 先校验原始字节头：{@code 0xCAFEBABE} 魔数、主版本号范围 {@code [45, currentJvmMajorVersion]}，并拒绝未启用 preview 时的
  *    {@code minorVersion == 65535}。<br>
  * 2. 复用宿主已引入的 {@code net.bytebuddy.jar.asm.ClassReader} ({@link Opcodes#ASM9}) 提取完整结构指纹，显式比对类继承、
- *    接口、访问修饰符、字段签名/修饰符、方法签名/修饰符、Lambda 合成方法，以及 JDK 21 JVMTI 敏感属性（{@code NestHost}、
+ *    接口、访问修饰符、字段签名/修饰符、方法签名/修饰符、Lambda 合成方法，以及 JDK 25 JVMTI 敏感属性（{@code NestHost}、
  *    {@code NestMembers}、{@code PermittedSubclasses}、{@code RecordComponents}）。<br>
  * 3. 精准识别 {@code static final ConstantValue} 变更与 {@code <clinit>} 字节码体变更，附带 JVM {@code redefineClasses} 原生语义告警。
  * </p>
@@ -102,7 +102,7 @@ public class ClassFileCompatibilityChecker {
 	}
 
 	/**
-	 * ClassFile 完整结构指纹（含 JDK 21 Nest / Sealed / Record 与 {@code <clinit>} 摘要）。
+	 * ClassFile 完整结构指纹（含 JDK 25 Nest / Sealed / Record 与 {@code <clinit>} 摘要）。
 	 */
 	public static final class ClassStructureFingerprint {
 		private final int minorVersion;
@@ -378,7 +378,7 @@ public class ClassFileCompatibilityChecker {
 		// 6. 方法严格比对（禁止增删方法、改签名或改修饰符，显式标识 Lambda 合成方法变化）
 		compareMethods(baseline, candidate, errors);
 
-		// 7. JDK 21 JVMTI 敏感属性（NestHost / NestMembers / PermittedSubclasses / RecordComponents）
+		// 7. JDK 25 JVMTI 敏感属性（NestHost / NestMembers / PermittedSubclasses / RecordComponents）
 		if (!Objects.equals(baseline.getNestHost(), candidate.getNestHost())) {
 			errors.add("NEST_HOST_CHANGED: NestHost 属性变化 baseline=" + baseline.getNestHost()
 					+ ", candidate=" + candidate.getNestHost());

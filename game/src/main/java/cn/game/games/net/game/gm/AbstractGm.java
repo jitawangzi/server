@@ -1,6 +1,6 @@
 package cn.game.games.net.game.gm;
 
-import javax.annotation.PostConstruct;
+import jakarta.annotation.PostConstruct;
 
 /**
  * GM处理器基类，保留参数辅助方法并兼容基于注解的GM分组扫描
