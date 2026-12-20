@@ -945,9 +945,21 @@ public class PlayerHandler extends GameBaseHandler {
 			// 客户端新登陆
 			boolean isReallyReconnect = PlayerHelper.reconnect(newGameClient, reconnect, uid, account);
 			if (!isReallyReconnect) {
+				cn.game.util.log.LogContext.updatePlayer(0L, account.accountId, account.serverId);
 				cn.game.util.log.LogContext.Snapshot loginSnap = cn.game.util.log.LogContext.capture();
-				checkOtherServer(uid).compose(r -> loadOrCreatePlayerData(uid, account, newGameClient))
-						.compose(playerData -> handlePlayerData(playerData,  account, newGameClient))
+				checkOtherServer(uid).compose(r -> {
+					try (cn.game.util.log.LogContext.Scope logScope = loginSnap.attach()) {
+						return loadOrCreatePlayerData(uid, account, newGameClient);
+					}
+				})
+						.compose(playerData -> {
+							try (cn.game.util.log.LogContext.Scope logScope = loginSnap.attach()) {
+								if (playerData != null) {
+									cn.game.util.log.LogContext.updatePlayer(playerData.getPlayerId(), account.accountId, playerData.getServerId());
+								}
+								return handlePlayerData(playerData, account, newGameClient);
+							}
+						})
 //						.compose(PlayerHelper::saveSimplePlayer)
 						.compose(r -> {
 							return ServerContext.getInstance().getProcessor().process(r.getPlayerId(), () -> {
@@ -1017,9 +1029,21 @@ public class PlayerHandler extends GameBaseHandler {
 			// 客户端新登陆,或者主动重连失败，都重新加载
 			boolean isReallyReconnect = PlayerHelper.reconnect(newGameClient, false, playerId, account);
 			if (!isReallyReconnect) {
+				cn.game.util.log.LogContext.updatePlayer(playerId, account.accountId, account.serverId);
 				cn.game.util.log.LogContext.Snapshot loginSnap = cn.game.util.log.LogContext.capture();
-				checkOtherServer(playerId).compose(r -> loadOrCreatePlayerData(userId, account, newGameClient))
-						.compose(playerData -> handlePlayerData(playerData, account, newGameClient))
+				checkOtherServer(playerId).compose(r -> {
+					try (cn.game.util.log.LogContext.Scope logScope = loginSnap.attach()) {
+						return loadOrCreatePlayerData(userId, account, newGameClient);
+					}
+				})
+						.compose(playerData -> {
+							try (cn.game.util.log.LogContext.Scope logScope = loginSnap.attach()) {
+								if (playerData != null) {
+									cn.game.util.log.LogContext.updatePlayer(playerData.getPlayerId(), account.accountId, playerData.getServerId());
+								}
+								return handlePlayerData(playerData, account, newGameClient);
+							}
+						})
 //					.compose(PlayerHelper::saveSimplePlayer)
 						.compose(r -> {
 							return ServerContext.getInstance().getProcessor().process(r.getPlayerId(), () -> {

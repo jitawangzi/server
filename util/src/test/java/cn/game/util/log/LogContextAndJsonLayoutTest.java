@@ -194,4 +194,12 @@ public class LogContextAndJsonLayoutTest {
 		Assertions.assertEquals("s9:x:y", biCaptured.get());
 		Assertions.assertNull(LogContext.currentServerId());
 	}
+
+	@Test
+	public void testLoggerManagerDefaultServiceMapping() {
+		Assertions.assertEquals("gameserver", LoggerManager.resolveDefaultService(cn.game.util.ServerType.Game));
+		Assertions.assertEquals("crossserver", LoggerManager.resolveDefaultService(cn.game.util.ServerType.Cross));
+		Assertions.assertEquals("loginserver", LoggerManager.resolveDefaultService(cn.game.util.ServerType.Login));
+		Assertions.assertEquals("app", LoggerManager.resolveDefaultService(null));
+	}
 }

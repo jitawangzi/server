@@ -33,6 +33,25 @@ public class VertxRouterConfig {
 	/** RoutingContext 中保存已解析账号 ID 的键名，供 endHandler 与 failureHandler 复用。 */
 	public static final String CTX_ACCOUNT_ID = "accountId";
 
+	/** 外部透传 X-Trace-Id 白名单，防止超长或特殊字符日志注入。 */
+	private static final java.util.regex.Pattern SAFE_TRACE_ID_PATTERN = java.util.regex.Pattern.compile("^[A-Za-z0-9_-]{1,64}$");
+
+	/**
+	 * 校验外部传入的 X-Trace-Id，不合法时重新生成安全追踪 ID。
+	 *
+	 * @param incomingTrace 原始请求头 X-Trace-Id
+	 * @return 合法的追踪 ID
+	 */
+	static String sanitizeTraceId(String incomingTrace) {
+		if (incomingTrace != null) {
+			String trimmed = incomingTrace.trim();
+			if (SAFE_TRACE_ID_PATTERN.matcher(trimmed).matches()) {
+				return trimmed;
+			}
+		}
+		return LogContext.newTraceId();
+	}
+
 	/**
 	 * 绑定已解析的账号 ID 到当前线程日志上下文与 HTTP RoutingContext，避免后续异步回调/结束日志丢失 account_id。
 	 *
@@ -65,7 +84,7 @@ public class VertxRouterConfig {
 		router.route().handler(createRequestLogger());
 
 		// 2. 安全过滤器
-		router.route().handler(new SecurityHandler());
+		router.route().handler(wrapWithLogContext(new SecurityHandler()));
 
 		// 3. Body处理器
 		router.route()
@@ -76,7 +95,7 @@ public class VertxRouterConfig {
 						.setBodyLimit(1024 * 1024)); // 1MB限制
 
 		// 4. 后置Body解析验证
-		router.route().handler(createBodyValidationHandler());
+		router.route().handler(wrapWithLogContext(createBodyValidationHandler()));
 
 		// ==================== 功能中间件 ====================
 		configureCors(router);
@@ -96,7 +115,7 @@ public class VertxRouterConfig {
 		return ctx -> {
 			long startTime = System.currentTimeMillis();
 			String incomingTrace = ctx.request().getHeader("X-Trace-Id");
-			String requestId = (incomingTrace != null && !incomingTrace.isBlank()) ? incomingTrace.trim() : LogContext.newTraceId();
+			String requestId = sanitizeTraceId(incomingTrace);
 			String serverId = ServerContext.getInstance().getServerId();
 			String msgName = ctx.request().method() + " " + ctx.request().path();
 
@@ -175,9 +194,10 @@ public class VertxRouterConfig {
 	private Handler<RoutingContext> wrapWithLogContext(Handler<RoutingContext> handler) {
 		return ctx -> {
 			String requestId = ctx.get("requestId");
+			String accountId = ctx.get(CTX_ACCOUNT_ID);
 			String serverId = ServerContext.getInstance().getServerId();
 			String msgName = ctx.request().method() + " " + ctx.request().path();
-			try (LogContext.Scope logScope = LogContext.push(null, null, serverId, requestId, null, msgName)) {
+			try (LogContext.Scope logScope = LogContext.push(null, accountId, serverId, requestId, null, msgName)) {
 				handler.handle(ctx);
 			}
 		};

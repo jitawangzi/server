@@ -55,8 +55,7 @@ public class LoggerManager {
 
 		// 为 JsonTemplateLayout 注入环境、服务角色与节点标识，已显式指定 -D 参数时保持原值。
 		setDefaultProperty("LOG_NODE_ID", firstNonBlank(nodeId, ConfigUtil.getConfig("game.server.id"), "unknown"));
-		String defaultService = serverType != null ? serverType.name().toLowerCase() : "app";
-		setDefaultProperty("LOG_SERVICE", defaultService);
+		setDefaultProperty("LOG_SERVICE", resolveDefaultService(serverType));
 		setDefaultProperty("LOG_ENV", firstNonBlank(ConfigUtil.getConfig("server.run.mode"), ConfigUtil.getConfig("env"), "dev"));
 		setDefaultProperty("STRUCTURED_LOG_LEVEL", "INFO");
 
@@ -72,6 +71,24 @@ public class LoggerManager {
 		}
 		initialized = true;
 		System.out.println("LoggerManager initialized successfully.");
+	}
+
+	/**
+	 * 将服务类型映射为与 ops 脚本（serverctl.sh / Vector）一致的默认 LOG_SERVICE 值。
+	 *
+	 * @param serverType 服务类型，为空时回退为 "app"
+	 * @return 统一的服务名标识
+	 */
+	static String resolveDefaultService(ServerType serverType) {
+		if (serverType == null) {
+			return "app";
+		}
+		return switch (serverType) {
+			case Game -> "gameserver";
+			case Cross -> "crossserver";
+			case Login -> "loginserver";
+			default -> serverType.name().toLowerCase() + "server";
+		};
 	}
 
 	private static void setDefaultProperty(String key, String value) {

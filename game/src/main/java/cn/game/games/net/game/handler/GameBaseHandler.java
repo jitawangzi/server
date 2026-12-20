@@ -37,19 +37,21 @@ public abstract class GameBaseHandler extends BaseHandler {
             }
         }
         String existingTraceId = LogContext.currentTraceId();
-        boolean hasOuterProtocolContext = existingTraceId != null
-                && LogContext.currentMsgId() != null
+        String msgIdHex = msgId != 0 ? HexUtil.toHexString(msgId) : null;
+        boolean sameOuterProtocolContext = existingTraceId != null
+                && msgIdHex != null
+                && msgIdHex.equals(LogContext.currentMsgId())
                 && LogContext.currentMsgName() != null;
         boolean hasExistingTrace = RequestTraceService.getInstance().getCurrentBuilder() != null;
         boolean record = !hasExistingTrace && RequestTraceService.getInstance().isRecording(playerId);
-        // 外层 IdVirtualThreadProcessor 已压入 traceId/msgId/msgName 时跳过重复计算，仅补充账号与真实逻辑区服。
-        String msgName = (record || !hasOuterProtocolContext)
+        // 外层已压入相同协议号的上下文时跳过重复计算；若嵌套分发不同协议号则正常覆盖并由 Scope.close() 恢复。
+        String msgName = (record || !sameOuterProtocolContext)
                 ? (protocol != null
                         ? (protocol.getData() != null ? protocol.getData().getClass().getSimpleName() : protocol.getClass().getSimpleName())
                         : "UnknownProtocol")
                 : null;
-        String traceId = hasOuterProtocolContext ? null : (existingTraceId != null ? existingTraceId : LogContext.newTraceId());
-        String msgIdHex = (!hasOuterProtocolContext && msgId != 0) ? HexUtil.toHexString(msgId) : null;
+        String traceId = sameOuterProtocolContext ? null : (existingTraceId != null ? existingTraceId : LogContext.newTraceId());
+        String pushMsgIdHex = sameOuterProtocolContext ? null : msgIdHex;
         RequestTraceService.TraceBuilder trace = null;
         if (record) {
             int seq = protocol != null ? protocol.getSeq() : 0;
@@ -63,22 +65,23 @@ public abstract class GameBaseHandler extends BaseHandler {
                 accountId,
                 serverId,
                 traceId,
-                msgIdHex,
+                pushMsgIdHex,
                 msgName)) {
-            super.dispatch(client, protocol);
-        }
-        catch (Throwable t) {
-            if (trace != null) {
-                trace.recordException(t);
-            } else if (hasExistingTrace) {
-                RequestTraceService.recordException(t);
+            try {
+                super.dispatch(client, protocol);
+            } catch (Throwable t) {
+                if (trace != null) {
+                    trace.recordException(t);
+                } else if (hasExistingTrace) {
+                    RequestTraceService.recordException(t);
+                }
+                if (t instanceof cn.game.core.exception.LogicException le) {
+                    errCode = le.getErrorCode();
+                } else {
+                    errCode = cn.game.protocol.manual.ErrorMsgEnum.unknown.ID;
+                }
+                throw t;
             }
-            if (t instanceof cn.game.core.exception.LogicException le) {
-                errCode = le.getErrorCode();
-            } else {
-                errCode = cn.game.protocol.manual.ErrorMsgEnum.unknown.ID;
-            }
-            throw t;
         } finally {
             while (stack.size() > depth) { stack.pop().close(); }
             if (stack.isEmpty()) { scopes.remove(); }

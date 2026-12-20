@@ -100,10 +100,12 @@ public class VertxRPCService<T> extends AbstractMessageHandlerService implements
 			invocationStarted.set(true);
 			Object result;
 			try (LogContext.Scope logScope = LogContext.pushFromHeaders(traceId, effectivePlayerId, headerAccountId, effectiveServerId, null, rpcMsgName)) {
-				result = invokeCommand(command);
-			} catch (Exception e) {
-				log.warn("RPC invocation failed for object {}, command {}", objectId, command, e);
-				result = new RPCServiceImpl.RPCException("Error invoking RPC method", e);
+				try {
+					result = invokeCommand(command);
+				} catch (Exception e) {
+					log.warn("RPC invocation failed for object {}, command {}", objectId, command, e);
+					result = new RPCServiceImpl.RPCException("Error invoking RPC method", e);
+				}
 			}
 			rpcService.handleResult(result, promise);
 		}, true).onFailure(promise::tryFail);

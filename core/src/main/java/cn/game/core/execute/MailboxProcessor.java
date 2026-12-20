@@ -69,12 +69,14 @@ public class MailboxProcessor implements Runnable {
 		ErrorPolicy delayedRetryPolicy = null;
 
 		try (LogContext.Scope logScope = LogContext.pushPlayer(entityId)) {
-			// 处理循环现在在需要延迟重试时，会返回一个策略。
-			delayedRetryPolicy = processMailboxTasks();
-		} catch (Throwable e) {
-			// 在此级别捕获异常是一种安全措施，以防万一。
-			// 单个任务的异常应在 processTask 内部处理。
-			LOGGER.error("Uncaught exception occurred while processing mailbox for entity {}", entityId, e);
+			try {
+				// 处理循环现在在需要延迟重试时，会返回一个策略。
+				delayedRetryPolicy = processMailboxTasks();
+			} catch (Throwable e) {
+				// 在此级别捕获异常是一种安全措施，以防万一。
+				// 单个任务的异常应在 processTask 内部处理。
+				LOGGER.error("Uncaught exception occurred while processing mailbox for entity {}", entityId, e);
+			}
 		} finally {
 			if (LOGGER.isDebugEnabled()) {
 				LOGGER.debug("Finished processing mailbox for entity {}", entityId);
