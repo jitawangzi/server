@@ -5,10 +5,17 @@ setlocal
 
 set "JAVA_HOME=D:\Java\jdk-21"
 set "PATH=%JAVA_HOME%\bin;%PATH%"
-set "workspace=D:\work-all\game\server"
-set "metafolder=D:\work-all\game\configs\Server"
+for %%I in ("%~dp0.") do set "REPO_ROOT=%%~fI"
+set "workspace=%REPO_ROOT%"
+if not defined metafolder (
+    if exist "%REPO_ROOT%\..\configs\Server" (
+        for %%I in ("%REPO_ROOT%\..\configs\Server") do set "metafolder=%%~fI"
+    ) else (
+        set "metafolder=D:\work-all\game\configs\Server"
+    )
+)
 
-cd /d "D:\work-all\game\server\game"
+cd /d "%workspace%\game"
 
 echo ========================================================
 echo   Starting GameServer [game_test]...

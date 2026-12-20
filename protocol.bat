@@ -6,8 +6,17 @@ chcp 65001 > nul
 rem 1) 解析仓库根目录
 for %%I in ("%~dp0.") do set "REPO_ROOT=%%~fI"
 
-rem 2) workspace/metafolder 默认指向仓库根，可在外部预先设置覆盖
-if not defined workspace (
+rem 2) workspace 始终锚定到当前仓库根目录（避免系统全局 workspace 环境变量污染多分支工作区）
+rem    如需显式指定其他目录，请通过 PROTOCOL_WORKSPACE 传入覆盖
+if defined PROTOCOL_WORKSPACE (
+    set "workspace=%PROTOCOL_WORKSPACE%"
+) else (
+    if defined workspace (
+        if /I not "%workspace%"=="%REPO_ROOT%" (
+            echo [WARN] 检测到外部环境变量 workspace="%workspace%"，已强制锚定到当前仓库 "%REPO_ROOT%"。
+            echo        如需显式指定其他目录，请改用 PROTOCOL_WORKSPACE 环境变量。
+        )
+    )
     set "workspace=%REPO_ROOT%"
 )
 
@@ -16,8 +25,13 @@ if not exist "%workspace%" (
     exit /b 1
 )
 
+rem metafolder 优先沿用外部设置；未设置时自动检查平级 ..\configs\Server，不存在则回退到 %workspace%
 if not defined metafolder (
-    set "metafolder=%workspace%"
+    if exist "%REPO_ROOT%\..\configs\Server" (
+        for %%I in ("%REPO_ROOT%\..\configs\Server") do set "metafolder=%%~fI"
+    ) else (
+        set "metafolder=%workspace%"
+    )
 )
 
 if not exist "%metafolder%" (

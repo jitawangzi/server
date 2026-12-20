@@ -82,7 +82,11 @@ public class CrossServer {
 
 		String serverId = GameUtil.parseServerId(args, ServerType.Cross);
 		cn.game.core.runtime.RuntimeStartup.verify(serverId);
-		Log4j2ApolloLoader.getInstance().init();
+		if ("apollo".equalsIgnoreCase(System.getProperty("log4j2.source"))) {
+			Log4j2ApolloLoader.getInstance().init();
+		} else {
+			cn.game.util.log.LoggerManager.init(serverId, ServerType.Cross);
+		}
 		LoggerType.Stdout.logger.debug(System.getProperty("java.class.path"));
 		LoggerType.Stdout.logger.info("启动跨服。。");
 		RedisUtil.init();

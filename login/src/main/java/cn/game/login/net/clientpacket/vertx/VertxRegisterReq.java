@@ -50,6 +50,7 @@ public class VertxRegisterReq implements BaseVertxHandler {
 //		}
 		String account = from.getAccount();
 		String pwd = from.getPwd();
+		cn.game.util.log.LogContext.updateAccount(account);
 //		System.err.println(account);
 //		System.err.println(pwd);
 //		JsonObject bodyAsJson = context.getBodyAsJson();

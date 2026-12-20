@@ -1,6 +1,9 @@
 package cn.game.games.net.game.handler;
 
 import cn.game.games.net.game.gm.RequestTraceService;
+import cn.game.core.base.ServerContext;
+import cn.game.util.HexUtil;
+import cn.game.util.log.LogContext;
 
 import cn.game.core.net.client.NetClient;
 import cn.game.core.net.protocol.IProtocol;
@@ -21,19 +24,44 @@ public abstract class GameBaseHandler extends BaseHandler {
     @Override
     public void dispatch(NetClient client, IProtocol<?> protocol) {
         long playerId = client != null ? client.getPlayerId() : 0L;
+        int msgId = protocol != null ? protocol.getMsgID() : 0;
+        String msgName = protocol != null
+                ? (protocol.getData() != null ? protocol.getData().getClass().getSimpleName() : protocol.getClass().getSimpleName())
+                : "UnknownProtocol";
+        String accountId = null;
+        String serverId = ServerContext.getInstance().getServerId();
+        if (playerId > 0) {
+            Player existingPlayer = findPlayer(playerId);
+            if (existingPlayer != null && existingPlayer.getData() != null) {
+                serverId = existingPlayer.getData().getServerId();
+                if (existingPlayer.getAccount() != null) {
+                    accountId = existingPlayer.getAccount().accountId;
+                }
+            }
+        }
+        String traceId = LogContext.currentTraceId();
+        if (traceId == null) {
+            traceId = LogContext.newTraceId();
+        }
         boolean hasExistingTrace = RequestTraceService.getInstance().getCurrentBuilder() != null;
         boolean record = !hasExistingTrace && RequestTraceService.getInstance().isRecording(playerId);
         RequestTraceService.TraceBuilder trace = null;
         if (record) {
-            int msgId = protocol != null ? protocol.getMsgID() : 0;
-            String msgName = protocol != null ? protocol.getClass().getSimpleName() : "UnknownProtocol";
             int seq = protocol != null ? protocol.getSeq() : 0;
             trace = RequestTraceService.getInstance().beginTrace(playerId, msgId, msgName, seq);
         }
         ArrayDeque<PlayerWriteGuard.Scope> stack = scopes.get();
         int depth = stack.size();
         int errCode = 0;
-        try { super.dispatch(client, protocol); }
+        try (LogContext.Scope logScope = LogContext.push(
+                playerId > 0 ? Long.toString(playerId) : null,
+                accountId,
+                serverId,
+                traceId,
+                msgId != 0 ? HexUtil.toHexString(msgId) : null,
+                msgName)) {
+            super.dispatch(client, protocol);
+        }
         catch (Throwable t) {
             if (trace != null) {
                 trace.recordException(t);

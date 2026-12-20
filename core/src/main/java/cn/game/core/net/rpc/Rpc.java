@@ -83,7 +83,7 @@ public final class Rpc {
 
 			// 使用原始代理的RpcClient和配置，强制以fire-and-forget模式发送
 			originalInvocation.getRpcClient()
-					.fireAndForget(originalInvocation.getTargetAddr(), command, cn.game.core.net.vertx.VxHolder.universalOptions // 假设这是你的通用配置
+					.fireAndForget(originalInvocation.getTargetAddr(), command, cn.game.core.net.vertx.VxHolder.withTraceHeaders(cn.game.core.net.vertx.VxHolder.universalOptions) // 假设这是你的通用配置
 					);
 
 			// 单向调用不返回任何东西 (对于原始类型返回默认值，对于对象返回null)

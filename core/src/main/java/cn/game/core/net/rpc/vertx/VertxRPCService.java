@@ -17,6 +17,7 @@ import cn.game.core.net.vertx.VxHolder;
 import cn.game.core.util.ExceptionHelper;
 import cn.game.util.GameUtil;
 import cn.game.util.ServerType;
+import cn.game.util.log.LogContext;
 import cn.game.protocol.manual.ErrorMsgEnum;
 import io.vertx.core.Handler;
 import io.vertx.core.Promise;
@@ -43,7 +44,17 @@ public class VertxRPCService<T> extends AbstractMessageHandlerService implements
 	public void handleMessage(Message<Object> message) {
 		Command command = (Command) message.body();
 		long objectId = command.getObjectId();
-	    String traceId = message.headers().get("trace-id");
+		String traceId = message.headers().get(LogContext.HDR_TRACE_ID);
+		String headerPlayerId = message.headers().get(LogContext.HDR_PLAYER_ID);
+		String headerAccountId = message.headers().get(LogContext.HDR_ACCOUNT_ID);
+		String headerServerId = message.headers().get(LogContext.HDR_SERVER_ID);
+		String effectivePlayerId = (headerPlayerId != null && !headerPlayerId.isBlank())
+				? headerPlayerId
+				: (objectId > 0 ? Long.toString(objectId) : null);
+		String effectiveServerId = (headerServerId != null && !headerServerId.isBlank())
+				? headerServerId
+				: ServerContext.getInstance().getServerId();
+		String rpcMsgName = command.getClassName() + "." + command.getMethodName();
 		String replyAddress = message.replyAddress();
 
 		if (log.isDebugEnabled()) {
@@ -88,7 +99,7 @@ public class VertxRPCService<T> extends AbstractMessageHandlerService implements
 		processor.processAsync(objectId, () -> {
 			invocationStarted.set(true);
 			Object result;
-			try {
+			try (LogContext.Scope logScope = LogContext.pushFromHeaders(traceId, effectivePlayerId, headerAccountId, effectiveServerId, null, rpcMsgName)) {
 				result = invokeCommand(command);
 			} catch (Exception e) {
 				log.warn("RPC invocation failed for object {}, command {}", objectId, command, e);

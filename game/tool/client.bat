@@ -1,5 +1,13 @@
 @echo off
-setlocal
+setlocal EnableExtensions
+chcp 65001 > nul
+
+for %%I in ("%~dp0..\..") do set "REPO_ROOT=%%~fI"
+if not defined metafolder (
+    if exist "%REPO_ROOT%\..\configs\Server" (
+        for %%I in ("%REPO_ROOT%\..\configs\Server") do set "metafolder=%%~fI"
+    )
+)
 
 set "src=%metafolder%\..\ClientSetting"
 set "dst=%metafolder%\..\..\client\Projectx"

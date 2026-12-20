@@ -107,6 +107,7 @@ public class VertxThirdPartyConfirmReq implements BaseVertxHandler {
 
 			String username = credentials[0];
 			String password = credentials.length > 1 ? credentials[1] : "";
+			cn.game.util.log.LogContext.updateAccount(username);
 
 			RedisUtil.getAsync(CacheType.F_USER_NAME_ID.key(username)).onComplete((asyncResult, e) -> {
 				if (e != null) {

@@ -8,17 +8,20 @@ echo              正在初始化构建环境...
 echo ========================================================
 
 :: ---------------------------------------------------------
-:: 1. 环境变量安全检查 (使用 if defined 防止语法错误)
+:: 1. 路径锚定（默认绑定当前仓库根目录，避免全局 workspace 污染多分支工作区）
 :: ---------------------------------------------------------
+for %%I in ("%~dp0..\..") do set "REPO_ROOT=%%~fI"
 
-:: 检查 workspace
-if not defined workspace (
-    echo.
-    echo [致命错误] 环境变量 workspace 未定义！
-    echo 请在系统环境变量中设置 workspace。
-    echo.
-    pause
-    exit /b
+if defined BUILD_WORKSPACE (
+    set "workspace=%BUILD_WORKSPACE%"
+) else (
+    if defined workspace (
+        if /I not "%workspace%"=="%REPO_ROOT%" (
+            echo [WARN] 检测到外部环境变量 workspace="%workspace%"，已强制锚定到当前仓库 "%REPO_ROOT%"。
+            echo        如需显式指定其他目录，请改用 BUILD_WORKSPACE 环境变量。
+        )
+    )
+    set "workspace=%REPO_ROOT%"
 )
 
 :: 检查路径是否真的存在
@@ -27,17 +30,22 @@ if not exist "%workspace%" (
     echo [致命错误] workspace 指向的路径不存在！
     echo 当前值: "%workspace%"
     echo.
-    pause
-    exit /b
+    exit /b 1
+)
+
+:: 自动探测平级 ..\configs\Server
+if not defined metafolder (
+    if exist "%REPO_ROOT%\..\configs\Server" (
+        for %%I in ("%REPO_ROOT%\..\configs\Server") do set "metafolder=%%~fI"
+    )
 )
 
 :: 检查 metafolder
 if not defined metafolder (
     echo.
-    echo [致命错误] 环境变量 metafolder 未定义！
+    echo [致命错误] 环境变量 metafolder 未定义，且未找到平级 ..\configs\Server！
     echo.
-    pause
-    exit /b
+    exit /b 1
 )
 
 if not exist "%metafolder%" (
@@ -45,8 +53,7 @@ if not exist "%metafolder%" (
     echo [致命错误] metafolder 指向的路径不存在！
     echo 当前值: "%metafolder%"
     echo.
-    pause
-    exit /b
+    exit /b 1
 )
 
 echo [环境检查] Workspace : "%workspace%"

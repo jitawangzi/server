@@ -31,6 +31,7 @@ import cn.game.util.IpUtil;
 import cn.game.util.LockUtil;
 import cn.game.util.ServerType;
 import cn.game.util.ZkHelper;
+import cn.game.util.log.LogContext;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.CompositeByteBuf;
 import io.netty.buffer.Unpooled;
@@ -258,6 +259,33 @@ public class VxHolder {
 		return requestRemoteServer(serverType.name(), message);
 	}
 
+	/**
+	 * 基于给定选项克隆一份并注入当前线程 {@link LogContext} 的跨进程追踪头，绝不修改共享的静态 {@link DeliveryOptions}。
+	 *
+	 * @param base 基础投递选项，为空时按 universalOptions 克隆
+	 * @return 携带 trace-id 及玩家/账号/区服透传头的新投递选项
+	 */
+	public static DeliveryOptions withTraceHeaders(DeliveryOptions base) {
+		DeliveryOptions options = base != null ? new DeliveryOptions(base) : new DeliveryOptions(universalOptions);
+		String traceId = LogContext.currentTraceId();
+		if (traceId != null && (options.getHeaders() == null || !options.getHeaders().contains(LogContext.HDR_TRACE_ID))) {
+			options.addHeader(LogContext.HDR_TRACE_ID, traceId);
+		}
+		String playerId = LogContext.currentPlayerId();
+		if (playerId != null && (options.getHeaders() == null || !options.getHeaders().contains(LogContext.HDR_PLAYER_ID))) {
+			options.addHeader(LogContext.HDR_PLAYER_ID, playerId);
+		}
+		String accountId = LogContext.currentAccountId();
+		if (accountId != null && (options.getHeaders() == null || !options.getHeaders().contains(LogContext.HDR_ACCOUNT_ID))) {
+			options.addHeader(LogContext.HDR_ACCOUNT_ID, accountId);
+		}
+		String serverId = LogContext.currentServerId();
+		if (serverId != null && (options.getHeaders() == null || !options.getHeaders().contains(LogContext.HDR_SERVER_ID))) {
+			options.addHeader(LogContext.HDR_SERVER_ID, serverId);
+		}
+		return options;
+	}
+
 	/** 
 	 * 给某地址的服务器发送消息。 
 	 * @param <T>
@@ -271,7 +299,7 @@ public class VxHolder {
 			message = ((com.google.protobuf.MessageLite.Builder) message).build();
 		}
 		if (message instanceof com.google.protobuf.Message || message instanceof IProtocol) {
-			return vertx.eventBus().request(serverId, message, universalOptions).map(msg -> convertResponseObject(msg.body()));
+			return vertx.eventBus().request(serverId, message, withTraceHeaders(universalOptions)).map(msg -> convertResponseObject(msg.body()));
 		} else {
 			throw new IllegalArgumentException("不支持的vertx消息类型：" + message.getClass().getName());
 		}
@@ -296,7 +324,7 @@ public class VxHolder {
 			message = ((com.google.protobuf.MessageLite.Builder) message).build();
 		}
 		if (message instanceof com.google.protobuf.Message || message instanceof IProtocol) {
-			vertx.eventBus().send(serverId, message, universalOptions);
+			vertx.eventBus().send(serverId, message, withTraceHeaders(universalOptions));
 		} else {
 			throw new IllegalArgumentException("不支持的vertx消息类型：" + message.getClass().getName());
 		}
@@ -324,7 +352,7 @@ public class VxHolder {
 		if (message instanceof com.google.protobuf.MessageLite.Builder) {
 			message = ((com.google.protobuf.MessageLite.Builder) message).build();
 		}
-		vertx.eventBus().publish(serverAddr, message, universalOptions);
+		vertx.eventBus().publish(serverAddr, message, withTraceHeaders(universalOptions));
 	}
 
 	public static Buffer toBuffer(int msgId, byte[] byteArray) {

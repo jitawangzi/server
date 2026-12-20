@@ -154,7 +154,7 @@ public interface RpcClient {
 			final PerfTelemetry.RpcOpEvent jfr = PerfTelemetry.beginRpcJfr();
 			boolean observed = false;
 			try {
-			Future<Message<Object>> request = request(targetAddr, command, VxHolder.universalOptions);
+			Future<Message<Object>> request = request(targetAddr, command, VxHolder.withTraceHeaders(VxHolder.universalOptions));
 			Future<Object> result = request.map(r -> decodeResponse(r.body()))
 					.onFailure(t -> logError(targetAddr, command, startLong, t));
 			timing.observe(result, result);
@@ -174,7 +174,7 @@ public interface RpcClient {
 				}
 			}
 		} else if (callType == CallType.Broadcast) {
-			broadcast(targetAddr, command, VxHolder.universalOptions);
+			broadcast(targetAddr, command, VxHolder.withTraceHeaders(VxHolder.universalOptions));
 			// 广播没有返回结果
 			return Future.succeededFuture();
 		}
@@ -213,7 +213,7 @@ public interface RpcClient {
 		if (ServerContext.getInstance().getRunMode() == RunMode.TEST) {
 			timeout = 600;
 		}
-		DeliveryOptions options = new DeliveryOptions().setSendTimeout(timeout * 1000).setCodecName(VxHolder.universalMessageCodec.name());
+		DeliveryOptions options = VxHolder.withTraceHeaders(new DeliveryOptions().setSendTimeout(timeout * 1000).setCodecName(VxHolder.universalMessageCodec.name()));
 		TimingMetrics.Span timing = TimingMetrics.start(TimingMetrics.Stage.RPC_WAIT);
 		final long rpcStartNs = System.nanoTime();
 		final PerfTelemetry.RpcOpEvent jfr = PerfTelemetry.beginRpcJfr();

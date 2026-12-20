@@ -13,7 +13,9 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
+import cn.game.core.base.ServerContext;
 import cn.game.core.net.vertx.VxHolder;
+import cn.game.util.log.LogContext;
 import io.vertx.core.Handler;
 import io.vertx.core.http.HttpMethod;
 import io.vertx.core.json.JsonObject;
@@ -70,19 +72,27 @@ public class VertxRouterConfig {
 	private Handler<RoutingContext> createRequestLogger() {
 		return ctx -> {
 			long startTime = System.currentTimeMillis();
-			String requestId = UUID.randomUUID().toString();
+			String incomingTrace = ctx.request().getHeader("X-Trace-Id");
+			String requestId = (incomingTrace != null && !incomingTrace.isBlank()) ? incomingTrace.trim() : LogContext.newTraceId();
+			String serverId = ServerContext.getInstance().getServerId();
+			String msgName = ctx.request().method() + " " + ctx.request().path();
 
 			// 将requestId存入上下文
 			ctx.put("requestId", requestId);
+			ctx.response().putHeader("X-Trace-Id", requestId);
 
-			// 记录请求开始
-			logger.info("[{}] {} {} from {}", requestId, ctx.request().method(), ctx.request().path(), ctx.request().remoteAddress());
+			try (LogContext.Scope logScope = LogContext.push(null, null, serverId, requestId, null, msgName)) {
+				// 记录请求开始
+				logger.info("[{}] {} {} from {}", requestId, ctx.request().method(), ctx.request().path(), ctx.request().remoteAddress());
+			}
 
 			// 响应结束回调
 			ctx.response().endHandler(v -> {
 				long duration = System.currentTimeMillis() - startTime;
-				logger.info("[{}] Response {} ({} ms) [Size: {}b]", requestId, ctx.response().getStatusCode(), duration,
-						ctx.response().bytesWritten());
+				try (LogContext.Scope logScope = LogContext.push(null, null, serverId, requestId, null, msgName)) {
+					logger.info("[{}] Response {} ({} ms) [Size: {}b]", requestId, ctx.response().getStatusCode(), duration,
+							ctx.response().bytesWritten());
+				}
 			});
 
 			ctx.next();
@@ -105,14 +115,18 @@ public class VertxRouterConfig {
 		return ctx -> {
 			Throwable error = ctx.failure();
 			String requestId = ctx.get("requestId");
+			String serverId = ServerContext.getInstance().getServerId();
+			String msgName = ctx.request().method() + " " + ctx.request().path();
 
-			// 记录完整错误堆栈
-			logger.error("[{}] Request failed: {} {}", requestId, ctx.statusCode(), error.getMessage(), error);
+			try (LogContext.Scope logScope = LogContext.push(null, null, serverId, requestId, null, msgName)) {
+				// 记录完整错误堆栈
+				logger.error("[{}] Request failed: {} {}", requestId, ctx.statusCode(), error != null ? error.getMessage() : "unknown", error);
+			}
 
 			ctx.response()
 					.setStatusCode(ctx.statusCode() > 0 ? ctx.statusCode() : 500)
 					.putHeader("Content-Type", "application/json")
-					.end(new JsonObject().put("requestId", requestId).put("error", error.getMessage()).encode());
+					.end(new JsonObject().put("requestId", requestId).put("error", error != null ? error.getMessage() : "Internal Server Error").encode());
 		};
 	}
 
@@ -133,16 +147,27 @@ public class VertxRouterConfig {
 		}
 	}
 
+	private Handler<RoutingContext> wrapWithLogContext(Handler<RoutingContext> handler) {
+		return ctx -> {
+			String requestId = ctx.get("requestId");
+			String serverId = ServerContext.getInstance().getServerId();
+			String msgName = ctx.request().method() + " " + ctx.request().path();
+			try (LogContext.Scope logScope = LogContext.push(null, null, serverId, requestId, null, msgName)) {
+				handler.handle(ctx);
+			}
+		};
+	}
+
 	private void registerAnnotationRoute(Router router, VertxRoute route, Handler<RoutingContext> handler) {
 		logger.info("注册路由: {} {} -> {}", route.method(), route.value(), handler.getClass().getSimpleName());
 
 //		router.route(route.value()).method(HttpMethod.valueOf(route.method())).handler(handler);
-		router.route(route.value()).handler(handler);
+		router.route(route.value()).handler(wrapWithLogContext(handler));
 	}
 
 	private void registerInterfaceRoute(Router router, BaseVertxHandler handler) {
 		logger.info("注册路由: {} -> {}", handler.getPath(), handler.getClass().getSimpleName());
-		router.route(handler.getPath()).handler(handler);
+		router.route(handler.getPath()).handler(wrapWithLogContext(handler));
 	}
 
 	// ==================== 静态资源配置 ====================

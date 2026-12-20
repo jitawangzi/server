@@ -10,7 +10,10 @@ import cn.game.core.execute.TaskNotExecutedException;
 import cn.game.core.execute.RequestTiming;
 import cn.game.core.net.client.NetClient;
 import cn.game.core.net.protocol.IProtocol;
+import cn.game.core.net.vertx.ServerClient;
 import cn.game.protocol.manual.ErrorMsgEnum;
+import cn.game.util.HexUtil;
+import cn.game.util.log.LogContext;
 import io.vertx.core.Future;
 
 /** 将网络与 RPC 任务送入实体邮箱，并将开始前拒绝明确反馈到原调用者。 */
@@ -55,11 +58,21 @@ public class IdVirtualThreadProcessor extends AbstractProcessor {
 	public void process(long objectId, NetClient netClient, IProtocol<?> protocol) {
 		if (!netClient.beginProtocolSubmission(protocol)) { return; }
 		RequestTiming timing = RequestTiming.start(protocol.getMsgID());
+		final String headerTraceId = netClient instanceof ServerClient sc ? sc.getHeader(LogContext.HDR_TRACE_ID) : null;
+		final String headerPlayerId = netClient instanceof ServerClient sc ? sc.getHeader(LogContext.HDR_PLAYER_ID) : null;
+		final String headerAccountId = netClient instanceof ServerClient sc ? sc.getHeader(LogContext.HDR_ACCOUNT_ID) : null;
+		final String headerServerId = netClient instanceof ServerClient sc ? sc.getHeader(LogContext.HDR_SERVER_ID) : null;
+		final String effectivePlayerId = (headerPlayerId != null && !headerPlayerId.isBlank())
+				? headerPlayerId
+				: (objectId > 0 ? Long.toString(objectId) : null);
+		final String msgIdHex = protocol.getMsgID() != 0 ? HexUtil.toHexString(protocol.getMsgID()) : null;
+		final String msgName = protocol.getData() != null ? protocol.getData().getClass().getSimpleName() : protocol.getClass().getSimpleName();
 		Future<Void> execution;
 		try {
 			execution = processAsync(objectId, () -> {
-				try { timing.run(netClient, protocol.getSeq(), () -> super.process(netClient, protocol)); }
-				finally { timing.finished(false); }
+				try (LogContext.Scope logScope = LogContext.pushFromHeaders(headerTraceId, effectivePlayerId, headerAccountId, headerServerId, msgIdHex, msgName)) {
+					timing.run(netClient, protocol.getSeq(), () -> super.process(netClient, protocol));
+				} finally { timing.finished(false); }
 			}, false);
 		} catch (RuntimeException | Error failure) {
 			log.error("Network submission failed before returning a result for {}", objectId, failure);

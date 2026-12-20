@@ -106,8 +106,9 @@ Vert.x 客户端在 ZK 的根命名空间为 `io.vertx`。已初始化 `game_tes
 ## 四、服务端编译与资源同步流程
 
 ### 4.1 协议生成解耦与 PbProtocol 生成
-1. 运行 `D:\work-all\game\server\protocol.bat`：
-   - 脚本默认将 `workspace` 与 `metafolder` 均设为当前仓库根目录（`%REPO_ROOT%`，**不会自动指向 `configs\Server`**）；如需让 `metafolder` 指向外部配置目录，请在运行前通过环境变量显式覆盖：
+1. 在当前仓库根目录运行 `.\protocol.bat`：
+   - 脚本始终将 `workspace` 锚定到当前仓库根目录（`%REPO_ROOT%`，忽略系统全局 `workspace` 环境变量，避免多分支工作区误写；如需显式指定其他目录，请通过 `PROTOCOL_WORKSPACE` 传入）。
+   - `metafolder` 优先沿用当前环境中的 `metafolder`；未设置时自动检查平级 `..\configs\Server`，若存在则指向该目录，否则回退为 `%workspace%`。如需显式覆盖，可在运行前设置：
      ```cmd
      set metafolder=D:\work-all\game\configs\Server
      .\protocol.bat
@@ -115,7 +116,7 @@ Vert.x 客户端在 ZK 的根命名空间为 `io.vertx`。已初始化 `game_tes
 2. 该脚本自动调用 `protoc.exe` 将 `protocol/src/main/proto/*.proto` 编译至 `protocol/src/main/java`，并通过 Velocity 模板生成完整的 `PbProtocol.java`。
 
 ### 4.2 数表导出与资源拷贝
-数表类与 XML 配置源自 `D:\work-all\game\configs\Server\output`，官方同步脚本为 `game/tool/copy.bat`（需设置 `metafolder` 与 `workspace`）：
+数表类与 XML 配置源自 `D:\work-all\game\configs\Server\output`，官方同步脚本为 `game/tool/copy.bat`（默认锚定当前仓库根目录，忽略系统全局 `workspace`，并优先沿用 `metafolder` 或自动回退至平级 `..\configs\Server`；如需显式指定目标仓库可通过 `COPY_WORKSPACE` 传入）：
 - **Java 配置代码**：
   - `output/java/entity/` -> `protocol/src/main/java/cn/game/protocol/generated/config/`
   - `output/java/enum/` -> `protocol/src/main/java/cn/game/protocol/generated/enume/`（受 `game/tool/exclude.txt` 过滤）

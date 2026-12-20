@@ -8,6 +8,7 @@ import org.slf4j.LoggerFactory;
 
 import cn.game.core.execute.error.ErrorPolicy;
 import cn.game.core.execute.error.RetryContext;
+import cn.game.util.log.LogContext;
 
 /**
  * 邮箱处理器，负责处理单个邮箱中的任务
@@ -67,7 +68,7 @@ public class MailboxProcessor implements Runnable {
 
 		ErrorPolicy delayedRetryPolicy = null;
 
-		try {
+		try (LogContext.Scope logScope = LogContext.pushPlayer(entityId)) {
 			// 处理循环现在在需要延迟重试时，会返回一个策略。
 			delayedRetryPolicy = processMailboxTasks();
 		} catch (Throwable e) {

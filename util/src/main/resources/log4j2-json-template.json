@@ -1,0 +1,63 @@
+{
+  "ts": {
+    "$resolver": "timestamp",
+    "pattern": {
+      "format": "yyyy-MM-dd'T'HH:mm:ss.SSSXXX"
+    }
+  },
+  "env": "${sys:LOG_ENV:-dev}",
+  "service": "${sys:LOG_SERVICE:-app}",
+  "node_id": "${sys:LOG_NODE_ID:-unknown}",
+  "server_id": {
+    "$resolver": "mdc",
+    "key": "server_id"
+  },
+  "level": {
+    "$resolver": "level",
+    "field": "name"
+  },
+  "logger": {
+    "$resolver": "logger",
+    "field": "name"
+  },
+  "thread": {
+    "$resolver": "thread",
+    "field": "name"
+  },
+  "player_id": {
+    "$resolver": "mdc",
+    "key": "player_id"
+  },
+  "account_id": {
+    "$resolver": "mdc",
+    "key": "account_id"
+  },
+  "trace_id": {
+    "$resolver": "mdc",
+    "key": "trace_id"
+  },
+  "msg_id": {
+    "$resolver": "mdc",
+    "key": "msg_id"
+  },
+  "msg_name": {
+    "$resolver": "mdc",
+    "key": "msg_name"
+  },
+  "log_type": "app",
+  "err_class": {
+    "$resolver": "exception",
+    "field": "className"
+  },
+  "msg": {
+    "$resolver": "message",
+    "stringified": true
+  },
+  "stack": {
+    "$resolver": "exception",
+    "field": "stackTrace",
+    "stackTrace": {
+      "stringified": true
+    }
+  }
+}

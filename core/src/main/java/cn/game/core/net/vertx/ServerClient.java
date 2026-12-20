@@ -28,6 +28,16 @@ public class ServerClient extends AbstractNetClient {
 		this.message = message;
 	}
 
+	/**
+	 * 读取原始 EventBus 消息的指定 Header 值，供异步执行线程恢复 {@link cn.game.util.log.LogContext}。
+	 *
+	 * @param name Header 名称
+	 * @return 对应值，无消息或不存在时返回 null
+	 */
+	public String getHeader(String name) {
+		return this.message != null && this.message.headers() != null ? this.message.headers().get(name) : null;
+	}
+
 	@Override
 	public void sendProtocol(Object message) {
 		String traceId = this.message.headers().get("trace-id");

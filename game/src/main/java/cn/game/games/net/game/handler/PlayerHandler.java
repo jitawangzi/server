@@ -1131,6 +1131,10 @@ public class PlayerHandler extends GameBaseHandler {
 	}
 
 	private void handleLoginSuccess(GameClient client, Player player) {
+		cn.game.util.log.LogContext.updatePlayer(
+				player.getPlayerId(),
+				player.getAccount() != null ? player.getAccount().accountId : null,
+				player.getData() != null ? player.getData().getServerId() : null);
 		PlayerLoginResponse_01000002.Builder builder = PlayerLoginResponse_01000002.newBuilder();
 		builder.setInfo(PbBuilder.buildPlayerInfo(player));
 		client.sendProtocol(builder.build());

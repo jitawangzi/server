@@ -1,7 +1,22 @@
+@echo off
+setlocal EnableExtensions
+chcp 65001 > nul
 :: 打全量包
 
+for %%I in ("%~dp0..\..") do set "REPO_ROOT=%%~fI"
+if defined BUILD_WORKSPACE (
+    set "workspace=%BUILD_WORKSPACE%"
+) else (
+    if defined workspace (
+        if /I not "%workspace%"=="%REPO_ROOT%" (
+            echo [WARN] 检测到外部环境变量 workspace="%workspace%"，已强制锚定到当前仓库 "%REPO_ROOT%"。
+        )
+    )
+    set "workspace=%REPO_ROOT%"
+)
+
 :: 初始化变量
-call %workspace%\game\tool\init_env.bat
+call "%~dp0init_env.bat"
 
 set lib.clear=1
 
@@ -12,6 +27,6 @@ set game.assembly.descriptor="-Dgame.assembly.descriptor=package_full.xml"
 :: set game.server=-Dgame.server=%server.id%
 
 ::打包
-call %workspace%\game\tool\packet.bat
+call "%~dp0packet.bat"
 
 pause

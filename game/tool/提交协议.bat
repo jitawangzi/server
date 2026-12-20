@@ -1,13 +1,21 @@
 @echo off
-chcp 936 > nul
+setlocal EnableExtensions
+chcp 65001 > nul
 
-cd /D %metafolder%\..\Proto
+for %%I in ("%~dp0..\..") do set "REPO_ROOT=%%~fI"
+if not defined metafolder (
+    if exist "%REPO_ROOT%\..\configs\Server" (
+        for %%I in ("%REPO_ROOT%\..\configs\Server") do set "metafolder=%%~fI"
+    )
+)
+
+cd /D "%metafolder%\..\Proto"
 
 git pull
 
 if %errorlevel% neq 0 (
   echo.
-  echo git pull失败，手动处理后重试
+  echo git pull澶辫触锛屾墜鍔ㄥ鐞嗗悗閲嶈瘯
   echo.
   pause
   goto :eof
@@ -24,7 +32,7 @@ git add ErrorMsgEnum.xlsx
 git commit -m "update proto"
 setlocal enabledelayedexpansion
 
-REM 推送到远程仓库
+REM 鎺ㄩ�佸埌杩滅▼浠撳簱
  for /f "tokens=*" %%i in ('git rev-parse --abbrev-ref HEAD') do set currentBranch=%%i
 
 git push origin !currentBranch!

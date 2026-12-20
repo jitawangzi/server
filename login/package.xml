@@ -19,6 +19,9 @@
         <fileSet>
             <outputDirectory>./</outputDirectory> 
             <directory>target/classes</directory>
+            <excludes>
+                <exclude>log4j2.xml</exclude>
+            </excludes>
         </fileSet>
     </fileSets>
 

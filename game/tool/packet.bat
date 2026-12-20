@@ -1,12 +1,27 @@
 :: packet.bat
 @echo off
+setlocal EnableExtensions
 chcp 65001 > nul
 
 rem ========================================================
-rem 参数检查
+rem 路径锚定（默认绑定当前仓库根目录，避免全局 workspace 污染多分支工作区）
 rem ========================================================
-if "%workspace%"=="" (
-    echo [Packet错误] 环境变量 workspace 未定义。
+for %%I in ("%~dp0..\..") do set "REPO_ROOT=%%~fI"
+
+if defined BUILD_WORKSPACE (
+    set "workspace=%BUILD_WORKSPACE%"
+) else (
+    if defined workspace (
+        if /I not "%workspace%"=="%REPO_ROOT%" (
+            echo [WARN] 检测到外部环境变量 workspace="%workspace%"，已强制锚定到当前仓库 "%REPO_ROOT%"。
+            echo        如需显式指定其他目录，请改用 BUILD_WORKSPACE 环境变量。
+        )
+    )
+    set "workspace=%REPO_ROOT%"
+)
+
+if not exist "%workspace%" (
+    echo [Packet错误] workspace 路径不存在: "%workspace%"
     exit /b 1
 )
 
