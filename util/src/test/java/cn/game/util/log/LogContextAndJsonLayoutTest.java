@@ -282,4 +282,15 @@ public class LogContextAndJsonLayoutTest {
 		Assertions.assertNull(LogContext.currentPlayerId());
 		Assertions.assertNull(LogContext.currentAccountId());
 	}
+
+	@Test
+	public void testApolloLoaderShouldFlushBiLogs() {
+		Assertions.assertTrue(Log4j2ApolloLoader.shouldFlushBiLogs(null));
+		Assertions.assertTrue(Log4j2ApolloLoader.shouldFlushBiLogs(""));
+		Assertions.assertTrue(Log4j2ApolloLoader.shouldFlushBiLogs("gameserver"));
+		Assertions.assertTrue(Log4j2ApolloLoader.shouldFlushBiLogs("app"));
+		Assertions.assertFalse(Log4j2ApolloLoader.shouldFlushBiLogs("loginserver"));
+		Assertions.assertFalse(Log4j2ApolloLoader.shouldFlushBiLogs("crossserver"));
+		Assertions.assertFalse(Log4j2ApolloLoader.shouldFlushBiLogs("centerserver"));
+	}
 }

@@ -75,8 +75,14 @@ public class Log4j2ApolloLoader extends ApolloLoader {
 		// 手动注册配置变更监听器
 		registerConfigChangeListener();
 
-		// 刷新所有日志
-		flushAll();
+		// 刷新所有日志（仅游戏服/未指定服务类型时预热 BI 流水文件，避免 LoginServer/CrossServer 误刷）
+		if (shouldFlushBiLogs(System.getProperty("LOG_SERVICE"))) {
+			flushAll();
+		}
+	}
+
+	static boolean shouldFlushBiLogs(String logService) {
+		return logService == null || logService.isBlank() || "gameserver".equals(logService) || "app".equals(logService);
 	}
 
 	private void setupLogProperties() {
@@ -104,8 +110,6 @@ public class Log4j2ApolloLoader extends ApolloLoader {
 
 		// 使用异步日志
 		System.setProperty("Log4jContextSelector", "org.apache.logging.log4j.core.async.AsyncLoggerContextSelector");
-
-		flushAll();
 	}
 
 	private void flushAll() {
