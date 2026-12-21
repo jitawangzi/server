@@ -38,6 +38,7 @@ public class Log4j2ApolloLoader extends ApolloLoader {
 
 	private static Log4j2ApolloLoader instance = new Log4j2ApolloLoader();
 	private final AtomicBoolean listenerRegistered = new AtomicBoolean(false);
+	private final Object reloadLock = new Object();
 
 	private Log4j2ApolloLoader() {
 		// 私有构造函数，确保单例
@@ -53,24 +54,35 @@ public class Log4j2ApolloLoader extends ApolloLoader {
 
 	@Override
 	protected void load(String externalConfigFileLocation) throws Exception {
-		// 从Apollo直接读取内存中的 log4j2.xml，不再依赖父类写入本地 /opt/data 缓存文件
-		ConfigFile configFile = ConfigService.getConfigFile(NAMESPACE, ConfigFileFormat.XML);
-		String configContent = configFile.getContent();
+		synchronized (reloadLock) {
+			// 从Apollo直接读取内存中的 log4j2.xml，不再依赖父类写入本地 /opt/data 缓存文件
+			ConfigFile configFile = ConfigService.getConfigFile(NAMESPACE, ConfigFileFormat.XML);
+			String configContent = configFile.getContent();
 
-		if (configContent == null || configContent.trim().isEmpty()) {
-			logger().warn("Empty log4j2 configuration from Apollo, keeping base configuration");
-			return;
+			if (configContent == null || configContent.trim().isEmpty()) {
+				logger().warn("Empty log4j2 configuration from Apollo, keeping base configuration");
+				return;
+			}
+
+			LoggerContext context = (LoggerContext) LogManager.getContext(false);
+			Configuration newConfig = buildValidatedConfiguration(context, configContent);
+			if (newConfig == null) {
+				logger().warn("Invalid or empty-appender log4j2 configuration from Apollo, keeping existing configuration");
+				return;
+			}
+			try {
+				context.start(newConfig);
+			} catch (Throwable t) {
+				try {
+					newConfig.stop();
+				} catch (Throwable stopErr) {
+					t.addSuppressed(stopErr);
+				}
+				throw t;
+			}
+
+			logger().info("Log4j2 configuration updated from Apollo");
 		}
-
-		LoggerContext context = (LoggerContext) LogManager.getContext(false);
-		Configuration newConfig = buildValidatedConfiguration(context, configContent);
-		if (newConfig == null) {
-			logger().warn("Invalid or empty-appender log4j2 configuration from Apollo, keeping existing configuration");
-			return;
-		}
-		context.start(newConfig);
-
-		logger().info("Log4j2 configuration updated from Apollo");
 	}
 
 	/**

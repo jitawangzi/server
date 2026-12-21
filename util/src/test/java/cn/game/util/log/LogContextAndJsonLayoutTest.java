@@ -317,6 +317,32 @@ public class LogContextAndJsonLayoutTest {
 		Assertions.assertEquals(
 				"token=***&other=1 session_id[***]",
 				LogContext.maskSensitiveText("token=abc123&other=1 session_id[xyz]"));
+
+		// 单引号、JSON 内部转义引号、URL 编码 %3A/%26、连字符 Header、微信支付/Cookie 字段与裸 signature 豁免
+		Assertions.assertEquals(
+				"password='***' {'token': '***'}",
+				LogContext.maskSensitiveText("password='secret123' {'token': 'abc 123'}"));
+		Assertions.assertEquals(
+				"{\"password\":\"***\",\"u\":\"a\"}",
+				LogContext.maskSensitiveText("{\"password\":\"foo\\\"bar\",\"u\":\"a\"}"));
+		Assertions.assertEquals(
+				"{\"password\":\"***\"}",
+				LogContext.maskSensitiveText("{\"password\":\"\\\"secret\\\"\"}"));
+		Assertions.assertEquals(
+				"token%3A***%26u%3D1 Authorization%3ABearer%20***%26x=1 X-Api-Key: ***",
+				LogContext.maskSensitiveText("token%3Asecret123%26u%3D1 Authorization%3ABearer%20jwt123%26x=1 X-Api-Key: sk-123456"));
+		Assertions.assertEquals(
+				"pay_sig=\"***\" api_v3_key=\"***\" encodingAesKey=\"***\" Set-Cookie: ***; HttpOnly signature: \"我是菜鸟\"",
+				LogContext.maskSensitiveText("pay_sig=\"ps123\" api_v3_key=\"v3k\" encodingAesKey=\"aes1\" Set-Cookie: sid=abc; HttpOnly signature: \"我是菜鸟\""));
+
+		// RedisUtil.maskKey 保护 PASSPORT_SESSION/SESSION/TOKEN 前缀后缀，豁免普通键与 _LOCK 锁名
+		Assertions.assertEquals("PASSPORT_SESSION_ab***89", cn.game.util.RedisUtil.maskKey("PASSPORT_SESSION_abc_def_6789"));
+		Assertions.assertEquals("PASSPORT_SESSION_***", cn.game.util.RedisUtil.maskKey("PASSPORT_SESSION_short"));
+		Assertions.assertEquals("PLAYER_SERVER_ID_10086", cn.game.util.RedisUtil.maskKey("PLAYER_SERVER_ID_10086"));
+		Assertions.assertEquals("IOS_WE_CHAT_ACCESS_TOKEN_REFRESH_LOCK",
+				cn.game.util.RedisUtil.maskKey("IOS_WE_CHAT_ACCESS_TOKEN_REFRESH_LOCK"));
+		Assertions.assertEquals("[PASSPORT_SESSION_***, PLAYER_SERVER_ID_1]",
+				cn.game.util.RedisUtil.maskKeys("PASSPORT_SESSION_1234", "PLAYER_SERVER_ID_1"));
 	}
 
 	@Test

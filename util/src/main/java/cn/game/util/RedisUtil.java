@@ -77,6 +77,48 @@ public class RedisUtil {
 
 	}
 
+	private static final java.util.regex.Pattern SENSITIVE_KEY_PATTERN = java.util.regex.Pattern.compile(
+			"(?i)^(.*?(?:passport[_:]?session|session|token)[_:])(.+)$");
+
+	/**
+	 * 对包含敏感凭据后缀的 Redis Key（如 PASSPORT_SESSION_xxx）保留前缀并脱敏后缀，避免明文落入错误日志。
+	 *
+	 * @param key 原始 Redis Key
+	 * @return 脱敏后的 Key
+	 */
+	public static String maskKey(String key) {
+		if (key == null || key.isEmpty() || key.endsWith("_LOCK") || key.endsWith(":LOCK")) {
+			return key;
+		}
+		java.util.regex.Matcher matcher = SENSITIVE_KEY_PATTERN.matcher(key);
+		if (matcher.matches()) {
+			return matcher.group(1) + LogContext.maskSecret(matcher.group(2));
+		}
+		return key;
+	}
+
+	public static String maskKeys(String... keys) {
+		if (keys == null) {
+			return "null";
+		}
+		String[] masked = new String[keys.length];
+		for (int i = 0; i < keys.length; i++) {
+			masked[i] = maskKey(keys[i]);
+		}
+		return java.util.Arrays.toString(masked);
+	}
+
+	public static String maskKeys(List<String> keys) {
+		if (keys == null) {
+			return "null";
+		}
+		List<String> masked = new ArrayList<>(keys.size());
+		for (String key : keys) {
+			masked.add(maskKey(key));
+		}
+		return masked.toString();
+	}
+
 	/**
 	 * 异步设置值
 	 * @param key
@@ -90,7 +132,7 @@ public class RedisUtil {
 		futrue.onComplete((k, v) -> {
 			if (v != null) {
 				try (LogContext.Scope logScope = logSnap.attach()) {
-					logger.error("redisson set error key={}, valueType={}", key, value == null ? "null" : value.getClass().getSimpleName(), v);
+					logger.error("redisson set error key={}, valueType={}", maskKey(key), value == null ? "null" : value.getClass().getSimpleName(), v);
 				}
 			}
 		});
@@ -113,7 +155,7 @@ public class RedisUtil {
 		futrue.onComplete((k, v) -> {
 			if (v != null) {
 				try (LogContext.Scope logScope = logSnap.attach()) {
-					logger.error("redisson set error key={}, valueType={}", key, value == null ? "null" : value.getClass().getSimpleName(), v);
+					logger.error("redisson set error key={}, valueType={}", maskKey(key), value == null ? "null" : value.getClass().getSimpleName(), v);
 				}
 			}
 		});
@@ -194,7 +236,7 @@ public class RedisUtil {
 		futrue.onComplete((k, v) -> {
 			try (LogContext.Scope logScope = logSnap.attach()) {
 				if (v != null) {
-					logger.error("redisson set error key={}, valueType={}", key, value == null ? "null" : value.getClass().getSimpleName(), v);
+					logger.error("redisson set error key={}, valueType={}", maskKey(key), value == null ? "null" : value.getClass().getSimpleName(), v);
 				}
 				consumer.accept(futrue.isSuccess());
 			}
@@ -250,12 +292,12 @@ public class RedisUtil {
 		future.onComplete((r, e) -> {
 			try (LogContext.Scope logScope = logSnap.attach()) {
 				if (e != null) {
-					logger.error("get keys[{}] error", keys, e);
+					logger.error("get keys[{}] error", maskKeys(keys), e);
 				}
 				try {
 					consumer.accept(r == null || r.getResponses() == null ? new ArrayList<>() : r.getResponses());
 				} catch (Exception ee) {
-					logger.error(" getAndRunAsyncBatch err , key[{}]  ", keys, ee);
+					logger.error(" getAndRunAsyncBatch err , key[{}]  ", maskKeys(keys), ee);
 				}
 			}
 		});
@@ -272,12 +314,12 @@ public class RedisUtil {
 		future.onComplete((r, e) -> {
 			try (LogContext.Scope logScope = logSnap.attach()) {
 				if (e != null) {
-					logger.error("get key[{}] error", key, e);
+					logger.error("get key[{}] error", maskKey(key), e);
 				}
 				try {
 					consumer.accept(r);
 				} catch (Exception ee) {
-					logger.error(" getAndRunAsync err , key[{}] ", key, ee);
+					logger.error(" getAndRunAsync err , key[{}] ", maskKey(key), ee);
 				}
 			}
 		});
@@ -299,7 +341,7 @@ public class RedisUtil {
 		executeAsync.onComplete((r, e) -> {
 			if (e != null) {
 				try (LogContext.Scope logScope = logSnap.attach()) {
-					logger.error("set keys[{}]  error", keys, e);
+					logger.error("set keys[{}]  error", maskKeys(keys), e);
 				}
 			}
 		});

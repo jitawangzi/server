@@ -43,6 +43,9 @@ public class VxHolderTraceHeaderTest {
 	public void testWithTraceHeadersDoesNotMutateSharedOptions() {
 		DeliveryOptions base = VxHolder.universalOptions;
 		Assertions.assertNull(base.getHeaders());
+		// 空 MDC 热路径零分配直接返回原对象
+		Assertions.assertSame(base, VxHolder.withTraceHeaders(base));
+		Assertions.assertSame(base, VxHolder.withTraceHeaders(null));
 
 		try (LogContext.Scope scope = LogContext.push("10086", "acc_1", "s1", "abcd1234abcd1234", "0x01000001", "TestMsg")) {
 			DeliveryOptions enriched = VxHolder.withTraceHeaders(base);

@@ -102,6 +102,9 @@ public class CenterServer {
 
 	public void shutdown() {
 		logger().info("Center Server Shutdown...");
+		if (VxHolder.vertx != null) {
+			cn.game.core.util.AsyncUtils.await(VxHolder.vertx.close());
+		}
 		ServerContext.getInstance().shutdown();
 		SpringContextLoader.getContext().close();
 		logger().info("Center Server Shutdown success...");

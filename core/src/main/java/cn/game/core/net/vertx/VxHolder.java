@@ -266,20 +266,23 @@ public class VxHolder {
 	 * @return 携带 trace-id 及玩家/账号/区服透传头的新投递选项
 	 */
 	public static DeliveryOptions withTraceHeaders(DeliveryOptions base) {
-		DeliveryOptions options = base != null ? new DeliveryOptions(base) : new DeliveryOptions(universalOptions);
 		String traceId = LogContext.currentTraceId();
+		String playerId = LogContext.currentPlayerId();
+		String accountId = LogContext.currentAccountId();
+		String serverId = LogContext.currentServerId();
+		if (traceId == null && playerId == null && accountId == null && serverId == null) {
+			return base != null ? base : universalOptions;
+		}
+		DeliveryOptions options = base != null ? new DeliveryOptions(base) : new DeliveryOptions(universalOptions);
 		if (traceId != null && (options.getHeaders() == null || !options.getHeaders().contains(LogContext.HDR_TRACE_ID))) {
 			options.addHeader(LogContext.HDR_TRACE_ID, traceId);
 		}
-		String playerId = LogContext.currentPlayerId();
 		if (playerId != null && (options.getHeaders() == null || !options.getHeaders().contains(LogContext.HDR_PLAYER_ID))) {
 			options.addHeader(LogContext.HDR_PLAYER_ID, playerId);
 		}
-		String accountId = LogContext.currentAccountId();
 		if (accountId != null && (options.getHeaders() == null || !options.getHeaders().contains(LogContext.HDR_ACCOUNT_ID))) {
 			options.addHeader(LogContext.HDR_ACCOUNT_ID, accountId);
 		}
-		String serverId = LogContext.currentServerId();
 		if (serverId != null && (options.getHeaders() == null || !options.getHeaders().contains(LogContext.HDR_SERVER_ID))) {
 			options.addHeader(LogContext.HDR_SERVER_ID, serverId);
 		}

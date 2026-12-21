@@ -192,7 +192,7 @@ public class VertxThirdPartyConfirmReq implements BaseVertxHandler {
 		}
 
 		private void processChangyouResponse(String response, RoutingContext context, BiConsumer<User, AccountError> callback) {
-			log.info("Changyou auth response: {}", response);
+			log.info("Changyou auth response: {}", cn.game.util.log.LogContext.maskSensitiveText(response));
 			JSONObject respObj = JSON.parseObject(response);
 			if (!"200".equals(respObj.getString("state"))) {
 				callback.accept(null, new AccountError("Changyou auth failed", AccountErrorCode.CHANNEL_CHECK_FAIL));

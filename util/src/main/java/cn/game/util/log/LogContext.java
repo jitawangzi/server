@@ -41,12 +41,16 @@ public final class LogContext {
 
 	private static final char[] HEX_CHARS = "0123456789abcdef".toCharArray();
 
-	private static final Pattern SECRET_QUOTED_KV_PATTERN = Pattern.compile(
-			"(?i)((?:\\\\?\")?(?:password|passwd|pwd|token|access_?token|refresh_?token|secret|secret_?key|app_?secret|api_?key|private_?key|pay_?sign|session_?key|passport_?session_?id|session_?id|js_?code|jsapi_?ticket|ticket|authorization)(?:\\\\?\")?\\s*(?:[:=]|%3[dD])\\s*\\\\?\"(?:(?:Bearer|Basic|Digest)\\s+)?)(?:[^\"\\\\\\r\\n]|\\\\[^\"\\r\\n])+");
+	private static final Pattern SECRET_ESCAPED_QUOTED_KV_PATTERN = Pattern.compile(
+			"(?i)((?:\\\\?[\"'])?(?:password|passwd|pwd|token|access[-_]?token|refresh[-_]?token|secret|secret[-_]?key|app[-_]?secret|api[-_]?key|api[-_]?v3[-_]?key|private[-_]?key|encoding[-_]?aes[-_]?key|pay[-_]?sig(?:n)?|session[-_]?key|passport[-_]?session[-_]?id|session[-_]?id|js[-_]?code|jsapi[-_]?ticket|ticket|authorization|(?:set[-_]?)?cookie)(?:\\\\?[\"'])?\\s*(?:[:=]|%3[aAdD])\\s*\\\\\"(?:(?:Bearer|Basic|Digest)(?:\\s+|%20))?)(?:[^\"\\\\\\r\\n]|\\\\[^\"\\r\\n])+");
+	private static final Pattern SECRET_DOUBLE_QUOTED_KV_PATTERN = Pattern.compile(
+			"(?i)((?:\\\\?[\"'])?(?:password|passwd|pwd|token|access[-_]?token|refresh[-_]?token|secret|secret[-_]?key|app[-_]?secret|api[-_]?key|api[-_]?v3[-_]?key|private[-_]?key|encoding[-_]?aes[-_]?key|pay[-_]?sig(?:n)?|session[-_]?key|passport[-_]?session[-_]?id|session[-_]?id|js[-_]?code|jsapi[-_]?ticket|ticket|authorization|(?:set[-_]?)?cookie)(?:\\\\?[\"'])?\\s*(?:[:=]|%3[aAdD])\\s*\"(?:(?:Bearer|Basic|Digest)(?:\\s+|%20))?)(?:[^\"\\\\\\r\\n]|\\\\[^\\r\\n])+");
+	private static final Pattern SECRET_SINGLE_QUOTED_KV_PATTERN = Pattern.compile(
+			"(?i)((?:\\\\?[\"'])?(?:password|passwd|pwd|token|access[-_]?token|refresh[-_]?token|secret|secret[-_]?key|app[-_]?secret|api[-_]?key|api[-_]?v3[-_]?key|private[-_]?key|encoding[-_]?aes[-_]?key|pay[-_]?sig(?:n)?|session[-_]?key|passport[-_]?session[-_]?id|session[-_]?id|js[-_]?code|jsapi[-_]?ticket|ticket|authorization|(?:set[-_]?)?cookie)(?:\\\\?[\"'])?\\s*(?:[:=]|%3[aAdD])\\s*'(?:(?:Bearer|Basic|Digest)(?:\\s+|%20))?)(?:[^'\\\\\\r\\n]|\\\\[^\\r\\n])+");
 	private static final Pattern SECRET_UNQUOTED_KV_PATTERN = Pattern.compile(
-			"(?i)((?:\\\\?\")?(?:password|passwd|pwd|token|access_?token|refresh_?token|secret|secret_?key|app_?secret|api_?key|private_?key|pay_?sign|session_?key|passport_?session_?id|session_?id|js_?code|jsapi_?ticket|ticket|authorization)(?:\\\\?\")?\\s*(?:[:=]|%3[dD])\\s*(?:(?:Bearer|Basic|Digest)\\s+)?)[^&\\s,;\"'\\\\\\}\\)\\]]+");
+			"(?i)((?:\\\\?[\"'])?(?:password|passwd|pwd|token|access[-_]?token|refresh[-_]?token|secret|secret[-_]?key|app[-_]?secret|api[-_]?key|api[-_]?v3[-_]?key|private[-_]?key|encoding[-_]?aes[-_]?key|pay[-_]?sig(?:n)?|session[-_]?key|passport[-_]?session[-_]?id|session[-_]?id|js[-_]?code|jsapi[-_]?ticket|ticket|authorization|(?:set[-_]?)?cookie)(?:\\\\?[\"'])?\\s*(?:[:=]|%3[aAdD])\\s*(?:(?:Bearer|Basic|Digest)(?:\\s+|%20))?)(?:[^&\\s,;\"'\\\\\\}\\)\\]%]|%[^2\\s&]|%2[^6\\s&])+");
 	private static final Pattern SECRET_BRACKET_PATTERN = Pattern.compile(
-			"(?i)((?:password|passwd|pwd|token|access_?token|refresh_?token|secret|secret_?key|app_?secret|api_?key|private_?key|pay_?sign|session_?key|passport_?session_?id|session_?id|js_?code|jsapi_?ticket|ticket)\\[)[^\\]]+");
+			"(?i)((?:password|passwd|pwd|token|access[-_]?token|refresh[-_]?token|secret|secret[-_]?key|app[-_]?secret|api[-_]?key|api[-_]?v3[-_]?key|private[-_]?key|encoding[-_]?aes[-_]?key|pay[-_]?sig(?:n)?|session[-_]?key|passport[-_]?session[-_]?id|session[-_]?id|js[-_]?code|jsapi[-_]?ticket|ticket)\\[)[^\\]]+");
 
 	private LogContext() {
 	}
@@ -216,7 +220,9 @@ public final class LogContext {
 		if (text == null || text.isEmpty()) {
 			return text;
 		}
-		String masked = SECRET_QUOTED_KV_PATTERN.matcher(text).replaceAll("$1***");
+		String masked = SECRET_ESCAPED_QUOTED_KV_PATTERN.matcher(text).replaceAll("$1***");
+		masked = SECRET_DOUBLE_QUOTED_KV_PATTERN.matcher(masked).replaceAll("$1***");
+		masked = SECRET_SINGLE_QUOTED_KV_PATTERN.matcher(masked).replaceAll("$1***");
 		masked = SECRET_UNQUOTED_KV_PATTERN.matcher(masked).replaceAll("$1***");
 		return SECRET_BRACKET_PATTERN.matcher(masked).replaceAll("$1***");
 	}

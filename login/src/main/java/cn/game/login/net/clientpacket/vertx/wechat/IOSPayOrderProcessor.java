@@ -339,34 +339,38 @@ public class IOSPayOrderProcessor extends BasePayOrderProcessor {
 		payOrder.setPlayerId(playerId);
 		payOrder.setUserId(userId);
 		payOrder.setThirdUid(user.getUsername());
+		final cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
 		return VxHolder.vertx.executeBlocking(() -> {
-			// 构建service
-			JsapiService service = new JsapiService.Builder().config(PaymentConfig.config).build();
-			// request.setXxx(val)设置所需参数，具体参数可见Request定义
-			PrepayRequest request = new PrepayRequest();
-			Amount amount = new Amount();
-			amount.setTotal(goodPrice);
-			Payer p = new Payer();
-			p.setOpenid(user.getUsername());
+			try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
+				// 构建service
+				JsapiService service = new JsapiService.Builder().config(PaymentConfig.config).build();
+				// request.setXxx(val)设置所需参数，具体参数可见Request定义
+				PrepayRequest request = new PrepayRequest();
+				Amount amount = new Amount();
+				amount.setTotal(goodPrice);
+				Payer p = new Payer();
+				p.setOpenid(user.getUsername());
 
-			request.setPayer(p);
-			request.setAmount(amount);
-			request.setAppid(cn.game.util.Config.wechat_appid);
-			request.setMchid(merchantId);
-			request.setDescription(req.getItemId());
-			request.setNotifyUrl(cn.game.util.Config.wechat_pay_callback_url);
-			request.setOutTradeNo(payOrder.getId() + "");
-			// 调用下单方法，得到应答
+				request.setPayer(p);
+				request.setAmount(amount);
+				request.setAppid(cn.game.util.Config.wechat_appid);
+				request.setMchid(merchantId);
+				request.setDescription(req.getItemId());
+				request.setNotifyUrl(cn.game.util.Config.wechat_pay_callback_url);
+				request.setOutTradeNo(payOrder.getId() + "");
+				// 调用下单方法，得到应答
 
-			PrepayResponse response = service.prepay(request);
-			log.info(String.format("下单成功，prepayId=%s", response.getPrepayId()));
-			payOrder.setThirdOrderId(response.getPrepayId());
-			PayOrderMapper mapper = SpringContextLoader.getContext().getBean(PayOrderMapper.class);
-			mapper.insert(payOrder);
-			return payOrder;
-
+				PrepayResponse response = service.prepay(request);
+				log.info(String.format("下单成功，prepayId=%s", response.getPrepayId()));
+				payOrder.setThirdOrderId(response.getPrepayId());
+				PayOrderMapper mapper = SpringContextLoader.getContext().getBean(PayOrderMapper.class);
+				mapper.insert(payOrder);
+				return payOrder;
+			}
 		}).onFailure(e -> {
-			log.error("", e);
+			try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
+				log.error("createPayOrder failed playerId={}, outTradeNo={}", playerId, outTradeNo, e);
+			}
 		});
 		// 使用微信扫描 code_url 对应的二维码，即可体验Native支付
 //        System.out.println(response.getCodeUrl());

@@ -214,7 +214,9 @@ public class LoginServerHandler extends BaseHandler {
 		payOrderFuture.onSuccess(payOrder -> {
 			try (LogContext.Scope logScope = logSnap.attach()) {
 				if (payOrder != null){
-					log.info("create new order:" +  payOrder.toString());
+					log.info("create new order id={}, playerId={}, userId={}, price={}, payState={}, channelCode={}, gameServerId={}",
+							payOrder.getId(), payOrder.getPlayerId(), payOrder.getUserId(), payOrder.getPrice(),
+							payOrder.getPayState(), payOrder.getChannelCode(), payOrder.getGameServerId());
 					resp.setOrderId(payOrder.getId());
 					if (payOrder.getPaymentOrderProto() != null) {
 						resp.setOrder(payOrder.getPaymentOrderProto()) ; 
