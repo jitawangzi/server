@@ -122,17 +122,23 @@ public class LoginServerHandler extends BaseHandler {
 		LoginPlayerDeleteRequest_7d000080 req = (LoginPlayerDeleteRequest_7d000080) o;
 		long playerId = req.getPlayerId();
 		String account = req.getAccount();
+		LogContext.updatePlayer(playerId, account, null);
+		final LogContext.Snapshot logSnap = LogContext.capture();
 		// 删除账号缓存
 		User user = UserHelper.getUserByName(account);
 		if (user != null) {
 			UserHelper.removeUser(account).thenCompose(r -> UserHelper.removeUser(user.getSessionId())).thenCompose(r -> {
 				return CompletableFuture.supplyAsync(() -> {
-					UserMapper userMapper = SpringContextLoader.getContext().getBean(UserMapper.class);
-					userMapper.deleteByPrimaryKey(playerId);
-					return null;
+					try (LogContext.Scope logScope = logSnap.attach()) {
+						UserMapper userMapper = SpringContextLoader.getContext().getBean(UserMapper.class);
+						userMapper.deleteByPrimaryKey(playerId);
+						return null;
+					}
 				});
 			}).exceptionally(e -> {
-				log.error("删除玩家失败", e);
+				try (LogContext.Scope logScope = logSnap.attach()) {
+					log.error("删除玩家失败 playerId={}, account={}", playerId, account, e);
+				}
 				return null;
 			});
 		}
@@ -191,7 +197,10 @@ public class LoginServerHandler extends BaseHandler {
 		long playerId = request.getPlayerId();
 		String sessionId = request.getSessionId();
 		String platform = request.getPlatform();
-		log.info(String.format("paymentCreate:%s", request.toString()));
+		LogContext.updatePlayer(playerId, null, null);
+		final LogContext.Snapshot logSnap = LogContext.capture();
+		log.info("paymentCreate playerId={}, userId={}, platform={}, itemId={}, goodsPrice={}, sessionId={}",
+				playerId, request.getUserId(), platform, request.getItemId(), request.getGoodsPrice(), LogContext.maskSecret(sessionId));
 		// 不通过平台选择sdk支付方式，直接指定畅游sdk
 //		BasePayOrderProcessor payOrderProcessor = payOrderProcessorMap.get(Integer.parseInt(platform));
 //		if (payOrderProcessor == null){
@@ -203,21 +212,27 @@ public class LoginServerHandler extends BaseHandler {
 
 		Future<PayOrder> payOrderFuture = payOrderProcessor.createPayOrder(request);
 		payOrderFuture.onSuccess(payOrder -> {
-			if (payOrder != null){
-				log.info("create new order:" +  payOrder.toString());
-				resp.setOrderId(payOrder.getId());
-				if (payOrder.getPaymentOrderProto() != null) {
-					resp.setOrder(payOrder.getPaymentOrderProto()) ; 
+			try (LogContext.Scope logScope = logSnap.attach()) {
+				if (payOrder != null){
+					log.info("create new order:" +  payOrder.toString());
+					resp.setOrderId(payOrder.getId());
+					if (payOrder.getPaymentOrderProto() != null) {
+						resp.setOrder(payOrder.getPaymentOrderProto()) ; 
+					}
+				} else {
+					resp.setOrderId(0);
+					log.error("BasePayOrderProcessor create payOrder fail playerId={}, userId={}, platform={}, itemId={}, goodsPrice={}, sessionId={}",
+							playerId, request.getUserId(), platform, request.getItemId(), request.getGoodsPrice(), LogContext.maskSecret(sessionId));
 				}
-			} else {
-				resp.setOrderId(0);
-				log.error(String.format(" BasePayOrderProcessor payOrderProcessor  create payOrder fail, req:%s", request.toString()));
+				client.sendProtocol(resp.build());
 			}
-			client.sendProtocol(resp.build());
 		}).onFailure(e -> {
-			log.error("paymentCreate fail", e);
-			resp.setOrderId(0);
-			client.sendProtocol(resp.build());
+			try (LogContext.Scope logScope = logSnap.attach()) {
+				log.error("paymentCreate fail playerId={}, itemId={}, goodsPrice={}",
+						playerId, request.getItemId(), request.getGoodsPrice(), e);
+				resp.setOrderId(0);
+				client.sendProtocol(resp.build());
+			}
 		});
 
 

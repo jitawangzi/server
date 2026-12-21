@@ -24,6 +24,7 @@ import com.ctrip.framework.apollo.Config;
 import com.ctrip.framework.apollo.ConfigService;
 
 import cn.game.util.ai.annotation.AiExport;
+import cn.game.util.log.LogContext;
 import cn.game.util.perf.PerfTelemetry;
 
 
@@ -83,12 +84,14 @@ public class RedisUtil {
 	 * @return 
 	 */
 	public static <V> RFuture<Void> setAsync(String key, V value) {
+		final LogContext.Snapshot logSnap = LogContext.capture();
 		RBucket<V> bucket = redis.getBucket(key);
 		RFuture<Void> futrue = bucket.setAsync(value);
 		futrue.onComplete((k, v) -> {
 			if (v != null) {
-				v.printStackTrace();
-				logger.error("redisson set error " + "key" + key + "value " + value, v);
+				try (LogContext.Scope logScope = logSnap.attach()) {
+					logger.error("redisson set error key={}, value={}", key, value, v);
+				}
 			}
 		});
 		return PerfTelemetry.observeRedisFuture("SET", key, futrue);
@@ -104,12 +107,14 @@ public class RedisUtil {
 	 * @return 
 	 */
 	public static <V> RFuture<Void> setAsync(String key, V value, int expire, TimeUnit timeUnit) {
+		final LogContext.Snapshot logSnap = LogContext.capture();
 		RBucket<V> bucket = redis.getBucket(key);
 		RFuture<Void> futrue = bucket.setAsync(value, expire, timeUnit);
 		futrue.onComplete((k, v) -> {
 			if (v != null) {
-				v.printStackTrace();
-				logger.error("redisson set error " + "key" + key + "value " + value, v);
+				try (LogContext.Scope logScope = logSnap.attach()) {
+					logger.error("redisson set error key={}, value={}", key, value, v);
+				}
 			}
 		});
 		return PerfTelemetry.observeRedisFuture("SET", key, futrue);
@@ -183,14 +188,16 @@ public class RedisUtil {
 	 * @param consumer
 	 */
 	public static <V> void setAsyncAndRun(String key, V value, Consumer<Boolean> consumer) {
+		final LogContext.Snapshot logSnap = LogContext.capture();
 		RBucket<V> bucket = redis.getBucket(key);
 		RFuture<Void> futrue = PerfTelemetry.observeRedisFuture("SET", key, bucket.setAsync(value));
 		futrue.onComplete((k, v) -> {
-			if (v != null) {
-				v.printStackTrace();
-				logger.error("redisson set error " + "key" + key + "value " + value, v);
+			try (LogContext.Scope logScope = logSnap.attach()) {
+				if (v != null) {
+					logger.error("redisson set error key={}, value={}", key, value, v);
+				}
+				consumer.accept(futrue.isSuccess());
 			}
-			consumer.accept(futrue.isSuccess());
 		});
 	}
 
@@ -238,16 +245,18 @@ public class RedisUtil {
 	 * @param keys
 	 */
 	public static void getAndRunAsyncBatch(Consumer<List<?>> consumer, String... keys) {
-
+		final LogContext.Snapshot logSnap = LogContext.capture();
 		RFuture<BatchResult<?>> future = getAsyncFutureBatch(keys);
 		future.onComplete((r, e) -> {
-			if (e != null) {
-				logger.error("get keys[{}] error", keys, e);
-			}
-			try {
-				consumer.accept(r == null || r.getResponses() == null ? new ArrayList<>() : r.getResponses());
-			} catch (Exception ee) {
-				logger.error(" getAndRunAsyncBatch err , key[{}]  ", keys, ee);
+			try (LogContext.Scope logScope = logSnap.attach()) {
+				if (e != null) {
+					logger.error("get keys[{}] error", keys, e);
+				}
+				try {
+					consumer.accept(r == null || r.getResponses() == null ? new ArrayList<>() : r.getResponses());
+				} catch (Exception ee) {
+					logger.error(" getAndRunAsyncBatch err , key[{}]  ", keys, ee);
+				}
 			}
 		});
 	}
@@ -258,16 +267,18 @@ public class RedisUtil {
 	 * @param consumer
 	 */
 	public static <V> void getAndRunAsync(String key, Consumer<V> consumer) {
-
+		final LogContext.Snapshot logSnap = LogContext.capture();
 		RFuture<V> future = getAsync(key);
 		future.onComplete((r, e) -> {
-			if (e != null) {
-				logger.error("get key[{}] error [{}]", key, e);
-			}
-			try {
-				consumer.accept(r);
-			} catch (Exception ee) {
-				logger.error(" getAndRunAsyncBatch err , key[{}] [{}] ", key, ee);
+			try (LogContext.Scope logScope = logSnap.attach()) {
+				if (e != null) {
+					logger.error("get key[{}] error", key, e);
+				}
+				try {
+					consumer.accept(r);
+				} catch (Exception ee) {
+					logger.error(" getAndRunAsync err , key[{}] ", key, ee);
+				}
 			}
 		});
 	}
@@ -277,7 +288,7 @@ public class RedisUtil {
 	 * @param values
 	 */
 	public static void setAsyncBatch(List<String> keys, List<?> values) {
-
+		final LogContext.Snapshot logSnap = LogContext.capture();
 		RBatch batch = redis.createBatch();
 
 		for (int i = 0; i < keys.size(); i++) {
@@ -287,7 +298,9 @@ public class RedisUtil {
 		RFuture<BatchResult<?>> executeAsync = PerfTelemetry.observeRedisFuture("BATCH_SET", sampleKey, batch.executeAsync());
 		executeAsync.onComplete((r, e) -> {
 			if (e != null) {
-				logger.error("set keys[{}]  error [{}]", keys, e);
+				try (LogContext.Scope logScope = logSnap.attach()) {
+					logger.error("set keys[{}]  error", keys, e);
+				}
 			}
 		});
 

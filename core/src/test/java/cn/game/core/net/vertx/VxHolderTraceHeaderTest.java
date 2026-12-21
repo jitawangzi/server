@@ -279,6 +279,83 @@ public class VxHolderTraceHeaderTest {
 		}
 	}
 
+	@Test
+	public void testVertxRpcServiceReplyPropagatesGeneratedTraceId() {
+		AtomicReference<String> insideTraceId = new AtomicReference<>();
+		VertxRPCService<Object> svc = new VertxRPCService<>(null, "s_rpc", ServerType.Cross, new DirectProcessor()) {
+			@Override
+			protected Object invokeCommand(Command command) {
+				insideTraceId.set(LogContext.currentTraceId());
+				return Future.succeededFuture("ok");
+			}
+		};
+		MultiMap headers = MultiMap.caseInsensitiveMultiMap();
+		AtomicReference<DeliveryOptions> replyOptions = new AtomicReference<>();
+		@SuppressWarnings("unchecked")
+		Message<Object> msg = (Message<Object>) Proxy.newProxyInstance(Message.class.getClassLoader(), new Class<?>[] {Message.class},
+				(proxy, method, args) -> switch (method.getName()) {
+					case "body" -> new Command("example.Service", "run", new Class<?>[0], new Object[0], 6006L);
+					case "headers" -> headers;
+					case "replyAddress" -> "test.reply";
+					case "reply" -> {
+						if (args != null && args.length == 2 && args[1] instanceof DeliveryOptions opts) {
+							replyOptions.set(opts);
+						}
+						yield null;
+					}
+					case "fail" -> null;
+					default -> throw new UnsupportedOperationException(method.getName());
+				});
+
+		svc.handleMessage(msg);
+		Assertions.assertNotNull(insideTraceId.get());
+		Assertions.assertEquals(16, insideTraceId.get().length());
+		Assertions.assertNotNull(replyOptions.get());
+		Assertions.assertNotNull(replyOptions.get().getHeaders());
+		Assertions.assertEquals(insideTraceId.get(), replyOptions.get().getHeaders().get(LogContext.HDR_TRACE_ID));
+	}
+
+	@Test
+	@SuppressWarnings("unchecked")
+	public void testRunAfterRedisAsyncOperationPropagatesLogContext() throws Exception {
+		io.vertx.core.Vertx prevVertx = VxHolder.vertx;
+		io.vertx.core.Vertx tempVertx = io.vertx.core.Vertx.vertx();
+		VxHolder.vertx = tempVertx;
+		try {
+			java.util.concurrent.CompletableFuture<String> backing = new java.util.concurrent.CompletableFuture<>();
+			org.redisson.api.RFuture<String> redisFuture = (org.redisson.api.RFuture<String>) Proxy.newProxyInstance(
+					org.redisson.api.RFuture.class.getClassLoader(),
+					new Class<?>[] {org.redisson.api.RFuture.class},
+					(proxy, method, args) -> {
+						try {
+							return method.invoke(backing, args);
+						} catch (java.lang.reflect.InvocationTargetException ite) {
+							throw ite.getCause();
+						}
+					});
+
+			Future<String> chained;
+			try (LogContext.Scope scope = LogContext.push("7007", "acc_7007", "s7", "tr_redis_async_1", "0x07", "RedisOp")) {
+				chained = VxHolder.runAfterRedisAsyncOperation(val -> Future.succeededFuture(
+						val + "|" + LogContext.currentTraceId() + "|" + LogContext.currentPlayerId() + "|" + LogContext.currentAccountId()),
+						redisFuture);
+			}
+			Assertions.assertNull(LogContext.currentTraceId());
+
+			Thread bg = new Thread(() -> backing.complete("val"));
+			bg.start();
+			bg.join();
+
+			String result = chained.toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+			Assertions.assertEquals("val|tr_redis_async_1|7007|acc_7007", result);
+			Assertions.assertNull(LogContext.currentTraceId());
+			Assertions.assertNull(LogContext.currentPlayerId());
+		} finally {
+			VxHolder.vertx = prevVertx;
+			tempVertx.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+		}
+	}
+
 	private static String snapshotString() {
 		return String.join("|",
 				String.valueOf(LogContext.currentTraceId()),

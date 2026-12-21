@@ -18,8 +18,6 @@ import io.vertx.core.DeploymentOptions;
 
 public class CenterServer {
 
-	private static final Logger log = LoggerFactory.getLogger(LoginServer.class);
-
 	private static CenterServer instance = new CenterServer();
 
 	public static CenterServer getInstance() {
@@ -29,14 +27,19 @@ public class CenterServer {
 	private CenterServer() {
 	}
 
+	private static Logger logger() {
+		return LoggerFactory.getLogger(CenterServer.class);
+	}
+
 	private String serverId;
 
 	public void start(String[] args) throws Exception {
 		long start = System.currentTimeMillis();
 		serverId = parseServerId(args, ServerType.Center);
+		cn.game.util.log.LoggerManager.prepareProperties(serverId, ServerType.Center);
 		Log4j2ApolloLoader.getInstance().init();
 
-		log.info("正在启动中心服...");
+		logger().info("正在启动中心服...");
 
 		Config.load();
 //		RedisUtil.getInstance().init();
@@ -63,7 +66,7 @@ public class CenterServer {
 		long freeMem = (Runtime.getRuntime().maxMemory() - Runtime.getRuntime().totalMemory() + Runtime.getRuntime().freeMemory())
 				/ 1048576;
 		long totalMem = Runtime.getRuntime().maxMemory() / 1048576;
-		log.info("LoginServer Started, free memory " + freeMem + " Mb of " + totalMem + " Mb");
+		logger().info("CenterServer Started, free memory " + freeMem + " Mb of " + totalMem + " Mb");
 
 		Runtime.getRuntime().addShutdownHook(new Thread() {
 			@Override
@@ -72,7 +75,7 @@ public class CenterServer {
 			}
 		});
 
-		log.info("中心服启动成功。耗时[{}]s", (System.currentTimeMillis() - start) / 1000);
+		logger().info("中心服启动成功。耗时[{}]s", (System.currentTimeMillis() - start) / 1000);
 		System.err.println("Center Server startup complete");
 	}
 
@@ -87,17 +90,17 @@ public class CenterServer {
 			} catch (Exception e1) {
 				e1.printStackTrace();
 			}
-			log.error("中心服启动失败", e);
+			logger().error("中心服启动失败", e);
 			e.printStackTrace();
 			System.exit(1);
 		}
 	}
 
 	public void shutdown() {
-		log.info("Center Server Shutdown...");
+		logger().info("Center Server Shutdown...");
 		ServerContext.getInstance().shutdown();
 		SpringContextLoader.getContext().close();
-		log.info("Center Server Shutdown success...");
+		logger().info("Center Server Shutdown success...");
 	}
 
 	private String parseServerId(String[] args, ServerType serverType) {

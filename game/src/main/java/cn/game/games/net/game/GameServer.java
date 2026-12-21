@@ -157,9 +157,14 @@ public class GameServer implements GameServerMBean {
 		ServerType serverType = ServerType.Game;
 		long start = System.currentTimeMillis();
 		String serverId = GameUtil.parseServerId(args, serverType);
-		LoggerManager.init(serverId, serverType);
-		cn.game.games.core.runtime.RuntimeIdentity.prepare(serverId);
-//		Log4j2ApolloLoader.getInstance().init();
+		if ("apollo".equalsIgnoreCase(System.getProperty("log4j2.source"))) {
+			LoggerManager.prepareProperties(serverId, serverType);
+			cn.game.games.core.runtime.RuntimeIdentity.prepare(serverId);
+			Log4j2ApolloLoader.getInstance().init();
+		} else {
+			LoggerManager.init(serverId, serverType);
+			cn.game.games.core.runtime.RuntimeIdentity.prepare(serverId);
+		}
 		LoggerType.Stdout.logger.debug(System.getProperty("java.class.path"));
 		LoggerType.Stdout.logger.info("启动逻辑服。。");
 		Config.load();

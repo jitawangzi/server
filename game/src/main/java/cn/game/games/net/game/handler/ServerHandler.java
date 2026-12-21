@@ -151,6 +151,7 @@ public class ServerHandler extends GameBaseHandler {
 
 	private void guildMsgNotify(NetClient client, Object o) {
 		ServerMsg.NotifyGuildMsgToGame_7d000047 req = (ServerMsg.NotifyGuildMsgToGame_7d000047) o;
+		final LogContext.Snapshot logSnap = LogContext.capture();
 		int msgId = req.getMsgId();
 		Message message = PbProtocol.getInstance().parseFrom(msgId, req.getData());
 		req.getPlayerIdList().forEach(pid ->{
@@ -175,7 +176,11 @@ public class ServerHandler extends GameBaseHandler {
 					Player player2 = PlayerManager.getInstance().getPlayer(push.getPlayerId()); 
 					if (player2 != null) {
 						submitPlayerMutation(player2, () -> player2.getGuildModule().getApplyJoinList().remove(push.getGuildId()))
-                                .onFailure(failure -> log.warn("公会申请变化失败 playerId={}", player2.getPlayerId(), failure));
+                                .onFailure(failure -> {
+                                    try (LogContext.Scope logScope = logSnap.attachForEntity(player2.getPlayerId())) {
+                                        log.warn("公会申请变化失败 playerId={}", player2.getPlayerId(), failure);
+                                    }
+                                });
 					}else {
 						// TODO 离线稍后处理
 					}
@@ -184,7 +189,11 @@ public class ServerHandler extends GameBaseHandler {
 					log.error(String.format("guildMsgNotify msgId:%d is error",req.getMsgId()));
 				}
 			}
-            }).onFailure(failure -> log.warn("公会推送玩家变化失败 playerId={}", pid, failure));
+            }).onFailure(failure -> {
+                try (LogContext.Scope logScope = logSnap.attachForEntity(pid)) {
+                    log.warn("公会推送玩家变化失败 playerId={}", pid, failure);
+                }
+            });
 		});
 	}
 
@@ -199,14 +208,17 @@ public class ServerHandler extends GameBaseHandler {
 	}
 	private void InviteLvChange(NetClient client, Object o) {
 		ServerMsg.NotifyInviteBindAndLvUpRequest_7d000041 req = (ServerMsg.NotifyInviteBindAndLvUpRequest_7d000041) o;
+		final LogContext.Snapshot logSnap = LogContext.capture();
 		Player player = PlayerManager.getInstance().getPlayer(req.getPid());
         if (player != null && player.isOnline()) {
             submitPlayerMutation(player, () -> {
                 player.getInviteModule().updateTargetLv(req.getTargetPid(), req.getLv());
                 player.getInviteModule().checkRedHot();
             }).onComplete(result -> {
-                if (result.failed()) { log.warn("邀请等级变化失败 playerId={}", req.getPid(), result.cause()); }
-                client.sendProtocol(ServerMsg.NotifyInviteBindAndLvUpResponse_7d000042.newBuilder().setResult(result.succeeded()).build());
+                try (LogContext.Scope logScope = logSnap.attachForEntity(req.getPid())) {
+                    if (result.failed()) { log.warn("邀请等级变化失败 playerId={}", req.getPid(), result.cause()); }
+                    client.sendProtocol(ServerMsg.NotifyInviteBindAndLvUpResponse_7d000042.newBuilder().setResult(result.succeeded()).build());
+                }
             });
         } else { client.sendProtocol(ServerMsg.NotifyInviteBindAndLvUpResponse_7d000042.newBuilder().setResult(true).build()); }
 
@@ -263,6 +275,7 @@ public class ServerHandler extends GameBaseHandler {
 		LoginGameQuestionnairePush_7d000090 req = (LoginGameQuestionnairePush_7d000090) o;
 		long playerId = req.getPlayerId();
 		int id = req.getType();
+		final LogContext.Snapshot logSnap = LogContext.capture();
 		log.info("questionnairePush playerId={}, id={}", playerId, id);
 		QuestionnaireConfig questionnaireConfig = QuestionnaireManager.instance().get(id);
 
@@ -278,7 +291,11 @@ public class ServerHandler extends GameBaseHandler {
 			MailHelper.sendMail(playerId, questionnaireConfig.MailID, true);
 		};
         PlayerHelper.modifyPlayer(playerId, p -> { consumer.accept(p); return true; })
-                .onFailure(failure -> log.warn("问卷玩家变更失败 playerId={}", playerId, failure));
+                .onFailure(failure -> {
+                    try (LogContext.Scope logScope = logSnap.attachForEntity(playerId)) {
+                        log.warn("问卷玩家变更失败 playerId={}", playerId, failure);
+                    }
+                });
 
 	}
 	private void objectMessageTest(NetClient client, Object o) {
@@ -793,12 +810,19 @@ public class ServerHandler extends GameBaseHandler {
 			if (oldPlayer != null) {
 				log.warn("player online in multi server, player id: " + playerId + ", old server id: " + serverId + ", new server id: "
 						+ ServerContext.getInstance().getServerId());
+				final LogContext.Snapshot logSnap = LogContext.capture();
 				// 需要通知新登录的服务器，退出当前player
 				Future<GamePlayerLogoutResponse_7d000102> requestRemoteServer = VxHolder.requestRemoteServer(serverId,
 						GamePlayerLogoutRequest_7d000101.newBuilder().setPlayerId(playerId).build());
 				requestRemoteServer.onFailure(ee -> {
-					PlayerHelper.submitRecovery(playerId, () -> GameClientManager.getInstance().logout(playerId, LogoutType.LoginOtherServer))
-                            .onFailure(failure -> log.warn("本服退出保存失败 playerId={}", playerId, failure));
+					try (LogContext.Scope logScope = logSnap.attachForEntity(playerId)) {
+						PlayerHelper.submitRecovery(playerId, () -> GameClientManager.getInstance().logout(playerId, LogoutType.LoginOtherServer))
+								.onFailure(failure -> {
+									try (LogContext.Scope innerScope = logSnap.attachForEntity(playerId)) {
+										log.warn("本服退出保存失败 playerId={}", playerId, failure);
+									}
+								});
+					}
 				}).onSuccess(r -> {
 					TaskManager.getInstance().scheduleGeneral(() -> {
 						// 重新广播在线信息

@@ -19,15 +19,12 @@ import com.ctrip.framework.apollo.core.enums.ConfigFileFormat;
 import com.ctrip.framework.apollo.model.ConfigChangeEvent;
 
 import cn.game.util.ApolloLoader;
-import cn.game.util.ServerType;
-import cn.game.util.config.ConfigUtil;
 
 /**
  * 通过Apollo初始化log4j2
  */
 public class Log4j2ApolloLoader extends ApolloLoader {
 
-	private static final Logger logger = LoggerFactory.getLogger(Log4j2ApolloLoader.class);
 	private static final String NAMESPACE = "log4j2";
 	private static final String FILE_NAME = NAMESPACE + ".xml";
 
@@ -35,6 +32,10 @@ public class Log4j2ApolloLoader extends ApolloLoader {
 
 	private Log4j2ApolloLoader() {
 		// 私有构造函数，确保单例
+	}
+
+	private static Logger logger() {
+		return LoggerFactory.getLogger(Log4j2ApolloLoader.class);
 	}
 
 	public static Log4j2ApolloLoader getInstance() {
@@ -48,7 +49,7 @@ public class Log4j2ApolloLoader extends ApolloLoader {
 		String configContent = configFile.getContent();
 
 		if (configContent == null || configContent.trim().isEmpty()) {
-			logger.warn("Empty log4j2 configuration from Apollo, keeping base configuration");
+			logger().warn("Empty log4j2 configuration from Apollo, keeping base configuration");
 			return;
 		}
 
@@ -61,7 +62,7 @@ public class Log4j2ApolloLoader extends ApolloLoader {
 		Configuration newConfig = new XmlConfiguration(context, source);
 		context.start(newConfig);
 
-		logger.info("Log4j2 configuration updated from Apollo");
+		logger().info("Log4j2 configuration updated from Apollo");
 	}
 
 	@Override
@@ -86,30 +87,7 @@ public class Log4j2ApolloLoader extends ApolloLoader {
 	}
 
 	private void setupLogProperties() {
-
-		String logPath = ConfigUtil.getConfig("SEVER_PATH");
-		if (logPath == null) {
-			logPath = "..";
-		}
-		System.setProperty("SEVER_PATH", logPath);
-
-		String existingCylog = ConfigUtil.getConfig("SEVER_PATH_CYLOG");
-		if (existingCylog == null || existingCylog.isBlank()) {
-			String cylog = ConfigUtil.getConfig("CYLOG_PATH");
-			if (cylog != null) {
-				// 畅游环境，直接用运维配置的地址
-			} else {
-				cylog = logPath + "/logs/cylog";
-			}
-			String serverid = ConfigUtil.getConfig(ServerType.Game.getServerIdKey());
-			if (serverid != null) {
-				cylog += "/" + serverid;
-			}
-			System.setProperty("SEVER_PATH_CYLOG", cylog);
-		}
-
-		// 使用异步日志
-		System.setProperty("Log4jContextSelector", "org.apache.logging.log4j.core.async.AsyncLoggerContextSelector");
+		LoggerManager.prepareProperties(null, null);
 	}
 
 	private void flushAll() {
@@ -130,10 +108,10 @@ public class Log4j2ApolloLoader extends ApolloLoader {
 			@Override
 			public void onChange(ConfigChangeEvent changeEvent) {
 				try {
-					logger.info("Detected log4j2.xml changes from Apollo, reloading configuration...");
+					logger().info("Detected log4j2.xml changes from Apollo, reloading configuration...");
 					load(null);
 				} catch (Exception e) {
-					logger.error("Failed to reload log4j2 configuration", e);
+					logger().error("Failed to reload log4j2 configuration", e);
 				}
 			}
 		});

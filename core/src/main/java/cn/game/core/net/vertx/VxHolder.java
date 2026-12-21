@@ -384,6 +384,7 @@ public class VxHolder {
 	 */
 	public static void request(HttpMethod method, String requestURI, JsonObject param, Handler<JsonObject> successHandler,
 			Handler<Throwable> failedHandler) {
+		final LogContext.Snapshot logSnap = LogContext.capture();
 		HttpRequest<Buffer> request = httpClient.requestAbs(method, requestURI);
 //				.expect(ResponsePredicate.JSON),
 //				.expect(ResponsePredicate.SC_SUCCESS);
@@ -400,8 +401,15 @@ public class VxHolder {
 			throw new IllegalArgumentException("没有实现的http方法:  " + method);
 		}
 		responseFutrue.expecting(HttpResponseExpectation.SC_SUCCESS);
-		responseFutrue.onSuccess(response -> successHandler.handle(response.bodyAsJsonObject()))
-				.onFailure(err -> failedHandler.handle(err));
+		responseFutrue.onSuccess(response -> {
+			try (LogContext.Scope logScope = logSnap.attach()) {
+				successHandler.handle(response.bodyAsJsonObject());
+			}
+		}).onFailure(err -> {
+			try (LogContext.Scope logScope = logSnap.attach()) {
+				failedHandler.handle(err);
+			}
+		});
 	}
 
 	/** 
@@ -411,22 +419,33 @@ public class VxHolder {
 	 * @param failedHandler  失败的处理器
 	 */
 	public static void get(String requestURI, Handler<JsonObject> successHandler, Handler<Throwable> failedHandler) {
-
+		final LogContext.Snapshot logSnap = LogContext.capture();
 		httpClient.getAbs(requestURI)
 //				.expect(ResponsePredicate.JSON)
 				.send()
 				.expecting(HttpResponseExpectation.SC_SUCCESS)
-				.onSuccess(response -> successHandler.handle(response.bodyAsJsonObject()))
-				.onFailure(err -> failedHandler.handle(err));
+				.onSuccess(response -> {
+					try (LogContext.Scope logScope = logSnap.attach()) {
+						successHandler.handle(response.bodyAsJsonObject());
+					}
+				})
+				.onFailure(err -> {
+					try (LogContext.Scope logScope = logSnap.attach()) {
+						failedHandler.handle(err);
+					}
+				});
 	}
 
 	public static Future<HttpResponse<Buffer>> get(String requestURI) {
+		final LogContext.Snapshot logSnap = LogContext.capture();
 		return httpClient.getAbs(requestURI)
 				.send()
 				.expecting(HttpResponseExpectation.SC_SUCCESS)
 				.expecting(HttpResponseExpectation.JSON)
 				.onFailure(err -> {
-					log.error("HTTP GET request failed: " + requestURI, err);
+					try (LogContext.Scope logScope = logSnap.attach()) {
+						log.error("HTTP GET request failed: " + requestURI, err);
+					}
 				});
 	}
 
@@ -437,13 +456,21 @@ public class VxHolder {
 	 * @param failedHandler  失败的处理器
 	 */
 	public static void post(String requestURI, Handler<JsonObject> successHandler, Handler<Throwable> failedHandler, Object body) {
-
+		final LogContext.Snapshot logSnap = LogContext.capture();
 		httpClient.postAbs(requestURI)
 //				.expect(ResponsePredicate.JSON)
 				.sendJson(body)
 				.expecting(HttpResponseExpectation.SC_SUCCESS)
-				.onSuccess(response -> successHandler.handle(response.bodyAsJsonObject()))
-				.onFailure(err -> failedHandler.handle(err));
+				.onSuccess(response -> {
+					try (LogContext.Scope logScope = logSnap.attach()) {
+						successHandler.handle(response.bodyAsJsonObject());
+					}
+				})
+				.onFailure(err -> {
+					try (LogContext.Scope logScope = logSnap.attach()) {
+						failedHandler.handle(err);
+					}
+				});
 	}
 
 	public static ZookeeperClusterManager getZookeeperClusterManager() {
@@ -464,38 +491,46 @@ public class VxHolder {
 	 */
 	public static <T> Future<T> runWithLock(long waitTime, long leaseTime, TimeUnit unit, Callable<Future<T>> operations,
 			String... lockKeys) {
+		final LogContext.Snapshot logSnap = LogContext.capture();
 		RLock lock = LockUtil.initLock(lockKeys);
 		Context context = VxHolder.vertx.getOrCreateContext();
 		long threadId = Thread.currentThread().getId();
 		return Future.<Boolean>future(promise -> lock.tryLockAsync(waitTime, leaseTime, unit).whenComplete((locked, throwable) -> {
 			// 这里可能在redisson的线程中执行
-			if (throwable != null) {
-				log.error("Error acquiring lock: " + Arrays.toString(lockKeys), throwable);
-				promise.fail(throwable);
-			} else if (!locked) {
-				log.warn("Failed to acquire lock: " + Arrays.toString(lockKeys));
-				promise.fail("Failed to acquire lock");
-			} else {
-				promise.complete(true);
+			try (LogContext.Scope logScope = logSnap.attach()) {
+				if (throwable != null) {
+					log.error("Error acquiring lock: " + Arrays.toString(lockKeys), throwable);
+					promise.fail(throwable);
+				} else if (!locked) {
+					log.warn("Failed to acquire lock: " + Arrays.toString(lockKeys));
+					promise.fail("Failed to acquire lock");
+				} else {
+					promise.complete(true);
+				}
 			}
 		})).compose(locked -> {
-			if (log.isDebugEnabled()) {
-				log.debug("Lock acquired for keys: {}", Arrays.toString(lockKeys));
-			}
 			// 检查是否已经在正确的Context上
 			if (Context.isOnVertxThread() && context.equals(Vertx.currentContext())) {
 				// 已经在正确的context上，直接执行
-				try {
+				try (LogContext.Scope logScope = logSnap.attach()) {
+					if (log.isDebugEnabled()) {
+						log.debug("Lock acquired for keys: {}", Arrays.toString(lockKeys));
+					}
 					return operations.call();
 				} catch (Exception e) {
 					throw new RuntimeException(e);
 				}
 			} else {
 				// 需要切换context
-				return AsyncUtils.runOnContextAuto(context, operations);
+				return AsyncUtils.runOnContextAuto(context, logSnap.wrapCallable(() -> {
+					if (log.isDebugEnabled()) {
+						log.debug("Lock acquired for keys: {}", Arrays.toString(lockKeys));
+					}
+					return operations.call();
+				}));
 			}
 		}).onComplete(result -> {
-			releaseLock(lock, threadId, lockKeys);
+			releaseLock(lock, threadId, logSnap, lockKeys);
 		});
 	}
 
@@ -514,20 +549,23 @@ public class VxHolder {
 	 * @return
 	 */
 	public static <R, T> Future<T> runAfterRedisAsyncOperation(Function<R, Future<T>> operations, RFuture<R> rFuture) {
+		final LogContext.Snapshot logSnap = LogContext.capture();
 		Context context = VxHolder.vertx.getOrCreateContext();
 		return Future.fromCompletionStage(rFuture).compose(r -> {
 			// 检查是否已经在正确的Context上
 			if (Context.isOnVertxThread() && context.equals(Vertx.currentContext())) {
 				// 已经在正确的context上，直接执行
-				return operations.apply(r);
+				try (LogContext.Scope logScope = logSnap.attach()) {
+					return operations.apply(r);
+				}
 			} else {
 				// 需要切换context
-				return AsyncUtils.runOnContextAuto(context, () -> {
-					return operations.apply(r);
-				});
+				return AsyncUtils.runOnContextAuto(context, logSnap.wrapCallable(() -> operations.apply(r)));
 			}
 		}).onFailure(e -> {
-			log.error("Error in runAfterRedisAsyncOperation", e);
+			try (LogContext.Scope logScope = logSnap.attach()) {
+				log.error("Error in runAfterRedisAsyncOperation", e);
+			}
 		});
 	}
 
@@ -542,10 +580,12 @@ public class VxHolder {
 		return runWithLock(5, 30, TimeUnit.SECONDS, operations, lockKey);
 	}
 
-	private static void releaseLock(RLock lock, long threadId, String... lockKeys) {
+	private static void releaseLock(RLock lock, long threadId, LogContext.Snapshot logSnap, String... lockKeys) {
 		lock.unlockAsync(threadId).whenComplete((unlocked, unlockThrowable) -> {
 			if (unlockThrowable != null) {
-				log.error("Error unlocking for keys: " + Arrays.toString(lockKeys), unlockThrowable);
+				try (LogContext.Scope logScope = logSnap.attach()) {
+					log.error("Error unlocking for keys: " + Arrays.toString(lockKeys), unlockThrowable);
+				}
 			}
 		});
 	}
