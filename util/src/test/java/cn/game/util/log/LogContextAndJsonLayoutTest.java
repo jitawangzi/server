@@ -193,6 +193,10 @@ public class LogContextAndJsonLayoutTest {
 		snap.wrapBiConsumer((a, b) -> biCaptured.set(LogContext.currentServerId() + ":" + a + ":" + b)).accept("x", "y");
 		Assertions.assertEquals("s9:x:y", biCaptured.get());
 		Assertions.assertNull(LogContext.currentServerId());
+
+		String fnResult = snap.wrapFunction((String in) -> in + "|" + LogContext.currentTraceId() + "|" + LogContext.currentPlayerId()).apply("go");
+		Assertions.assertEquals("go|0123456789abcdef|9527", fnResult);
+		Assertions.assertNull(LogContext.currentTraceId());
 	}
 
 	@Test
@@ -294,5 +298,60 @@ public class LogContextAndJsonLayoutTest {
 		Assertions.assertFalse(Log4j2ApolloLoader.shouldFlushBiLogs("loginserver"));
 		Assertions.assertFalse(Log4j2ApolloLoader.shouldFlushBiLogs("crossserver"));
 		Assertions.assertFalse(Log4j2ApolloLoader.shouldFlushBiLogs("centerserver"));
+	}
+
+	@Test
+	public void testMaskSensitiveTextCoversProtobufJsonEscapedJsonAndKv() {
+		Assertions.assertNull(LogContext.maskSensitiveText(null));
+		Assertions.assertEquals("", LogContext.maskSensitiveText(""));
+		String protoDump = "sessionId: \"sid secret 123\"\npassportSessionId: \"ps_999\"\naccessToken: \"at_888\"\nitemId: 42\nuserId: 1001";
+		String maskedProto = LogContext.maskSensitiveText(protoDump);
+		Assertions.assertEquals("sessionId: \"***\"\npassportSessionId: \"***\"\naccessToken: \"***\"\nitemId: 42\nuserId: 1001", maskedProto);
+
+		Assertions.assertEquals(
+				"{\\\"access_token\\\":\\\"***\\\",\\\"openid\\\":\\\"o1\\\"}",
+				LogContext.maskSensitiveText("{\\\"access_token\\\":\\\"sec123456\\\",\\\"openid\\\":\\\"o1\\\"}"));
+		Assertions.assertEquals(
+				"{\"password\": \"***\", \"user\": \"alice\"}",
+				LogContext.maskSensitiveText("{\"password\": \"my secret pass\", \"user\": \"alice\"}"));
+		Assertions.assertEquals(
+				"token=***&other=1 session_id[***]",
+				LogContext.maskSensitiveText("token=abc123&other=1 session_id[xyz]"));
+	}
+
+	@Test
+	public void testApolloLoaderBuildValidatedConfigurationGuardsBadAndEmptyXml() throws Exception {
+		org.apache.logging.log4j.core.LoggerContext isolatedCtx = new org.apache.logging.log4j.core.LoggerContext("apollo-validation-test");
+		try {
+			// 1. 损坏 XML 必须抛异常拒绝，不覆盖现网上下文
+			Assertions.assertThrows(Exception.class, () ->
+					Log4j2ApolloLoader.buildValidatedConfiguration(isolatedCtx, "<Configuration><Appenders>"));
+
+			// 2. 非 Configuration 根节点拒绝返回 null
+			Assertions.assertNull(Log4j2ApolloLoader.buildValidatedConfiguration(isolatedCtx, "<Other/>"));
+
+			// 3. 无 Appender / 无 Loggers / 仅含非法插件的 Configuration 拒绝返回 null
+			Assertions.assertNull(Log4j2ApolloLoader.buildValidatedConfiguration(isolatedCtx, "<Configuration status=\"WARN\"></Configuration>"));
+			Assertions.assertNull(Log4j2ApolloLoader.buildValidatedConfiguration(isolatedCtx,
+					"<Configuration status=\"WARN\"><Appenders></Appenders><Loggers><Root level=\"INFO\"/></Loggers></Configuration>"));
+			Assertions.assertNull(Log4j2ApolloLoader.buildValidatedConfiguration(isolatedCtx,
+					"<Configuration status=\"WARN\"><Appenders><NonExistentAppender name=\"Bad\"/></Appenders><Loggers><Root level=\"INFO\"/></Loggers></Configuration>"));
+
+			// 4. 合法且含 Appender 的 XML 可预初始化并正常启动到 LoggerContext
+			String validXml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+					+ "<Configuration status=\"WARN\">"
+					+ "<Appenders><Console name=\"TestOut\" target=\"SYSTEM_OUT\"><PatternLayout pattern=\"%m%n\"/></Console></Appenders>"
+					+ "<Loggers><Root level=\"INFO\"><AppenderRef ref=\"TestOut\"/></Root></Loggers>"
+					+ "</Configuration>";
+			org.apache.logging.log4j.core.config.Configuration validCfg =
+					Log4j2ApolloLoader.buildValidatedConfiguration(isolatedCtx, validXml);
+			Assertions.assertNotNull(validCfg);
+			Assertions.assertTrue(validCfg.getAppenders().containsKey("TestOut"));
+			isolatedCtx.start(validCfg);
+			Assertions.assertSame(validCfg, isolatedCtx.getConfiguration());
+			Assertions.assertTrue(validCfg.isStarted());
+		} finally {
+			isolatedCtx.stop();
+		}
 	}
 }

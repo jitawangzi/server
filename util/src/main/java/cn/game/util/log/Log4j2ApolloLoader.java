@@ -1,7 +1,13 @@
 package cn.game.util.log;
 
 import java.io.ByteArrayInputStream;
+import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import javax.xml.XMLConstants;
+import javax.xml.parsers.DocumentBuilder;
+import javax.xml.parsers.DocumentBuilderFactory;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.core.LoggerContext;
@@ -10,6 +16,9 @@ import org.apache.logging.log4j.core.config.ConfigurationSource;
 import org.apache.logging.log4j.core.config.xml.XmlConfiguration;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.w3c.dom.Document;
+import org.w3c.dom.Element;
+import org.xml.sax.InputSource;
 
 import com.ctrip.framework.apollo.ConfigFile;
 import com.ctrip.framework.apollo.ConfigFileChangeListener;
@@ -28,6 +37,7 @@ public class Log4j2ApolloLoader extends ApolloLoader {
 	private static final String FILE_NAME = NAMESPACE + ".xml";
 
 	private static Log4j2ApolloLoader instance = new Log4j2ApolloLoader();
+	private final AtomicBoolean listenerRegistered = new AtomicBoolean(false);
 
 	private Log4j2ApolloLoader() {
 		// 私有构造函数，确保单例
@@ -43,7 +53,7 @@ public class Log4j2ApolloLoader extends ApolloLoader {
 
 	@Override
 	protected void load(String externalConfigFileLocation) throws Exception {
-		// 从Apollo获取log4j2.xml
+		// 从Apollo直接读取内存中的 log4j2.xml，不再依赖父类写入本地 /opt/data 缓存文件
 		ConfigFile configFile = ConfigService.getConfigFile(NAMESPACE, ConfigFileFormat.XML);
 		String configContent = configFile.getContent();
 
@@ -52,27 +62,78 @@ public class Log4j2ApolloLoader extends ApolloLoader {
 			return;
 		}
 
-		// 加载配置到Log4j2
-		ByteArrayInputStream configInputStream = new ByteArrayInputStream(configContent.getBytes(StandardCharsets.UTF_8));
-
-		// 获取当前LoggerContext并重新配置
 		LoggerContext context = (LoggerContext) LogManager.getContext(false);
-		ConfigurationSource source = new ConfigurationSource(configInputStream);
-		Configuration newConfig = new XmlConfiguration(context, source);
+		Configuration newConfig = buildValidatedConfiguration(context, configContent);
+		if (newConfig == null) {
+			logger().warn("Invalid or empty-appender log4j2 configuration from Apollo, keeping existing configuration");
+			return;
+		}
 		context.start(newConfig);
 
 		logger().info("Log4j2 configuration updated from Apollo");
+	}
+
+	/**
+	 * 校验并预初始化来自 Apollo 的 XML 配置，阻止损坏 XML 或无 Appender 的空配置覆盖现网日志上下文。
+	 *
+	 * @param context       目标 Log4j2 上下文
+	 * @param configContent XML 配置文本
+	 * @return 校验通过且包含至少一个 Appender 的配置；否则返回 null
+	 * @throws Exception XML 语法非法或解析失败时抛出
+	 */
+	static Configuration buildValidatedConfiguration(LoggerContext context, String configContent) throws Exception {
+		if (configContent == null || configContent.trim().isEmpty()) {
+			return null;
+		}
+		DocumentBuilderFactory dbf = DocumentBuilderFactory.newInstance();
+		dbf.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
+		dbf.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+		dbf.setXIncludeAware(false);
+		dbf.setExpandEntityReferences(false);
+		DocumentBuilder builder = dbf.newDocumentBuilder();
+		Document doc = builder.parse(new InputSource(new StringReader(configContent)));
+		Element root = doc.getDocumentElement();
+		if (root == null || !"Configuration".equalsIgnoreCase(root.getTagName())) {
+			return null;
+		}
+		if (!hasNonEmptyChildSection(root, "Appenders") || !hasNonEmptyChildSection(root, "Loggers")) {
+			return null;
+		}
+
+		ByteArrayInputStream configInputStream = new ByteArrayInputStream(configContent.getBytes(StandardCharsets.UTF_8));
+		ConfigurationSource source = new ConfigurationSource(configInputStream);
+		XmlConfiguration newConfig = new XmlConfiguration(context, source);
+		newConfig.initialize();
+		if (newConfig.getAppenders() == null || newConfig.getAppenders().isEmpty()) {
+			newConfig.stop();
+			return null;
+		}
+		return newConfig;
+	}
+
+	private static boolean hasNonEmptyChildSection(Element root, String sectionName) {
+		org.w3c.dom.NodeList children = root.getChildNodes();
+		for (int i = 0; i < children.getLength(); i++) {
+			org.w3c.dom.Node child = children.item(i);
+			if (child instanceof Element el && sectionName.equalsIgnoreCase(el.getTagName())) {
+				org.w3c.dom.NodeList grandChildren = el.getChildNodes();
+				for (int j = 0; j < grandChildren.getLength(); j++) {
+					if (grandChildren.item(j) instanceof Element) {
+						return true;
+					}
+				}
+			}
+		}
+		return false;
 	}
 
 	@Override
 	public void init() throws Exception {
 		// 设置必要的系统属性
 		setupLogProperties();
-		// 先缓存配置文件到本地，后续加载
-		ConfigService.getConfigFile(NAMESPACE, ConfigFileFormat.XML);
-
-		super.init();
-		// 手动注册配置变更监听器
+		// 直接基于 Apollo 内存内容加载，脱离父类 ApolloLoader 对 /opt/data 的磁盘转写依赖
+		load(null);
+		// 幂等注册配置变更监听器
 		registerConfigChangeListener();
 
 		// 刷新所有日志（仅游戏服/未指定服务类型时预热 BI 流水文件，避免 LoginServer/CrossServer 误刷）
@@ -90,6 +151,9 @@ public class Log4j2ApolloLoader extends ApolloLoader {
 	}
 
 	private void registerConfigChangeListener() {
+		if (!listenerRegistered.compareAndSet(false, true)) {
+			return;
+		}
 		ConfigFile configFile = ConfigService.getConfigFile(NAMESPACE, ConfigFileFormat.XML);
 		configFile.addChangeListener(new ConfigFileChangeListener() {
 			@Override

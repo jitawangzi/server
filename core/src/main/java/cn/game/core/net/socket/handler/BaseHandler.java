@@ -25,6 +25,7 @@ import cn.game.protocol.protobuf.PbProtocol;
 import cn.game.protocol.protobuf.PlayerMsg.PlayerErrorPush_01000099;
 import cn.game.util.GameUtil;
 import cn.game.util.HexUtil;
+import cn.game.util.log.LogContext;
 
 public abstract class BaseHandler implements Handler {
 
@@ -71,7 +72,9 @@ public abstract class BaseHandler implements Handler {
 					}
 				}catch (Exception e) {
 					int errorCode = ErrorMsgEnum.unknown.getId() ; 
-					String errorMsg = client + "run msg:" + HexUtil.toHexString(protocol.getMsgID()) + " err" + "data:" + protocol.getData(); 
+					Object protocolData = protocol.getData();
+					String safeData = protocolData != null ? LogContext.maskSensitiveText(String.valueOf(protocolData)) : "null";
+					String errorMsg = client + "run msg:" + HexUtil.toHexString(protocol.getMsgID()) + " err" + "data:" + safeData; 
 			        LogicException le = (e instanceof LogicException)
 			                ? (LogicException) e
 			                : ExceptionHelper.findCause(e, LogicException.class);

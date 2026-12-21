@@ -135,7 +135,7 @@ public class IdVirtualThreadProcessor extends AbstractProcessor {
 		final LogContext.Snapshot callerSnap = LogContext.capture();
 		Future<R> execute = executor.get().execute(objectId, supplier, false, "", 10000);
 		if (mapper != null) {
-			Function<R, Future<T>> wrappedMapper = callerSnap.isEmpty() ? mapper : r -> {
+			Function<R, Future<T>> wrappedMapper = (callerSnap.isEmpty() && objectId <= 0) ? mapper : r -> {
 				try (LogContext.Scope logScope = callerSnap.attachForEntity(objectId)) {
 					return mapper.apply(r);
 				}

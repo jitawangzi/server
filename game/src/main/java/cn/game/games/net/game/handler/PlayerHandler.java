@@ -1080,16 +1080,6 @@ public class PlayerHandler extends GameBaseHandler {
 		}
 	}
 
-	private static <T, R> java.util.function.Function<T, Future<R>> wrapCompose(
-			cn.game.util.log.LogContext.Snapshot snap,
-			java.util.function.Function<T, Future<R>> mapper) {
-		return value -> {
-			try (cn.game.util.log.LogContext.Scope scope = snap.attach()) {
-				return mapper.apply(value);
-			}
-		};
-	}
-
 	private Future<LoginPlayerUidResponse_7d000019> getPlayerUid(String passportSessionId) {
 		return VxHolder.requestRemoteServer(ServerType.Login, LoginPlayerUidRequest_7d000018.newBuilder().setPassportSessionId(passportSessionId).build());
 	}
@@ -1097,8 +1087,8 @@ public class PlayerHandler extends GameBaseHandler {
 	private Future<PlayerData> loadOrCreatePlayerData(long userId, Account account, GameClient client) {
 		cn.game.util.log.LogContext.Snapshot snap = cn.game.util.log.LogContext.capture();
 		return PlayerHelper.getPlayerDistributedLock(userId)
-				.compose(wrapCompose(snap, r -> DAO.execute(PlayerDataMapper.class, "selectByUkUidServerid", userId, account.serverId)))
-				.compose(wrapCompose(snap, playerData -> {
+				.compose(snap.wrapFunction(r -> DAO.execute(PlayerDataMapper.class, "selectByUkUidServerid", userId, account.serverId)))
+				.compose(snap.wrapFunction(playerData -> {
 					if (playerData == null) {
 						return createNewPlayer(userId, account, client);
 					}
@@ -1110,8 +1100,8 @@ public class PlayerHandler extends GameBaseHandler {
 		cn.game.util.log.LogContext.Snapshot snap = cn.game.util.log.LogContext.capture();
 		return PlayerNameManager.getInstance()
 				.createUserName()
-				.compose(wrapCompose(snap, name -> createPlayerData(account, client, userId, name, true, 0)))
-				.compose(wrapCompose(snap, PlayerNameManager.getInstance()::saveName2Id));
+				.compose(snap.wrapFunction(name -> createPlayerData(account, client, userId, name, true, 0)))
+				.compose(snap.wrapFunction(PlayerNameManager.getInstance()::saveName2Id));
 	}
 
 	private Future<Player> handleExistingPlayer(PlayerData player, Account account, GameClient client) {
@@ -1123,9 +1113,9 @@ public class PlayerHandler extends GameBaseHandler {
 		if (playerData.isNew()) {
 			Player player = PlayerHelper.createPlayer(playerData, account, client);
 			return PlayerHelper.initPlayerData(player)
-					.compose(wrapCompose(snap, PlayerHelper::savePlayerToDb))
-					.compose(wrapCompose(snap, PlayerHelper::saveSimplePlayer))
-					.compose(wrapCompose(snap, PlayerHelper::updateUserServer))
+					.compose(snap.wrapFunction(PlayerHelper::savePlayerToDb))
+					.compose(snap.wrapFunction(PlayerHelper::saveSimplePlayer))
+					.compose(snap.wrapFunction(PlayerHelper::updateUserServer))
 					;
 		}
 		if (PlayerManager.getInstance().isForbidAccount(playerData.getPlayerId())) {
@@ -1153,7 +1143,7 @@ public class PlayerHandler extends GameBaseHandler {
 		}
 		cn.game.util.log.LogContext.Snapshot snap = cn.game.util.log.LogContext.capture();
 		return VxHolder.toVertxFuture(RedisUtil.<String>getAsync(CacheType.PLAYER_SERVER_ID.key(playerId)))
-				.compose(wrapCompose(snap, serverId -> {
+				.compose(snap.wrapFunction(serverId -> {
 					if (serverId != null && !serverId.equalsIgnoreCase(ServerContext.getInstance().getServerId())) {
 						return notifyOtherServerLogout(serverId, playerId);
 					}

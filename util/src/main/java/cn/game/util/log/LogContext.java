@@ -4,6 +4,8 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.regex.Pattern;
 
 import org.apache.logging.log4j.ThreadContext;
 
@@ -38,6 +40,13 @@ public final class LogContext {
 	public static final String HDR_SERVER_ID = "x-server-id";
 
 	private static final char[] HEX_CHARS = "0123456789abcdef".toCharArray();
+
+	private static final Pattern SECRET_QUOTED_KV_PATTERN = Pattern.compile(
+			"(?i)((?:\\\\?\")?(?:password|passwd|pwd|token|access_?token|refresh_?token|secret|secret_?key|app_?secret|api_?key|private_?key|pay_?sign|session_?key|passport_?session_?id|session_?id|js_?code|jsapi_?ticket|ticket|authorization)(?:\\\\?\")?\\s*(?:[:=]|%3[dD])\\s*\\\\?\"(?:(?:Bearer|Basic|Digest)\\s+)?)(?:[^\"\\\\\\r\\n]|\\\\[^\"\\r\\n])+");
+	private static final Pattern SECRET_UNQUOTED_KV_PATTERN = Pattern.compile(
+			"(?i)((?:\\\\?\")?(?:password|passwd|pwd|token|access_?token|refresh_?token|secret|secret_?key|app_?secret|api_?key|private_?key|pay_?sign|session_?key|passport_?session_?id|session_?id|js_?code|jsapi_?ticket|ticket|authorization)(?:\\\\?\")?\\s*(?:[:=]|%3[dD])\\s*(?:(?:Bearer|Basic|Digest)\\s+)?)[^&\\s,;\"'\\\\\\}\\)\\]]+");
+	private static final Pattern SECRET_BRACKET_PATTERN = Pattern.compile(
+			"(?i)((?:password|passwd|pwd|token|access_?token|refresh_?token|secret|secret_?key|app_?secret|api_?key|private_?key|pay_?sign|session_?key|passport_?session_?id|session_?id|js_?code|jsapi_?ticket|ticket)\\[)[^\\]]+");
 
 	private LogContext() {
 	}
@@ -194,6 +203,22 @@ public final class LogContext {
 			return raw.substring(0, 2) + "***" + raw.substring(len - 2);
 		}
 		return raw.substring(0, 4) + "***" + raw.substring(len - 4);
+	}
+
+	/**
+	 * 对协议体、错误文本或 JSON/KV 片段做本地敏感字段脱敏（兼容 Protobuf toString、普通/转义 JSON、KV 与方括号格式），
+	 * 避免异常兜底日志将 {@code sessionId}/{@code accessToken}/{@code password} 等明文落入本地磁盘。
+	 *
+	 * @param text 原始日志文本
+	 * @return 脱敏后的文本
+	 */
+	public static String maskSensitiveText(String text) {
+		if (text == null || text.isEmpty()) {
+			return text;
+		}
+		String masked = SECRET_QUOTED_KV_PATTERN.matcher(text).replaceAll("$1***");
+		masked = SECRET_UNQUOTED_KV_PATTERN.matcher(masked).replaceAll("$1***");
+		return SECRET_BRACKET_PATTERN.matcher(masked).replaceAll("$1***");
 	}
 
 	/**
@@ -421,6 +446,22 @@ public final class LogContext {
 			return (first, second) -> {
 				try (Scope scope = attach()) {
 					consumer.accept(first, second);
+				}
+			};
+		}
+
+		/**
+		 * 包装 {@link Function}，执行期间挂载快照并在结束时恢复目标线程原上下文（适配 Vert.x {@code Future.compose/map}）。
+		 *
+		 * @param function 待执行函数
+		 * @param <T>      输入参数类型
+		 * @param <R>      返回值类型
+		 * @return 包装后的函数
+		 */
+		public <T, R> Function<T, R> wrapFunction(Function<T, R> function) {
+			return value -> {
+				try (Scope scope = attach()) {
+					return function.apply(value);
 				}
 			};
 		}

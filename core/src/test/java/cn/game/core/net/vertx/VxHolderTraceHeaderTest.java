@@ -112,6 +112,15 @@ public class VxHolderTraceHeaderTest {
 					.toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
 			Assertions.assertEquals("3003", emptyCallerPlayer.get());
 
+			// 验证空 MDC 调用 process(objectId, supplier, mapper) 时 mapper 回调同样挂上 player_id=objectId
+			AtomicReference<String> emptyCallerMapperPlayer = new AtomicReference<>();
+			String mappedVal = processor.process(3004L, () -> "sup:" + LogContext.currentPlayerId(), res -> {
+				emptyCallerMapperPlayer.set(LogContext.currentPlayerId());
+				return Future.succeededFuture(res + "|map:" + LogContext.currentPlayerId());
+			}).toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+			Assertions.assertEquals("3004", emptyCallerMapperPlayer.get());
+			Assertions.assertEquals("sup:3004|map:3004", mappedVal);
+
 			// 验证任务失败回调日志包含 player_id 与 trace_id（同时覆盖 MailboxProcessor.processTask 内部 WARN 告警）
 			Logger procLogger = (Logger) LogManager.getLogger(processor.getClass());
 			String mailboxLoggerName = cn.game.core.execute.MailboxProcessor.class.getName();
@@ -380,6 +389,69 @@ public class VxHolderTraceHeaderTest {
 		Assertions.assertEquals(
 				"http://127.0.0.1:8080/health",
 				VxHolder.sanitizeRequestUri("http://127.0.0.1:8080/health"));
+	}
+
+	@Test
+	@SuppressWarnings("unchecked")
+	public void testBaseHandlerDispatchMasksSensitiveProtocolDataOnException() {
+		cn.game.core.net.socket.handler.BaseHandler handler = new cn.game.core.net.socket.handler.BaseHandler() {
+			@Override
+			protected void inititialize() {}
+			@Override
+			protected int getModule() { return 0x01; }
+		};
+		handler.putInvoker(0x01000001, (client, message) -> {
+			throw new IllegalStateException("login dispatch boom");
+		});
+
+		cn.game.core.net.client.NetClient client = (cn.game.core.net.client.NetClient) Proxy.newProxyInstance(
+				cn.game.core.net.client.NetClient.class.getClassLoader(),
+				new Class<?>[] {cn.game.core.net.client.NetClient.class},
+				(proxy, method, args) -> switch (method.getName()) {
+					case "needProcess" -> true;
+					case "sendProtocol" -> null;
+					case "toString" -> "TestNetClient";
+					default -> null;
+				});
+
+		cn.game.core.net.protocol.IProtocol<Object> protocol = (cn.game.core.net.protocol.IProtocol<Object>) Proxy.newProxyInstance(
+				cn.game.core.net.protocol.IProtocol.class.getClassLoader(),
+				new Class<?>[] {cn.game.core.net.protocol.IProtocol.class},
+				(proxy, method, args) -> switch (method.getName()) {
+					case "getMsgID" -> 0x01000001;
+					case "getSeq" -> 1;
+					case "getData" -> new Object() {
+						@Override
+						public String toString() {
+							return "sessionId: \"my secret sid 999\"\naccessToken: \"wx_tok_secret\"\nitemId: 10086";
+						}
+					};
+					default -> null;
+				});
+
+		Logger handlerLogger = (Logger) LogManager.getLogger(handler.getClass());
+		List<String> messages = new CopyOnWriteArrayList<>();
+		AbstractAppender msgAppender = new AbstractAppender("base-handler-mask-capture", null, null, false, Property.EMPTY_ARRAY) {
+			@Override
+			public void append(LogEvent event) {
+				messages.add(event.getMessage().getFormattedMessage());
+			}
+		};
+		msgAppender.start();
+		handlerLogger.addAppender(msgAppender);
+		try {
+			handler.dispatch(client, protocol);
+		} finally {
+			handlerLogger.removeAppender(msgAppender);
+			msgAppender.stop();
+		}
+		Assertions.assertEquals(1, messages.size());
+		String logged = messages.get(0);
+		Assertions.assertFalse(logged.contains("my secret sid 999"), logged);
+		Assertions.assertFalse(logged.contains("wx_tok_secret"), logged);
+		Assertions.assertTrue(logged.contains("sessionId: \"***\""), logged);
+		Assertions.assertTrue(logged.contains("accessToken: \"***\""), logged);
+		Assertions.assertTrue(logged.contains("itemId: 10086"), logged);
 	}
 
 	@Test
