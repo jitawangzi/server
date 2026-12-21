@@ -43,15 +43,16 @@ public class WeiXinParamManager {
 	private boolean refreshAccessToken(long now) throws Exception {
 
 		String url = String.format(IOSPayOrderProcessor.tokenUrl, cn.game.util.Config.wechat_appid, cn.game.util.Config.wechat_secret);
-		log.info("startRefreshAccessTokenTask url:" + url);
+		log.info("startRefreshAccessTokenTask appid={}", cn.game.util.Config.wechat_appid);
 		String result = HttpUtil.get(url);
-		log.info(String.format("result:%s", result));
 		if (result != null) {
 			JsonObject jsonObject = JsonUtil.parserJson(result);
 			String accessToken = jsonObject.get("access_token").getAsString();
 			String expires_in = jsonObject.get("expires_in").getAsString();
 			this.accessToken = accessToken;
 			this.accessTokenExpiresTimer = now + Long.parseLong(expires_in) * DateUtil.SECOND_MILLIS;
+			log.info("refreshAccessToken ok accessToken={}, expiresIn={}s",
+					cn.game.util.log.LogContext.maskSecret(accessToken), expires_in);
 		}
 		return true;
 	}

@@ -59,6 +59,9 @@ public class IdVirtualThreadProcessor extends AbstractProcessor {
 		if (!netClient.beginProtocolSubmission(protocol)) { return; }
 		RequestTiming timing = RequestTiming.start(protocol.getMsgID());
 		final String headerTraceId = netClient instanceof ServerClient sc ? sc.getHeader(LogContext.HDR_TRACE_ID) : null;
+		final String effectiveTraceId = (headerTraceId != null && !headerTraceId.isBlank())
+				? headerTraceId.trim()
+				: (LogContext.currentTraceId() != null ? LogContext.currentTraceId() : LogContext.newTraceId());
 		final String headerPlayerId = netClient instanceof ServerClient sc ? sc.getHeader(LogContext.HDR_PLAYER_ID) : null;
 		final String headerAccountId = netClient instanceof ServerClient sc ? sc.getHeader(LogContext.HDR_ACCOUNT_ID) : null;
 		final String headerServerId = netClient instanceof ServerClient sc ? sc.getHeader(LogContext.HDR_SERVER_ID) : null;
@@ -70,31 +73,35 @@ public class IdVirtualThreadProcessor extends AbstractProcessor {
 		Future<Void> execution;
 		try {
 			execution = processAsync(objectId, () -> {
-				try (LogContext.Scope logScope = LogContext.pushFromHeaders(headerTraceId, effectivePlayerId, headerAccountId, headerServerId, msgIdHex, msgName)) {
+				try (LogContext.Scope logScope = LogContext.pushFromHeaders(effectiveTraceId, effectivePlayerId, headerAccountId, headerServerId, msgIdHex, msgName)) {
 					timing.run(netClient, protocol.getSeq(), () -> super.process(netClient, protocol));
 				} finally { timing.finished(false); }
 			}, false);
 		} catch (RuntimeException | Error failure) {
-			log.error("Network submission failed before returning a result for {}", objectId, failure);
+			try (LogContext.Scope logScope = LogContext.pushFromHeaders(effectiveTraceId, effectivePlayerId, headerAccountId, headerServerId, msgIdHex, msgName)) {
+				log.error("Network submission failed before returning a result for {}", objectId, failure);
+			}
 			netClient.endProtocolSubmission(protocol);
 			timing.finished(true);
 			throw failure;
 		}
 		execution.onComplete(result -> {
-			try {
-				if (result.failed()) {
-					Throwable failure = result.cause();
-					log.warn("Network task failed for {}, message {}", objectId, protocol.getMsgID(), failure);
-					if (failure instanceof TaskNotExecutedException) {
-						timing.finished(true);
-						// 登记保留至拒绝发送结束，防止同序号重入先执行成功再收到旧拒绝。
-						netClient.rejectProtocol(protocol, ErrorMsgEnum.system_overload.getId());
+			try (LogContext.Scope logScope = LogContext.pushFromHeaders(effectiveTraceId, effectivePlayerId, headerAccountId, headerServerId, msgIdHex, msgName)) {
+				try {
+					if (result.failed()) {
+						Throwable failure = result.cause();
+						log.warn("Network task failed for {}, message {}", objectId, protocol.getMsgID(), failure);
+						if (failure instanceof TaskNotExecutedException) {
+							timing.finished(true);
+							// 登记保留至拒绝发送结束，防止同序号重入先执行成功再收到旧拒绝。
+							netClient.rejectProtocol(protocol, ErrorMsgEnum.system_overload.getId());
+						}
 					}
+				} catch (RuntimeException replyFailure) {
+					log.error("Network rejection reply failed for {}, message {}", objectId, protocol.getMsgID(), replyFailure);
+				} finally {
+					netClient.endProtocolSubmission(protocol);
 				}
-			} catch (RuntimeException replyFailure) {
-				log.error("Network rejection reply failed for {}, message {}", objectId, protocol.getMsgID(), replyFailure);
-			} finally {
-				netClient.endProtocolSubmission(protocol);
 			}
 		});
 	}

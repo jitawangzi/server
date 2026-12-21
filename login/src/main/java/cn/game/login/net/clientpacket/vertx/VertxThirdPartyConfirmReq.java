@@ -75,7 +75,8 @@ public class VertxThirdPartyConfirmReq implements BaseVertxHandler {
 		final String token = request.getToken();
 		final HttpServerResponse response = context.response().putHeader("content-type", "text/json");
 
-		log.info("VertxThirdPartyConfirmReq : Processing channel[{}] login request token[{}]", channel, token);
+		log.info("VertxThirdPartyConfirmReq : Processing channel[{}] login request token[{}]", channel,
+				cn.game.util.log.LogContext.maskSecret(token));
 
 		ThirdPartyAuthHandler handler = handlers.get(channel);
 		if (handler == null) {

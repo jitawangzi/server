@@ -587,6 +587,8 @@ public class VxHolder {
 	 * @return
 	 */
 	private static <T> Future<T> executeBlockingWithTimeoutInternal(Callable<T> blockingCodeHandler, long timeoutMs, boolean ordered) {
+		// 捕获当前线程日志上下文，透传至异步 DB worker 线程
+		final LogContext.Snapshot logSnap = LogContext.capture();
 		// 执行阻塞操作
 		TimingMetrics.Span queued = TimingMetrics.start(TimingMetrics.Stage.DB_WORKER_QUEUE);
 		TimingMetrics.Span wait = TimingMetrics.start(TimingMetrics.Stage.DB_WAIT);
@@ -597,8 +599,13 @@ public class VxHolder {
 			queued.end(TimingMetrics.Outcome.SUCCESS);
 			TimingMetrics.Span work = TimingMetrics.start(TimingMetrics.Stage.DB_WORKER);
 			boolean success = false;
-			try { T result = blockingCodeHandler.call(); success = true; return result; }
-			finally { work.end(success ? TimingMetrics.Outcome.SUCCESS : TimingMetrics.Outcome.FAILURE); }
+			try (LogContext.Scope logScope = logSnap.attach()) {
+				T result = blockingCodeHandler.call();
+				success = true;
+				return result;
+			} finally {
+				work.end(success ? TimingMetrics.Outcome.SUCCESS : TimingMetrics.Outcome.FAILURE);
+			}
 		}, ordered);
 		submitted = true;
 		} finally {

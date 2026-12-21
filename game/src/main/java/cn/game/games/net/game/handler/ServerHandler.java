@@ -290,7 +290,7 @@ public class ServerHandler extends GameBaseHandler {
 	private void updateIOSAccessToken(NetClient client, Object o) {
 		ServerMsg.LoginUpdateIOSAccessTokenRequest_7d000074 req = (ServerMsg.LoginUpdateIOSAccessTokenRequest_7d000074) o;
 		Config.wechatAccessToken = req.getAccessToken();
-		log.info(String.format("updateIOSAccessToken:%s", req.getAccessToken()));
+		log.info(String.format("updateIOSAccessToken:%s", cn.game.util.log.LogContext.maskSecret(req.getAccessToken())));
 	}
 
 	private void delGlobalGmMail(NetClient client, Object o) {

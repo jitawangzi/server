@@ -27,4 +27,30 @@ public class VxHolderTraceHeaderTest {
 
 		Assertions.assertNull(base.getHeaders());
 	}
+
+	@Test
+	public void testExecuteBlockingWithTimeoutPropagatesLogContext() throws Exception {
+		io.vertx.core.Vertx prevVertx = VxHolder.vertx;
+		io.vertx.core.Vertx tempVertx = io.vertx.core.Vertx.vertx();
+		VxHolder.vertx = tempVertx;
+		try {
+			String result;
+			try (LogContext.Scope scope = LogContext.push("20001", "acc_db", "s2", "trace_db_0001", "0x02000001", "DbOp")) {
+				result = VxHolder.executeBlockingWithTimeout(() -> String.join("|",
+						String.valueOf(LogContext.currentTraceId()),
+						String.valueOf(LogContext.currentPlayerId()),
+						String.valueOf(LogContext.currentAccountId()),
+						String.valueOf(LogContext.currentServerId())))
+						.toCompletionStage()
+						.toCompletableFuture()
+						.get(5, java.util.concurrent.TimeUnit.SECONDS);
+			}
+			Assertions.assertEquals("trace_db_0001|20001|acc_db|s2", result);
+			Assertions.assertNull(LogContext.currentTraceId());
+			Assertions.assertNull(LogContext.currentPlayerId());
+		} finally {
+			VxHolder.vertx = prevVertx;
+			tempVertx.close().toCompletionStage().toCompletableFuture().get(5, java.util.concurrent.TimeUnit.SECONDS);
+		}
+	}
 }
