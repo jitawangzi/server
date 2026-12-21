@@ -84,7 +84,8 @@ public class LoginServerHandler extends BaseHandler {
 	 */
 	private void notifyWechatSubscribeMessage(NetClient client, Object o) {
 		ServerMsg.NotifyWechatSubscribeMessageRequest_7d000043 req = (ServerMsg.NotifyWechatSubscribeMessageRequest_7d000043) o;
-		log.info(String.format("notifyWechatSubscribeMessage:%s",req));
+		log.info("notifyWechatSubscribeMessage templateId={}, touser={}, dataKeys={}",
+				req.getTemplateId(), req.getOpenid(), req.getJsonDataMap().keySet());
     		String url =
      String.format("https://api.weixin.qq.com/cgi-bin/message/subscribe/send?access_token=%s",IOSPayOrderProcessor.accessToken);
 //    String url =
@@ -187,8 +188,8 @@ public class LoginServerHandler extends BaseHandler {
         opt.setOptResult(opt_result == null ? "null": opt_result);
         opt.setOptpid(optPid == null ? "" : optPid);
 		GmOptMapper gmOptMapper = SpringContextLoader.getContext().getBean(GmOptMapper.class);
-    	System.out.println(String.format("addGmOptRecord:%s", JsonUtil.toJsonString(opt)));
-        return gmOptMapper.insert(opt) > 0;
+		org.slf4j.LoggerFactory.getLogger(LoginServerHandler.class).info("addGmOptRecord optmsg={}, optPid={}", optmsg, optPid);
+		return gmOptMapper.insert(opt) > 0;
     }
 
 	protected void paymentCreate(NetClient client, Object message) {

@@ -500,7 +500,7 @@ public class VxHolder {
 	 * @param requestURI 原始请求地址
 	 * @return 脱敏后的基础 URI
 	 */
-	static String sanitizeRequestUri(String requestURI) {
+	public static String sanitizeRequestUri(String requestURI) {
 		if (requestURI == null || requestURI.isEmpty()) {
 			return requestURI;
 		}
@@ -548,10 +548,10 @@ public class VxHolder {
 			// 这里可能在redisson的线程中执行
 			try (LogContext.Scope logScope = logSnap.attach()) {
 				if (throwable != null) {
-					log.error("Error acquiring lock: " + Arrays.toString(lockKeys), throwable);
+					log.error("Error acquiring lock: " + cn.game.util.RedisUtil.maskKeys(lockKeys), throwable);
 					promise.fail(throwable);
 				} else if (!locked) {
-					log.warn("Failed to acquire lock: " + Arrays.toString(lockKeys));
+					log.warn("Failed to acquire lock: " + cn.game.util.RedisUtil.maskKeys(lockKeys));
 					promise.fail("Failed to acquire lock");
 				} else {
 					promise.complete(true);
@@ -563,7 +563,7 @@ public class VxHolder {
 				// 已经在正确的context上，直接执行
 				try (LogContext.Scope logScope = logSnap.attach()) {
 					if (log.isDebugEnabled()) {
-						log.debug("Lock acquired for keys: {}", Arrays.toString(lockKeys));
+						log.debug("Lock acquired for keys: {}", cn.game.util.RedisUtil.maskKeys(lockKeys));
 					}
 					return operations.call();
 				} catch (Exception e) {
@@ -573,7 +573,7 @@ public class VxHolder {
 				// 需要切换context
 				return AsyncUtils.runOnContextAuto(context, logSnap.wrapCallable(() -> {
 					if (log.isDebugEnabled()) {
-						log.debug("Lock acquired for keys: {}", Arrays.toString(lockKeys));
+						log.debug("Lock acquired for keys: {}", cn.game.util.RedisUtil.maskKeys(lockKeys));
 					}
 					return operations.call();
 				}));
@@ -633,7 +633,7 @@ public class VxHolder {
 		lock.unlockAsync(threadId).whenComplete((unlocked, unlockThrowable) -> {
 			if (unlockThrowable != null) {
 				try (LogContext.Scope logScope = logSnap.attach()) {
-					log.error("Error unlocking for keys: " + Arrays.toString(lockKeys), unlockThrowable);
+					log.error("Error unlocking for keys: " + cn.game.util.RedisUtil.maskKeys(lockKeys), unlockThrowable);
 				}
 			}
 		});

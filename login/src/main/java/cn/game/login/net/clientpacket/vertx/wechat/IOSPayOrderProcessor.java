@@ -220,15 +220,18 @@ public class IOSPayOrderProcessor extends BasePayOrderProcessor {
 		if (!cn.game.util.Config.use_wechat_access_token_flag) {
 			return;
 		}
+		if (ServerContext.getInstance().getServerType() != ServerType.Login) {
+			return;
+		}
 		try {
 			refreshOnceAccessToken(System.currentTimeMillis());
 		} catch (Exception e) {
 			log.error("", e);
 		}
-		new Thread(() -> {
+		Thread refreshThread = new Thread(() -> {
 			long lastRefreshTimer = 0;
 
-			while (true) {
+			while (!Thread.currentThread().isInterrupted()) {
 				try {
 					long now = System.currentTimeMillis();
 					long difTimer = 2 * DateUtil.MINUTE_MILLIS;
@@ -239,11 +242,16 @@ public class IOSPayOrderProcessor extends BasePayOrderProcessor {
 					} else {
 						Thread.sleep(1 * DateUtil.MINUTE_MILLIS);
 					}
+				} catch (InterruptedException e) {
+					Thread.currentThread().interrupt();
+					break;
 				} catch (Exception e) {
 					log.error("", e);
 				}
 			}
-		}).start();
+		}, "wx-access-token-refresh");
+		refreshThread.setDaemon(true);
+		refreshThread.start();
 	}
 
 	static boolean refreshOnceAccessToken(long now) throws Exception {

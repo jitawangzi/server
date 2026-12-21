@@ -73,10 +73,12 @@ public class Log4j2ApolloLoader extends ApolloLoader {
 			try {
 				context.start(newConfig);
 			} catch (Throwable t) {
-				try {
-					newConfig.stop();
-				} catch (Throwable stopErr) {
-					t.addSuppressed(stopErr);
+				if (context.getConfiguration() != newConfig) {
+					try {
+						newConfig.stop();
+					} catch (Throwable stopErr) {
+						t.addSuppressed(stopErr);
+					}
 				}
 				throw t;
 			}
@@ -143,10 +145,10 @@ public class Log4j2ApolloLoader extends ApolloLoader {
 	public void init() throws Exception {
 		// 设置必要的系统属性
 		setupLogProperties();
+		// 先幂等注册配置变更监听器，避免首次拉取抖动失败时永久失去热更新能力
+		registerConfigChangeListener();
 		// 直接基于 Apollo 内存内容加载，脱离父类 ApolloLoader 对 /opt/data 的磁盘转写依赖
 		load(null);
-		// 幂等注册配置变更监听器
-		registerConfigChangeListener();
 
 		// 刷新所有日志（仅游戏服/未指定服务类型时预热 BI 流水文件，避免 LoginServer/CrossServer 误刷）
 		if (shouldFlushBiLogs(System.getProperty("LOG_SERVICE"))) {

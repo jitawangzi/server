@@ -13,6 +13,8 @@ import org.springframework.scheduling.support.PeriodicTrigger;
 import org.springframework.scheduling.support.TaskUtils;
 import org.springframework.util.ErrorHandler;
 
+import cn.game.util.log.LogContext;
+
 /**    
  * 定时任务调度器，主要可以处理cron表达式类型的任务
  * 2025年1月16日 16:08:30
@@ -54,7 +56,7 @@ public class SchedulerService {
 	 * @param task
 	 */
 	public void executeTask(Runnable task) {
-		taskScheduler.execute(new ErrorHandlingRunnable(task));
+		taskScheduler.execute(new ErrorHandlingRunnable(task, LogContext.capture()));
 	}
 
 	/**
@@ -67,7 +69,7 @@ public class SchedulerService {
 	public ScheduledFuture<?> scheduleTask(Runnable task, long delay, TimeUnit timeUnit) {
 		// 相对等待直接交给单调计时的执行器，避免墙钟校准和毫秒截断缩短重试间隔。
 		return taskScheduler.getScheduledExecutor().schedule(
-				TaskUtils.decorateTaskWithErrorHandler(new ErrorHandlingRunnable(task), SCHEDULE_ERROR_HANDLER, false),
+				TaskUtils.decorateTaskWithErrorHandler(new ErrorHandlingRunnable(task, LogContext.capture()), SCHEDULE_ERROR_HANDLER, false),
 				delay, timeUnit);
 	}
 
@@ -78,7 +80,7 @@ public class SchedulerService {
 	 * @return
 	 */
 	public ScheduledFuture<?> scheduleCronTask(Runnable task, String cronExpression) {
-		return taskScheduler.schedule(new ErrorHandlingRunnable(task), new CronTrigger(cronExpression));
+		return taskScheduler.schedule(new ErrorHandlingRunnable(task, null), new CronTrigger(cronExpression));
 	}
 
 	/** 
@@ -89,7 +91,7 @@ public class SchedulerService {
 	 * @return
 	 */
 	public ScheduledFuture<?> scheduleAtFixedRate(Runnable task, long period, TimeUnit timeUnit) {
-		return taskScheduler.scheduleAtFixedRate(new ErrorHandlingRunnable(task), toDuration(period, timeUnit));
+		return taskScheduler.scheduleAtFixedRate(new ErrorHandlingRunnable(task, null), toDuration(period, timeUnit));
 	}
 
 	/**
@@ -102,7 +104,7 @@ public class SchedulerService {
 	 */
 	public ScheduledFuture<?> scheduleAtFixedRate(Runnable task, long initialDelay, long period, TimeUnit timeUnit) {
 		return taskScheduler.scheduleAtFixedRate(
-				new ErrorHandlingRunnable(task),
+				new ErrorHandlingRunnable(task, null),
 				Instant.now().plusMillis(timeUnit.toMillis(initialDelay)),
 				toDuration(period, timeUnit));
 	}
@@ -121,7 +123,7 @@ public class SchedulerService {
 		trigger.setInitialDelay(toDuration(initialDelay, timeUnit));
 		// 关键配置：设置为 false 表示使用固定延迟模式（任务结束后间隔）
 		trigger.setFixedRate(false);
-		return taskScheduler.schedule(new ErrorHandlingRunnable(task), trigger);
+		return taskScheduler.schedule(new ErrorHandlingRunnable(task, null), trigger);
 	}
 
 	/** 
@@ -132,7 +134,7 @@ public class SchedulerService {
 	 * @return
 	 */
 	public ScheduledFuture<?> scheduleWithFixedDelay(Runnable task, long delay, TimeUnit timeUnit) {
-		return taskScheduler.scheduleWithFixedDelay(new ErrorHandlingRunnable(task), toDuration(delay, timeUnit));
+		return taskScheduler.scheduleWithFixedDelay(new ErrorHandlingRunnable(task, null), toDuration(delay, timeUnit));
 	}
 
 	// 关闭调度器
@@ -155,14 +157,19 @@ public class SchedulerService {
 	}
 	private class ErrorHandlingRunnable implements Runnable {
 		private final Runnable task;
+		private final LogContext.Snapshot callerSnap;
 
-		public ErrorHandlingRunnable(Runnable task) {
+		public ErrorHandlingRunnable(Runnable task, LogContext.Snapshot callerSnap) {
 			this.task = task;
+			this.callerSnap = callerSnap;
 		}
 
 		@Override
 		public void run() {
-			try {
+			// 一次性任务继承提交方 MDC 快照；周期任务开启干净作用域并在退出时清理，防止 5 线程固定池残留串号
+			try (LogContext.Scope logScope = callerSnap != null
+					? callerSnap.attach()
+					: LogContext.push(null, null, null, null, null, null)) {
 				task.run();
 			} catch (Exception e) {
 				log.error("Error occurred while executing task: " + e.getMessage(), e);

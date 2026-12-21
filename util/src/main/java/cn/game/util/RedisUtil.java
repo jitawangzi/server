@@ -79,20 +79,33 @@ public class RedisUtil {
 
 	private static final java.util.regex.Pattern SENSITIVE_KEY_PATTERN = java.util.regex.Pattern.compile(
 			"(?i)^(.*?(?:passport[_:]?session|session|token)[_:])(.+)$");
+	private static final java.util.regex.Pattern STATIC_LOCK_KEY_SUFFIX = java.util.regex.Pattern.compile(
+			"(?i)^(?:refresh|init|sync|update|load|clean|expire)$");
 
 	/**
-	 * 对包含敏感凭据后缀的 Redis Key（如 PASSPORT_SESSION_xxx）保留前缀并脱敏后缀，避免明文落入错误日志。
+	 * 对包含敏感凭据后缀的 Redis Key（如 PASSPORT_SESSION_xxx 或 PASSPORT_SESSION_xxx_LOCK）
+	 * 保留前缀与静态锁后缀并脱敏凭据段，豁免不含动态凭据的静态锁名（如 *_REFRESH_LOCK）。
 	 *
 	 * @param key 原始 Redis Key
 	 * @return 脱敏后的 Key
 	 */
 	public static String maskKey(String key) {
-		if (key == null || key.isEmpty() || key.endsWith("_LOCK") || key.endsWith(":LOCK")) {
+		if (key == null || key.isEmpty()) {
 			return key;
 		}
-		java.util.regex.Matcher matcher = SENSITIVE_KEY_PATTERN.matcher(key);
+		String lockSuffix = "";
+		String baseKey = key;
+		if (key.endsWith("_LOCK") || key.endsWith(":LOCK")) {
+			lockSuffix = key.substring(key.length() - 5);
+			baseKey = key.substring(0, key.length() - 5);
+		}
+		java.util.regex.Matcher matcher = SENSITIVE_KEY_PATTERN.matcher(baseKey);
 		if (matcher.matches()) {
-			return matcher.group(1) + LogContext.maskSecret(matcher.group(2));
+			String secretPart = matcher.group(2);
+			if (!lockSuffix.isEmpty() && STATIC_LOCK_KEY_SUFFIX.matcher(secretPart).matches()) {
+				return key;
+			}
+			return matcher.group(1) + LogContext.maskSecret(secretPart) + lockSuffix;
 		}
 		return key;
 	}

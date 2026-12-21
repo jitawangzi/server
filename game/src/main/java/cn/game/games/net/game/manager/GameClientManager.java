@@ -75,7 +75,7 @@ public class GameClientManager {
 				clients.remove(gameClient.getSessionId());
 			}
 		} else {
-			log.warn("clients [{}] remove client[{}] unusual, gameClient.getSessionId() is null ", clients, gameClient.toDetailString());
+			log.warn("clients(size={}) remove client[{}] unusual, gameClient.getSessionId() is null ", clients.size(), gameClient.toDetailString());
 		}
 		if (gameClient.getPlayerId() > 0) {
 			GameClient gameClient2 = players.get(gameClient.getPlayerId());

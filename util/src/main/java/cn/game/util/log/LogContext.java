@@ -40,17 +40,40 @@ public final class LogContext {
 	public static final String HDR_SERVER_ID = "x-server-id";
 
 	private static final char[] HEX_CHARS = "0123456789abcdef".toCharArray();
+	private static final int MAX_MDC_TEXT_LENGTH = 256;
+	private static final String SECRET_KEY_NAMES =
+			"password|passwd|pwd|token|access[-_]?token|refresh[-_]?token|secret|secret[-_]?key|app[-_]?secret|"
+			+ "x[-_]?api[-_]?key|api[-_]?key|api[-_]?v3[-_]?key|private[-_]?key|encoding[-_]?aes[-_]?key|"
+			+ "pay[-_]?sig(?:n)?|session[-_]?key|passport[-_]?session[-_]?id|session[-_]?id|"
+			+ "js[-_]?code|jsapi[-_]?ticket|ticket|receipt|credential|authorization|(?:set[-_]?)?cookie";
+	private static final String SECRET_SEP = "(?:[ \\t]|%(?:25)?20)*(?:[:=]|%(?:25)?3[aAdD])(?:[ \\t]|%(?:25)?20)*";
+	private static final String SECRET_AUTH_SCHEME = "(?:(?:Bearer|Basic|Digest|Token|ApiKey|WECHATPAY2-[A-Z0-9-]+)(?:[ \\t]+|%(?:25)?20))?";
+	private static final String SECRET_UNQUOTED_VAL = "(?:[^&\\s,;\"'\\\\\\}\\)\\]%]|%[^2\\s&]|%2[^256\\s&]|%25[^2\\s&]|%252[^6\\s&])+";
 
+	private static final Pattern SECRET_PEM_KEY_PATTERN = Pattern.compile(
+			"(?s)(-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----)[\\s\\S]*?(-----END [A-Z0-9 ]*PRIVATE KEY-----)");
+	private static final Pattern SECRET_URL_USERINFO_PATTERN = Pattern.compile(
+			"([a-zA-Z][a-zA-Z0-9+.-]*://[^/\\s:@\"'\\\\]*:)[^@\\s/\"'\\\\]+(@)");
+	private static final Pattern SECRET_MULTI_ESCAPED_QUOTED_KV_PATTERN = Pattern.compile(
+			"(?i)((?:\\\\{2,}[\"'])?(?:" + SECRET_KEY_NAMES + ")(?:\\\\{2,}[\"'])?" + SECRET_SEP + "\\\\{2,}\"" + SECRET_AUTH_SCHEME + ")(?:[^\"\\\\\\r\\n]|\\\\[^\"\\\\\\r\\n])+");
 	private static final Pattern SECRET_ESCAPED_QUOTED_KV_PATTERN = Pattern.compile(
-			"(?i)((?:\\\\?[\"'])?(?:password|passwd|pwd|token|access[-_]?token|refresh[-_]?token|secret|secret[-_]?key|app[-_]?secret|api[-_]?key|api[-_]?v3[-_]?key|private[-_]?key|encoding[-_]?aes[-_]?key|pay[-_]?sig(?:n)?|session[-_]?key|passport[-_]?session[-_]?id|session[-_]?id|js[-_]?code|jsapi[-_]?ticket|ticket|authorization|(?:set[-_]?)?cookie)(?:\\\\?[\"'])?\\s*(?:[:=]|%3[aAdD])\\s*\\\\\"(?:(?:Bearer|Basic|Digest)(?:\\s+|%20))?)(?:[^\"\\\\\\r\\n]|\\\\[^\"\\r\\n])+");
+			"(?i)((?:\\\\?[\"'])?(?:" + SECRET_KEY_NAMES + ")(?:\\\\?[\"'])?" + SECRET_SEP + "\\\\\"" + SECRET_AUTH_SCHEME + ")(?:[^\"\\\\\\r\\n]|\\\\\\\\\\\\\"|\\\\[^\"\\r\\n])+");
 	private static final Pattern SECRET_DOUBLE_QUOTED_KV_PATTERN = Pattern.compile(
-			"(?i)((?:\\\\?[\"'])?(?:password|passwd|pwd|token|access[-_]?token|refresh[-_]?token|secret|secret[-_]?key|app[-_]?secret|api[-_]?key|api[-_]?v3[-_]?key|private[-_]?key|encoding[-_]?aes[-_]?key|pay[-_]?sig(?:n)?|session[-_]?key|passport[-_]?session[-_]?id|session[-_]?id|js[-_]?code|jsapi[-_]?ticket|ticket|authorization|(?:set[-_]?)?cookie)(?:\\\\?[\"'])?\\s*(?:[:=]|%3[aAdD])\\s*\"(?:(?:Bearer|Basic|Digest)(?:\\s+|%20))?)(?:[^\"\\\\\\r\\n]|\\\\[^\\r\\n])+");
+			"(?i)((?:\\\\?[\"'])?(?:" + SECRET_KEY_NAMES + ")(?:\\\\?[\"'])?" + SECRET_SEP + "\"" + SECRET_AUTH_SCHEME + ")(?:[^\"\\\\\\r\\n]|\\\\[^\\r\\n])+");
 	private static final Pattern SECRET_SINGLE_QUOTED_KV_PATTERN = Pattern.compile(
-			"(?i)((?:\\\\?[\"'])?(?:password|passwd|pwd|token|access[-_]?token|refresh[-_]?token|secret|secret[-_]?key|app[-_]?secret|api[-_]?key|api[-_]?v3[-_]?key|private[-_]?key|encoding[-_]?aes[-_]?key|pay[-_]?sig(?:n)?|session[-_]?key|passport[-_]?session[-_]?id|session[-_]?id|js[-_]?code|jsapi[-_]?ticket|ticket|authorization|(?:set[-_]?)?cookie)(?:\\\\?[\"'])?\\s*(?:[:=]|%3[aAdD])\\s*'(?:(?:Bearer|Basic|Digest)(?:\\s+|%20))?)(?:[^'\\\\\\r\\n]|\\\\[^\\r\\n])+");
+			"(?i)((?:\\\\?[\"'])?(?:" + SECRET_KEY_NAMES + ")(?:\\\\?[\"'])?" + SECRET_SEP + "'" + SECRET_AUTH_SCHEME + ")(?:[^'\\\\\\r\\n]|\\\\[^\\r\\n])+");
+	private static final Pattern SECRET_MULTI_COOKIE_PATTERN = Pattern.compile(
+			"(?i)((?:\\\\?[\"'])?(?:set[-_]?)?cookie(?:\\\\?[\"'])?" + SECRET_SEP + ")" + SECRET_UNQUOTED_VAL + "(?:;[ \\t]*[A-Za-z0-9_.-]+=" + SECRET_UNQUOTED_VAL + ")*");
 	private static final Pattern SECRET_UNQUOTED_KV_PATTERN = Pattern.compile(
-			"(?i)((?:\\\\?[\"'])?(?:password|passwd|pwd|token|access[-_]?token|refresh[-_]?token|secret|secret[-_]?key|app[-_]?secret|api[-_]?key|api[-_]?v3[-_]?key|private[-_]?key|encoding[-_]?aes[-_]?key|pay[-_]?sig(?:n)?|session[-_]?key|passport[-_]?session[-_]?id|session[-_]?id|js[-_]?code|jsapi[-_]?ticket|ticket|authorization|(?:set[-_]?)?cookie)(?:\\\\?[\"'])?\\s*(?:[:=]|%3[aAdD])\\s*(?:(?:Bearer|Basic|Digest)(?:\\s+|%20))?)(?:[^&\\s,;\"'\\\\\\}\\)\\]%]|%[^2\\s&]|%2[^6\\s&])+");
+			"(?i)((?:\\\\?[\"']|%22)?(?:" + SECRET_KEY_NAMES + ")(?:\\\\?[\"']|%22)?" + SECRET_SEP + "(?:%22)?" + SECRET_AUTH_SCHEME + ")" + SECRET_UNQUOTED_VAL);
 	private static final Pattern SECRET_BRACKET_PATTERN = Pattern.compile(
-			"(?i)((?:password|passwd|pwd|token|access[-_]?token|refresh[-_]?token|secret|secret[-_]?key|app[-_]?secret|api[-_]?key|api[-_]?v3[-_]?key|private[-_]?key|encoding[-_]?aes[-_]?key|pay[-_]?sig(?:n)?|session[-_]?key|passport[-_]?session[-_]?id|session[-_]?id|js[-_]?code|jsapi[-_]?ticket|ticket)\\[)[^\\]]+");
+			"(?i)((?:" + SECRET_KEY_NAMES + ")\\[)(?:[^\\]\\\\\\r\\n]|\\\\[^\\r\\n])+");
+	private static final Pattern SECRET_JWT_PATTERN = Pattern.compile(
+			"\\beyJ[A-Za-z0-9_-]{10,}\\.eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\b");
+	private static final Pattern SECRET_BARE_BEARER_PATTERN = Pattern.compile(
+			"(?i)\\b(Bearer(?:[ \\t]+|%(?:25)?20))[A-Za-z0-9._~+/=-]{12,}");
+	private static final Pattern SECRET_BARE_SESSION_KEY_PATTERN = Pattern.compile(
+			"(?i)\\b(passport[_:]?session[_:]|session:)[A-Za-z0-9._-]{8,}");
 
 	private LogContext() {
 	}
@@ -199,32 +222,84 @@ public final class LogContext {
 		if (raw == null || raw.isEmpty()) {
 			return raw;
 		}
-		int len = raw.length();
+		String sanitized = stripControlChars(raw);
+		int len = sanitized.length();
+		if (len == 0) {
+			return "";
+		}
 		if (len <= 8) {
 			return "***";
 		}
 		if (len <= 15) {
-			return raw.substring(0, 2) + "***" + raw.substring(len - 2);
+			return sanitized.substring(0, 2) + "***" + sanitized.substring(len - 2);
 		}
-		return raw.substring(0, 4) + "***" + raw.substring(len - 4);
+		return sanitized.substring(0, 4) + "***" + sanitized.substring(len - 4);
 	}
 
 	/**
-	 * 对协议体、错误文本或 JSON/KV 片段做本地敏感字段脱敏（兼容 Protobuf toString、普通/转义 JSON、KV 与方括号格式），
-	 * 避免异常兜底日志将 {@code sessionId}/{@code accessToken}/{@code password} 等明文落入本地磁盘。
+	 * 对协议体、错误文本或 JSON/KV/PEM/URL 片段做本地敏感字段脱敏，
+	 * 与 Vector VRL / log-mcp 保持规则口径一致，避免凭据明文落入本地磁盘。
 	 *
 	 * @param text 原始日志文本
 	 * @return 脱敏后的文本
 	 */
 	public static String maskSensitiveText(String text) {
-		if (text == null || text.isEmpty()) {
+		if (text == null || text.isEmpty() || !mayContainSensitiveData(text)) {
 			return text;
 		}
-		String masked = SECRET_ESCAPED_QUOTED_KV_PATTERN.matcher(text).replaceAll("$1***");
+		String masked = SECRET_PEM_KEY_PATTERN.matcher(text).replaceAll("$1***$2");
+		masked = SECRET_URL_USERINFO_PATTERN.matcher(masked).replaceAll("$1***$2");
+		masked = SECRET_MULTI_ESCAPED_QUOTED_KV_PATTERN.matcher(masked).replaceAll("$1***");
+		masked = SECRET_ESCAPED_QUOTED_KV_PATTERN.matcher(masked).replaceAll("$1***");
 		masked = SECRET_DOUBLE_QUOTED_KV_PATTERN.matcher(masked).replaceAll("$1***");
 		masked = SECRET_SINGLE_QUOTED_KV_PATTERN.matcher(masked).replaceAll("$1***");
+		masked = SECRET_MULTI_COOKIE_PATTERN.matcher(masked).replaceAll("$1***");
 		masked = SECRET_UNQUOTED_KV_PATTERN.matcher(masked).replaceAll("$1***");
-		return SECRET_BRACKET_PATTERN.matcher(masked).replaceAll("$1***");
+		masked = SECRET_BRACKET_PATTERN.matcher(masked).replaceAll("$1***");
+		masked = SECRET_JWT_PATTERN.matcher(masked).replaceAll("***");
+		masked = SECRET_BARE_BEARER_PATTERN.matcher(masked).replaceAll("$1***");
+		return SECRET_BARE_SESSION_KEY_PATTERN.matcher(masked).replaceAll("$1***");
+	}
+
+	private static boolean mayContainSensitiveData(String text) {
+		int len = text.length();
+		for (int i = 0; i < len; i++) {
+			char c = text.charAt(i);
+			if (c == ':' || c == '=' || c == '[' || c == '%' || c == '@') {
+				return true;
+			}
+		}
+		if (text.indexOf("eyJ") >= 0 || text.indexOf("-----BEGIN") >= 0) {
+			return true;
+		}
+		return containsIgnoreCase(text, "bearer") || containsIgnoreCase(text, "passport");
+	}
+
+	private static boolean containsIgnoreCase(String text, String needle) {
+		int max = text.length() - needle.length();
+		for (int i = 0; i <= max; i++) {
+			if (text.regionMatches(true, i, needle, 0, needle.length())) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static String stripControlChars(String raw) {
+		int len = raw.length();
+		StringBuilder sb = null;
+		for (int i = 0; i < len; i++) {
+			char c = raw.charAt(i);
+			if (c < 0x20 || c == 0x7F) {
+				if (sb == null) {
+					sb = new StringBuilder(len);
+					sb.append(raw, 0, i);
+				}
+			} else if (sb != null) {
+				sb.append(c);
+			}
+		}
+		return sb != null ? sb.toString() : raw;
 	}
 
 	/**
@@ -301,8 +376,11 @@ public final class LogContext {
 		if (raw == null) {
 			return null;
 		}
-		String trimmed = raw.trim();
-		return trimmed.isEmpty() ? null : trimmed;
+		String sanitized = stripControlChars(raw).trim();
+		if (sanitized.isEmpty()) {
+			return null;
+		}
+		return sanitized.length() > MAX_MDC_TEXT_LENGTH ? sanitized.substring(0, MAX_MDC_TEXT_LENGTH) : sanitized;
 	}
 
 	private static String normalizePositiveOrText(String raw) {

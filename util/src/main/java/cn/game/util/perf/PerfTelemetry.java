@@ -330,48 +330,89 @@ public final class PerfTelemetry {
 	}
 
 	/**
-	 * 将可能包含玩家 ID / 订单号的高基数 Redis Key 归一化为稳定前缀（如 {@code PLAYER:1210001 -> PLAYER:*}）。
+	 * 将可能包含玩家 ID / 订单号 / Session Token / UUID 的高基数 Redis Key 归一化为稳定前缀（如 {@code PLAYER:1210001 -> PLAYER:*}）。
 	 */
 	static String normalizeKeyPrefix(String rawKey) {
 		if (rawKey == null || rawKey.isEmpty()) {
 			return "*";
 		}
-		int len = Math.min(rawKey.length(), 64);
+		String safeKey = cn.game.util.RedisUtil.maskKey(rawKey);
+		int rawLen = safeKey.length();
+		boolean truncated = rawLen > 64;
+		int len = truncated ? 64 : rawLen;
 		StringBuilder sb = new StringBuilder(len);
 		int tokenStart = 0;
 		boolean tokenAllDigits = false;
+		boolean tokenAllHex = true;
+		boolean tokenHasDigit = false;
+		boolean tokenHasAlpha = false;
+		boolean tokenHasMask = false;
 		int tokenLen = 0;
 		for (int i = 0; i < len; i++) {
-			char c = rawKey.charAt(i);
+			char c = safeKey.charAt(i);
 			if (c == ':' || c == '_' || c == '-' || c == '/') {
 				if (tokenLen > 0) {
-					if (tokenAllDigits || tokenLen >= 16) {
+					if (tokenHasMask || shouldMaskKeySegment(tokenAllDigits, tokenAllHex, tokenHasDigit, tokenHasAlpha, tokenLen, false)) {
 						sb.append('*');
 					} else {
-						sb.append(rawKey, tokenStart, i);
+						sb.append(safeKey, tokenStart, i);
 					}
 				}
 				sb.append(c);
 				tokenStart = i + 1;
 				tokenLen = 0;
 				tokenAllDigits = true;
+				tokenAllHex = true;
+				tokenHasDigit = false;
+				tokenHasAlpha = false;
+				tokenHasMask = false;
 			} else {
+				boolean isDigit = (c >= '0' && c <= '9');
+				boolean isHexAlpha = (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+				boolean isAlpha = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+				if (c == '*') {
+					tokenHasMask = true;
+				}
 				if (tokenLen == 0) {
-					tokenAllDigits = (c >= '0' && c <= '9');
-				} else if (tokenAllDigits && (c < '0' || c > '9')) {
-					tokenAllDigits = false;
+					tokenAllDigits = isDigit;
+					tokenAllHex = isDigit || isHexAlpha;
+				} else {
+					if (tokenAllDigits && !isDigit) {
+						tokenAllDigits = false;
+					}
+					if (tokenAllHex && !(isDigit || isHexAlpha)) {
+						tokenAllHex = false;
+					}
+				}
+				if (isDigit) {
+					tokenHasDigit = true;
+				}
+				if (isAlpha) {
+					tokenHasAlpha = true;
 				}
 				tokenLen++;
 			}
 		}
 		if (tokenLen > 0) {
-			if (tokenAllDigits || tokenLen >= 16) {
+			if (tokenHasMask || shouldMaskKeySegment(tokenAllDigits, tokenAllHex, tokenHasDigit, tokenHasAlpha, tokenLen, truncated)) {
 				sb.append('*');
 			} else {
-				sb.append(rawKey, tokenStart, len);
+				sb.append(safeKey, tokenStart, len);
 			}
 		}
 		return sb.toString();
+	}
+
+	private static boolean shouldMaskKeySegment(boolean allDigits, boolean allHex, boolean hasDigit, boolean hasAlpha,
+			int tokenLen, boolean trailingTruncated) {
+		if (trailingTruncated || allDigits || tokenLen >= 16) {
+			return true;
+		}
+		// 覆盖 UUID 片段（8/4/12 位纯十六进制）及 8~15 位字母数字混合短凭据，保留常见全字母业务词（如 USER/ORDER/SESSION）
+		if (allHex && hasDigit && tokenLen >= 4) {
+			return true;
+		}
+		return hasDigit && hasAlpha && tokenLen >= 8;
 	}
 
 	private static String normalizeRpcTarget(String target) {

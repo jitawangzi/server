@@ -5,6 +5,7 @@ import java.util.function.Consumer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import cn.game.util.log.LogContext;
 import io.vertx.core.Future;
 import io.vertx.core.MultiMap;
 import io.vertx.core.Vertx;
@@ -15,52 +16,99 @@ import io.vertx.ext.web.client.WebClientOptions;
 
 public class HttpHelp {
 	private static Logger log = LoggerFactory.getLogger(HttpHelp.class);
-	private static Vertx vertx = Vertx.vertx();
+	private static volatile Vertx vertx;
+	private static volatile WebClient sharedClient;
+	private static volatile WebClient sharedNoKeepAliveClient;
+	private static final Object CLIENT_LOCK = new Object();
+
+	private static Vertx getVertx() {
+		Vertx v = vertx;
+		if (v == null) {
+			synchronized (CLIENT_LOCK) {
+				v = vertx;
+				if (v == null) {
+					v = Vertx.vertx();
+					vertx = v;
+				}
+			}
+		}
+		return v;
+	}
+
+	private static WebClient getSharedClient() {
+		WebClient c = sharedClient;
+		if (c == null) {
+			synchronized (CLIENT_LOCK) {
+				c = sharedClient;
+				if (c == null) {
+					c = WebClient.create(getVertx());
+					sharedClient = c;
+				}
+			}
+		}
+		return c;
+	}
+
+	private static WebClient getNoKeepAliveClient() {
+		WebClient c = sharedNoKeepAliveClient;
+		if (c == null) {
+			synchronized (CLIENT_LOCK) {
+				c = sharedNoKeepAliveClient;
+				if (c == null) {
+					WebClientOptions options = new WebClientOptions().setUserAgent("My-App/1.2.3").setKeepAlive(false);
+					c = WebClient.create(getVertx(), options);
+					sharedNoKeepAliveClient = c;
+				}
+			}
+		}
+		return c;
+	}
 
 	public static void postAsync(int port, String host, String url, String body, Consumer<Object> success, Consumer<Object> fail) {
-
-		WebClientOptions options = new WebClientOptions().setUserAgent("My-App/1.2.3");
-		options.setKeepAlive(false);
-		WebClient client = WebClient.create(vertx, options);
-
-		client.post(port, host, "url").sendBuffer(Buffer.buffer(body)).onComplete(ar -> {
-			if (ar.succeeded()) {
-				io.vertx.ext.web.client.HttpResponse<Buffer> result = ar.result();
-				if (success != null) {
-					success.accept(result.body());
+		final LogContext.Snapshot logSnap = LogContext.capture();
+		getNoKeepAliveClient().post(port, host, url).sendBuffer(Buffer.buffer(body)).onComplete(ar -> {
+			try (LogContext.Scope logScope = logSnap.attach()) {
+				if (ar.succeeded()) {
+					io.vertx.ext.web.client.HttpResponse<Buffer> result = ar.result();
+					if (success != null) {
+						success.accept(result.body());
+					}
+				} else {
+					if (fail != null) {
+						fail.accept(ar.cause());
+					}
+					log.error("HTTP postAsync failed host={}:{}", host, port, ar.cause());
 				}
-			} else {
-				if (fail != null) {
-					fail.accept(ar.cause());
-				}
-				log.error("", ar.cause());
 			}
 		});
 
 	}
 
 	public static void postJSonUrl( String url, Object body,Consumer<String> successFun , Consumer<Exception> failFun) {
-
-		WebClient client = WebClient.create(vertx);
-		Future<HttpResponse<Buffer>> reslutFuture = client.postAbs(url)
+		final LogContext.Snapshot logSnap = LogContext.capture();
+		Future<HttpResponse<Buffer>> reslutFuture = getSharedClient().postAbs(url)
 //				.putHeader("Content-Type", "charset=utf-8")
 				.sendJson(body);
 		try {
       reslutFuture
           .onSuccess(
               result -> {
-                if (result != null) {
-                  successFun.accept(result.bodyAsString());
+                try (LogContext.Scope logScope = logSnap.attach()) {
+                  if (result != null && successFun != null) {
+                    successFun.accept(result.bodyAsString());
+                  }
                 }
               })
           .onFailure(
               err -> {
-                if (failFun != null) {
-                  failFun.accept(new RuntimeException(err));
+                try (LogContext.Scope logScope = logSnap.attach()) {
+                  if (failFun != null) {
+                    failFun.accept(new RuntimeException(err));
+                  }
                 }
               });
 		} catch (Exception e) {
-			e.printStackTrace();
+			log.error("HTTP postJSonUrl failed", e);
 			if (failFun != null){
 				failFun.accept(e);
 			}
@@ -69,17 +117,13 @@ public class HttpHelp {
 	}
 
 	public static void sendForm() {
-
-		WebClientOptions options = new WebClientOptions().setUserAgent("My-App/1.2.3");
-		options.setKeepAlive(false);
-		WebClient webClient = WebClient.create(vertx, options);
 		MultiMap multiMap = MultiMap.caseInsensitiveMultiMap();
 		multiMap.add("name", "yitian");
 		multiMap.add("age", "25");
-		webClient.post("httpbin.org", "/post").sendForm(multiMap).onComplete(ar -> {
+		getNoKeepAliveClient().post("httpbin.org", "/post").sendForm(multiMap).onComplete(ar -> {
 			if (ar.succeeded()) {
 				io.vertx.ext.web.client.HttpResponse<Buffer> response = ar.result();
-				System.out.println(response.body());
+				log.debug("sendForm response received len={}", response.body() != null ? response.body().length() : 0);
 			} else {
 				log.error("Failed to send form", ar.cause());
 			}

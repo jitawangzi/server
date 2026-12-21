@@ -84,8 +84,18 @@ public abstract class BaseHandler implements Handler {
 					}else {
 						log.error(errorMsg, e);
 					}
+					var runMode = cn.game.core.base.ServerContext.getInstance().getRunMode();
+					boolean isProd = runMode != null && runMode.isProduction();
+					String pushError;
+					if (le != null) {
+						pushError = le.getMessage() != null ? le.getMessage() : "";
+					} else if (isProd) {
+						pushError = "";
+					} else {
+						pushError = e.getMessage() != null ? LogContext.maskSensitiveText(e.getMessage()) : e.getClass().getSimpleName();
+					}
 					client.sendProtocol(PlayerErrorPush_01000099.newBuilder()
-							.setError(e.getMessage() != null ? e.getMessage() : ExceptionUtils.getFullStackTrace(e))
+							.setError(pushError)
 							.build(), errorCode);
 //					CompletableFuture.runAsync(() -> {
 //						try {

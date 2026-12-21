@@ -157,35 +157,53 @@ public class CrossServer {
 	private void shutdown() {
 		StopWatch stopWatch = new StopWatch();
 		stopWatch.start();
-		LoggerType.Stdout.logger.info("CrossServer shutdown start");
+		try {
+			LoggerType.Stdout.logger.info("CrossServer shutdown start");
 
-		// 先同步阻塞完成跨服活动与公会数据落库保存
-		try {
-			CrossActivityService.getInstance().saveAll(true);
-		} catch (Exception e) {
-			LoggerType.Stdout.logger.error("Failed to saveAll cross activity", e);
-		}
-		try {
-			Future<Void> guildSaveFuture = GuildManager.getInstance().saveAllGuildData(true);
-			if (guildSaveFuture != null) {
-				AsyncUtils.await(guildSaveFuture, 60, TimeUnit.SECONDS);
+			// 先同步阻塞完成跨服活动与公会数据落库保存
+			try {
+				CrossActivityService.getInstance().saveAll(true);
+			} catch (Exception e) {
+				LoggerType.Stdout.logger.error("Failed to saveAll cross activity", e);
 			}
-		} catch (Exception e) {
-			LoggerType.Stdout.logger.error("Failed to saveAll guild data", e);
+			try {
+				Future<Void> guildSaveFuture = GuildManager.getInstance().saveAllGuildData(true);
+				if (guildSaveFuture != null) {
+					AsyncUtils.await(guildSaveFuture, 60, TimeUnit.SECONDS);
+				}
+			} catch (Exception e) {
+				LoggerType.Stdout.logger.error("Failed to saveAll guild data", e);
+			}
+
+			// 数据落库完成后再清除路由缓存
+			try {
+				IdCache.clearAllCurrentServerId();
+			} catch (Throwable e) {
+				LoggerType.Stdout.logger.error("Failed to clear IdCache on CrossServer shutdown", e);
+			}
+
+			// 关闭系统服务
+			try {
+				SpringContextLoader.getContext().close();
+			} catch (Throwable e) {
+				LoggerType.Stdout.logger.error("Failed to close SpringContext on CrossServer shutdown", e);
+			}
+			try {
+				ServerContext.getInstance().shutdown();
+			} catch (Throwable e) {
+				LoggerType.Stdout.logger.error("Failed to shutdown ServerContext on CrossServer shutdown", e);
+			}
+			if (VxHolder.vertx != null) {
+				AsyncUtils.await(VxHolder.vertx.close(), 300, TimeUnit.SECONDS); // 等待vertx关闭完成
+			}
+
+			stopWatch.stop();
+			LoggerType.Stdout.logger.info("CrossServer shutdown complete, elapsed time: {} ms", stopWatch.getTime());
+		} catch (Throwable e) {
+			LoggerType.Stdout.logger.error("CrossServer shutdown error", e);
+		} finally {
+			LogManager.shutdown(); // 确保无论停服是否异常都刷盘并关闭log4j2异步日志
 		}
-
-		// 数据落库完成后再清除路由缓存
-		IdCache.clearAllCurrentServerId();
-
-		// 关闭系统服务
-		SpringContextLoader.getContext().close();
-		ServerContext.getInstance().shutdown();
-		AsyncUtils.await(VxHolder.vertx.close(), 300, TimeUnit.SECONDS); // 等待vertx关闭完成
-		
-		stopWatch.stop();
-		LoggerType.Stdout.logger.info("CrossServer shutdown complete, elapsed time: {} ms", stopWatch.getTime());
-		LogManager.shutdown(); // 关闭log4j2日志
-
 	}
 
 	private void initVerticle() throws Exception {

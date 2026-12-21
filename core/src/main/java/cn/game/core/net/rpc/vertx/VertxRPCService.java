@@ -60,7 +60,7 @@ public class VertxRPCService<T> extends AbstractMessageHandlerService implements
 		String replyAddress = message.replyAddress();
 
 		if (log.isDebugEnabled()) {
-			log.debug("Received RPC command: {}, objectId: {},replyAddress: {} , traceId: {}", command, objectId, replyAddress,traceId == null ? "null" : traceId);
+			log.debug("Received RPC command: {}, objectId: {}, replyAddress: {}, traceId: {}", rpcMsgName, objectId, replyAddress, traceId == null ? "null" : traceId);
 		}
 		// 回复 Promise 在入队之前建立，未执行拒绝与实际业务结果共用一个终态出口。
 		Promise<Object> promise = Promise.promise();
@@ -69,7 +69,7 @@ public class VertxRPCService<T> extends AbstractMessageHandlerService implements
 		promise.future().onComplete(r -> {
 			try (LogContext.Scope logScope = LogContext.pushFromHeaders(effectiveTraceId, effectivePlayerId, effectiveAccountId, effectiveServerId, null, rpcMsgName)) {
 				if (r.failed() || r.cause() != null|| r.result() instanceof Exception) {
-					String errString = r.result() == null ? "" : ((Exception) r.result()).getMessage();
+					String errString = r.result() == null ? "" : LogContext.maskSensitiveText(((Exception) r.result()).getMessage());
 					if (r.cause() != null) {
 						LogicException cause = ExceptionHelper.findCause(r.cause(), LogicException.class);
 						if (cause != null) {
@@ -80,7 +80,7 @@ public class VertxRPCService<T> extends AbstractMessageHandlerService implements
 							log.error("Error invoking RPC method", r.cause());
 							int code = !invocationStarted.get() && r.cause() instanceof TaskNotExecutedException
 									? ErrorMsgEnum.system_overload.getId() : ReplyFailure.ERROR.toInt();
-							message.fail(code, r.cause().getMessage());
+							message.fail(code, LogContext.maskSensitiveText(r.cause().getMessage()));
 						}
 					} else {
 						if (r.result() != null && r.result() instanceof Exception) {
@@ -109,7 +109,7 @@ public class VertxRPCService<T> extends AbstractMessageHandlerService implements
 				try {
 					result = invokeCommand(command);
 				} catch (Exception e) {
-					log.warn("RPC invocation failed for object {}, command {}", objectId, command, e);
+					log.warn("RPC invocation failed for object {}, command {}", objectId, rpcMsgName, e);
 					result = new RPCServiceImpl.RPCException("Error invoking RPC method", e);
 				}
 				rpcService.handleResult(result, promise);

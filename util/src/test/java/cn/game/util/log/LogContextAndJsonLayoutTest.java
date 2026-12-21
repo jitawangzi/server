@@ -335,8 +335,50 @@ public class LogContextAndJsonLayoutTest {
 				"pay_sig=\"***\" api_v3_key=\"***\" encodingAesKey=\"***\" Set-Cookie: ***; HttpOnly signature: \"我是菜鸟\"",
 				LogContext.maskSensitiveText("pay_sig=\"ps123\" api_v3_key=\"v3k\" encodingAesKey=\"aes1\" Set-Cookie: sid=abc; HttpOnly signature: \"我是菜鸟\""));
 
-		// RedisUtil.maskKey 保护 PASSPORT_SESSION/SESSION/TOKEN 前缀后缀，豁免普通键与 _LOCK 锁名
+		// 第14轮新增：多值 Cookie、裸 JWT、裸 Bearer、URL userinfo、多行 PEM、裸 Redis session、双重转义/双重 URL 编码、方括号 authorization/cookie 与 \] 转义、无误伤校验
+		Assertions.assertEquals(
+				"Cookie: ***, ip=1.2.3.4",
+				LogContext.maskSensitiveText("Cookie: session_id=abc123; sid=xyz789; user=bob, ip=1.2.3.4"));
+		Assertions.assertEquals(
+				"jwt=***",
+				LogContext.maskSensitiveText("jwt=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3OCJ9.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"));
+		Assertions.assertEquals(
+				"Bearer *** and Bearer token expired and Basic authentication failed",
+				LogContext.maskSensitiveText("Bearer abcdef1234567890 and Bearer token expired and Basic authentication failed"));
+		Assertions.assertEquals(
+				"https://admin:***@api.internal/v1/login redis://:***@10.0.0.5:6379/0",
+				LogContext.maskSensitiveText("https://admin:hunter2@api.internal/v1/login redis://:supersecretpass@10.0.0.5:6379/0"));
+		Assertions.assertEquals(
+				"{\"private_key\": \"***\"}",
+				LogContext.maskSensitiveText("{\"private_key\": \"-----BEGIN PRIVATE KEY-----\\nMIIEvQIBADAN\\n-----END PRIVATE KEY-----\"}"));
+		Assertions.assertEquals(
+				"-----BEGIN RSA PRIVATE KEY-----***-----END RSA PRIVATE KEY-----",
+				LogContext.maskSensitiveText("-----BEGIN RSA PRIVATE KEY-----\nMIIEvQIBADAN\n-----END RSA PRIVATE KEY-----"));
+		Assertions.assertEquals(
+				"HGET session:*** player session: closed",
+				LogContext.maskSensitiveText("HGET session:abcdef1234567890 player session: closed"));
+		Assertions.assertEquals(
+				"{\\\\\"token\\\\\":\\\\\"***\\\\\",\\\\\"u\\\\\":\\\\\"a\\\\\"} {\\\"password\\\":\\\"***\\\",\\\"u\\\":\\\"a\\\"}",
+				LogContext.maskSensitiveText("{\\\\\"token\\\\\":\\\\\"secret123\\\\\",\\\\\"u\\\\\":\\\\\"a\\\\\"} {\\\"password\\\":\\\"foo\\\\\\\"bar\\\",\\\"u\\\":\\\"a\\\"}"));
+		Assertions.assertEquals(
+				"token%253D***%2526u%253D1 token%20%3D%20*** %22token%22%3A%22***%22",
+				LogContext.maskSensitiveText("token%253Dsecret123%2526u%253D1 token%20%3D%20secret123 %22token%22%3A%22secret123%22"));
+		Assertions.assertEquals(
+				"authorization[***] token[***] receipt=\"***\" credential=\"***\"",
+				LogContext.maskSensitiveText("authorization[Bearer secret123] token[abc\\]def] receipt=\"rcpt1\" credential=\"cred1\""));
+
+		// LogContext 控制字符清洗与长度上限、maskSecret 去控制符
+		Assertions.assertEquals("ab***89", LogContext.maskSecret("ab\r\ncdefgh89"));
+		try (LogContext.Scope scope = LogContext.push("1001", "acc\r\n_1", "s1\t", "tr\0_1", "0x01", "A".repeat(300))) {
+			Assertions.assertEquals("acc_1", LogContext.currentAccountId());
+			Assertions.assertEquals("s1", LogContext.currentServerId());
+			Assertions.assertEquals("tr_1", LogContext.currentTraceId());
+			Assertions.assertEquals(256, LogContext.currentMsgName().length());
+		}
+
+		// RedisUtil.maskKey 保护 PASSPORT_SESSION/SESSION/TOKEN 前缀后缀（含动态 _LOCK 锁键），豁免普通键与静态 *_REFRESH_LOCK
 		Assertions.assertEquals("PASSPORT_SESSION_ab***89", cn.game.util.RedisUtil.maskKey("PASSPORT_SESSION_abc_def_6789"));
+		Assertions.assertEquals("PASSPORT_SESSION_ab***89_LOCK", cn.game.util.RedisUtil.maskKey("PASSPORT_SESSION_abc_def_6789_LOCK"));
 		Assertions.assertEquals("PASSPORT_SESSION_***", cn.game.util.RedisUtil.maskKey("PASSPORT_SESSION_short"));
 		Assertions.assertEquals("PLAYER_SERVER_ID_10086", cn.game.util.RedisUtil.maskKey("PLAYER_SERVER_ID_10086"));
 		Assertions.assertEquals("IOS_WE_CHAT_ACCESS_TOKEN_REFRESH_LOCK",

@@ -20,6 +20,7 @@ import org.w3c.dom.Node;
 import com.google.gson.JsonObject;
 
 import cn.game.core.cache.CacheType;
+import cn.game.core.net.vertx.VxHolder;
 import cn.game.login.cache.entity.PayOrder;
 import cn.game.login.mapper.PayOrderMapper;
 import cn.game.login.net.clientpacket.vertx.BaseVertxHandler;
@@ -93,7 +94,7 @@ public class WeChatCustomerServiceReq implements BaseVertxHandler {
                 response.end("error");
             }
         }catch (Exception e){
-            e.printStackTrace();
+            log.error("customer_service handle error", e);
             response.end("error");
         }
     }
@@ -102,12 +103,11 @@ public class WeChatCustomerServiceReq implements BaseVertxHandler {
      * GET 请求处理微信的签名
      */
     private void doGet(HttpServerRequest request, HttpServerResponse response) {
-        request.getParam(":");
-        log.info(String.format("doGet:%s", request.params().toString()));
         String signature = request.getParam("signature");
         String nonce = request.getParam("nonce");
         String timestamp = request.getParam("timestamp");
         String echostr = request.getParam("echostr");
+        log.info("customer_service,doGet,timestamp={},nonce={}", timestamp, nonce);
         List<String> paramList = new ArrayList<>();
         paramList.add(IOSPayOrderProcessor.CustomerToken);
         paramList.add(nonce);
@@ -118,7 +118,7 @@ public class WeChatCustomerServiceReq implements BaseVertxHandler {
         if (sign.equals(signature)) {
             response.end(echostr);
         } else {
-            log.info("customer_service,doGet,signerror," + sign + "," + signature);
+            log.warn("customer_service,doGet,signerror,timestamp={},nonce={}", timestamp, nonce);
             response.write("error");
         }
     }
@@ -132,7 +132,7 @@ public class WeChatCustomerServiceReq implements BaseVertxHandler {
             String timestamp = request.getParam("timestamp");
             String nonceStr = request.getParam("nonce");
             WXBizMsgCrypt pc = new WXBizMsgCrypt(IOSPayOrderProcessor.CustomerToken, IOSPayOrderProcessor.encodingAesKey, Config.wechat_appid);
-            log.info("customer_service,doPost," + replaceBlank(postBodyStr));
+            log.info("customer_service,doPost,timestamp={},bodyLen={}", timestamp, postBodyStr != null ? postBodyStr.length() : 0);
             //TODO 之后添加
             /*if (!WeChatManager.getInstance().accessTokenIsEffect()) {
                 logger.error("TOKEN 失效 联系客服");
@@ -145,13 +145,15 @@ public class WeChatCustomerServiceReq implements BaseVertxHandler {
             Node miniGame = element.getElementsByTagName("MiniGame").item(0);
             Node sessionFromNode = element.getElementsByTagName("SessionFrom").item(0);
 
-            log.info("customer_service,doPost,result," + replaceBlank(result));
             String openId = element.getElementsByTagName("FromUserName").item(0).getTextContent();
+            String msgTypeLog = msgTypeNode != null ? msgTypeNode.getTextContent() : "";
+            String eventLog = event != null ? event.getTextContent() : "";
+            log.info("customer_service,doPost,decrypted,msgType={},event={},hasSessionFrom={},openId={}",
+                    msgTypeLog, eventLog, sessionFromNode != null, openId);
             boolean isOrder = false;
             // 有这个节点表示用户点击了进入会话
             if (sessionFromNode != null) {
                 String content = sessionFromNode.getTextContent();
-                log.info("customer_service,content,before,json," + content);
                 if (content == null || "".equals(content)) {
                     return;
                 }
@@ -161,6 +163,7 @@ public class WeChatCustomerServiceReq implements BaseVertxHandler {
                 if (isOrder) {
                     long playerId = jsonObject.get("playerId").getAsLong();
                     String orderId = jsonObject.get("orderId").getAsString();
+                    log.info("customer_service,sessionFrom,playerId={},orderId={},openId={}", playerId, orderId, openId);
 //                    WeChatMsgManager.getInstance().addOrderMsg(openId, playerId, orderId);
                      saveOrderMsg(openId, orderId,playerId);
                 }
@@ -186,11 +189,10 @@ public class WeChatCustomerServiceReq implements BaseVertxHandler {
                     }
                 }
         }catch (Exception e){
-            e.printStackTrace();
-            log.error(e.getMessage());
+            log.error("customer_service,doPost error", e);
         } finally{
             if (lock != null) lock.unlock();
-            log.info("customer_service,doPost,response: " + rst);
+            log.info("customer_service,doPost,response: {}", rst);
             response.end(rst);
         }
 
@@ -229,7 +231,7 @@ public class WeChatCustomerServiceReq implements BaseVertxHandler {
             }
         } catch (Exception e)
         {
-            e.printStackTrace();
+            log.error("getRunOrderId error, openId={}", openId, e);
         }
         finally{
             lock.unlock();
@@ -241,7 +243,7 @@ public class WeChatCustomerServiceReq implements BaseVertxHandler {
     private static RLock tryLockOrderData(String openId) {
         RLock lock = LockUtil.tryLockNoWait(2,CacheType.IOS_OPENID_ORDER_DATA_LOCK.key(openId));
         if (lock == null){
-            log.error(String.format("获取订单信息锁失败,openId = " + openId));
+            log.error("获取订单信息锁失败,openId={}", openId);
             return null;
         }
         return lock;
@@ -258,9 +260,9 @@ public class WeChatCustomerServiceReq implements BaseVertxHandler {
                 if (strs.length == 2) {
                     String findOrderId = strs[1];
                     if (findOrderId.equals(orderId)){
-                        log.info("删除订单信息成功,openId = " + openId + ",orderId = " + orderId);
+                        log.info("删除订单信息成功,openId={},orderId={}", openId, orderId);
                     } else {
-                        log.error("删除订单信息失败,openId = " + openId + ",orderId = " + orderId +", findOrderId = " + findOrderId);
+                        log.error("删除订单信息失败,openId={},orderId={},findOrderId={}", openId, orderId, findOrderId);
                     }
                     return orderId;
                 }
@@ -268,7 +270,7 @@ public class WeChatCustomerServiceReq implements BaseVertxHandler {
             RedisUtil.delete(key);
         } catch (Exception e)
         {
-            e.printStackTrace();
+            log.error("delRunOrderData error, openId={}, orderId={}", openId, orderId, e);
         }
         finally{
             lock.unlock();
@@ -302,27 +304,26 @@ public class WeChatCustomerServiceReq implements BaseVertxHandler {
 //            IOSPayOrderProcessor.refreshOnceAccessToken(System.currentTimeMillis());
             sendBuildMap.put("access_token", IOSPayOrderProcessor.accessToken);
             String sendUrl = HttpUtil.buildUrl(IOSPayOrderProcessor.SEND_URL, sendBuildMap);
-            log.info("sendCustomer,sendUrl: " + sendUrl);
-            log.info("sendCustomer,paramMap: " +JsonUtil.toJsonStr(paramMap));
+            log.info("sendCustomer,sendUrl={},orderId={},openId={},price={}",
+                    VxHolder.sanitizeRequestUri(sendUrl), receipt.getId(), openId, receipt.getPrice());
 //            String result = HttpUtil.postJSON2(sendUrl,  JsonUtil.toJsonStr(paramMap),null);
              HttpHelp.postJSonUrl( sendUrl,   paramMap,
                     result -> {
                         try {
-                            log.info("sendCustomer,result: " + result);
+                            log.info("sendCustomer,result: {}", result);
                             if (JsonUtil.parserJson(result).get("errcode").getAsInt() != 0) {
                                 log.error("发送客服消息失败！result:{}", result);
                             }
                         } catch (Exception e) {
-                            e.printStackTrace();
-                            log.error(e.getMessage());
+                            log.error("sendCustomer parse response error", e);
                         }
                     },
-                     e -> log.error("TEXT---发送客服消息失败！result:{}",e )
+                     e -> log.error("TEXT---发送客服消息失败！", e)
                     );
 //            String result = HttpUtil.requestHttpWithPostReturnString(sendUrl, JsonUtil.map2Json(paramMap), CharsetEncoding.ENCODING_UTF_8);
 
         } catch (Exception e) {
-            e.printStackTrace();
+            log.error("sendCustomer error, orderId={}", receipt.getId(), e);
         }
     }
 
@@ -340,25 +341,24 @@ public class WeChatCustomerServiceReq implements BaseVertxHandler {
 
 //            String sendUrl = HttpUtil.buildUrl(WeChatManager.SEND_URL, sendBuildMap);
             try {
-                log.info("TEXT---sendCustomer,sendUrl: " + sendUrl);
-                log.info("TEXT---sendCustomer,paramMap: " + JsonUtil.toJsonString(paramMap));
+                log.info("TEXT---sendCustomer,sendUrl={},msgType={},openId={}",
+                        VxHolder.sanitizeRequestUri(sendUrl), msgType, fromUser);
                 HttpHelp.postJSonUrl(sendUrl,paramMap,
                         result -> {
-                            log.info("TEXT---sendCustomer,result: " + result);
+                            log.info("TEXT---sendCustomer,result: {}", result);
                             try {
                                 if (JsonUtil.parserJson(result).get("errcode").getAsInt() != 0) {
                                     log.error("TEXT---发送客服消息失败！result:{}", result);
                                 }
                             } catch (Exception e) {
-                                e.printStackTrace();
-                                log.error(e.getMessage());
+                                log.error("TEXT---sendCustomer parse response error", e);
                             }
                         },
-                        e -> log.error("TEXT---发送客服消息失败！result:{}",e )
+                        e -> log.error("TEXT---发送客服消息失败！", e)
                 );
 
             } catch (Exception e) {
-                e.printStackTrace();
+                log.error("TEXT---sendCustomer error", e);
             }
         }
         String rst = "<xml>" +

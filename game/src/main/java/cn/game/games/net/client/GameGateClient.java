@@ -51,13 +51,13 @@ public class GameGateClient extends AbstractNetClient {
 		this.gateServerAddr = gateServerAddr;
 		this.sessionId = sessionId;
 		this.sessionAddr = sessionId.getBytes();
-		log.debug("GameClient sessionIdp[{}], sessionAddr[{}]", sessionId, Arrays.toString(sessionAddr));
+		log.debug("GameClient sessionId[{}]", cn.game.util.log.LogContext.maskSecret(sessionId));
 
 	}
 
 	public GameGateClient(String sessionId) {
 		this.sessionId = sessionId;
-		log.debug("GameClient sessionId[{}]", sessionId);
+		log.debug("GameClient sessionId[{}]", cn.game.util.log.LogContext.maskSecret(sessionId));
 	}
 
 	private boolean sendProtocol(MessageLite message, int errorCode) {

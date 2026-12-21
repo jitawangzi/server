@@ -187,16 +187,33 @@ public class LoginServer {
 	public void shutdown() {
 		StopWatch stopWatch = new StopWatch();
 		stopWatch.start();
+		try {
+			LoggerType.Stdout.logger.info("Login Server Shutdown begin...");
+			if (VxHolder.vertx != null) {
+				try {
+					AsyncUtils.await(VxHolder.vertx.close());
+				} catch (Throwable e) {
+					LoggerType.Stdout.logger.error("Login Server close vertx error", e);
+				}
+			}
 
-		LoggerType.Stdout.logger.info("Login Server Shutdown begin...");
-		AsyncUtils.await(VxHolder.vertx.close());
-
-		ServerContext.getInstance().shutdown();
-		SpringContextLoader.getContext().close();
-		stopWatch.stop();
-		LoggerType.Stdout.logger.info("Login Server Shutdown success, use time: {}ms", stopWatch.getTime());
-		LogManager.shutdown(); // 关闭log4j2日志
-
+			try {
+				ServerContext.getInstance().shutdown();
+			} catch (Throwable e) {
+				LoggerType.Stdout.logger.error("Login Server ServerContext shutdown error", e);
+			}
+			try {
+				SpringContextLoader.getContext().close();
+			} catch (Throwable e) {
+				LoggerType.Stdout.logger.error("Login Server close SpringContext error", e);
+			}
+			stopWatch.stop();
+			LoggerType.Stdout.logger.info("Login Server Shutdown success, use time: {}ms", stopWatch.getTime());
+		} catch (Throwable e) {
+			LoggerType.Stdout.logger.error("Login Server Shutdown error", e);
+		} finally {
+			LogManager.shutdown(); // 确保无论停服是否异常都刷盘并关闭log4j2异步日志
+		}
 	}
 
 	/**

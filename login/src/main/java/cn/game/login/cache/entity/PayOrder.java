@@ -471,11 +471,10 @@ public class PayOrder implements Serializable {
 				", payTime='" + payTime + '\'' +
 				", completeDate='" + completeDate + '\'' +
 				", completeTime='" + completeTime + '\'' +
-				", debugText='" + debugText + '\'' +
 				", thirdOrderId='" + thirdOrderId + '\'' +
 				", price=" + price +
 				", itemName='" + itemName + '\'' +
-				", callback='" + callback + '\'' +
+				", hasCallback=" + (callback != null && !callback.isEmpty()) +
 				'}';
 	}
 }

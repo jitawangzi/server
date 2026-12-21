@@ -282,7 +282,7 @@ public class GameClient extends AbstractNetClient {
 	public String toDetailString() {
 		String connectionId = channel != null ? channel.binaryHandlerID() : "virtual";
 		return MessageFormat.format("GameClient:playerId[{0,number,#}]sessionId[{1}]connectionId[{2}]", playerId,
-				sessionId,
+				cn.game.util.log.LogContext.maskSecret(sessionId),
 				connectionId);
 	}
 

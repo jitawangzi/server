@@ -40,11 +40,16 @@ public class ServerClient extends AbstractNetClient {
 
 	@Override
 	public void sendProtocol(Object message) {
-		String traceId = this.message.headers().get("trace-id");
+		String headerTraceId = this.message.headers().get(cn.game.util.log.LogContext.HDR_TRACE_ID);
+		String traceId = (headerTraceId != null && !headerTraceId.isBlank())
+				? headerTraceId.trim()
+				: cn.game.util.log.LogContext.currentTraceId();
 		String replyAddress = this.message.replyAddress();
 
-		DeliveryOptions deliveryOptions = traceId == null ? VxHolder.universalOptions
-				: new DeliveryOptions(VxHolder.universalOptions).addHeader("trace-id", traceId);
+		DeliveryOptions deliveryOptions = new DeliveryOptions(VxHolder.universalOptions);
+		if (traceId != null && !traceId.isBlank()) {
+			deliveryOptions.addHeader(cn.game.util.log.LogContext.HDR_TRACE_ID, traceId);
+		}
 
 		if (message instanceof Builder) {
 			message = ((Builder) message).build();

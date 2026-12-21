@@ -191,10 +191,14 @@ public class VertxRouterConfig {
 				logger.error("[{}] Request failed: {} {}", requestId, ctx.statusCode(), error != null ? error.getMessage() : "unknown", error);
 			}
 
+			var runMode = ServerContext.getInstance().getRunMode();
+			String clientError = (runMode != null && runMode.isProduction())
+					? "Internal Server Error"
+					: (error != null && error.getMessage() != null ? LogContext.maskSensitiveText(error.getMessage()) : "Internal Server Error");
 			ctx.response()
 					.setStatusCode(ctx.statusCode() > 0 ? ctx.statusCode() : 500)
 					.putHeader("Content-Type", "application/json")
-					.end(new JsonObject().put("requestId", requestId).put("error", error != null ? error.getMessage() : "Internal Server Error").encode());
+					.end(new JsonObject().put("requestId", requestId).put("error", clientError).encode());
 		};
 	}
 
@@ -264,13 +268,17 @@ public class VertxRouterConfig {
 		allowedHeaders.add("origin");
 		allowedHeaders.add("Content-Type");
 		allowedHeaders.add("accept");
+		allowedHeaders.add("X-Trace-Id");
 
 		Set<HttpMethod> allowedMethods = new HashSet<>();
 		allowedMethods.add(HttpMethod.GET);
 		allowedMethods.add(HttpMethod.POST);
 		allowedMethods.add(HttpMethod.OPTIONS);
 
-		router.route().handler(CorsHandler.create().allowedHeaders(allowedHeaders).allowedMethods(allowedMethods));
+		router.route().handler(CorsHandler.create()
+				.allowedHeaders(allowedHeaders)
+				.exposedHeader("X-Trace-Id")
+				.allowedMethods(allowedMethods));
 
 		logger.info("CORS策略已配置");
 	}

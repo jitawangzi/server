@@ -32,14 +32,17 @@ public class VertxRegisterReq implements BaseVertxHandler {
 	public void handle(RoutingContext context) {
 		HttpServerRequest request = context.request();
 		byte[] bytes = context.body().buffer().getBytes();
-		AccountRegister from = null;
+		HttpServerResponse response = context.response().putHeader("content-type", "application/octet-stream");
+		AccountRegisterResponse.Builder resp = AccountRegisterResponse.newBuilder();
+		AccountRegister from;
 		try {
 			from = AccountRegister.parseFrom(bytes);
 		} catch (InvalidProtocolBufferException e) {
-			e.printStackTrace();
+			log.warn("VertxRegisterReq parse AccountRegister failed", e);
+			HttpResult httpResult = HttpResult.newBuilder().setErrorMsg("请求参数格式错误").setErrorCode(AccountErrorCode.ACCOUNT_NOT_EXIST).build();
+			response.end(Buffer.buffer(resp.setResult(httpResult).build().toByteArray()));
+			return;
 		}
-		HttpServerResponse response = context.response().putHeader("content-type", "application/octet-stream");
-		AccountRegisterResponse.Builder resp = AccountRegisterResponse.newBuilder();
 
 		// 方便测试，先停用
 //		if (ServerContext.getInstance().getRunMode().isProduction()) {

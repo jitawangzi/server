@@ -266,7 +266,10 @@ public class ServerHandler extends GameBaseHandler {
 				}
 
 			} catch (IOException | InterruptedException e) {
-				e.printStackTrace();
+				if (e instanceof InterruptedException) {
+					Thread.currentThread().interrupt();
+				}
+				log.error("execute restart.sh failed", e);
 			}
 		}
 	}
@@ -404,20 +407,25 @@ public class ServerHandler extends GameBaseHandler {
         Promise<Player> pending = Promise.promise();
         Future<Player> previous = paymentLoads.putIfAbsent(playerId, pending.future());
         if (previous != null) { return previous; }
+        final LogContext.Snapshot loadSnap = LogContext.capture();
         try {
             // 初次查找与登记之间可能已有完整驻留对象；仍须在实际执行时核对其身份。
             Player resident = paymentPlayer(playerId);
             Future<Player> load = resident == null ? loadPaymentPlayer(playerId) : Future.succeededFuture(resident);
             load.onComplete(result -> {
-                if (result.failed()) { quarantinePaymentLoad(playerId, result.cause()); }
-                pending.handle(result);
-                paymentLoads.remove(playerId, pending.future());
+                try (LogContext.Scope logScope = loadSnap.attachForEntity(playerId)) {
+                    if (result.failed()) { quarantinePaymentLoad(playerId, result.cause()); }
+                    paymentLoads.remove(playerId, pending.future());
+                    pending.handle(result);
+                }
             });
         } catch (Exception failure) {
-            log.warn("离线充值加载启动失败 playerId={}", playerId, failure);
-            quarantinePaymentLoad(playerId, failure);
-            pending.tryFail(failure);
+            try (LogContext.Scope logScope = loadSnap.attachForEntity(playerId)) {
+                log.warn("离线充值加载启动失败 playerId={}", playerId, failure);
+                quarantinePaymentLoad(playerId, failure);
+            }
             paymentLoads.remove(playerId, pending.future());
+            pending.tryFail(failure);
         }
         return pending.future();
     }
@@ -696,7 +704,7 @@ public class ServerHandler extends GameBaseHandler {
 		try {
 			clazz = Class.forName(mapperClass);
 		} catch (ClassNotFoundException e) {
-			e.printStackTrace();
+			log.error("db mapper class not found: {}", mapperClass, e);
 		}
 		DataGameServerInterface dataGameServerInterface = SpringContextLoader.getContext()
 				.getBean(DataGameServerInterface.class);
@@ -715,7 +723,7 @@ public class ServerHandler extends GameBaseHandler {
 			try {
 				clazz = Class.forName(mapperClass);
 			} catch (ClassNotFoundException e) {
-				e.printStackTrace();
+				log.error("dbBatch mapper class not found: {}", mapperClass, e);
 			}
 			ByteString arg = proto.getArg();
 			Object obj = KryoUtils.deserializeClassAndObject(arg.toByteArray());

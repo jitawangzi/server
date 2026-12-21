@@ -63,8 +63,6 @@ public class CenterServer {
 		options.setInstances(4);
 		VxHolder.deployVerticleSync(CenterRestServer.class, options);
 
-		IOSPayOrderProcessor.startRefreshAccessTokenTask();
-
 		System.gc();
 
 		long freeMem = (Runtime.getRuntime().maxMemory() - Runtime.getRuntime().totalMemory() + Runtime.getRuntime().freeMemory())
@@ -101,14 +99,31 @@ public class CenterServer {
 	}
 
 	public void shutdown() {
-		logger().info("Center Server Shutdown...");
-		if (VxHolder.vertx != null) {
-			cn.game.core.util.AsyncUtils.await(VxHolder.vertx.close());
+		try {
+			logger().info("Center Server Shutdown...");
+			if (VxHolder.vertx != null) {
+				try {
+					cn.game.core.util.AsyncUtils.await(VxHolder.vertx.close());
+				} catch (Throwable e) {
+					logger().error("Center Server close vertx error", e);
+				}
+			}
+			try {
+				ServerContext.getInstance().shutdown();
+			} catch (Throwable e) {
+				logger().error("Center Server ServerContext shutdown error", e);
+			}
+			try {
+				SpringContextLoader.getContext().close();
+			} catch (Throwable e) {
+				logger().error("Center Server close SpringContext error", e);
+			}
+			logger().info("Center Server Shutdown success...");
+		} catch (Throwable e) {
+			logger().error("Center Server Shutdown error", e);
+		} finally {
+			org.apache.logging.log4j.LogManager.shutdown();
 		}
-		ServerContext.getInstance().shutdown();
-		SpringContextLoader.getContext().close();
-		logger().info("Center Server Shutdown success...");
-		org.apache.logging.log4j.LogManager.shutdown();
 	}
 
 	private String parseServerId(String[] args, ServerType serverType) {

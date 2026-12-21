@@ -81,7 +81,7 @@ public class HttpUtil {
 
 			connection.disconnect();
 		} catch (Exception ex) {
-			ex.printStackTrace();
+			log.error("HTTP get failed", ex);
 		}
 		return builder.toString();
 	}
@@ -236,7 +236,7 @@ public class HttpUtil {
 			}
 			return html.toString();
 		} catch (Exception e) {
-			e.printStackTrace();
+			log.error("HTTP request failed", e);
 			// throw new UtilException(e);
 			return null;
 		} finally {
@@ -370,9 +370,10 @@ public class HttpUtil {
 			} else {
 				inputStream = connection.getErrorStream(); // 读取错误信息
 				// 记录错误流内容
-				byte[] errorBytes = inputStream.readAllBytes();
-				log.error("Server error: " + new String(errorBytes));
-				throw new RuntimeException("HTTP Error" + new String(errorBytes));
+				String errText = inputStream != null ? new String(inputStream.readAllBytes()) : "";
+				String safeErr = cn.game.util.log.LogContext.maskSensitiveText(errText);
+				log.error("Server error: {}", safeErr);
+				throw new RuntimeException("HTTP Error" + safeErr);
 			}
 			return inputStream.readAllBytes();
 			// 关闭连接

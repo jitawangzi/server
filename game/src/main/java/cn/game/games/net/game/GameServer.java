@@ -507,12 +507,28 @@ public class GameServer implements GameServerMBean {
 			IdCache.clearAllCurrentServerId();
 			
 			// 关闭系统服务
-			SpringContextLoader.getContext().close();
-			quartzInitializer.destroyed();
+			try {
+				SpringContextLoader.getContext().close();
+			} catch (Throwable e) {
+				LoggerType.Stdout.logger.error("close SpringContext fail on shutdown", e);
+			}
+			try {
+				if (quartzInitializer != null) {
+					quartzInitializer.destroyed();
+				}
+			} catch (Throwable e) {
+				LoggerType.Stdout.logger.error("destroy quartzInitializer fail on shutdown", e);
+			}
 
-			ServerContext.getInstance().shutdown();
+			try {
+				ServerContext.getInstance().shutdown();
+			} catch (Throwable e) {
+				LoggerType.Stdout.logger.error("ServerContext shutdown fail", e);
+			}
 			LoggerType.Stdout.logger.info("start close vertx on shutdown");
-			AsyncUtils.await(VxHolder.vertx.close(), 300, TimeUnit.SECONDS); // 等待vertx关闭完成
+			if (VxHolder.vertx != null) {
+				AsyncUtils.await(VxHolder.vertx.close(), 300, TimeUnit.SECONDS); // 等待vertx关闭完成
+			}
 			stopWatch.split();
 			LoggerType.Stdout.logger.info("close vertx complete, use time {} ms", stopWatch.getSplitTime());
 
@@ -523,13 +539,12 @@ public class GameServer implements GameServerMBean {
 //			context.stop();
 			GameSSLogger.getInstance().teFlush();
 			GameSSLogger.getInstance().teClose();
-			LogManager.shutdown(); // 关闭log4j2日志
 
 		} catch (Throwable e) {
-//			log.error("Game Server Shutdown err ", e);
-			e.printStackTrace();
-			System.err.println("Game Server Shutdown err ");
+			System.err.println("Game Server Shutdown err: " + e.getMessage());
 			LoggerType.Stdout.logger.error("Game Server Shutdown err ", e);
+		} finally {
+			LogManager.shutdown(); // 确保无论停服是否异常都刷盘并关闭log4j2异步日志
 		}
 
 	}

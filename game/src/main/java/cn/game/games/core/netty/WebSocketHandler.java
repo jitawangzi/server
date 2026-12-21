@@ -66,7 +66,7 @@ public class WebSocketHandler extends SimpleChannelInboundHandler<BinaryWebSocke
 
 				InetSocketAddress isa = (InetSocketAddress) ctx.channel().remoteAddress();
 				client.setIp(isa.getAddress().getHostAddress());
-				log.debug("客户端创建新session，id ：{}", client.getSessionId());
+				log.debug("客户端创建新session，id ：{}", cn.game.util.log.LogContext.maskSecret(client.getSessionId()));
 
 			} else {
 				log.warn("session[{}]新连接，但是没有先发登录请求，msgID[{}]", ctx.channel(), msgID);
