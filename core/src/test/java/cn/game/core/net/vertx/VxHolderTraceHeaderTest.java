@@ -1,10 +1,38 @@
 package cn.game.core.net.vertx;
 
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.core.LogEvent;
+import org.apache.logging.log4j.core.Logger;
+import org.apache.logging.log4j.core.appender.AbstractAppender;
+import org.apache.logging.log4j.core.config.Property;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import cn.game.core.execute.TaskExecutorService;
+import cn.game.core.execute.TaskNotExecutedException;
+import cn.game.core.net.process.DirectProcessor;
+import cn.game.core.net.process.IdVirtualThreadProcessor;
+import cn.game.core.net.process.Processor;
+import cn.game.core.net.rpc.CallType;
+import cn.game.core.net.rpc.RpcClient;
+import cn.game.core.net.rpc.vertx.VertxRPCService;
+import cn.game.core.net.transport.Command;
+import cn.game.util.ServerType;
 import cn.game.util.log.LogContext;
+import io.vertx.core.Future;
+import io.vertx.core.MultiMap;
+import io.vertx.core.Promise;
 import io.vertx.core.eventbus.DeliveryOptions;
+import io.vertx.core.eventbus.Message;
 
 /**
  * 验证 {@link VxHolder#withTraceHeaders(DeliveryOptions)} 正确注入追踪头且不污染共享静态选项。
@@ -52,5 +80,206 @@ public class VxHolderTraceHeaderTest {
 			VxHolder.vertx = prevVertx;
 			tempVertx.close().toCompletionStage().toCompletableFuture().get(5, java.util.concurrent.TimeUnit.SECONDS);
 		}
+	}
+
+	@Test
+	public void testIdVirtualThreadProcessorPropagatesAndIsolatesLogContext() throws Exception {
+		TaskExecutorService executor = new TaskExecutorService();
+		IdVirtualThreadProcessor processor = new IdVirtualThreadProcessor(executor);
+		try {
+			AtomicReference<String> sameEntity = new AtomicReference<>();
+			AtomicReference<String> crossEntity = new AtomicReference<>();
+			AtomicReference<String> callableCtx = new AtomicReference<>();
+			try (LogContext.Scope scope = LogContext.push("1001", "acc_1001", "s1", "tr_vt_1", "0x01", "OriginMsg")) {
+				processor.processAsync(1001L, () -> sameEntity.set(snapshotString()), false)
+						.toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+				processor.processAsync(2002L, () -> crossEntity.set(snapshotString()), false)
+						.toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+				String res = processor.process(1001L, () -> {
+					callableCtx.set(snapshotString());
+					return "ok";
+				});
+				Assertions.assertEquals("ok", res);
+			}
+			Assertions.assertEquals("tr_vt_1|1001|acc_1001|s1|OriginMsg", sameEntity.get());
+			Assertions.assertEquals("tr_vt_1|2002|null|s1|OriginMsg", crossEntity.get());
+			Assertions.assertEquals("tr_vt_1|1001|acc_1001|s1|OriginMsg", callableCtx.get());
+
+			// 验证空 MDC 提交时不会反向清空邮箱自带的 player_id
+			Assertions.assertNull(LogContext.currentTraceId());
+			AtomicReference<String> emptyCallerPlayer = new AtomicReference<>();
+			processor.processAsync(3003L, () -> emptyCallerPlayer.set(LogContext.currentPlayerId()), false)
+					.toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+			Assertions.assertEquals("3003", emptyCallerPlayer.get());
+
+			// 验证任务失败回调日志包含 player_id 与 trace_id
+			Logger procLogger = (Logger) LogManager.getLogger(processor.getClass());
+			List<String> captured = new CopyOnWriteArrayList<>();
+			AbstractAppender appender = captureAppender("vt-fail-capture", captured);
+			procLogger.addAppender(appender);
+			try {
+				try (LogContext.Scope scope = LogContext.push(null, "acc_cb", "s9", "tr_vt_fail", null, "BgTask")) {
+					processor.process(4004L, () -> {
+						throw new IllegalStateException("vt boom");
+					}, false);
+				}
+				long deadline = System.currentTimeMillis() + 5000;
+				while (captured.isEmpty() && System.currentTimeMillis() < deadline) {
+					Thread.sleep(20);
+				}
+			} finally {
+				procLogger.removeAppender(appender);
+				appender.stop();
+			}
+			Assertions.assertFalse(captured.isEmpty(), "expected failure log to be captured");
+			Assertions.assertTrue(captured.get(0).contains("tr_vt_fail|4004|acc_cb|s9|BgTask"), captured.get(0));
+		} finally {
+			executor.close();
+		}
+	}
+
+	private interface AsyncRpcStubContract {
+		Future<Object> callAsync();
+	}
+
+	@Test
+	public void testRpcClientAsyncFailureRetainsLogContext() throws Exception {
+		Promise<Message<Object>> response = Promise.promise();
+		RpcClient client = new RpcClient() {
+			@Override
+			public <T> Future<Message<T>> request(String addr, T message) {
+				return request(addr, message, new DeliveryOptions());
+			}
+			@Override
+			@SuppressWarnings({"unchecked", "rawtypes"})
+			public <T> Future<Message<T>> request(String addr, T message, DeliveryOptions options) {
+				return (Future) response.future();
+			}
+			@Override
+			public <T> void broadcast(String addr, T message) {}
+			@Override
+			public <T> void broadcast(String addr, T message, DeliveryOptions options) {}
+			@Override
+			public <T> void send(String addr, T message) {}
+			@Override
+			public <T> void send(T message) {}
+			@Override
+			public <T> void fireAndForget(String addr, T message, DeliveryOptions options) {}
+			@Override
+			public boolean checkAllowSync() { return true; }
+		};
+
+		Logger rpcLogger = (Logger) LogManager.getLogger(RpcClient.class);
+		List<String> captured = new CopyOnWriteArrayList<>();
+		AbstractAppender appender = captureAppender("rpc-client-fail-capture", captured);
+		rpcLogger.addAppender(appender);
+		try {
+			Method method = AsyncRpcStubContract.class.getDeclaredMethod("callAsync");
+			Future<?> future;
+			try (LogContext.Scope scope = LogContext.push("5005", "acc_rpc", "s5", "tr_rpc_client_1", "0x05", "CallRemote")) {
+				future = (Future<?>) client.invoke(CallType.PointToPoint, method, new Object[0], "target.addr", 5005L);
+			}
+			Assertions.assertNull(LogContext.currentTraceId());
+			response.fail(new RuntimeException("rpc timeout"));
+			Assertions.assertTrue(future.failed());
+		} finally {
+			rpcLogger.removeAppender(appender);
+			appender.stop();
+		}
+		Assertions.assertFalse(captured.isEmpty(), "expected RpcClient failure log");
+		Assertions.assertTrue(captured.get(0).contains("tr_rpc_client_1|5005|acc_rpc|s5|CallRemote"), captured.get(0));
+	}
+
+	@Test
+	public void testVertxRpcServiceAsyncAndRejectionLogsIncludeLogContext() {
+		Logger svcLogger = (Logger) LogManager.getRootLogger();
+		List<String> captured = new CopyOnWriteArrayList<>();
+		AbstractAppender appender = captureAppender("rpc-svc-fail-capture", captured);
+		svcLogger.addAppender(appender);
+		try {
+			// 1. 异步业务 Future 在 handleMessage 返回后才失败
+			Promise<Object> business = Promise.promise();
+			VertxRPCService<Object> asyncSvc = new VertxRPCService<>(null, "s_rpc", ServerType.Cross, new DirectProcessor()) {
+				@Override
+				protected Object invokeCommand(Command command) {
+					return business.future();
+				}
+			};
+			MultiMap headers = MultiMap.caseInsensitiveMultiMap()
+					.add(LogContext.HDR_TRACE_ID, "tr_rpc_async")
+					.add(LogContext.HDR_PLAYER_ID, "6006")
+					.add(LogContext.HDR_ACCOUNT_ID, "acc_6006")
+					.add(LogContext.HDR_SERVER_ID, "s6");
+			List<Integer> errors = new ArrayList<>();
+			Message<Object> msg = mockRpcMessage(headers, errors);
+			asyncSvc.handleMessage(msg);
+			Assertions.assertTrue(captured.isEmpty());
+			business.fail(new RuntimeException("async business boom"));
+			Assertions.assertEquals(1, errors.size());
+			Assertions.assertEquals(1, captured.size());
+			Assertions.assertEquals("tr_rpc_async|6006|acc_6006|s6|example.Service.run", captured.get(0));
+
+			// 2. 外层提交拒绝（TaskNotExecutedException）
+			captured.clear();
+			errors.clear();
+			Processor rejecting = new DirectProcessor() {
+				@Override
+				public Future<Void> processAsync(long id, Runnable task, boolean fast) {
+					return Future.failedFuture(new TaskNotExecutedException(new RejectedExecutionException("full")));
+				}
+			};
+			VertxRPCService<Object> rejectSvc = new VertxRPCService<>(null, "s_rpc", ServerType.Cross, rejecting) {
+				@Override
+				protected Object invokeCommand(Command command) {
+					return Future.succeededFuture("unused");
+				}
+			};
+			rejectSvc.handleMessage(mockRpcMessage(headers, errors));
+			Assertions.assertEquals(1, errors.size());
+			Assertions.assertEquals(1, captured.size());
+			Assertions.assertEquals("tr_rpc_async|6006|acc_6006|s6|example.Service.run", captured.get(0));
+		} finally {
+			svcLogger.removeAppender(appender);
+			appender.stop();
+		}
+	}
+
+	private static String snapshotString() {
+		return String.join("|",
+				String.valueOf(LogContext.currentTraceId()),
+				String.valueOf(LogContext.currentPlayerId()),
+				String.valueOf(LogContext.currentAccountId()),
+				String.valueOf(LogContext.currentServerId()),
+				String.valueOf(LogContext.currentMsgName()));
+	}
+
+	private static AbstractAppender captureAppender(String name, List<String> sink) {
+		AbstractAppender appender = new AbstractAppender(name, null, null, false, Property.EMPTY_ARRAY) {
+			@Override
+			public void append(LogEvent event) {
+				var ctx = event.getContextData();
+				sink.add(String.join("|",
+						java.util.Objects.toString(ctx.getValue(LogContext.KEY_TRACE_ID), "null"),
+						java.util.Objects.toString(ctx.getValue(LogContext.KEY_PLAYER_ID), "null"),
+						java.util.Objects.toString(ctx.getValue(LogContext.KEY_ACCOUNT_ID), "null"),
+						java.util.Objects.toString(ctx.getValue(LogContext.KEY_SERVER_ID), "null"),
+						java.util.Objects.toString(ctx.getValue(LogContext.KEY_MSG_NAME), "null")));
+			}
+		};
+		appender.start();
+		return appender;
+	}
+
+	@SuppressWarnings("unchecked")
+	private static Message<Object> mockRpcMessage(MultiMap headers, List<Integer> errors) {
+		return (Message<Object>) Proxy.newProxyInstance(Message.class.getClassLoader(), new Class<?>[] {Message.class},
+				(proxy, method, args) -> switch (method.getName()) {
+					case "body" -> new Command("example.Service", "run", new Class<?>[0], new Object[0], 6006L);
+					case "headers" -> headers;
+					case "replyAddress" -> "test.reply";
+					case "fail" -> { errors.add((Integer) args[0]); yield null; }
+					case "reply" -> null;
+					default -> throw new UnsupportedOperationException(method.getName());
+				});
 	}
 }

@@ -21,6 +21,7 @@ import cn.game.util.perf.PerfTelemetry;
 import cn.game.util.Config;
 import cn.game.util.DateUtil;
 import cn.game.util.GameUtil;
+import cn.game.util.log.LogContext;
 import io.vertx.core.Future;
 import io.vertx.core.eventbus.DeliveryOptions;
 import io.vertx.core.eventbus.Message;
@@ -154,9 +155,14 @@ public interface RpcClient {
 			final PerfTelemetry.RpcOpEvent jfr = PerfTelemetry.beginRpcJfr();
 			boolean observed = false;
 			try {
+			final LogContext.Snapshot logSnapshot = LogContext.capture();
 			Future<Message<Object>> request = request(targetAddr, command, VxHolder.withTraceHeaders(VxHolder.universalOptions));
 			Future<Object> result = request.map(r -> decodeResponse(r.body()))
-					.onFailure(t -> logError(targetAddr, command, startLong, t));
+					.onFailure(t -> {
+						try (LogContext.Scope logScope = logSnapshot.attach()) {
+							logError(targetAddr, command, startLong, t);
+						}
+					});
 			timing.observe(result, result);
 			result.onComplete(ar -> {
 				boolean ok = ar.succeeded();

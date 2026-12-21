@@ -4,6 +4,7 @@ import java.util.concurrent.Callable;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
+import cn.game.core.base.ServerContext;
 import cn.game.core.execute.TaskExecutorService;
 import cn.game.core.execute.TaskSubmission;
 import cn.game.core.execute.TaskNotExecutedException;
@@ -44,12 +45,23 @@ public class IdVirtualThreadProcessor extends AbstractProcessor {
 	
 	@Override
 	public void process(long objectId, Runnable task,boolean fast) {
-		processAsync(objectId, task, fast).onFailure(failure -> log.error("Task failed for {}", objectId, failure));
+		final LogContext.Snapshot callerSnap = LogContext.capture();
+		processAsync(objectId, task, fast).onFailure(failure -> {
+			try (LogContext.Scope logScope = callerSnap.attachForEntity(objectId)) {
+				log.error("Task failed for {}", objectId, failure);
+			}
+		});
 	}
 
 	@Override
 	public Future<Void> processAsync(long objectId, Runnable task, boolean fast) {
-		TaskSubmission<Void> submission = executor.get().submitTaskWithResult(objectId, task, fast, "processor task");
+		final LogContext.Snapshot callerSnap = LogContext.capture();
+		Runnable wrappedTask = callerSnap.isEmpty() ? task : () -> {
+			try (LogContext.Scope logScope = callerSnap.attachForEntity(objectId)) {
+				task.run();
+			}
+		};
+		TaskSubmission<Void> submission = executor.get().submitTaskWithResult(objectId, wrappedTask, fast, "processor task");
 		return submission.result().recover(failure -> Future.failedFuture(submission.hasStarted()
 				? Processor.executionFailure(objectId, failure) : new TaskNotExecutedException(failure)));
 	}
@@ -65,6 +77,9 @@ public class IdVirtualThreadProcessor extends AbstractProcessor {
 		final String headerPlayerId = netClient instanceof ServerClient sc ? sc.getHeader(LogContext.HDR_PLAYER_ID) : null;
 		final String headerAccountId = netClient instanceof ServerClient sc ? sc.getHeader(LogContext.HDR_ACCOUNT_ID) : null;
 		final String headerServerId = netClient instanceof ServerClient sc ? sc.getHeader(LogContext.HDR_SERVER_ID) : null;
+		final String effectiveServerId = (headerServerId != null && !headerServerId.isBlank())
+				? headerServerId
+				: ServerContext.getInstance().getServerId();
 		final String effectivePlayerId = (headerPlayerId != null && !headerPlayerId.isBlank())
 				? headerPlayerId
 				: (objectId > 0 ? Long.toString(objectId) : null);
@@ -73,12 +88,12 @@ public class IdVirtualThreadProcessor extends AbstractProcessor {
 		Future<Void> execution;
 		try {
 			execution = processAsync(objectId, () -> {
-				try (LogContext.Scope logScope = LogContext.pushFromHeaders(effectiveTraceId, effectivePlayerId, headerAccountId, headerServerId, msgIdHex, msgName)) {
+				try (LogContext.Scope logScope = LogContext.pushFromHeaders(effectiveTraceId, effectivePlayerId, headerAccountId, effectiveServerId, msgIdHex, msgName)) {
 					timing.run(netClient, protocol.getSeq(), () -> super.process(netClient, protocol));
 				} finally { timing.finished(false); }
 			}, false);
 		} catch (RuntimeException | Error failure) {
-			try (LogContext.Scope logScope = LogContext.pushFromHeaders(effectiveTraceId, effectivePlayerId, headerAccountId, headerServerId, msgIdHex, msgName)) {
+			try (LogContext.Scope logScope = LogContext.pushFromHeaders(effectiveTraceId, effectivePlayerId, headerAccountId, effectiveServerId, msgIdHex, msgName)) {
 				log.error("Network submission failed before returning a result for {}", objectId, failure);
 			}
 			netClient.endProtocolSubmission(protocol);
@@ -86,7 +101,7 @@ public class IdVirtualThreadProcessor extends AbstractProcessor {
 			throw failure;
 		}
 		execution.onComplete(result -> {
-			try (LogContext.Scope logScope = LogContext.pushFromHeaders(effectiveTraceId, effectivePlayerId, headerAccountId, headerServerId, msgIdHex, msgName)) {
+			try (LogContext.Scope logScope = LogContext.pushFromHeaders(effectiveTraceId, effectivePlayerId, headerAccountId, effectiveServerId, msgIdHex, msgName)) {
 				try {
 					if (result.failed()) {
 						Throwable failure = result.cause();
@@ -108,10 +123,18 @@ public class IdVirtualThreadProcessor extends AbstractProcessor {
 
 	@Override
 	public <T> T process(long objectId, Callable<T> supplier) {
+		final LogContext.Snapshot callerSnap = LogContext.capture();
+		Callable<T> wrappedSupplier = callerSnap.isEmpty() ? supplier : () -> {
+			try (LogContext.Scope logScope = callerSnap.attachForEntity(objectId)) {
+				return supplier.call();
+			}
+		};
 		try {
-			return executor.get().executeAndAwait(objectId, supplier,false,"", 10000);
+			return executor.get().executeAndAwait(objectId, wrappedSupplier,false,"", 10000);
 		} catch (Exception e) {
-			log.error("Callable failed for {}", objectId, e);
+			try (LogContext.Scope logScope = callerSnap.attachForEntity(objectId)) {
+				log.error("Callable failed for {}", objectId, e);
+			}
 			throw new RuntimeException("Error processing callable for objectId: " + objectId, e);
 		}
 	}
@@ -119,9 +142,20 @@ public class IdVirtualThreadProcessor extends AbstractProcessor {
 
 	@Override
 	public <T, R> Future<T> process(long objectId, Callable<R> supplier, Function<R, Future<T>> mapper) {
-		Future<R> execute = executor.get().execute(objectId, supplier,false,"", 10000);
+		final LogContext.Snapshot callerSnap = LogContext.capture();
+		Callable<R> wrappedSupplier = callerSnap.isEmpty() ? supplier : () -> {
+			try (LogContext.Scope logScope = callerSnap.attachForEntity(objectId)) {
+				return supplier.call();
+			}
+		};
+		Future<R> execute = executor.get().execute(objectId, wrappedSupplier,false,"", 10000);
 		if (mapper != null) {
-			return execute.compose(mapper);
+			Function<R, Future<T>> wrappedMapper = callerSnap.isEmpty() ? mapper : r -> {
+				try (LogContext.Scope logScope = callerSnap.attachForEntity(objectId)) {
+					return mapper.apply(r);
+				}
+			};
+			return execute.compose(wrappedMapper);
 		}
 		return execute.map(r -> (T) r) ; 
 	}

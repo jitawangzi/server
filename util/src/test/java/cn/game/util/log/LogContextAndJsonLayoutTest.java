@@ -219,4 +219,67 @@ public class LogContextAndJsonLayoutTest {
 		Assertions.assertTrue(LoggerType.recharge.isBiLog());
 		Assertions.assertTrue(LoggerType.rank.isBiLog());
 	}
+
+	@Test
+	public void testNormalizeNonPositiveAndSnapshotAttachForEntity() {
+		// 非正数字符串不得写入 player_id；正数与非纯数字标识保留
+		try (LogContext.Scope scope = LogContext.push("0", null, null, null, null, null)) {
+			Assertions.assertNull(LogContext.currentPlayerId());
+		}
+		try (LogContext.Scope scope = LogContext.push("-1", null, null, null, null, null)) {
+			Assertions.assertNull(LogContext.currentPlayerId());
+		}
+		try (LogContext.Scope scope = LogContext.push("-99", null, null, null, null, null)) {
+			Assertions.assertNull(LogContext.currentPlayerId());
+		}
+		try (LogContext.Scope scope = LogContext.push("00", null, null, null, null, null)) {
+			Assertions.assertNull(LogContext.currentPlayerId());
+		}
+		try (LogContext.Scope scope = LogContext.push("10086", null, null, null, null, null)) {
+			Assertions.assertEquals("10086", LogContext.currentPlayerId());
+		}
+		try (LogContext.Scope scope = LogContext.push("npc_alpha", null, null, null, null, null)) {
+			Assertions.assertEquals("npc_alpha", LogContext.currentPlayerId());
+		}
+
+		// Snapshot.isEmpty() 与 attachForEntity 防串号语义
+		Assertions.assertTrue(LogContext.capture().isEmpty());
+		LogContext.Snapshot snap;
+		try (LogContext.Scope scope = LogContext.push("1001", "acc_1001", "s1", "tr_1001", "0x01", "MsgA")) {
+			snap = LogContext.capture();
+		}
+		Assertions.assertFalse(snap.isEmpty());
+
+		// 同玩家保留 account_id 与 trace_id
+		try (LogContext.Scope attached = snap.attachForEntity(1001L)) {
+			Assertions.assertEquals("1001", LogContext.currentPlayerId());
+			Assertions.assertEquals("acc_1001", LogContext.currentAccountId());
+			Assertions.assertEquals("tr_1001", LogContext.currentTraceId());
+			Assertions.assertEquals("s1", LogContext.currentServerId());
+			Assertions.assertEquals("MsgA", LogContext.currentMsgName());
+		}
+		Assertions.assertNull(LogContext.currentTraceId());
+
+		// 跨玩家投递时更新 player_id 并清除源玩家 account_id 防止串号
+		try (LogContext.Scope attached = snap.attachForEntity(2002L)) {
+			Assertions.assertEquals("2002", LogContext.currentPlayerId());
+			Assertions.assertNull(LogContext.currentAccountId());
+			Assertions.assertEquals("tr_1001", LogContext.currentTraceId());
+			Assertions.assertEquals("s1", LogContext.currentServerId());
+		}
+		Assertions.assertNull(LogContext.currentPlayerId());
+
+		// 调用方无 player_id 时，attachForEntity 写入目标实体 ID 且保留 account_id
+		LogContext.Snapshot noPlayerSnap;
+		try (LogContext.Scope scope = LogContext.push(null, "acc_login", "s2", "tr_login", null, "LoginReq")) {
+			noPlayerSnap = LogContext.capture();
+		}
+		try (LogContext.Scope attached = noPlayerSnap.attachForEntity(3003L)) {
+			Assertions.assertEquals("3003", LogContext.currentPlayerId());
+			Assertions.assertEquals("acc_login", LogContext.currentAccountId());
+			Assertions.assertEquals("tr_login", LogContext.currentTraceId());
+		}
+		Assertions.assertNull(LogContext.currentPlayerId());
+		Assertions.assertNull(LogContext.currentAccountId());
+	}
 }

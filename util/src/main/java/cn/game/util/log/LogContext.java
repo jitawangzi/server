@@ -275,6 +275,16 @@ public final class LogContext {
 		if (text == null || "0".equals(text)) {
 			return null;
 		}
+		char first = text.charAt(0);
+		if (first == '-' || first == '0') {
+			try {
+				if (Long.parseLong(text) <= 0) {
+					return null;
+				}
+			} catch (NumberFormatException ignored) {
+				// 非纯数字标识按文本保留
+			}
+		}
 		return text;
 	}
 
@@ -299,6 +309,20 @@ public final class LogContext {
 		}
 
 		/**
+		 * 判断快照中的全部 6 个追踪键是否均为空。
+		 *
+		 * @return 全部为空返回 true，否则返回 false
+		 */
+		public boolean isEmpty() {
+			return playerId == null
+					&& accountId == null
+					&& serverId == null
+					&& traceId == null
+					&& msgId == null
+					&& msgName == null;
+		}
+
+		/**
 		 * 将当前快照精确应用到调用线程（快照中为空的键会从当前线程清除，防止串号），
 		 * 并在返回的作用域关闭时恢复调用线程原有的 6 个追踪键。
 		 *
@@ -308,6 +332,28 @@ public final class LogContext {
 			Scope scope = Scope.captureCurrent();
 			setOrRemove(KEY_PLAYER_ID, playerId);
 			setOrRemove(KEY_ACCOUNT_ID, accountId);
+			setOrRemove(KEY_SERVER_ID, serverId);
+			setOrRemove(KEY_TRACE_ID, traceId);
+			setOrRemove(KEY_MSG_ID, msgId);
+			setOrRemove(KEY_MSG_NAME, msgName);
+			return scope;
+		}
+
+		/**
+		 * 面向实体邮箱任务挂载快照：保留调用方的 trace_id/server_id/msg_id/msg_name 等追踪字段；
+		 * 当 {@code entityId > 0} 时确保 {@code player_id} 为目标实体 ID（避免调用方 player_id 为空时
+		 * 反向清空邮箱自带的 player_id，或跨玩家投递时把源玩家的 player_id/account_id 串号到目标实体）。
+		 *
+		 * @param entityId 目标实体/玩家 ID
+		 * @return 可自动恢复调用线程原上下文的作用域对象
+		 */
+		public Scope attachForEntity(long entityId) {
+			Scope scope = Scope.captureCurrent();
+			String effectivePlayerId = entityId > 0 ? Long.toString(entityId) : playerId;
+			String effectiveAccountId = (entityId > 0 && playerId != null && !playerId.equals(effectivePlayerId))
+					? null : accountId;
+			setOrRemove(KEY_PLAYER_ID, effectivePlayerId);
+			setOrRemove(KEY_ACCOUNT_ID, effectiveAccountId);
 			setOrRemove(KEY_SERVER_ID, serverId);
 			setOrRemove(KEY_TRACE_ID, traceId);
 			setOrRemove(KEY_MSG_ID, msgId);

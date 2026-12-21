@@ -47,6 +47,15 @@ public class WeiXinParamManager {
 		String result = HttpUtil.get(url);
 		if (result != null) {
 			JsonObject jsonObject = JsonUtil.parserJson(result);
+			if (jsonObject == null
+					|| !jsonObject.has("access_token") || jsonObject.get("access_token").isJsonNull()
+					|| !jsonObject.has("expires_in") || jsonObject.get("expires_in").isJsonNull()) {
+				log.warn("refreshAccessToken failed appid={}, errcode={}, errmsg={}",
+						cn.game.util.Config.wechat_appid,
+						jsonObject != null && jsonObject.has("errcode") ? jsonObject.get("errcode") : null,
+						jsonObject != null && jsonObject.has("errmsg") ? jsonObject.get("errmsg") : null);
+				return false;
+			}
 			String accessToken = jsonObject.get("access_token").getAsString();
 			String expires_in = jsonObject.get("expires_in").getAsString();
 			this.accessToken = accessToken;
@@ -67,7 +76,7 @@ public class WeiXinParamManager {
 			try {
 				refreshAccessToken(now);
 			} catch (Exception e) {
-				e.printStackTrace();
+				log.error("refreshAccessToken failed appid={}", cn.game.util.Config.wechat_appid, e);
 			}
 		}
 		return accessToken;

@@ -14,6 +14,7 @@ import cn.game.login.mapper.UserMapper;
 import cn.game.login.mapper.UserServerMapper;
 import cn.game.util.DateUtil;
 import cn.game.util.SpringContextLoader;
+import cn.game.util.log.LogContext;
 import io.vertx.core.Future;
 
 @Component
@@ -43,7 +44,7 @@ public class LoginServerImpl implements LoginServerInterface {
 	}
 	@Override
 	public Future<Long> getUid2(String passportSessionId) {
-		log.info("get uid , passportSessionId[{}]", passportSessionId);
+		log.info("get uid , passportSessionId[{}]", LogContext.maskSecret(passportSessionId));
 		return Future.succeededFuture(666L);
 	}
 
