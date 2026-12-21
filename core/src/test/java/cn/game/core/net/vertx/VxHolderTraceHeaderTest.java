@@ -112,27 +112,39 @@ public class VxHolderTraceHeaderTest {
 					.toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
 			Assertions.assertEquals("3003", emptyCallerPlayer.get());
 
-			// 验证任务失败回调日志包含 player_id 与 trace_id
+			// 验证任务失败回调日志包含 player_id 与 trace_id（同时覆盖 MailboxProcessor.processTask 内部 WARN 告警）
 			Logger procLogger = (Logger) LogManager.getLogger(processor.getClass());
+			String mailboxLoggerName = cn.game.core.execute.MailboxProcessor.class.getName();
+			Logger mailboxLogger = (Logger) LogManager.getLogger(mailboxLoggerName);
+			org.apache.logging.log4j.Level prevMailboxLevel = mailboxLogger.getLevel();
+			org.apache.logging.log4j.core.config.Configurator.setLevel(mailboxLoggerName, org.apache.logging.log4j.Level.WARN);
 			List<String> captured = new CopyOnWriteArrayList<>();
+			List<String> mailboxCaptured = new CopyOnWriteArrayList<>();
 			AbstractAppender appender = captureAppender("vt-fail-capture", captured);
+			AbstractAppender mailboxAppender = captureAppender("mb-fail-capture", mailboxCaptured);
 			procLogger.addAppender(appender);
+			mailboxLogger.addAppender(mailboxAppender);
 			try {
-				try (LogContext.Scope scope = LogContext.push(null, "acc_cb", "s9", "tr_vt_fail", null, "BgTask")) {
+				try (LogContext.Scope scope = LogContext.push(null, "acc_cb", "s9", "tr_vt_fail", "0x09", "BgTask")) {
 					processor.process(4004L, () -> {
 						throw new IllegalStateException("vt boom");
 					}, false);
 				}
 				long deadline = System.currentTimeMillis() + 5000;
-				while (captured.isEmpty() && System.currentTimeMillis() < deadline) {
+				while ((captured.isEmpty() || mailboxCaptured.isEmpty()) && System.currentTimeMillis() < deadline) {
 					Thread.sleep(20);
 				}
 			} finally {
 				procLogger.removeAppender(appender);
+				mailboxLogger.removeAppender(mailboxAppender);
+				org.apache.logging.log4j.core.config.Configurator.setLevel(mailboxLoggerName, prevMailboxLevel);
 				appender.stop();
+				mailboxAppender.stop();
 			}
 			Assertions.assertFalse(captured.isEmpty(), "expected failure log to be captured");
 			Assertions.assertTrue(captured.get(0).contains("tr_vt_fail|4004|acc_cb|s9|BgTask"), captured.get(0));
+			Assertions.assertFalse(mailboxCaptured.isEmpty(), "expected MailboxProcessor failure log to be captured");
+			Assertions.assertTrue(mailboxCaptured.get(0).contains("tr_vt_fail|4004|acc_cb|s9|BgTask"), mailboxCaptured.get(0));
 		} finally {
 			executor.close();
 		}
@@ -313,6 +325,61 @@ public class VxHolderTraceHeaderTest {
 		Assertions.assertNotNull(replyOptions.get());
 		Assertions.assertNotNull(replyOptions.get().getHeaders());
 		Assertions.assertEquals(insideTraceId.get(), replyOptions.get().getHeaders().get(LogContext.HDR_TRACE_ID));
+	}
+
+	@Test
+	public void testVertxRpcServiceLogicExceptionReplyPropagatesTraceId() {
+		VertxRPCService<Object> svc = new VertxRPCService<>(null, "s_rpc", ServerType.Cross, new DirectProcessor()) {
+			@Override
+			protected Object invokeCommand(Command command) {
+				return Future.failedFuture(new cn.game.core.exception.LogicException(1001));
+			}
+		};
+		MultiMap headers = MultiMap.caseInsensitiveMultiMap().add(LogContext.HDR_TRACE_ID, "tr_logic_err_001");
+		AtomicReference<Object> replyBody = new AtomicReference<>();
+		AtomicReference<DeliveryOptions> replyOptions = new AtomicReference<>();
+		@SuppressWarnings("unchecked")
+		Message<Object> msg = (Message<Object>) Proxy.newProxyInstance(Message.class.getClassLoader(), new Class<?>[] {Message.class},
+				(proxy, method, args) -> switch (method.getName()) {
+					case "body" -> new Command("example.Service", "run", new Class<?>[0], new Object[0], 6006L);
+					case "headers" -> headers;
+					case "replyAddress" -> "test.reply";
+					case "reply" -> {
+						replyBody.set(args[0]);
+						if (args.length == 2 && args[1] instanceof DeliveryOptions opts) {
+							replyOptions.set(opts);
+						}
+						yield null;
+					}
+					case "fail" -> null;
+					default -> throw new UnsupportedOperationException(method.getName());
+				});
+
+		svc.handleMessage(msg);
+		Assertions.assertInstanceOf(cn.game.core.exception.LogicException.class, replyBody.get());
+		Assertions.assertNotNull(replyOptions.get());
+		Assertions.assertNotSame(VxHolder.universalOptions, replyOptions.get());
+		Assertions.assertNotNull(replyOptions.get().getHeaders());
+		Assertions.assertEquals("tr_logic_err_001", replyOptions.get().getHeaders().get(LogContext.HDR_TRACE_ID));
+		Assertions.assertNull(VxHolder.universalOptions.getHeaders());
+	}
+
+	@Test
+	public void testSanitizeRequestUriStripsQueryFragmentAndCredentials() {
+		Assertions.assertNull(VxHolder.sanitizeRequestUri(null));
+		Assertions.assertEquals("", VxHolder.sanitizeRequestUri(""));
+		Assertions.assertEquals(
+				"https://api.weixin.qq.com/sns/jscode2session",
+				VxHolder.sanitizeRequestUri("https://api.weixin.qq.com/sns/jscode2session?appid=wx1&secret=sec123&js_code=abc"));
+		Assertions.assertEquals(
+				"https://example.com/callback",
+				VxHolder.sanitizeRequestUri("https://example.com/callback#token=xyz"));
+		Assertions.assertEquals(
+				"https://***@example.com:8443/api/v1",
+				VxHolder.sanitizeRequestUri("https://user:pass123@example.com:8443/api/v1?access_token=tok"));
+		Assertions.assertEquals(
+				"http://127.0.0.1:8080/health",
+				VxHolder.sanitizeRequestUri("http://127.0.0.1:8080/health"));
 	}
 
 	@Test

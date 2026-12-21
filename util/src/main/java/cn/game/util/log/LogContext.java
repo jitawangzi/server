@@ -176,8 +176,8 @@ public final class LogContext {
 	}
 
 	/**
-	 * 对敏感凭据做本地日志脱敏（仅保留前 4 后 4 位，短串统一掩码为 {@code ***}），
-	 * 避免明文落入应用磁盘文件。
+	 * 对敏感凭据做本地日志分段脱敏（8 位及以下掩码为 {@code ***}，9~15 位保留前 2 后 2 位，
+	 * 16 位及以上保留前 4 后 4 位），避免明文落入应用磁盘文件或短密钥暴露比例过高。
 	 *
 	 * @param raw 原始凭据字符串
 	 * @return 脱敏后的字符串
@@ -186,10 +186,14 @@ public final class LogContext {
 		if (raw == null || raw.isEmpty()) {
 			return raw;
 		}
-		if (raw.length() <= 8) {
+		int len = raw.length();
+		if (len <= 8) {
 			return "***";
 		}
-		return raw.substring(0, 4) + "***" + raw.substring(raw.length() - 4);
+		if (len <= 15) {
+			return raw.substring(0, 2) + "***" + raw.substring(len - 2);
+		}
+		return raw.substring(0, 4) + "***" + raw.substring(len - 4);
 	}
 
 	/**

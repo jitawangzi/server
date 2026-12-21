@@ -73,7 +73,9 @@ public class VertxRPCService<T> extends AbstractMessageHandlerService implements
 					if (r.cause() != null) {
 						LogicException cause = ExceptionHelper.findCause(r.cause(), LogicException.class);
 						if (cause != null) {
-							message.reply(cause, VxHolder.universalOptions);
+							DeliveryOptions replyOptions = new DeliveryOptions(VxHolder.universalOptions)
+									.addHeader(LogContext.HDR_TRACE_ID, effectiveTraceId);
+							message.reply(cause, replyOptions);
 						} else {
 							log.error("Error invoking RPC method", r.cause());
 							int code = !invocationStarted.get() && r.cause() instanceof TaskNotExecutedException

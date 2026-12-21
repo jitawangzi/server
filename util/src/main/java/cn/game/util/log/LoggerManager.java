@@ -40,7 +40,7 @@ public class LoggerManager {
 
 		// 仅游戏服需要预热 BI 流水文件，避免 LoginServer/CrossServer 向 Root 和 app.jsonl 刷出大量 null 行。
 		if (serverType == null || serverType == ServerType.Game) {
-			flushAll();
+			flushBiLoggers();
 		}
 		initialized = true;
 		System.out.println("LoggerManager initialized successfully.");
@@ -163,15 +163,18 @@ public class LoggerManager {
 		System.out.println("Log4j2配置文件路径: " + configPath);
 	}
 
-    private static void flushAll() {
-        for (LoggerType loggerType : LoggerType.values()) {
-            if (!loggerType.isBiLog()) {
-                continue;
-            }
-            if (loggerType.logger instanceof org.apache.logging.log4j.core.Logger coreLogger && coreLogger.isAdditive()) {
-                continue;
-            }
-            loggerType.logger.info("null");
-        }
-    }
+	/**
+	 * 预热所有非加性（additivity=false）BI 流水文件，供本地配置与 Apollo 配置初始化路径共用。
+	 */
+	static void flushBiLoggers() {
+		for (LoggerType loggerType : LoggerType.values()) {
+			if (!loggerType.isBiLog()) {
+				continue;
+			}
+			if (loggerType.logger instanceof org.apache.logging.log4j.core.Logger coreLogger && coreLogger.isAdditive()) {
+				continue;
+			}
+			loggerType.logger.info("null");
+		}
+	}
 }

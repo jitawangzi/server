@@ -208,6 +208,8 @@ public class LogContextAndJsonLayoutTest {
 		Assertions.assertNull(LogContext.maskSecret(null));
 		Assertions.assertEquals("", LogContext.maskSecret(""));
 		Assertions.assertEquals("***", LogContext.maskSecret("12345678"));
+		Assertions.assertEquals("12***89", LogContext.maskSecret("123456789"));
+		Assertions.assertEquals("ab***no", LogContext.maskSecret("abcdefghijklmno"));
 		Assertions.assertEquals("abcd***wxyz", LogContext.maskSecret("abcdef123456wxyz"));
 
 		Assertions.assertFalse(LoggerType.System.isBiLog());

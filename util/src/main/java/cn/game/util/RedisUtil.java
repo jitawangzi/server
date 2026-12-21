@@ -90,7 +90,7 @@ public class RedisUtil {
 		futrue.onComplete((k, v) -> {
 			if (v != null) {
 				try (LogContext.Scope logScope = logSnap.attach()) {
-					logger.error("redisson set error key={}, value={}", key, value, v);
+					logger.error("redisson set error key={}, valueType={}", key, value == null ? "null" : value.getClass().getSimpleName(), v);
 				}
 			}
 		});
@@ -113,7 +113,7 @@ public class RedisUtil {
 		futrue.onComplete((k, v) -> {
 			if (v != null) {
 				try (LogContext.Scope logScope = logSnap.attach()) {
-					logger.error("redisson set error key={}, value={}", key, value, v);
+					logger.error("redisson set error key={}, valueType={}", key, value == null ? "null" : value.getClass().getSimpleName(), v);
 				}
 			}
 		});
@@ -194,7 +194,7 @@ public class RedisUtil {
 		futrue.onComplete((k, v) -> {
 			try (LogContext.Scope logScope = logSnap.attach()) {
 				if (v != null) {
-					logger.error("redisson set error key={}, value={}", key, value, v);
+					logger.error("redisson set error key={}, valueType={}", key, value == null ? "null" : value.getClass().getSimpleName(), v);
 				}
 				consumer.accept(futrue.isSuccess());
 			}

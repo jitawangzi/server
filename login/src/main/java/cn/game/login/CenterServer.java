@@ -36,8 +36,12 @@ public class CenterServer {
 	public void start(String[] args) throws Exception {
 		long start = System.currentTimeMillis();
 		serverId = parseServerId(args, ServerType.Center);
-		cn.game.util.log.LoggerManager.prepareProperties(serverId, ServerType.Center);
-		Log4j2ApolloLoader.getInstance().init();
+		if ("apollo".equalsIgnoreCase(System.getProperty("log4j2.source"))) {
+			cn.game.util.log.LoggerManager.prepareProperties(serverId, ServerType.Center);
+			Log4j2ApolloLoader.getInstance().init();
+		} else {
+			cn.game.util.log.LoggerManager.init(serverId, ServerType.Center);
+		}
 
 		logger().info("正在启动中心服...");
 
@@ -101,6 +105,7 @@ public class CenterServer {
 		ServerContext.getInstance().shutdown();
 		SpringContextLoader.getContext().close();
 		logger().info("Center Server Shutdown success...");
+		org.apache.logging.log4j.LogManager.shutdown();
 	}
 
 	private String parseServerId(String[] args, ServerType serverType) {

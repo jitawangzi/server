@@ -121,33 +121,37 @@ public class MailboxProcessor implements Runnable {
 	 * @return 如果需要延迟重试，则返回ErrorPolicy，否则返回null。
 	 */
 	private <T> ErrorPolicy processTask(TaskWrapper<T> taskWrapper) {
-		taskWrapper.markStarted();
-		Task<T> task = taskWrapper.getTask();
-		String taskDescription = task.getDescription();
-		long startTime = System.nanoTime();
-		TimingMetrics.Span execution = TimingMetrics.start(TimingMetrics.Stage.EXECUTION);
-		try {
-			T result = task.execute();
-			execution.end(TimingMetrics.Outcome.SUCCESS);
-			// 任务成功完成，设置结果
-			taskWrapper.complete(result);
-			mailbox.getStats().completedTasks.incrementAndGet();
-		} catch (Throwable e) {
-			execution.end(TimingMetrics.Outcome.FAILURE);
-			// 任务失败，应用错误处理策略。
-			LOGGER.warn("Task {} failed for mailbox {}", taskDescription, mailbox.getEntityId(), e);
-			return handleTaskFailure(taskWrapper, e);
-		} finally {
-			long duration = System.nanoTime() - startTime;
-			mailbox.getStats().recordProcessingTime(duration, taskDescription);
-			if (LOGGER.isDebugEnabled()) {
-				LOGGER.debug("Task {} for entity {} processed in {} nanoseconds", taskDescription, mailbox.getEntityId(), duration);
+		LogContext.Snapshot taskLogSnap = taskWrapper.getLogSnapshot();
+		try (LogContext.Scope taskLogScope = (taskLogSnap != null && !taskLogSnap.isEmpty())
+				? taskLogSnap.attachForEntity(mailbox.getEntityId()) : null) {
+			taskWrapper.markStarted();
+			Task<T> task = taskWrapper.getTask();
+			String taskDescription = task.getDescription();
+			long startTime = System.nanoTime();
+			TimingMetrics.Span execution = TimingMetrics.start(TimingMetrics.Stage.EXECUTION);
+			try {
+				T result = task.execute();
+				execution.end(TimingMetrics.Outcome.SUCCESS);
+				// 任务成功完成，设置结果
+				taskWrapper.complete(result);
+				mailbox.getStats().completedTasks.incrementAndGet();
+			} catch (Throwable e) {
+				execution.end(TimingMetrics.Outcome.FAILURE);
+				// 任务失败，应用错误处理策略。
+				LOGGER.warn("Task {} failed for mailbox {}", taskDescription, mailbox.getEntityId(), e);
+				return handleTaskFailure(taskWrapper, e);
+			} finally {
+				long duration = System.nanoTime() - startTime;
+				mailbox.getStats().recordProcessingTime(duration, taskDescription);
+				if (LOGGER.isDebugEnabled()) {
+					LOGGER.debug("Task {} for entity {} processed in {} nanoseconds", taskDescription, mailbox.getEntityId(), duration);
+				}
+				if (duration > 500_000_000) {
+					LOGGER.warn("Task {} for entity {} processed in {} nanoseconds", taskDescription, mailbox.getEntityId(), duration);
+				}
 			}
-			if (duration > 500_000_000) {
-				LOGGER.warn("Task {} for entity {} processed in {} nanoseconds", taskDescription, mailbox.getEntityId(), duration);
-			}
+			return null; // 任务成功，无需延迟。
 		}
-		return null; // 任务成功，无需延迟。
 	}
 
 	/**

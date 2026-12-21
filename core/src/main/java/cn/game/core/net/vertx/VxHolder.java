@@ -403,11 +403,17 @@ public class VxHolder {
 		responseFutrue.expecting(HttpResponseExpectation.SC_SUCCESS);
 		responseFutrue.onSuccess(response -> {
 			try (LogContext.Scope logScope = logSnap.attach()) {
-				successHandler.handle(response.bodyAsJsonObject());
+				if (successHandler != null) {
+					successHandler.handle(response.bodyAsJsonObject());
+				}
 			}
 		}).onFailure(err -> {
 			try (LogContext.Scope logScope = logSnap.attach()) {
-				failedHandler.handle(err);
+				if (failedHandler != null) {
+					failedHandler.handle(err);
+				} else {
+					log.error("HTTP {} request failed: {}", method, sanitizeRequestUri(requestURI), err);
+				}
 			}
 		});
 	}
@@ -426,12 +432,18 @@ public class VxHolder {
 				.expecting(HttpResponseExpectation.SC_SUCCESS)
 				.onSuccess(response -> {
 					try (LogContext.Scope logScope = logSnap.attach()) {
-						successHandler.handle(response.bodyAsJsonObject());
+						if (successHandler != null) {
+							successHandler.handle(response.bodyAsJsonObject());
+						}
 					}
 				})
 				.onFailure(err -> {
 					try (LogContext.Scope logScope = logSnap.attach()) {
-						failedHandler.handle(err);
+						if (failedHandler != null) {
+							failedHandler.handle(err);
+						} else {
+							log.error("HTTP GET request failed: {}", sanitizeRequestUri(requestURI), err);
+						}
 					}
 				});
 	}
@@ -444,7 +456,7 @@ public class VxHolder {
 				.expecting(HttpResponseExpectation.JSON)
 				.onFailure(err -> {
 					try (LogContext.Scope logScope = logSnap.attach()) {
-						log.error("HTTP GET request failed: " + requestURI, err);
+						log.error("HTTP GET request failed: {}", sanitizeRequestUri(requestURI), err);
 					}
 				});
 	}
@@ -463,14 +475,48 @@ public class VxHolder {
 				.expecting(HttpResponseExpectation.SC_SUCCESS)
 				.onSuccess(response -> {
 					try (LogContext.Scope logScope = logSnap.attach()) {
-						successHandler.handle(response.bodyAsJsonObject());
+						if (successHandler != null) {
+							successHandler.handle(response.bodyAsJsonObject());
+						}
 					}
 				})
 				.onFailure(err -> {
 					try (LogContext.Scope logScope = logSnap.attach()) {
-						failedHandler.handle(err);
+						if (failedHandler != null) {
+							failedHandler.handle(err);
+						} else {
+							log.error("HTTP POST request failed: {}", sanitizeRequestUri(requestURI), err);
+						}
 					}
 				});
+	}
+
+	/**
+	 * 剥离请求 URI 中的 query/fragment 与内嵌凭据，防止敏感参数明文落盘。
+	 *
+	 * @param requestURI 原始请求地址
+	 * @return 脱敏后的基础 URI
+	 */
+	static String sanitizeRequestUri(String requestURI) {
+		if (requestURI == null || requestURI.isEmpty()) {
+			return requestURI;
+		}
+		int cut = requestURI.indexOf('?');
+		int hash = requestURI.indexOf('#');
+		if (hash >= 0 && (cut < 0 || hash < cut)) {
+			cut = hash;
+		}
+		String base = cut >= 0 ? requestURI.substring(0, cut) : requestURI;
+		int schemeEnd = base.indexOf("://");
+		if (schemeEnd >= 0) {
+			int authStart = schemeEnd + 3;
+			int pathStart = base.indexOf('/', authStart);
+			int atIdx = base.indexOf('@', authStart);
+			if (atIdx >= 0 && (pathStart < 0 || atIdx < pathStart)) {
+				base = base.substring(0, authStart) + "***@" + base.substring(atIdx + 1);
+			}
+		}
+		return base;
 	}
 
 	public static ZookeeperClusterManager getZookeeperClusterManager() {

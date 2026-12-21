@@ -55,13 +55,7 @@ public class IdVirtualThreadProcessor extends AbstractProcessor {
 
 	@Override
 	public Future<Void> processAsync(long objectId, Runnable task, boolean fast) {
-		final LogContext.Snapshot callerSnap = LogContext.capture();
-		Runnable wrappedTask = callerSnap.isEmpty() ? task : () -> {
-			try (LogContext.Scope logScope = callerSnap.attachForEntity(objectId)) {
-				task.run();
-			}
-		};
-		TaskSubmission<Void> submission = executor.get().submitTaskWithResult(objectId, wrappedTask, fast, "processor task");
+		TaskSubmission<Void> submission = executor.get().submitTaskWithResult(objectId, task, fast, "processor task");
 		return submission.result().recover(failure -> Future.failedFuture(submission.hasStarted()
 				? Processor.executionFailure(objectId, failure) : new TaskNotExecutedException(failure)));
 	}
@@ -87,19 +81,19 @@ public class IdVirtualThreadProcessor extends AbstractProcessor {
 		final String msgIdHex = protocol.getMsgID() != 0 ? HexUtil.toHexString(protocol.getMsgID()) : null;
 		final String msgName = protocol.getData() != null ? protocol.getData().getClass().getSimpleName() : protocol.getClass().getSimpleName();
 		Future<Void> execution;
-		try {
-			execution = processAsync(objectId, () -> {
-				try (LogContext.Scope logScope = LogContext.pushFromHeaders(effectiveTraceId, effectivePlayerId, effectiveAccountId, effectiveServerId, msgIdHex, msgName)) {
-					timing.run(netClient, protocol.getSeq(), () -> super.process(netClient, protocol));
-				} finally { timing.finished(false); }
-			}, false);
-		} catch (RuntimeException | Error failure) {
-			try (LogContext.Scope logScope = LogContext.pushFromHeaders(effectiveTraceId, effectivePlayerId, effectiveAccountId, effectiveServerId, msgIdHex, msgName)) {
+		try (LogContext.Scope submitScope = LogContext.pushFromHeaders(effectiveTraceId, effectivePlayerId, effectiveAccountId, effectiveServerId, msgIdHex, msgName)) {
+			try {
+				execution = processAsync(objectId, () -> {
+					try {
+						timing.run(netClient, protocol.getSeq(), () -> super.process(netClient, protocol));
+					} finally { timing.finished(false); }
+				}, false);
+			} catch (RuntimeException | Error failure) {
 				log.error("Network submission failed before returning a result for {}", objectId, failure);
+				netClient.endProtocolSubmission(protocol);
+				timing.finished(true);
+				throw failure;
 			}
-			netClient.endProtocolSubmission(protocol);
-			timing.finished(true);
-			throw failure;
 		}
 		execution.onComplete(result -> {
 			try (LogContext.Scope logScope = LogContext.pushFromHeaders(effectiveTraceId, effectivePlayerId, effectiveAccountId, effectiveServerId, msgIdHex, msgName)) {
@@ -125,13 +119,8 @@ public class IdVirtualThreadProcessor extends AbstractProcessor {
 	@Override
 	public <T> T process(long objectId, Callable<T> supplier) {
 		final LogContext.Snapshot callerSnap = LogContext.capture();
-		Callable<T> wrappedSupplier = callerSnap.isEmpty() ? supplier : () -> {
-			try (LogContext.Scope logScope = callerSnap.attachForEntity(objectId)) {
-				return supplier.call();
-			}
-		};
 		try {
-			return executor.get().executeAndAwait(objectId, wrappedSupplier,false,"", 10000);
+			return executor.get().executeAndAwait(objectId, supplier, false, "", 10000);
 		} catch (Exception e) {
 			try (LogContext.Scope logScope = callerSnap.attachForEntity(objectId)) {
 				log.error("Callable failed for {}", objectId, e);
@@ -144,12 +133,7 @@ public class IdVirtualThreadProcessor extends AbstractProcessor {
 	@Override
 	public <T, R> Future<T> process(long objectId, Callable<R> supplier, Function<R, Future<T>> mapper) {
 		final LogContext.Snapshot callerSnap = LogContext.capture();
-		Callable<R> wrappedSupplier = callerSnap.isEmpty() ? supplier : () -> {
-			try (LogContext.Scope logScope = callerSnap.attachForEntity(objectId)) {
-				return supplier.call();
-			}
-		};
-		Future<R> execute = executor.get().execute(objectId, wrappedSupplier,false,"", 10000);
+		Future<R> execute = executor.get().execute(objectId, supplier, false, "", 10000);
 		if (mapper != null) {
 			Function<R, Future<T>> wrappedMapper = callerSnap.isEmpty() ? mapper : r -> {
 				try (LogContext.Scope logScope = callerSnap.attachForEntity(objectId)) {

@@ -81,12 +81,12 @@ public abstract class GameBaseHandler extends BaseHandler {
                     errCode = cn.game.protocol.manual.ErrorMsgEnum.unknown.ID;
                 }
                 throw t;
-            }
-        } finally {
-            while (stack.size() > depth) { stack.pop().close(); }
-            if (stack.isEmpty()) { scopes.remove(); }
-            if (trace != null) {
-                RequestTraceService.getInstance().endTrace(trace, errCode);
+            } finally {
+                while (stack.size() > depth) { stack.pop().close(); }
+                if (stack.isEmpty()) { scopes.remove(); }
+                if (trace != null) {
+                    RequestTraceService.getInstance().endTrace(trace, errCode);
+                }
             }
         }
     }

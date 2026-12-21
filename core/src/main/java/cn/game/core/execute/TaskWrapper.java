@@ -1,5 +1,6 @@
 package cn.game.core.execute;
 
+import cn.game.util.log.LogContext;
 import io.vertx.core.Promise;
 
 /**
@@ -8,6 +9,8 @@ import io.vertx.core.Promise;
 public class TaskWrapper<T>{
     private final Task<T> task;
     private final Promise<T> resultPromise;
+    /** 提交线程的日志上下文快照，供邮箱执行、失败告警与慢任务告警统一挂载。 */
+    private final LogContext.Snapshot logSnapshot = LogContext.capture();
     /** 至少开始一次执行后保持为 true，避免将重试拒绝误认为业务从未执行。 */
     private volatile boolean started;
     /** 调度或关闭在首次执行前拒绝，独立于业务结果是否快速失败。 */
@@ -35,6 +38,14 @@ public class TaskWrapper<T>{
      */
     public Task<T> getTask() {
         return task;
+    }
+
+    /**
+     * 获取提交线程捕获的日志上下文快照。
+     * @return 日志上下文快照
+     */
+    LogContext.Snapshot getLogSnapshot() {
+        return logSnapshot;
     }
 
     /**

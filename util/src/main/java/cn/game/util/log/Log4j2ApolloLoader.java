@@ -11,12 +11,11 @@ import org.apache.logging.log4j.core.config.xml.XmlConfiguration;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import com.ctrip.framework.apollo.Config;
-import com.ctrip.framework.apollo.ConfigChangeListener;
 import com.ctrip.framework.apollo.ConfigFile;
+import com.ctrip.framework.apollo.ConfigFileChangeListener;
 import com.ctrip.framework.apollo.ConfigService;
 import com.ctrip.framework.apollo.core.enums.ConfigFileFormat;
-import com.ctrip.framework.apollo.model.ConfigChangeEvent;
+import com.ctrip.framework.apollo.model.ConfigFileChangeEvent;
 
 import cn.game.util.ApolloLoader;
 
@@ -78,7 +77,7 @@ public class Log4j2ApolloLoader extends ApolloLoader {
 
 		// 刷新所有日志（仅游戏服/未指定服务类型时预热 BI 流水文件，避免 LoginServer/CrossServer 误刷）
 		if (shouldFlushBiLogs(System.getProperty("LOG_SERVICE"))) {
-			flushAll();
+			LoggerManager.flushBiLoggers();
 		}
 	}
 
@@ -90,23 +89,11 @@ public class Log4j2ApolloLoader extends ApolloLoader {
 		LoggerManager.prepareProperties(null, null);
 	}
 
-	private void flushAll() {
-		for (LoggerType loggerType : LoggerType.values()) {
-			if (!loggerType.isBiLog()) {
-				continue;
-			}
-			if (loggerType.logger instanceof org.apache.logging.log4j.core.Logger coreLogger && coreLogger.isAdditive()) {
-				continue;
-			}
-			loggerType.logger.info("null");
-		}
-	}
-
 	private void registerConfigChangeListener() {
-		Config config = ConfigService.getConfig(NAMESPACE);
-		config.addChangeListener(new ConfigChangeListener() {
+		ConfigFile configFile = ConfigService.getConfigFile(NAMESPACE, ConfigFileFormat.XML);
+		configFile.addChangeListener(new ConfigFileChangeListener() {
 			@Override
-			public void onChange(ConfigChangeEvent changeEvent) {
+			public void onChange(ConfigFileChangeEvent changeEvent) {
 				try {
 					logger().info("Detected log4j2.xml changes from Apollo, reloading configuration...");
 					load(null);
