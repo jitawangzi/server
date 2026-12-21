@@ -38,6 +38,7 @@ import cn.game.util.JsonUtil;
 import cn.game.util.RedisUtil;
 import cn.game.util.ServerType;
 import cn.game.util.SpringContextLoader;
+import cn.game.util.log.LogContext;
 import io.vertx.core.Future;
 
 /**
@@ -100,11 +101,19 @@ public class LoginServerHandler extends BaseHandler {
 			valParam.put(key,valMap);
 		});
 		params.put("data", valParam);
+		final LogContext.Snapshot logSnap = LogContext.capture();
 		HttpHelp.postJSonUrl(url,params,(result)->{
-			log.info(String.format("url:%s, params:%s, result:%s",url,params.toString(),result));
-			client.sendProtocol(ServerMsg.NotifyWechatSubscribeMessageResponse_7d000044.newBuilder().setResult(true).build());
+			try (LogContext.Scope logScope = logSnap.attach()) {
+				log.info("notifyWechatSubscribeMessage ok templateId={}, touser={}, result={}",
+						req.getTemplateId(), req.getOpenid(), result);
+				client.sendProtocol(ServerMsg.NotifyWechatSubscribeMessageResponse_7d000044.newBuilder().setResult(true).build());
+			}
 		},(err)->{
-			client.sendProtocol(ServerMsg.NotifyWechatSubscribeMessageResponse_7d000044.newBuilder().setResult(false).build());
+			try (LogContext.Scope logScope = logSnap.attach()) {
+				log.warn("notifyWechatSubscribeMessage failed templateId={}, touser={}",
+						req.getTemplateId(), req.getOpenid(), err);
+				client.sendProtocol(ServerMsg.NotifyWechatSubscribeMessageResponse_7d000044.newBuilder().setResult(false).build());
+			}
 		});
 
 	}

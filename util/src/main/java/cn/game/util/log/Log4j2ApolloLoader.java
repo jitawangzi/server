@@ -87,17 +87,20 @@ public class Log4j2ApolloLoader extends ApolloLoader {
 		}
 		System.setProperty("SEVER_PATH", logPath);
 
-		String cylog = ConfigUtil.getConfig("CYLOG_PATH");
-		if (cylog != null) {
-			// 畅游环境，直接用运维配置的地址
-		} else {
-			cylog = logPath + "/logs/cylog";
+		String existingCylog = ConfigUtil.getConfig("SEVER_PATH_CYLOG");
+		if (existingCylog == null || existingCylog.isBlank()) {
+			String cylog = ConfigUtil.getConfig("CYLOG_PATH");
+			if (cylog != null) {
+				// 畅游环境，直接用运维配置的地址
+			} else {
+				cylog = logPath + "/logs/cylog";
+			}
+			String serverid = ConfigUtil.getConfig(ServerType.Game.getServerIdKey());
+			if (serverid != null) {
+				cylog += "/" + serverid;
+			}
+			System.setProperty("SEVER_PATH_CYLOG", cylog);
 		}
-		String serverid = ConfigUtil.getConfig(ServerType.Game.getServerIdKey());
-		if (serverid != null) {
-			cylog += "/" + serverid;
-		}
-		System.setProperty("SEVER_PATH_CYLOG", cylog);
 
 		// 使用异步日志
 		System.setProperty("Log4jContextSelector", "org.apache.logging.log4j.core.async.AsyncLoggerContextSelector");
@@ -107,6 +110,12 @@ public class Log4j2ApolloLoader extends ApolloLoader {
 
 	private void flushAll() {
 		for (LoggerType loggerType : LoggerType.values()) {
+			if (!loggerType.isBiLog()) {
+				continue;
+			}
+			if (loggerType.logger instanceof org.apache.logging.log4j.core.Logger coreLogger && coreLogger.isAdditive()) {
+				continue;
+			}
 			loggerType.logger.info("null");
 		}
 	}

@@ -80,20 +80,21 @@ public class IdVirtualThreadProcessor extends AbstractProcessor {
 		final String effectiveServerId = (headerServerId != null && !headerServerId.isBlank())
 				? headerServerId
 				: ServerContext.getInstance().getServerId();
-		final String effectivePlayerId = (headerPlayerId != null && !headerPlayerId.isBlank())
-				? headerPlayerId
-				: (objectId > 0 ? Long.toString(objectId) : null);
+		final String normHeaderPlayerId = (headerPlayerId != null && !headerPlayerId.isBlank()) ? headerPlayerId.trim() : null;
+		final String effectivePlayerId = objectId > 0 ? Long.toString(objectId) : normHeaderPlayerId;
+		final String effectiveAccountId = (objectId > 0 && normHeaderPlayerId != null && !normHeaderPlayerId.equals(effectivePlayerId))
+				? null : headerAccountId;
 		final String msgIdHex = protocol.getMsgID() != 0 ? HexUtil.toHexString(protocol.getMsgID()) : null;
 		final String msgName = protocol.getData() != null ? protocol.getData().getClass().getSimpleName() : protocol.getClass().getSimpleName();
 		Future<Void> execution;
 		try {
 			execution = processAsync(objectId, () -> {
-				try (LogContext.Scope logScope = LogContext.pushFromHeaders(effectiveTraceId, effectivePlayerId, headerAccountId, effectiveServerId, msgIdHex, msgName)) {
+				try (LogContext.Scope logScope = LogContext.pushFromHeaders(effectiveTraceId, effectivePlayerId, effectiveAccountId, effectiveServerId, msgIdHex, msgName)) {
 					timing.run(netClient, protocol.getSeq(), () -> super.process(netClient, protocol));
 				} finally { timing.finished(false); }
 			}, false);
 		} catch (RuntimeException | Error failure) {
-			try (LogContext.Scope logScope = LogContext.pushFromHeaders(effectiveTraceId, effectivePlayerId, headerAccountId, effectiveServerId, msgIdHex, msgName)) {
+			try (LogContext.Scope logScope = LogContext.pushFromHeaders(effectiveTraceId, effectivePlayerId, effectiveAccountId, effectiveServerId, msgIdHex, msgName)) {
 				log.error("Network submission failed before returning a result for {}", objectId, failure);
 			}
 			netClient.endProtocolSubmission(protocol);
@@ -101,7 +102,7 @@ public class IdVirtualThreadProcessor extends AbstractProcessor {
 			throw failure;
 		}
 		execution.onComplete(result -> {
-			try (LogContext.Scope logScope = LogContext.pushFromHeaders(effectiveTraceId, effectivePlayerId, headerAccountId, effectiveServerId, msgIdHex, msgName)) {
+			try (LogContext.Scope logScope = LogContext.pushFromHeaders(effectiveTraceId, effectivePlayerId, effectiveAccountId, effectiveServerId, msgIdHex, msgName)) {
 				try {
 					if (result.failed()) {
 						Throwable failure = result.cause();

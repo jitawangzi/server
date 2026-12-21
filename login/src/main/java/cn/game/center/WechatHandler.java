@@ -1,5 +1,6 @@
 package cn.game.center;
 
+import cn.game.util.log.LogContext;
 import io.vertx.core.Handler;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.http.HttpServerResponse;
@@ -21,9 +22,12 @@ public class WechatHandler implements Handler<RoutingContext> {
     public void handle(RoutingContext context) {
         HttpServerResponse response = context.response().putHeader("content-type", "text/json");
         Map<String,String> result = new HashMap<>();
-        result.put("access_token", WeiXinParamManager.getInstance().getAccessToken());
-        result.put("expires_in", WeiXinParamManager.getInstance().getAccessTokenExpiresTimer()+"");
-        WeiXinParamManager.log.info(String.format("WechatHandler:%s", result));
+        String accessToken = WeiXinParamManager.getInstance().getAccessToken();
+        long expiresAt = WeiXinParamManager.getInstance().getAccessTokenExpiresTimer();
+        result.put("access_token", accessToken);
+        result.put("expires_in", expiresAt + "");
+        WeiXinParamManager.log.info("WechatHandler accessToken={}, expiresIn={}",
+                LogContext.maskSecret(accessToken), expiresAt);
         response.end(result.toString());
     }
 }

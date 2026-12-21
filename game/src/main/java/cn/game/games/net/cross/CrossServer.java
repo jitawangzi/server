@@ -82,6 +82,7 @@ public class CrossServer {
 
 		String serverId = GameUtil.parseServerId(args, ServerType.Cross);
 		if ("apollo".equalsIgnoreCase(System.getProperty("log4j2.source"))) {
+			cn.game.util.log.LoggerManager.prepareProperties(serverId, ServerType.Cross);
 			cn.game.core.runtime.RuntimeStartup.verify(serverId);
 			Log4j2ApolloLoader.getInstance().init();
 		} else {

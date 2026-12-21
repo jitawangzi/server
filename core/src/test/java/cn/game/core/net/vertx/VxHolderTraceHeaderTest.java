@@ -244,6 +244,41 @@ public class VxHolderTraceHeaderTest {
 		}
 	}
 
+	@Test
+	public void testVertxRpcServiceCrossPlayerUsesTargetEntityAndClearsSourceAccount() {
+		Logger svcLogger = (Logger) LogManager.getRootLogger();
+		List<String> captured = new CopyOnWriteArrayList<>();
+		AbstractAppender appender = captureAppender("rpc-cross-player-capture", captured);
+		svcLogger.addAppender(appender);
+		try {
+			AtomicReference<String> insideBusiness = new AtomicReference<>();
+			Promise<Object> business = Promise.promise();
+			VertxRPCService<Object> crossSvc = new VertxRPCService<>(null, "s_rpc", ServerType.Cross, new DirectProcessor()) {
+				@Override
+				protected Object invokeCommand(Command command) {
+					insideBusiness.set(snapshotString());
+					return business.future();
+				}
+			};
+			MultiMap headers = MultiMap.caseInsensitiveMultiMap()
+					.add(LogContext.HDR_TRACE_ID, "tr_cross_1")
+					.add(LogContext.HDR_PLAYER_ID, "1001")
+					.add(LogContext.HDR_ACCOUNT_ID, "acc_1001")
+					.add(LogContext.HDR_SERVER_ID, "s1");
+			List<Integer> errors = new ArrayList<>();
+			// objectId=6006 (mockRpcMessage), headerPlayerId=1001 -> 归属必须为 6006 且清除 acc_1001
+			crossSvc.handleMessage(mockRpcMessage(headers, errors));
+			Assertions.assertEquals("tr_cross_1|6006|null|s1|example.Service.run", insideBusiness.get());
+			business.fail(new RuntimeException("cross player boom"));
+			Assertions.assertEquals(1, errors.size());
+			Assertions.assertEquals(1, captured.size());
+			Assertions.assertEquals("tr_cross_1|6006|null|s1|example.Service.run", captured.get(0));
+		} finally {
+			svcLogger.removeAppender(appender);
+			appender.stop();
+		}
+	}
+
 	private static String snapshotString() {
 		return String.join("|",
 				String.valueOf(LogContext.currentTraceId()),

@@ -33,6 +33,27 @@ public class LoggerManager {
 		if (initialized) {
 			return;
 		}
+		prepareProperties(nodeId, serverType);
+
+		// 配置log4j2配置文件路径
+		configureLog4j2();
+
+		// 仅游戏服需要预热 BI 流水文件，避免 LoginServer/CrossServer 向 Root 和 app.jsonl 刷出大量 null 行。
+		if (serverType == null || serverType == ServerType.Game) {
+			flushAll();
+		}
+		initialized = true;
+		System.out.println("LoggerManager initialized successfully.");
+	}
+
+	/**
+	 * 统一注入 Log4j2 与 JsonTemplateLayout 所需的默认系统属性（外部已显式传入 -D 时保留原值）。
+	 * 供本地配置加载与 Apollo 配置加载两条启动路径复用，避免出现 unknown/app/dev 回落。
+	 *
+	 * @param nodeId     物理节点 ID，可为空
+	 * @param serverType 服务类型，可为空
+	 */
+	public static void prepareProperties(String nodeId, ServerType serverType) {
 		// 提前设置异步 Logger 上下文选择器，避免 configureLog4j2() 之后的本地/单测首次初始化落回同步模式
 		setDefaultProperty("Log4jContextSelector", "org.apache.logging.log4j.core.async.AsyncLoggerContextSelector");
 
@@ -61,16 +82,6 @@ public class LoggerManager {
 		setDefaultProperty("LOG_SERVICE", resolveDefaultService(serverType));
 		setDefaultProperty("LOG_ENV", firstNonBlank(ConfigUtil.getConfig("server.run.mode"), ConfigUtil.getConfig("env"), "dev"));
 		setDefaultProperty("STRUCTURED_LOG_LEVEL", "INFO");
-
-		// 配置log4j2配置文件路径
-		configureLog4j2();
-
-		// 仅游戏服需要预热 BI 流水文件，避免 LoginServer/CrossServer 向 Root 和 app.jsonl 刷出大量 null 行。
-		if (serverType == null || serverType == ServerType.Game) {
-			flushAll();
-		}
-		initialized = true;
-		System.out.println("LoggerManager initialized successfully.");
 	}
 
 	/**

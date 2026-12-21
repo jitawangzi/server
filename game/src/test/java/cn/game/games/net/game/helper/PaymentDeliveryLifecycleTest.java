@@ -112,6 +112,60 @@ class PaymentDeliveryLifecycleTest {
         }
     }
 
+    /** 离线发货经过异步 sharedPaymentLoad 后仍需完整透传 trace_id / player_id / account_id / msg_name。 */
+    @Test void offlineShippingPropagatesLogContextAcrossSharedLoad() throws Exception {
+        try (Fixture f = new Fixture(false)) {
+            f.owner = null;
+            java.util.concurrent.atomic.AtomicReference<String> saveCtx = new java.util.concurrent.atomic.AtomicReference<>();
+            f.saveContextObserver = saveCtx;
+            try (cn.game.util.log.LogContext.Scope scope = cn.game.util.log.LogContext.push(
+                    "8291", "acc_ship", "s1", "tr_offline_ship_1", "0x7d000022", "PaymentOrderShipRequest")) {
+                f.ship();
+            }
+            Assertions.assertNull(cn.game.util.log.LogContext.currentTraceId());
+            f.owner = f.player;
+            f.loaded.complete(f.player);
+            f.captured(); f.commit(); f.flush();
+            Assertions.assertEquals(List.of(true), f.replies);
+            Assertions.assertEquals("tr_offline_ship_1|8291|acc_ship|s1|0x7d000022|PaymentOrderShipRequest", saveCtx.get());
+        }
+
+        // 加载失败时 .onFailure 告警日志同样保留 trace_id 与 player_id
+        org.apache.logging.log4j.core.Logger rootLogger =
+                (org.apache.logging.log4j.core.Logger) org.apache.logging.log4j.LogManager.getRootLogger();
+        List<String> capturedLogs = new CopyOnWriteArrayList<>();
+        org.apache.logging.log4j.core.appender.AbstractAppender appender =
+                new org.apache.logging.log4j.core.appender.AbstractAppender(
+                        "ship-fail-capture", null, null, false, org.apache.logging.log4j.core.config.Property.EMPTY_ARRAY) {
+                    @Override
+                    public void append(org.apache.logging.log4j.core.LogEvent event) {
+                        if (event.getMessage().getFormattedMessage().contains("充值加载或邮箱受理失败")) {
+                            var ctx = event.getContextData();
+                            capturedLogs.add(String.join("|",
+                                    java.util.Objects.toString(ctx.getValue(cn.game.util.log.LogContext.KEY_TRACE_ID), "null"),
+                                    java.util.Objects.toString(ctx.getValue(cn.game.util.log.LogContext.KEY_PLAYER_ID), "null"),
+                                    java.util.Objects.toString(ctx.getValue(cn.game.util.log.LogContext.KEY_ACCOUNT_ID), "null")));
+                        }
+                    }
+                };
+        appender.start();
+        rootLogger.addAppender(appender);
+        try (Fixture f = new Fixture(false)) {
+            f.owner = null;
+            try (cn.game.util.log.LogContext.Scope scope = cn.game.util.log.LogContext.push(
+                    "8291", "acc_ship_fail", "s1", "tr_offline_fail_1", "0x7d000022", "PaymentOrderShipRequest")) {
+                f.ship();
+            }
+            f.loaded.fail(new IllegalStateException("load failed"));
+            f.flush();
+            Assertions.assertEquals(List.of(false), f.replies);
+        } finally {
+            rootLogger.removeAppender(appender);
+            appender.stop();
+        }
+        Assertions.assertEquals(List.of("tr_offline_fail_1|8291|acc_ship_fail"), capturedLogs);
+    }
+
     /** 保存失败、结果不明和等待超时都只返回失败并保留原对象；迟到提交不追加成功。 */
     @Test void failedUnknownAndTimedOutSavesKeepResident() throws Exception {
         for (int mode = 0; mode < 3; mode++) {
@@ -288,6 +342,8 @@ class PaymentDeliveryLifecycleTest {
 
     /** 共用生产 Handler 与保存链路；真实库用例只替换 writer 与专用玩家行。 */
     static final class Fixture implements AutoCloseable {
+        /** 可选的保存阶段 MDC 观测槽。 */
+        java.util.concurrent.atomic.AtomicReference<String> saveContextObserver;
         /** 每个用例独享真实玩家邮箱。 */
         final TaskExecutorService executor = SaveMailboxFixture.create();
         final IdVirtualThreadProcessor processor = new IdVirtualThreadProcessor(executor);
@@ -397,6 +453,15 @@ class PaymentDeliveryLifecycleTest {
             @Override protected PlayerWriteGuard.Scope beginPaymentMutation(Player value) { return new PlayerWriteGuard.Scope(saves.beginMutation(id(), value)); }
             @Override protected Future<List<Object>> savePayment(Player value) {
                 Assertions.assertSame(player, value);
+                if (saveContextObserver != null) {
+                    saveContextObserver.set(String.join("|",
+                            String.valueOf(cn.game.util.log.LogContext.currentTraceId()),
+                            String.valueOf(cn.game.util.log.LogContext.currentPlayerId()),
+                            String.valueOf(cn.game.util.log.LogContext.currentAccountId()),
+                            String.valueOf(cn.game.util.log.LogContext.currentServerId()),
+                            String.valueOf(cn.game.util.log.LogContext.currentMsgId()),
+                            String.valueOf(cn.game.util.log.LogContext.currentMsgName())));
+                }
                 if (saveFailure == 1) { throw new IllegalStateException("capture failure"); }
                 if (saveFailure == 2) { return Future.succeededFuture(List.of()); }
                 Future<List<Object>> result = PlayerHelper.saveClientCache(id(), ignored -> owner, () -> single, saves,
