@@ -1,6 +1,7 @@
 package cn.game.games.core.guard;
 
 import java.lang.reflect.Array;
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.lang.reflect.ParameterizedType;
@@ -11,6 +12,7 @@ import java.util.Base64;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.Date;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -18,11 +20,14 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.SortedMap;
-import java.util.SortedSet;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.DoubleAdder;
+import java.util.concurrent.atomic.LongAdder;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -33,6 +38,7 @@ import com.google.protobuf.Message;
 
 import cn.game.core.guard.ArchitectureGuardExempt;
 import cn.game.core.guard.ArchitectureInvariantError;
+import cn.game.core.guard.GuardEnforcementMode;
 import cn.game.games.cache.base.DbEntity;
 import cn.game.games.cache.entity.Player;
 import cn.game.games.core.BasePlayerModule;
@@ -111,7 +117,7 @@ public final class PersistenceAuditSnapshotter {
 		if (clazz.isAnnotationPresent(JsonIgnoreType.class)) {
 			return false;
 		}
-		if (clazz.isAnnotationPresent(ArchitectureGuardExempt.class)) {
+		if (GuardEnforcementMode.isExemptForRule(clazz, ArchitectureGuardExempt.RULE_RUNTIME_PERSISTENCE_AUDIT)) {
 			return false;
 		}
 		return true;
@@ -178,7 +184,15 @@ public final class PersistenceAuditSnapshotter {
 		if (mappers == null || mappers.length == 0) {
 			return result;
 		}
-		Set<Class<?>> declaredMapperSet = Set.of(mappers);
+		Set<Class<?>> declaredMapperSet = new HashSet<>();
+		for (Class<?> mapper : mappers) {
+			if (mapper != null) {
+				declaredMapperSet.add(mapper);
+			}
+		}
+		if (declaredMapperSet.isEmpty()) {
+			return result;
+		}
 		IdentityHashMap<Object, Boolean> activeAncestors = new IdentityHashMap<>();
 		activeAncestors.put(module, Boolean.TRUE);
 		try {
@@ -229,6 +243,19 @@ public final class PersistenceAuditSnapshotter {
 		}
 		if (depth > MAX_DEPTH) {
 			return "<maxDepth>";
+		}
+		// 原子数值类继承 Number 但未覆写 equals，必须先提取快照值避免引用相等导致漏检或冷读假阳性
+		if (value instanceof AtomicInteger atomicInteger) {
+			return atomicInteger.get();
+		}
+		if (value instanceof AtomicLong atomicLong) {
+			return atomicLong.get();
+		}
+		if (value instanceof LongAdder longAdder) {
+			return longAdder.sum();
+		}
+		if (value instanceof DoubleAdder doubleAdder) {
+			return doubleAdder.sum();
 		}
 		if (value instanceof Boolean || value instanceof Number || value instanceof Character || value instanceof String) {
 			return value;
@@ -292,8 +319,8 @@ public final class PersistenceAuditSnapshotter {
 	private static Map<String, Object> convertMap(Map<?, ?> map, int depth, IdentityHashMap<Object, Boolean> activeAncestors) {
 		Map<String, Object> result = new LinkedHashMap<>();
 		List<Map.Entry<?, ?>> entries = new ArrayList<>(map.entrySet());
-		// 对非保序 Map 按键字符串排序，防止 CBOR 反序列化变更哈希桶顺序引发误报
-		if (!(map instanceof LinkedHashMap<?, ?>) && !(map instanceof SortedMap<?, ?>)) {
+		// 非保序 Map 或超限需截断时按键字典序排序，防止 HashMap 与 CBOR 反序列化后的 LinkedHashMap 截断子集不一致
+		if (entries.size() > MAX_ELEMENTS || (!(map instanceof LinkedHashMap<?, ?>) && !(map instanceof SortedMap<?, ?>))) {
 			entries.sort(Comparator.comparing(e -> e.getKey() == null ? "null" : String.valueOf(e.getKey())));
 		}
 		int count = 0;
@@ -312,20 +339,7 @@ public final class PersistenceAuditSnapshotter {
 
 	private static List<Object> convertSet(Set<?> set, int depth, IdentityHashMap<Object, Boolean> activeAncestors) {
 		List<Object> converted = new ArrayList<>(Math.min(set.size(), MAX_ELEMENTS + 1));
-		boolean ordered = set instanceof java.util.LinkedHashSet<?> || set instanceof SortedSet<?>;
-		if (ordered) {
-			int count = 0;
-			for (Object item : set) {
-				if (count >= MAX_ELEMENTS) {
-					converted.add(Map.of("_truncated", true, "_totalSize", set.size()));
-					break;
-				}
-				converted.add(toDeterministicSnapshot(item, depth + 1, activeAncestors));
-				count++;
-			}
-			return converted;
-		}
-		// 对非保序 Set 先转换为规范字符串排序后切片，确保跨反序列化顺序一致
+		// 统一按元素规范快照排序后切片，避免 LinkedHashSet 经 CBOR 反序列化为 HashSet 后顺序不一致引发假阳性
 		List<Object> allItems = new ArrayList<>(set.size());
 		for (Object item : set) {
 			allItems.add(toDeterministicSnapshot(item, depth + 1, activeAncestors));
@@ -416,7 +430,7 @@ public final class PersistenceAuditSnapshotter {
 		if (LEGACY_TRANSIENT_RUNTIME_FIELDS.contains(key)) {
 			return true;
 		}
-		if (field.isAnnotationPresent(ArchitectureGuardExempt.class)) {
+		if (GuardEnforcementMode.isExemptForRule(field, ArchitectureGuardExempt.RULE_RUNTIME_PERSISTENCE_AUDIT)) {
 			return true;
 		}
 		if (field.isAnnotationPresent(Deprecated.class) && field.isAnnotationPresent(JsonIgnore.class)) {
@@ -469,7 +483,9 @@ public final class PersistenceAuditSnapshotter {
 		}
 		Class<?> mapper = ENTITY_MAPPER_CACHE.computeIfAbsent(entityClass, cls -> {
 			try {
-				DbEntity sample = (DbEntity) cls.getDeclaredConstructor().newInstance();
+				Constructor<?> ctor = cls.getDeclaredConstructor();
+				ctor.setAccessible(true);
+				DbEntity sample = (DbEntity) ctor.newInstance();
 				Class<?> resolved = sample.getMapperClass();
 				return resolved != null ? resolved : NO_MAPPER;
 			} catch (Throwable t) {

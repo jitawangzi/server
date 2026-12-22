@@ -3,8 +3,11 @@ package cn.game.games.core.guard;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.lang.instrument.Instrumentation;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.jar.Attributes;
 import java.util.jar.JarOutputStream;
 import java.util.jar.Manifest;
@@ -119,13 +122,12 @@ public final class ModuleMailboxGuardInstaller {
 	}
 
 	private static Instrumentation selfAttachDynamicAgent() {
-		Path tempJar = null;
 		VirtualMachine vm = null;
 		try {
-			tempJar = createMinimalAgentJar();
+			Path agentJar = getOrCreateSharedAgentJar();
 			String pid = Long.toString(ProcessHandle.current().pid());
 			vm = VirtualMachine.attach(pid);
-			vm.loadAgent(tempJar.toAbsolutePath().toString());
+			vm.loadAgent(agentJar.toAbsolutePath().toString());
 			return DynamicGuardAgentBridge.getInstrumentation();
 		} catch (Throwable t) {
 			log.warn("动态自挂载架构守卫 Agent 失败，可能受 -Djdk.attach.allowAttachSelf 限制", t);
@@ -138,13 +140,21 @@ public final class ModuleMailboxGuardInstaller {
 					log.warn("动态自挂载架构守卫 Agent 后 detach 异常", e);
 				}
 			}
-			if (tempJar != null) {
-				tempJar.toFile().deleteOnExit();
-			}
 		}
 	}
 
-	private static Path createMinimalAgentJar() throws IOException {
+	/**
+	 * 获取或原子创建固定版本名的共享最小 Manifest Agent JAR，避免 Windows 句柄锁定导致临时目录无限堆积。
+	 *
+	 * @return 可用于 {@link VirtualMachine#loadAgent(String)} 的 JAR 路径
+	 * @throws IOException 临时文件写入或移动失败时抛出
+	 */
+	private static Path getOrCreateSharedAgentJar() throws IOException {
+		Path tempDir = Path.of(System.getProperty("java.io.tmpdir"));
+		Path targetJar = tempDir.resolve("arch-guard-agent-v1.jar");
+		if (Files.isRegularFile(targetJar) && Files.size(targetJar) > 0L) {
+			return targetJar;
+		}
 		Manifest manifest = new Manifest();
 		Attributes attrs = manifest.getMainAttributes();
 		attrs.put(Attributes.Name.MANIFEST_VERSION, "1.0");
@@ -152,13 +162,28 @@ public final class ModuleMailboxGuardInstaller {
 		attrs.putValue("Can-Redefine-Classes", "true");
 		attrs.putValue("Can-Retransform-Classes", "true");
 
-		Path jarPath = Files.createTempFile("arch-guard-agent-", ".jar");
-		try (OutputStream os = Files.newOutputStream(jarPath);
-				JarOutputStream jos = new JarOutputStream(os, manifest)) {
-			jos.flush();
+		Path stagingJar = Files.createTempFile(tempDir, "arch-guard-agent-staging-", ".jar");
+		try {
+			try (OutputStream os = Files.newOutputStream(stagingJar);
+					JarOutputStream jos = new JarOutputStream(os, manifest)) {
+				jos.flush();
+			}
+			try {
+				Files.move(stagingJar, targetJar, StandardCopyOption.ATOMIC_MOVE);
+			} catch (AtomicMoveNotSupportedException e) {
+				log.warn("当前文件系统不支持原子移动 Agent JAR，回退普通移动 target={}", targetJar, e);
+				Files.move(stagingJar, targetJar);
+			} catch (FileAlreadyExistsException e) {
+				log.warn("共享 Agent JAR 已被并发进程创建，直接复用 target={}", targetJar, e);
+			}
+			return targetJar;
+		} finally {
+			try {
+				Files.deleteIfExists(stagingJar);
+			} catch (IOException e) {
+				log.warn("清理 Agent JAR 暂存文件失败 path={}", stagingJar, e);
+			}
 		}
-		jarPath.toFile().deleteOnExit();
-		return jarPath;
 	}
 
 	private static int retransformLoadedModuleSubclasses(Instrumentation inst) {
@@ -171,7 +196,7 @@ public final class ModuleMailboxGuardInstaller {
 			if (clazz == null || clazz == BasePlayerModule.class || clazz.isInterface()) {
 				continue;
 			}
-			if (!BasePlayerModule.class.isAssignableFrom(clazz)) {
+			if (!isRetransformTargetClass(clazz)) {
 				continue;
 			}
 			if (!inst.isModifiableClass(clazz)) {
@@ -186,5 +211,30 @@ public final class ModuleMailboxGuardInstaller {
 			}
 		}
 		return count;
+	}
+
+	private static boolean isRetransformTargetClass(Class<?> clazz) {
+		if (BasePlayerModule.class.isAssignableFrom(clazz)) {
+			return true;
+		}
+		String name = clazz.getName();
+		if (!name.startsWith("cn.game.") || !name.contains("$")) {
+			return false;
+		}
+		try {
+			Class<?> nestHost = clazz.getNestHost();
+			if (nestHost != null && nestHost != clazz && nestHost != BasePlayerModule.class
+					&& BasePlayerModule.class.isAssignableFrom(nestHost)) {
+				return true;
+			}
+		} catch (LinkageError e) {
+			log.warn("读取类 NestHost 失败，跳过嵌套类重转换判定 class={}", name, e);
+		}
+		for (Class<?> enclosing = clazz.getEnclosingClass(); enclosing != null; enclosing = enclosing.getEnclosingClass()) {
+			if (enclosing != BasePlayerModule.class && BasePlayerModule.class.isAssignableFrom(enclosing)) {
+				return true;
+			}
+		}
+		return false;
 	}
 }

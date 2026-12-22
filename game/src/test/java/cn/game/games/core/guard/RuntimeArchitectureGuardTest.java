@@ -16,6 +16,8 @@ import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -28,6 +30,9 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.DoubleAdder;
+import java.util.concurrent.atomic.LongAdder;
 import java.util.function.Supplier;
 
 import org.junit.jupiter.api.AfterEach;
@@ -48,6 +53,7 @@ import cn.game.core.execute.TaskExecutionConfig;
 import cn.game.core.execute.TaskExecutorService;
 import cn.game.core.execute.error.ErrorHandler;
 import cn.game.core.execute.error.ErrorPolicy;
+import cn.game.core.guard.ArchitectureGuardExempt;
 import cn.game.core.guard.ArchitectureInvariantError;
 import cn.game.core.guard.ExemptionReason;
 import cn.game.core.guard.GuardEnforcementMode;
@@ -1783,5 +1789,359 @@ public class RuntimeArchitectureGuardTest {
 		/** JsonIgnore 嵌套字段应被 depth >= 1 跳过 */
 		@JsonIgnore
 		private final String ignored = "skip";
+	}
+
+	/**
+	 * 验证第一轮外部代码审核修复：
+	 * 1) nanoTime 限频初始化兼容负数原点并保证首次告警必出；
+	 * 2) Atomic 数值类、LinkedHashSet 与超 200 条 HashMap 确定性快照一致性；
+	 * 3) @ArchitectureGuardExempt 按 rules 精确生效（静态豁免不得误关运行时审计）；
+	 * 4) ServerContext 环境变量名 ENV_SERVER_RUN_MODE == SERVER_RUN_MODE；
+	 * 5) CBOR 压缩/解压失败走 ArchitectureInvariantError（DEV WARN_ONLY 不打崩请求）；
+	 * 6) Nestmate 内部匿名类写外部模块 private 字段受字节码守卫拦截；
+	 * 7) Mapper 数组容错（null/重复）、包私有 DbEntity 无参构造与请求期懒创建模块纳入闭环审计。
+	 */
+	@Test
+	public void testAuditRound1FixesSnapshotExemptCborEnvNestedClassAndLazyModule() throws Exception {
+		Assertions.assertTrue(ModuleMailboxGuardInstaller.installIfEligible()
+				&& ModuleMailboxGuardInstaller.isBytecodeGuardInstrumented(),
+				"字节码守卫必须处于激活就绪状态");
+
+		// 1) nanoTime 限频初始值不得为 0L（否则负数原点或 < 1s 时吞掉告警）
+		Field lastDevLogField = ModuleFieldAccessGuard.class.getDeclaredField("LAST_DEV_READ_LOG_NANOS");
+		lastDevLogField.setAccessible(true);
+		AtomicLong lastDevLog = (AtomicLong) lastDevLogField.get(null);
+		Assertions.assertNotEquals(0L, lastDevLog.get(), "DEV 限频时间戳不得硬编码初始化为 0L");
+
+		// 2) AtomicInteger / AtomicLong / LongAdder / DoubleAdder 值快照，避免引用相等漏检或假阳性
+		AtomicInteger ai1 = new AtomicInteger(1);
+		AtomicInteger ai2 = new AtomicInteger(2);
+		AtomicLong al1 = new AtomicLong(10L);
+		AtomicLong al2 = new AtomicLong(20L);
+		LongAdder la = new LongAdder();
+		la.add(5L);
+		DoubleAdder da = new DoubleAdder();
+		da.add(3.5d);
+		Assertions.assertEquals(1, PersistenceAuditSnapshotter.toDeterministicSnapshot(ai1, 1, new IdentityHashMap<>()));
+		Assertions.assertNotEquals(
+				PersistenceAuditSnapshotter.toDeterministicSnapshot(ai1, 1, new IdentityHashMap<>()),
+				PersistenceAuditSnapshotter.toDeterministicSnapshot(ai2, 1, new IdentityHashMap<>()));
+		Assertions.assertNotEquals(
+				PersistenceAuditSnapshotter.toDeterministicSnapshot(al1, 1, new IdentityHashMap<>()),
+				PersistenceAuditSnapshotter.toDeterministicSnapshot(al2, 1, new IdentityHashMap<>()));
+		Assertions.assertEquals(5L, PersistenceAuditSnapshotter.toDeterministicSnapshot(la, 1, new IdentityHashMap<>()));
+		Assertions.assertEquals(3.5d, PersistenceAuditSnapshotter.toDeterministicSnapshot(da, 1, new IdentityHashMap<>()));
+
+		// LinkedHashSet 与 HashSet 顺序差异不得产生假阳性
+		Set<Integer> linkedSet = new LinkedHashSet<>();
+		linkedSet.add(2);
+		linkedSet.add(1);
+		Set<Integer> hashSet = new HashSet<>(Set.of(1, 2));
+		Assertions.assertEquals(
+				PersistenceAuditSnapshotter.toDeterministicSnapshot(linkedSet, 1, new IdentityHashMap<>()),
+				PersistenceAuditSnapshotter.toDeterministicSnapshot(hashSet, 1, new IdentityHashMap<>()));
+
+		// HashMap (>200) 与反序插入的 LinkedHashMap (>200) 截断子集必须一致
+		Map<String, Integer> bigHashMap = new HashMap<>();
+		Map<String, Integer> bigLinkedMap = new LinkedHashMap<>();
+		for (int i = 0; i < PersistenceAuditSnapshotter.MAX_ELEMENTS + 25; i++) {
+			String k = String.format("k_%03d", i);
+			bigHashMap.put(k, i);
+		}
+		for (int i = PersistenceAuditSnapshotter.MAX_ELEMENTS + 24; i >= 0; i--) {
+			String k = String.format("k_%03d", i);
+			bigLinkedMap.put(k, i);
+		}
+		Assertions.assertEquals(
+				PersistenceAuditSnapshotter.toDeterministicSnapshot(bigHashMap, 1, new IdentityHashMap<>()),
+				PersistenceAuditSnapshotter.toDeterministicSnapshot(bigLinkedMap, 1, new IdentityHashMap<>()));
+
+		// 4) POSIX 环境变量名对齐 DC-05
+		Assertions.assertEquals("SERVER_RUN_MODE", ServerContext.ENV_SERVER_RUN_MODE);
+
+		// 3) 静态豁免不得误关运行时审计，精确声明运行时规则才放行
+		StaticOnlyExemptModule staticOnlyModule = new StaticOnlyExemptModule();
+		Assertions.assertTrue(PersistenceAuditSnapshotter.isMainDomainAuditable(staticOnlyModule),
+				"仅声明静态规则豁免的模块仍必须参与主表持久化审计");
+		Map<String, Object> staticOnlySnap = PersistenceAuditSnapshotter.extractMainDomainSnapshot(staticOnlyModule);
+		Assertions.assertNotNull(staticOnlySnap);
+		Assertions.assertTrue(staticOnlySnap.containsKey("trackedField"),
+				"仅声明静态规则豁免的字段仍必须被主表快照采集");
+		Assertions.assertFalse(PersistenceAuditSnapshotter.isMainDomainAuditable(new RuntimePersistenceExemptModule()),
+				"显式声明 RULE_RUNTIME_PERSISTENCE_AUDIT 的模块应跳过主表持久化审计");
+
+		// 7a) Mapper 数组含 null 与重复项不得抛出 NPE / IAE；7b) 包私有无参构造 DbEntity 应可解析 Mapper
+		DupNullMapperStandaloneModule dupMapperModule = new DupNullMapperStandaloneModule();
+		Field mapperField = BasePlayerModule.class.getDeclaredField("defaultDbMapperClass");
+		mapperField.setAccessible(true);
+		mapperField.set(dupMapperModule, new Class<?>[] { MailMapper.class, MailMapper.class, null });
+		Map<Class<?>, Map<String, Object>> standaloneSnap = PersistenceAuditSnapshotter.extractStandaloneByMapper(dupMapperModule);
+		Assertions.assertTrue(standaloneSnap.containsKey(MailMapper.class),
+				"重复/含 null 的 Mapper 数组与包私有构造 DbEntity 应正常解析出 MailMapper 子快照");
+
+		// 6) Nestmate 匿名内部类跨串行域写入外部模块 private 字段必须抛 ArchitectureInvariantError
+		NestedTargetModule nestedModule = new NestedTargetModule();
+		Player sandboxPlayer = SandboxExecutionGuard.acquireSandboxPlayer(GUARD_TEST_PLAYER_ID, 0x15);
+		try {
+			MailboxExecutionScope.runWithExemption(ExemptionReason.INIT_AND_LOAD, () -> {
+				nestedModule.attachForTest(sandboxPlayer, GUARD_TEST_PLAYER_ID);
+			});
+			MailboxExecutionScope.runWithEntity(GUARD_TEST_PLAYER_ID, () -> nestedModule.writeViaAnonymousRunnable(42));
+			Assertions.assertEquals(42, MailboxExecutionScope.callWithEntity(GUARD_TEST_PLAYER_ID, nestedModule::readSecret));
+			ArchitectureInvariantError nestedErr = Assertions.assertThrows(ArchitectureInvariantError.class,
+					() -> MailboxExecutionScope.runWithEntity(OTHER_PLAYER_ID, () -> nestedModule.writeViaAnonymousRunnable(99)),
+					"匿名内部类跨玩家直改外部模块 private 字段必须触发 MAILBOX_WRITE_VIOLATION");
+			Assertions.assertEquals(ModuleFieldAccessGuard.CODE_MAILBOX_WRITE_VIOLATION, nestedErr.getInvariantCode());
+
+			// 3b) 仅声明静态豁免的 Handler 不得跳过 RequestInvariantAuditor
+			IProtocol<?> dummyProtocol = new ProtobufProtocol(
+					PbProtocol.ShopItemListRequest_15000001, PlayerHeartbeatRequest_01000005.getDefaultInstance(), 1);
+			RequestInvariantAuditor.RequestAuditSession staticHandlerSession =
+					RequestInvariantAuditor.beginRequest(new StaticOnlyExemptHandler(), sandboxPlayer, dummyProtocol);
+			Assertions.assertNotNull(staticHandlerSession, "仅豁免静态规则的 Handler 不得绕过运行时请求审计");
+			RequestInvariantAuditor.endRequestAndVerify(staticHandlerSession, null);
+
+			Assertions.assertNull(
+					RequestInvariantAuditor.beginRequest(new RuntimeRequestExemptHandler(), sandboxPlayer, dummyProtocol),
+					"显式声明 RULE_RUNTIME_REQUEST_AUDIT 的 Handler 应跳过运行时请求审计");
+
+			// 5) CBOR 序列化失败在 FAIL_FAST 下必抛 ArchitectureInvariantError，在 DEV WARN_ONLY 下不得打崩请求
+			String lazyBadKey = "audit_round1_throwing_cbor_module";
+			RequestInvariantAuditor.RequestAuditSession cborFailSession =
+					RequestInvariantAuditor.beginRequest(new StaticOnlyExemptHandler(), sandboxPlayer, dummyProtocol);
+			Assertions.assertNotNull(cborFailSession);
+			RequestInvariantAuditor.markInvokerEntered(true);
+			// 7c) 请求期懒创建的可审计模块（beforeMain == null）必须被纳入核验并检出 CBOR 失败
+			ThrowingCborAuditModule failMod1 = new ThrowingCborAuditModule();
+			failMod1.enableFailOnSerialize();
+			sandboxPlayer.getModules().put(lazyBadKey, failMod1);
+			try {
+				ArchitectureInvariantError cborErr = Assertions.assertThrows(ArchitectureInvariantError.class,
+						() -> RequestInvariantAuditor.endRequestAndVerify(cborFailSession, null),
+						"CBOR 序列化失败必须转换为 ArchitectureInvariantError(PERSISTENCE_ROUNDTRIP_MISMATCH)");
+				Assertions.assertEquals(RequestInvariantAuditor.CODE_PERSISTENCE_ROUNDTRIP_MISMATCH, cborErr.getInvariantCode());
+
+				// 切换 DEV (WARN_ONLY) 复测：不得抛出 RuntimeException 或 ArchitectureInvariantError
+				sandboxPlayer.getModules().remove(lazyBadKey);
+				System.setProperty(ServerContext.SERVER_RUN_MODE, RunMode.DEV.name());
+				ServerContext.getInstance().setRunMode();
+				RequestInvariantAuditor.RequestAuditSession devSession =
+						RequestInvariantAuditor.beginRequest(new StaticOnlyExemptHandler(), sandboxPlayer, dummyProtocol);
+				Assertions.assertNotNull(devSession);
+				RequestInvariantAuditor.markInvokerEntered(true);
+				ThrowingCborAuditModule failMod2 = new ThrowingCborAuditModule();
+				failMod2.enableFailOnSerialize();
+				sandboxPlayer.getModules().put(lazyBadKey, failMod2);
+				Assertions.assertDoesNotThrow(() -> RequestInvariantAuditor.endRequestAndVerify(devSession, null),
+						"DEV WARN_ONLY 模式下 CBOR 失败仅记 ERROR 不得打崩请求");
+			} finally {
+				sandboxPlayer.getModules().remove(lazyBadKey);
+				System.setProperty(ServerContext.SERVER_RUN_MODE, RunMode.TEST.name());
+				ServerContext.getInstance().setRunMode();
+			}
+		} finally {
+			SandboxExecutionGuard.releaseSandboxPlayer(sandboxPlayer);
+		}
+	}
+
+	/** 仅豁免静态单例规则的模块（仍必须接受运行时主表持久化审计） */
+	@ArchitectureGuardExempt(rules = { "ARCH_STATELESS_SINGLETON" }, reason = "仅用于验证静态豁免不绕过运行时审计")
+	public static class StaticOnlyExemptModule extends BasePlayerModule {
+		@ArchitectureGuardExempt(rules = { "ARCH_STATELESS_SINGLETON" }, reason = "仅用于验证字段级静态豁免不绕过主表快照采集")
+		private int trackedField = 1;
+
+		public StaticOnlyExemptModule() {
+		}
+
+		@Override
+		public void buildPlayerAllInfo(PlayerAllInfo.Builder builder) {
+		}
+
+		@Override
+		public EventTypeEnum[] getEventTypes() {
+			return null;
+		}
+
+		@Override
+		public void handleEvent(PlayerEvent event) {
+		}
+	}
+
+	/** 显式豁免运行时持久化审计的模块 */
+	@ArchitectureGuardExempt(rules = { ArchitectureGuardExempt.RULE_RUNTIME_PERSISTENCE_AUDIT }, reason = "测试运行时持久化豁免规则精确匹配")
+	public static class RuntimePersistenceExemptModule extends BasePlayerModule {
+		public RuntimePersistenceExemptModule() {
+		}
+
+		@Override
+		public void buildPlayerAllInfo(PlayerAllInfo.Builder builder) {
+		}
+
+		@Override
+		public EventTypeEnum[] getEventTypes() {
+			return null;
+		}
+
+		@Override
+		public void handleEvent(PlayerEvent event) {
+		}
+	}
+
+	/** 仅豁免静态单例规则的 Handler（不得绕过 RequestInvariantAuditor） */
+	@ArchitectureGuardExempt(rules = { "ARCH_STATELESS_SINGLETON" }, reason = "仅用于验证静态豁免不绕过请求级运行时审计")
+	public static class StaticOnlyExemptHandler extends GameBaseHandler {
+		@Override
+		protected void inititialize() {
+		}
+
+		@Override
+		protected int getModule() {
+			return 0x15;
+		}
+	}
+
+	/** 显式豁免运行时请求审计的 Handler */
+	@ArchitectureGuardExempt(rules = { ArchitectureGuardExempt.RULE_RUNTIME_REQUEST_AUDIT }, reason = "测试运行时请求总豁免规则精确匹配")
+	public static class RuntimeRequestExemptHandler extends GameBaseHandler {
+		@Override
+		protected void inititialize() {
+		}
+
+		@Override
+		protected int getModule() {
+			return 0x15;
+		}
+	}
+
+	/** 用于验证匿名内部类（Nestmate）写入外部模块 private 字段受守卫拦截的测试模块 */
+	public static class NestedTargetModule extends BasePlayerModule {
+		private int secret;
+
+		public NestedTargetModule() {
+		}
+
+		void attachForTest(Player owner, long id) {
+			this.player = owner;
+			this.playerId = id;
+			try {
+				Field initialField = BasePlayerModule.class.getDeclaredField("initial");
+				initialField.setAccessible(true);
+				initialField.setBoolean(this, true);
+			} catch (Exception e) {
+				throw new IllegalStateException("初始化测试模块标记失败", e);
+			}
+		}
+
+		void writeViaAnonymousRunnable(int value) {
+			Runnable r = new Runnable() {
+				@Override
+				public void run() {
+					NestedTargetModule.this.secret = value;
+				}
+			};
+			r.run();
+		}
+
+		int readSecret() {
+			return this.secret;
+		}
+
+		@Override
+		public void buildPlayerAllInfo(PlayerAllInfo.Builder builder) {
+		}
+
+		@Override
+		public EventTypeEnum[] getEventTypes() {
+			return null;
+		}
+
+		@Override
+		public void handleEvent(PlayerEvent event) {
+		}
+	}
+
+	/** 提供合法无参构造（避免破坏 Player.<clinit> 全量模块扫描），仅在显式开关打开时触发 CBOR 序列化异常 */
+	public static class ThrowingCborAuditModule extends BasePlayerModule {
+		private int value = 1;
+		private boolean failOnSerialize;
+
+		public ThrowingCborAuditModule() {
+		}
+
+		void enableFailOnSerialize() {
+			this.failOnSerialize = true;
+		}
+
+		@com.fasterxml.jackson.annotation.JsonProperty("boom")
+		public String getBoom() {
+			if (this.failOnSerialize) {
+				throw new IllegalStateException("simulated CBOR serialization failure");
+			}
+			return "ok";
+		}
+
+		@com.fasterxml.jackson.annotation.JsonProperty("boom")
+		public void setBoom(String ignored) {
+		}
+
+		@Override
+		public void buildPlayerAllInfo(PlayerAllInfo.Builder builder) {
+		}
+
+		@Override
+		public EventTypeEnum[] getEventTypes() {
+			return null;
+		}
+
+		@Override
+		public void handleEvent(PlayerEvent event) {
+		}
+	}
+
+	/** 具备包私有无参构造器的测试独立表实体 */
+	public static class PackagePrivateDbEntity implements cn.game.games.cache.base.DbEntity {
+		PackagePrivateDbEntity() {
+		}
+
+		@Override
+		public Object primaryKey() {
+			return 1L;
+		}
+
+		@Override
+		public Class<?> getMapperClass() {
+			return MailMapper.class;
+		}
+	}
+
+	/** 返回含重复与 null 元素 Mapper 数组的独立表测试模块 */
+	public static class DupNullMapperStandaloneModule extends BasePlayerModule {
+		private transient PackagePrivateDbEntity entity = new PackagePrivateDbEntity();
+
+		public DupNullMapperStandaloneModule() {
+		}
+
+		@Override
+		public boolean alwaysStoreDataInStandaloneTable() {
+			return true;
+		}
+
+		@Override
+		protected Class<?>[] defaultDbMapperClass() {
+			return new Class<?>[] { MailMapper.class, MailMapper.class, null };
+		}
+
+		@Override
+		public void buildPlayerAllInfo(PlayerAllInfo.Builder builder) {
+		}
+
+		@Override
+		public EventTypeEnum[] getEventTypes() {
+			return null;
+		}
+
+		@Override
+		public void handleEvent(PlayerEvent event) {
+		}
 	}
 }

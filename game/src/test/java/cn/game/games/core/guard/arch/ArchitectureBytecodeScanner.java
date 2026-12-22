@@ -7,12 +7,15 @@ import java.lang.classfile.AnnotationValue;
 import java.lang.classfile.Attributes;
 import java.lang.classfile.ClassFile;
 import java.lang.classfile.ClassModel;
+import java.lang.classfile.ClassSignature;
 import java.lang.classfile.CodeElement;
 import java.lang.classfile.CodeModel;
 import java.lang.classfile.FieldModel;
 import java.lang.classfile.Instruction;
 import java.lang.classfile.MethodModel;
+import java.lang.classfile.MethodSignature;
 import java.lang.classfile.Opcode;
+import java.lang.classfile.Signature;
 import java.lang.classfile.attribute.RuntimeVisibleAnnotationsAttribute;
 import java.lang.classfile.attribute.SignatureAttribute;
 import java.lang.classfile.constantpool.ClassEntry;
@@ -108,11 +111,22 @@ public final class ArchitectureBytecodeScanner {
 	 * @return 检出的全部违规列表
 	 */
 	public static List<ArchViolation> scanDefaultModules(Path repoRoot) {
+		return scanDefaultModules(repoRoot, Collections.emptySet());
+	}
+
+	/**
+	 * 扫描全工程默认的 5 个模块生产类输出目录（支持传入基线中已备案的合法豁免白名单）。
+	 *
+	 * @param repoRoot 仓库根目录
+	 * @param approvedExemptAllowlist 已备案的合法豁免 {@code ownerClass|memberSignature} 集合
+	 * @return 检出的全部违规列表
+	 */
+	public static List<ArchViolation> scanDefaultModules(Path repoRoot, Set<String> approvedExemptAllowlist) {
 		List<Path> dirs = new ArrayList<>(DEFAULT_MODULES.size());
 		for (String module : DEFAULT_MODULES) {
 			dirs.add(repoRoot.resolve(module).resolve("target").resolve("classes"));
 		}
-		return scanDirectories(dirs, Collections.emptySet());
+		return scanDirectories(dirs, approvedExemptAllowlist);
 	}
 
 	/**
@@ -191,32 +205,50 @@ public final class ArchitectureBytecodeScanner {
 			String internalName = model.thisClass().asInternalName();
 			String ownerClass = internalName.replace('/', '.');
 
-			checkExemptAnnotations(model, ownerClass, approvedExemptAllowlist, violations);
-			checkForbiddenApis(model, internalName, ownerClass, index, violations);
-			checkStatelessSingleton(model, internalName, ownerClass, index, violations);
-			checkCrossBoundary(model, ownerClass, index, violations);
-			checkPersistenceWiring(model, internalName, ownerClass, index, dbEntityToMapper, violations);
-			checkProdTestIsolation(model, ownerClass, violations);
+			Map<String, Set<String>> effectiveExemptRules = new HashMap<>();
+			checkExemptAnnotations(model, ownerClass, approvedExemptAllowlist, effectiveExemptRules, violations);
+			checkForbiddenApis(model, internalName, ownerClass, index, effectiveExemptRules, violations);
+			checkStatelessSingleton(model, internalName, ownerClass, index, effectiveExemptRules, violations);
+			checkCrossBoundary(model, ownerClass, index, effectiveExemptRules, violations);
+			checkPersistenceWiring(model, internalName, ownerClass, index, dbEntityToMapper, effectiveExemptRules, violations);
+			checkProdTestIsolation(model, ownerClass, effectiveExemptRules, violations);
 		}
 		return violations;
+	}
+
+	private static boolean isExempted(
+			Map<String, Set<String>> effectiveExemptRules,
+			String ownerClass,
+			String memberSig,
+			GuardRuleId ruleId) {
+		Set<String> classRules = effectiveExemptRules.get(ownerClass + "|<class>");
+		if (classRules != null && classRules.contains(ruleId.name())) {
+			return true;
+		}
+		if (memberSig != null && !"<class>".equals(memberSig)) {
+			Set<String> memberRules = effectiveExemptRules.get(ownerClass + "|" + memberSig);
+			return memberRules != null && memberRules.contains(ruleId.name());
+		}
+		return false;
 	}
 
 	private static void checkExemptAnnotations(
 			ClassModel model,
 			String ownerClass,
 			Set<String> approvedExemptAllowlist,
+			Map<String, Set<String>> effectiveExemptRules,
 			List<ArchViolation> violations) {
 		validateExemptOn(model.findAttribute(Attributes.runtimeVisibleAnnotations()), ownerClass, "<class>",
-				approvedExemptAllowlist, violations);
+				approvedExemptAllowlist, effectiveExemptRules, violations);
 		for (FieldModel field : model.fields()) {
 			String memberSig = field.fieldName().stringValue() + ":" + field.fieldType().stringValue();
 			validateExemptOn(field.findAttribute(Attributes.runtimeVisibleAnnotations()), ownerClass, memberSig,
-					approvedExemptAllowlist, violations);
+					approvedExemptAllowlist, effectiveExemptRules, violations);
 		}
 		for (MethodModel method : model.methods()) {
 			String memberSig = method.methodName().stringValue() + method.methodType().stringValue();
 			validateExemptOn(method.findAttribute(Attributes.runtimeVisibleAnnotations()), ownerClass, memberSig,
-					approvedExemptAllowlist, violations);
+					approvedExemptAllowlist, effectiveExemptRules, violations);
 		}
 	}
 
@@ -225,6 +257,7 @@ public final class ArchitectureBytecodeScanner {
 			String ownerClass,
 			String memberSig,
 			Set<String> approvedExemptAllowlist,
+			Map<String, Set<String>> effectiveExemptRules,
 			List<ArchViolation> violations) {
 		if (attrOpt.isEmpty()) {
 			return;
@@ -260,6 +293,11 @@ public final class ArchitectureBytecodeScanner {
 						memberSig,
 						"INVALID_EXEMPT:" + (badRules ? "emptyRules" : badReason ? "weakReason" : "unregistered"),
 						"非法 @ArchitectureGuardExempt：必须声明非空 rules、不少于10字的具体技术 reason 并在基线备案"));
+			} else {
+				Set<String> registeredRules = effectiveExemptRules.computeIfAbsent(allowKey, ignored -> new HashSet<>());
+				for (String r : rules) {
+					registeredRules.add(r.trim());
+				}
 			}
 		}
 	}
@@ -269,7 +307,11 @@ public final class ArchitectureBytecodeScanner {
 			String internalName,
 			String ownerClass,
 			Map<String, ClassModel> index,
+			Map<String, Set<String>> effectiveExemptRules,
 			List<ArchViolation> violations) {
+		if (isExempted(effectiveExemptRules, ownerClass, "<class>", GuardRuleId.ARCH_FORBIDDEN_API)) {
+			return;
+		}
 		boolean isDateUtil = "cn.game.util.DateUtil".equals(ownerClass);
 		boolean isHotUpdateAgent = "cn.game.hotupdate.agent.HotUpdateAgent".equals(ownerClass);
 		boolean isRnd = "cn.game.util.Rnd".equals(ownerClass);
@@ -286,6 +328,9 @@ public final class ArchitectureBytecodeScanner {
 				continue;
 			}
 			String memberSig = method.methodName().stringValue() + method.methodType().stringValue();
+			if (isExempted(effectiveExemptRules, ownerClass, memberSig, GuardRuleId.ARCH_FORBIDDEN_API)) {
+				continue;
+			}
 			for (CodeElement elem : codeOpt.get()) {
 				if (elem instanceof FieldInstruction fi) {
 					String targetOwner = fi.owner().asInternalName();
@@ -346,8 +391,12 @@ public final class ArchitectureBytecodeScanner {
 			String internalName,
 			String ownerClass,
 			Map<String, ClassModel> index,
+			Map<String, Set<String>> effectiveExemptRules,
 			List<ArchViolation> violations) {
 		if (ownerClass.startsWith("cn.game.protocol.generated.")) {
+			return;
+		}
+		if (isExempted(effectiveExemptRules, ownerClass, "<class>", GuardRuleId.ARCH_STATELESS_SINGLETON)) {
 			return;
 		}
 		int classFlags = model.flags().flagsMask();
@@ -373,6 +422,9 @@ public final class ArchitectureBytecodeScanner {
 				continue;
 			}
 			String memberSig = field.fieldName().stringValue() + ":" + fieldDesc;
+			if (isExempted(effectiveExemptRules, ownerClass, memberSig, GuardRuleId.ARCH_STATELESS_SINGLETON)) {
+				continue;
+			}
 			violations.add(new ArchViolation(
 					GuardRuleId.ARCH_STATELESS_SINGLETON,
 					ownerClass,
@@ -426,9 +478,13 @@ public final class ArchitectureBytecodeScanner {
 			ClassModel model,
 			String ownerClass,
 			Map<String, ClassModel> index,
+			Map<String, Set<String>> effectiveExemptRules,
 			List<ArchViolation> violations) {
 		if (!ownerClass.startsWith("cn.game.games.net.game.")
 				|| ownerClass.startsWith("cn.game.games.net.game.gm.acceptance.")) {
+			return;
+		}
+		if (isExempted(effectiveExemptRules, ownerClass, "<class>", GuardRuleId.ARCH_CROSS_BOUNDARY)) {
 			return;
 		}
 		String selfInternal = model.thisClass().asInternalName();
@@ -459,20 +515,22 @@ public final class ArchitectureBytecodeScanner {
 			}
 			String raw = ce.asInternalName();
 			if (raw.startsWith("[")) {
-				extractObjectTypesFromDescriptor(raw, targets);
+				extractObjectTypesFromFieldSignature(raw, targets);
 			} else {
 				targets.add(raw);
 			}
 		}
+		model.findAttribute(Attributes.signature())
+				.ifPresent(sig -> extractObjectTypesFromClassSignature(sig.signature().stringValue(), targets));
 		for (FieldModel field : model.fields()) {
-			extractObjectTypesFromDescriptor(field.fieldType().stringValue(), targets);
+			extractObjectTypesFromFieldSignature(field.fieldType().stringValue(), targets);
 			field.findAttribute(Attributes.signature())
-					.ifPresent(sig -> extractObjectTypesFromDescriptor(sig.signature().stringValue(), targets));
+					.ifPresent(sig -> extractObjectTypesFromFieldSignature(sig.signature().stringValue(), targets));
 		}
 		for (MethodModel method : model.methods()) {
-			extractObjectTypesFromDescriptor(method.methodType().stringValue(), targets);
+			extractObjectTypesFromMethodSignature(method.methodType().stringValue(), targets);
 			method.findAttribute(Attributes.signature())
-					.ifPresent(sig -> extractObjectTypesFromDescriptor(sig.signature().stringValue(), targets));
+					.ifPresent(sig -> extractObjectTypesFromMethodSignature(sig.signature().stringValue(), targets));
 		}
 		return targets;
 	}
@@ -512,7 +570,11 @@ public final class ArchitectureBytecodeScanner {
 			String ownerClass,
 			Map<String, ClassModel> index,
 			Map<String, String> dbEntityToMapper,
+			Map<String, Set<String>> effectiveExemptRules,
 			List<ArchViolation> violations) {
+		if (isExempted(effectiveExemptRules, ownerClass, "<class>", GuardRuleId.ARCH_PERSISTENCE_WIRING)) {
+			return;
+		}
 		int flags = model.flags().flagsMask();
 		boolean isConcrete = (flags & ClassFile.ACC_ABSTRACT) == 0 && (flags & ClassFile.ACC_INTERFACE) == 0;
 		if (isConcrete && !BASE_PLAYER_MODULE.equals(internalName) && isSubclassOf(internalName, BASE_PLAYER_MODULE, index)) {
@@ -525,7 +587,7 @@ public final class ArchitectureBytecodeScanner {
 					break;
 				}
 			}
-			if (!hasAccessibleNoArgCtor) {
+			if (!hasAccessibleNoArgCtor && !isExempted(effectiveExemptRules, ownerClass, "<init>()V", GuardRuleId.ARCH_PERSISTENCE_WIRING)) {
 				violations.add(new ArchViolation(
 						GuardRuleId.ARCH_PERSISTENCE_WIRING,
 						ownerClass,
@@ -533,11 +595,12 @@ public final class ArchitectureBytecodeScanner {
 						"MISSING_NO_ARG_CTOR",
 						"非抽象 BasePlayerModule 子类必须提供非 private 无参构造器以支持反序列化"));
 			}
-			checkStandaloneFieldIsolation(model, internalName, ownerClass, index, dbEntityToMapper, violations);
+			checkStandaloneFieldIsolation(model, internalName, ownerClass, index, dbEntityToMapper, effectiveExemptRules, violations);
 		}
 		if (isConcrete && !DB_ENTITY_INTERFACE.equals(internalName) && implementsInterface(internalName, DB_ENTITY_INTERFACE, index)) {
 			MethodModel mapperMethod = findMethodInClassHierarchy(internalName, "getMapperClass", "()Ljava/lang/Class;", index);
-			if (mapperMethod == null || isConstantNullReturnMethod(mapperMethod)) {
+			if ((mapperMethod == null || isConstantNullReturnMethod(mapperMethod))
+					&& !isExempted(effectiveExemptRules, ownerClass, "getMapperClass()Ljava/lang/Class;", GuardRuleId.ARCH_PERSISTENCE_WIRING)) {
 				violations.add(new ArchViolation(
 						GuardRuleId.ARCH_PERSISTENCE_WIRING,
 						ownerClass,
@@ -554,6 +617,7 @@ public final class ArchitectureBytecodeScanner {
 			String ownerClass,
 			Map<String, ClassModel> index,
 			Map<String, String> dbEntityToMapper,
+			Map<String, Set<String>> effectiveExemptRules,
 			List<ArchViolation> violations) {
 		// 沿父类链（排除 BasePlayerModule 本体）查找覆写方法，兼容多层抽象业务模块基类
 		MethodModel defaultMapperMethod = findMethodInClassHierarchyExcluding(
@@ -580,6 +644,10 @@ public final class ArchitectureBytecodeScanner {
 			if (isolated) {
 				continue;
 			}
+			String memberSig = field.fieldName().stringValue() + ":" + field.fieldType().stringValue();
+			if (isExempted(effectiveExemptRules, ownerClass, memberSig, GuardRuleId.ARCH_PERSISTENCE_WIRING)) {
+				continue;
+			}
 			Set<String> referencedTypes = extractFieldReferencedTypes(field);
 			for (String typeInternal : referencedTypes) {
 				String entityMapper = dbEntityToMapper.get(typeInternal);
@@ -587,7 +655,6 @@ public final class ArchitectureBytecodeScanner {
 					continue;
 				}
 				if (matchAllEntities || targetMappers.contains(entityMapper)) {
-					String memberSig = field.fieldName().stringValue() + ":" + field.fieldType().stringValue();
 					violations.add(new ArchViolation(
 							GuardRuleId.ARCH_PERSISTENCE_WIRING,
 							ownerClass,
@@ -603,8 +670,12 @@ public final class ArchitectureBytecodeScanner {
 	private static void checkProdTestIsolation(
 			ClassModel model,
 			String ownerClass,
+			Map<String, Set<String>> effectiveExemptRules,
 			List<ArchViolation> violations) {
 		if (ownerClass.startsWith("cn.game.games.net.game.gm.")) {
+			return;
+		}
+		if (isExempted(effectiveExemptRules, ownerClass, "<class>", GuardRuleId.ARCH_PROD_TEST_ISOLATION)) {
 			return;
 		}
 		String selfInternal = model.thisClass().asInternalName();
@@ -738,33 +809,93 @@ public final class ArchitectureBytecodeScanner {
 
 	private static Set<String> extractFieldReferencedTypes(FieldModel field) {
 		Set<String> types = new LinkedHashSet<>();
-		extractObjectTypesFromDescriptor(field.fieldType().stringValue(), types);
+		extractObjectTypesFromFieldSignature(field.fieldType().stringValue(), types);
 		Optional<SignatureAttribute> sigOpt = field.findAttribute(Attributes.signature());
 		if (sigOpt.isPresent()) {
-			extractObjectTypesFromDescriptor(sigOpt.get().signature().stringValue(), types);
+			extractObjectTypesFromFieldSignature(sigOpt.get().signature().stringValue(), types);
 		}
 		return types;
 	}
 
-	private static void extractObjectTypesFromDescriptor(String text, Set<String> output) {
-		int idx = 0;
-		while (idx < text.length()) {
-			int start = text.indexOf('L', idx);
-			if (start < 0) {
-				break;
+	/**
+	 * 基于 JDK 25 标准 {@link Signature} AST 提取字段描述符或泛型签名引用的全部对象内部类名，
+	 * 准确处理含大写 {@code L} 的类型参数名（如 {@code <LIST:...>}）及泛型内部类（如 {@code LOuter<T>.Inner;}）。
+	 */
+	static void extractObjectTypesFromFieldSignature(String signatureText, Set<String> output) {
+		if (signatureText == null || signatureText.isEmpty()) {
+			return;
+		}
+		try {
+			collectFromSignature(Signature.parseFrom(signatureText), output);
+		} catch (IllegalArgumentException e) {
+			log.warn("解析字段泛型签名失败 signature={}", signatureText, e);
+		}
+	}
+
+	static void extractObjectTypesFromMethodSignature(String signatureText, Set<String> output) {
+		if (signatureText == null || signatureText.isEmpty()) {
+			return;
+		}
+		try {
+			MethodSignature methodSig = MethodSignature.parseFrom(signatureText);
+			collectFromTypeParams(methodSig.typeParameters(), output);
+			for (Signature arg : methodSig.arguments()) {
+				collectFromSignature(arg, output);
 			}
-			int semi = text.indexOf(';', start + 1);
-			int angle = text.indexOf('<', start + 1);
-			if (angle >= 0 && (semi < 0 || angle < semi)) {
-				output.add(text.substring(start + 1, angle));
-				idx = angle + 1;
-			} else if (semi >= 0) {
-				output.add(text.substring(start + 1, semi));
-				idx = semi + 1;
-			} else {
-				break;
+			collectFromSignature(methodSig.result(), output);
+			for (Signature.ThrowableSig thrown : methodSig.throwableSignatures()) {
+				collectFromSignature(thrown, output);
+			}
+		} catch (IllegalArgumentException e) {
+			log.warn("解析方法泛型签名失败 signature={}", signatureText, e);
+		}
+	}
+
+	static void extractObjectTypesFromClassSignature(String signatureText, Set<String> output) {
+		if (signatureText == null || signatureText.isEmpty()) {
+			return;
+		}
+		try {
+			ClassSignature classSig = ClassSignature.parseFrom(signatureText);
+			collectFromTypeParams(classSig.typeParameters(), output);
+			collectFromSignature(classSig.superclassSignature(), output);
+			for (Signature.ClassTypeSig iface : classSig.superinterfaceSignatures()) {
+				collectFromSignature(iface, output);
+			}
+		} catch (IllegalArgumentException e) {
+			log.warn("解析类泛型签名失败 signature={}", signatureText, e);
+		}
+	}
+
+	private static void collectFromTypeParams(List<Signature.TypeParam> typeParams, Set<String> output) {
+		for (Signature.TypeParam tp : typeParams) {
+			tp.classBound().ifPresent(bound -> collectFromSignature(bound, output));
+			for (Signature.RefTypeSig ifaceBound : tp.interfaceBounds()) {
+				collectFromSignature(ifaceBound, output);
 			}
 		}
+	}
+
+	private static void collectFromSignature(Signature sig, Set<String> output) {
+		if (sig instanceof Signature.ClassTypeSig cts) {
+			output.add(resolveClassTypeInternalName(cts));
+			cts.outerType().ifPresent(outer -> collectFromSignature(outer, output));
+			for (Signature.TypeArg arg : cts.typeArgs()) {
+				if (arg instanceof Signature.TypeArg.Bounded bounded) {
+					collectFromSignature(bounded.boundType(), output);
+				}
+			}
+		} else if (sig instanceof Signature.ArrayTypeSig arraySig) {
+			collectFromSignature(arraySig.componentSignature(), output);
+		}
+	}
+
+	private static String resolveClassTypeInternalName(Signature.ClassTypeSig cts) {
+		String name = cts.className().replace('.', '/');
+		if (cts.outerType().isPresent()) {
+			return resolveClassTypeInternalName(cts.outerType().get()) + "$" + name;
+		}
+		return name;
 	}
 
 	private static boolean isSubclassOf(String startInternal, String targetInternal, Map<String, ClassModel> index) {

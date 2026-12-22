@@ -56,6 +56,8 @@ public class ServerContext {
 
 	private static final ServerContext instance = new ServerContext();
 	public static final String SERVER_RUN_MODE = "server.run.mode";
+	/** POSIX 兼容的运行模式环境变量名（优先级高于旧键 {@link #SERVER_RUN_MODE}） */
+	public static final String ENV_SERVER_RUN_MODE = "SERVER_RUN_MODE";
 	private static final String LEADER_PATH = "/server/leader/";
 	private boolean pressureDev = Boolean.getBoolean("pressureDev");
 	/** 当前服务运行模式，未显式初始化前默认处于最安全的生产模式 */
@@ -183,9 +185,15 @@ public class ServerContext {
 	private void initRunModeFromEnvironment() {
 		String mode = System.getProperty(SERVER_RUN_MODE);
 		if (mode == null || mode.trim().isBlank()) {
-			String envMode = System.getenv(SERVER_RUN_MODE);
+			String envMode = System.getenv(ENV_SERVER_RUN_MODE);
 			if (envMode != null && !envMode.trim().isBlank()) {
 				mode = envMode;
+			}
+		}
+		if (mode == null || mode.trim().isBlank()) {
+			String legacyEnvMode = System.getenv(SERVER_RUN_MODE);
+			if (legacyEnvMode != null && !legacyEnvMode.trim().isBlank()) {
+				mode = legacyEnvMode;
 			}
 		}
 		// 跳过空白字符串以防误抛 IllegalArgumentException；未配置时维持既有运行模式（启动默认 PRODUCTION）

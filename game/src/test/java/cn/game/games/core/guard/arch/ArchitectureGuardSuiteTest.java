@@ -54,7 +54,8 @@ public class ArchitectureGuardSuiteTest {
 		}
 
 		// 执行全工程 5 模块真实 target/classes 静态扫描并校验零新增违规
-		List<ArchViolation> realViolations = ArchitectureBytecodeScanner.scanDefaultModules(repoRoot);
+		List<ArchViolation> realViolations = ArchitectureBytecodeScanner.scanDefaultModules(
+				repoRoot, baseline.getApprovedExemptAllowlist());
 		FrozenBaselineStore.ComparisonResult comparison = baseline.compare(realViolations);
 		if (comparison.hasNewViolations()) {
 			StringBuilder detail = new StringBuilder("检出超出冻结基线的新增架构违规:");
@@ -448,6 +449,78 @@ public class ArchitectureGuardSuiteTest {
 				}));
 
 		return map;
+	}
+
+	/**
+	 * 验证已备案静态豁免仅精确跳过声明规则、未备案豁免阻断以及 JDK 25 Signature 泛型签名 AST 解析。
+	 */
+	@Test
+	public void testApprovedExemptRuleScopingAndGenericSignatureParsing() {
+		Map<String, byte[]> samples = new LinkedHashMap<>();
+		samples.put("cn/game/core/net/socket/handler/BaseHandler",
+				CF.build(ClassDesc.of("cn.game.core.net.socket.handler.BaseHandler"), cb -> cb.withFlags(ClassFile.ACC_PUBLIC | ClassFile.ACC_ABSTRACT)));
+		samples.put("cn/game/games/net/game/handler/GameBaseHandler",
+				CF.build(ClassDesc.of("cn.game.games.net.game.handler.GameBaseHandler"), cb -> cb
+						.withFlags(ClassFile.ACC_PUBLIC | ClassFile.ACC_ABSTRACT)
+						.withSuperclass(ClassDesc.of("cn.game.core.net.socket.handler.BaseHandler"))));
+
+		// 同一个类同时触发 ARCH_STATELESS_SINGLETON 与 ARCH_FORBIDDEN_API，但注解仅声明豁免 ARCH_STATELESS_SINGLETON
+		samples.put("cn/game/games/net/game/handler/ScopedExemptHandler",
+				CF.build(ClassDesc.of("cn.game.games.net.game.handler.ScopedExemptHandler"), cb -> {
+					cb.withFlags(ClassFile.ACC_PUBLIC);
+					cb.withSuperclass(ClassDesc.of("cn.game.games.net.game.handler.GameBaseHandler"));
+					cb.withField("tempCount", ClassDesc.ofDescriptor("I"), ClassFile.ACC_PRIVATE);
+					cb.with(RuntimeVisibleAnnotationsAttribute.of(
+							Annotation.of(ClassDesc.of("cn.game.core.guard.ArchitectureGuardExempt"),
+									List.of(
+											AnnotationElement.of("rules", AnnotationValue.ofArray(AnnotationValue.ofString("ARCH_STATELESS_SINGLETON"))),
+											AnnotationElement.of("reason", AnnotationValue.ofString("历史兼容状态字段受控豁免且禁止扩大范围"))))));
+					cb.withMethodBody("badApi", MethodTypeDesc.ofDescriptor("()V"), ClassFile.ACC_PUBLIC, code -> {
+						code.invokestatic(ClassDesc.of("java.lang.System"), "currentTimeMillis", MethodTypeDesc.ofDescriptor("()J"));
+						code.pop2();
+						code.return_();
+					});
+				}));
+
+		// 1) 在白名单备案后：仅跳过 ARCH_STATELESS_SINGLETON，仍必须检出 ARCH_FORBIDDEN_API，且不产生 INVALID_EXEMPT
+		List<ArchViolation> scopedViolations = ArchitectureBytecodeScanner.scanInMemory(
+				samples, Set.of("cn.game.games.net.game.handler.ScopedExemptHandler|<class>"));
+		Assertions.assertFalse(hasRuleTarget(scopedViolations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+				"cn.game.games.net.game.handler.ScopedExemptHandler", "MUTABLE_INSTANCE_FIELD", "tempCount"),
+				"已备案 @ArchitectureGuardExempt 必须精确跳过其声明的 ARCH_STATELESS_SINGLETON 规则");
+		Assertions.assertTrue(hasRuleTarget(scopedViolations, GuardRuleId.ARCH_FORBIDDEN_API,
+				"cn.game.games.net.game.handler.ScopedExemptHandler", "System", "currentTimeMillis"),
+				"仅豁免 ARCH_STATELESS_SINGLETON 时不得连带绕过 ARCH_FORBIDDEN_API");
+		Assertions.assertFalse(hasRuleTarget(scopedViolations, GuardRuleId.ARCH_FORBIDDEN_API,
+				"cn.game.games.net.game.handler.ScopedExemptHandler", "INVALID_EXEMPT", ""),
+				"合法且已备案的 @ArchitectureGuardExempt 不得报 INVALID_EXEMPT");
+
+		// 2) 未备案时：仍报 INVALID_EXEMPT:unregistered 且两条规则均不得被跳过
+		List<ArchViolation> unregisteredViolations = ArchitectureBytecodeScanner.scanInMemory(samples, Set.of());
+		Assertions.assertTrue(hasRuleTarget(unregisteredViolations, GuardRuleId.ARCH_FORBIDDEN_API,
+				"cn.game.games.net.game.handler.ScopedExemptHandler", "INVALID_EXEMPT:unregistered", ""),
+				"未备案豁免注解必须报 INVALID_EXEMPT:unregistered");
+		Assertions.assertTrue(hasRuleTarget(unregisteredViolations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+				"cn.game.games.net.game.handler.ScopedExemptHandler", "MUTABLE_INSTANCE_FIELD", "tempCount"),
+				"未备案豁免注解不得跳过任何静态规则");
+
+		// 3) JDK 25 Signature AST 解析：含大写 L 的类型参数名与泛型内部类不得产生误提取
+		Set<String> methodTypes = new java.util.LinkedHashSet<>();
+		ArchitectureBytecodeScanner.extractObjectTypesFromMethodSignature(
+				"<LIST:Ljava/util/List<Lcn/game/games/net/cross/BadCrossManager;>;>(TLIST;)V", methodTypes);
+		Assertions.assertTrue(methodTypes.contains("java/util/List"), "必须提取类型参数边界 java/util/List");
+		Assertions.assertTrue(methodTypes.contains("cn/game/games/net/cross/BadCrossManager"),
+				"必须提取类型参数泛型实参 BadCrossManager");
+		Assertions.assertFalse(methodTypes.stream().anyMatch(t -> t.contains("IST") || t.contains(":")),
+				"不得因类型参数名包含大写 L 而误提取碎片: " + methodTypes);
+
+		Set<String> fieldTypes = new java.util.LinkedHashSet<>();
+		ArchitectureBytecodeScanner.extractObjectTypesFromFieldSignature(
+				"Lcn/game/Outer<Ljava/lang/String;>.Inner<Lcn/game/Foo;>;", fieldTypes);
+		Assertions.assertTrue(fieldTypes.contains("cn/game/Outer$Inner"), "必须提取泛型嵌套内部类 cn/game/Outer$Inner: " + fieldTypes);
+		Assertions.assertTrue(fieldTypes.contains("cn/game/Outer"), "必须提取外部类 cn/game/Outer: " + fieldTypes);
+		Assertions.assertTrue(fieldTypes.contains("java/lang/String"), "必须提取外部类泛型实参 String: " + fieldTypes);
+		Assertions.assertTrue(fieldTypes.contains("cn/game/Foo"), "必须提取内部类泛型实参 Foo: " + fieldTypes);
 	}
 
 	private static boolean hasRuleTarget(

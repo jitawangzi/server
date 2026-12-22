@@ -2,7 +2,9 @@ package cn.game.games.core.guard;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.lang.classfile.Attributes;
 import java.lang.classfile.ClassFile;
+import java.lang.classfile.ClassHierarchyResolver;
 import java.lang.classfile.ClassModel;
 import java.lang.classfile.ClassTransform;
 import java.lang.classfile.CodeBuilder;
@@ -18,8 +20,10 @@ import java.lang.constant.MethodTypeDesc;
 import java.lang.instrument.ClassFileTransformer;
 import java.security.ProtectionDomain;
 import java.util.Collections;
+import java.util.EnumMap;
 import java.util.HashSet;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
@@ -69,8 +73,11 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 	private static final Map<ClassLoader, ConcurrentHashMap<String, Boolean>> SUBCLASS_CACHE_BY_LOADER =
 			Collections.synchronizedMap(new WeakHashMap<>());
 
-	/** 复用无状态 ClassFile 解析与构建器实例 */
-	private static final ClassFile CLASS_FILE = ClassFile.of();
+	/** 按类加载器隔离的 ClassFile 构建器缓存（挂载对应 ClassLoader 的层次解析器） */
+	private static final Map<ClassLoader, ClassFile> CLASS_FILE_BY_LOADER =
+			Collections.synchronizedMap(new WeakHashMap<>());
+	/** 只读解析专用 ClassFile 实例 */
+	private static final ClassFile PARSER_CLASS_FILE = ClassFile.of();
 
 	@Override
 	public byte[] transform(
@@ -89,14 +96,14 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 		if (BASE_MODULE_INTERNAL.equals(className)) {
 			return null;
 		}
-		// 仅关注业务包与测试守卫包下的潜在 BasePlayerModule 子类，避免对 JDK/第三方框架做多余资源读取
+		// 仅关注业务包与测试守卫包下的潜在 BasePlayerModule 子类及其嵌套类，避免对 JDK/第三方框架做多余资源读取
 		if (!className.startsWith("cn/game/")) {
 			return null;
 		}
 		try {
-			ClassModel model = CLASS_FILE.parse(classfileBuffer);
+			ClassModel model = PARSER_CLASS_FILE.parse(classfileBuffer);
 			cacheParsedMeta(loader, className, model);
-			if (!isBasePlayerModuleSubclass(loader, className)) {
+			if (!isWeaveTargetClass(loader, className, model)) {
 				return null;
 			}
 			boolean[] modified = new boolean[] { false };
@@ -109,12 +116,54 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 							methodBuilder.with(methodElement);
 						}
 					});
-			byte[] transformed = CLASS_FILE.transformClass(model, classTransform);
+			byte[] transformed = classFileFor(loader).transformClass(model, classTransform);
 			return modified[0] ? transformed : null;
 		} catch (Throwable t) {
 			// 单类解析或织入异常仅记录告警并跳过，防止阻塞其他模块或 JVM 类加载
 			log.warn("字节码守卫转换类失败，已跳过 class={}", className, t);
 			return null;
+		}
+	}
+
+	/**
+	 * 判定目标类是否需要织入字段访问守卫。
+	 * 除 {@code BasePlayerModule} 子类自身外，同时覆盖其 Nestmate / 内部类 / 匿名类（可经 Nestmates 直接读写外部模块 private 字段）。
+	 */
+	boolean isWeaveTargetClass(ClassLoader loader, String internalName, ClassModel model) {
+		if (isBasePlayerModuleSubclass(loader, internalName)) {
+			return true;
+		}
+		if (model != null) {
+			Optional<java.lang.classfile.attribute.NestHostAttribute> nestHostOpt =
+					model.findAttribute(Attributes.nestHost());
+			if (nestHostOpt.isPresent()) {
+				String nestHost = nestHostOpt.get().nestHost().asInternalName();
+				if (!BASE_MODULE_INTERNAL.equals(nestHost) && !internalName.equals(nestHost)
+						&& isBasePlayerModuleSubclass(loader, nestHost)) {
+					return true;
+				}
+			}
+		}
+		int dollar = internalName.lastIndexOf('$');
+		while (dollar > 0) {
+			String outer = internalName.substring(0, dollar);
+			if (!BASE_MODULE_INTERNAL.equals(outer) && isBasePlayerModuleSubclass(loader, outer)) {
+				return true;
+			}
+			dollar = outer.lastIndexOf('$');
+		}
+		return false;
+	}
+
+	private static ClassFile classFileFor(ClassLoader loader) {
+		ClassLoader key = loader != null ? loader : BOOTSTRAP_SENTINEL;
+		synchronized (CLASS_FILE_BY_LOADER) {
+			return CLASS_FILE_BY_LOADER.computeIfAbsent(key, ignored -> {
+				ClassHierarchyResolver resolver = loader != null
+						? ClassHierarchyResolver.ofResourceParsing(loader).orElse(ClassHierarchyResolver.defaultResolver())
+						: ClassHierarchyResolver.defaultResolver();
+				return ClassFile.of(ClassFile.ClassHierarchyResolverOption.of(resolver));
+			});
 		}
 	}
 
@@ -223,7 +272,7 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 				return UNKNOWN_META;
 			}
 			byte[] bytes = is.readAllBytes();
-			ClassModel model = CLASS_FILE.parse(bytes);
+			ClassModel model = PARSER_CLASS_FILE.parse(bytes);
 			ClassMeta meta = extractMeta(model);
 			cache.put(internalName, meta);
 			return meta;
@@ -291,6 +340,8 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 		private final ClassLoader loader;
 		/** 标记当前类是否发生实质织入 */
 		private final boolean[] modified;
+		/** 单方法内按 TypeKind 懒分配并复用的暂存局部槽位，避免大方法 maxLocals 线性膨胀 */
+		private final Map<TypeKind, Integer> tempSlotsByKind = new EnumMap<>(TypeKind.class);
 
 		private FieldGuardCodeTransform(ClassLoader loader, boolean[] modified) {
 			this.loader = loader;
@@ -327,7 +378,7 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 			if (opcode == Opcode.PUTFIELD) {
 				// 使用局部槽位暂存写入值，统一兼容 Category-1 与 Category-2（long/double）双槽位栈平衡
 				TypeKind kind = TypeKind.fromDescriptor(fieldDesc).asLoadable();
-				int valueSlot = builder.allocateLocal(kind);
+				int valueSlot = tempSlotsByKind.computeIfAbsent(kind, builder::allocateLocal);
 				builder.storeLocal(kind, valueSlot);
 				builder.dup();
 				builder.ldc(ownerDisplay);

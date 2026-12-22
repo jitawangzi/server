@@ -67,34 +67,54 @@ public abstract class GameBaseHandler extends BaseHandler {
                 traceId,
                 msgId != 0 ? HexUtil.toHexString(msgId) : null,
                 msgName)) {
-            depthStack.push(depth);
-            depthPushed = true;
-            cn.game.games.core.guard.ModuleMailboxGuardInstaller.installIfEligible();
-            auditSession = cn.game.games.core.guard.RequestInvariantAuditor.beginRequest(this, existingPlayer, protocol);
-            super.dispatch(client, protocol);
-        }
-        catch (Throwable t) {
-            thrown = t;
-            if (trace != null) {
-                trace.recordException(t);
-            } else if (hasExistingTrace) {
-                RequestTraceService.recordException(t);
+            try {
+                depthStack.push(depth);
+                depthPushed = true;
+                cn.game.games.core.guard.ModuleMailboxGuardInstaller.installIfEligible();
+                auditSession = cn.game.games.core.guard.RequestInvariantAuditor.beginRequest(this, existingPlayer, protocol);
+                super.dispatch(client, protocol);
+            } catch (Throwable t) {
+                thrown = t;
+                if (trace != null) {
+                    trace.recordException(t);
+                } else if (hasExistingTrace) {
+                    RequestTraceService.recordException(t);
+                }
+                if (t instanceof cn.game.core.exception.LogicException le) {
+                    errCode = le.getErrorCode();
+                } else {
+                    errCode = cn.game.protocol.manual.ErrorMsgEnum.unknown.ID;
+                }
+                throw t;
+            } finally {
+                try {
+                    while (stack.size() > depth) { stack.pop().close(); }
+                } finally {
+                    if (stack.isEmpty()) { scopes.remove(); }
+                    if (depthPushed && !depthStack.isEmpty()) { depthStack.pop(); }
+                    if (depthStack.isEmpty()) { entryDepths.remove(); }
+                    try {
+                        // 在 LogContext 作用域内且 endTrace 之前完成审计，保留结构化日志字段并记录审计异常
+                        cn.game.games.core.guard.RequestInvariantAuditor.endRequestAndVerify(auditSession, thrown);
+                    } catch (Throwable verifyError) {
+                        if (trace != null) {
+                            trace.recordException(verifyError);
+                        } else if (hasExistingTrace) {
+                            RequestTraceService.recordException(verifyError);
+                        }
+                        if (verifyError instanceof cn.game.core.exception.LogicException le) {
+                            errCode = le.getErrorCode();
+                        } else {
+                            errCode = cn.game.protocol.manual.ErrorMsgEnum.unknown.ID;
+                        }
+                        throw verifyError;
+                    } finally {
+                        if (trace != null) {
+                            RequestTraceService.getInstance().endTrace(trace, errCode);
+                        }
+                    }
+                }
             }
-            if (t instanceof cn.game.core.exception.LogicException le) {
-                errCode = le.getErrorCode();
-            } else {
-                errCode = cn.game.protocol.manual.ErrorMsgEnum.unknown.ID;
-            }
-            throw t;
-        } finally {
-            while (stack.size() > depth) { stack.pop().close(); }
-            if (stack.isEmpty()) { scopes.remove(); }
-            if (depthPushed && !depthStack.isEmpty()) { depthStack.pop(); }
-            if (depthStack.isEmpty()) { entryDepths.remove(); }
-            if (trace != null) {
-                RequestTraceService.getInstance().endTrace(trace, errCode);
-            }
-            cn.game.games.core.guard.RequestInvariantAuditor.endRequestAndVerify(auditSession, thrown);
         }
     }
 

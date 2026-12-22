@@ -24,8 +24,8 @@ public final class ModuleFieldAccessGuard {
 
 	/** 开发模式读越界错误日志最小输出间隔（纳秒），避免高频路径刷屏 */
 	private static final long DEV_LOG_INTERVAL_NANOS = 1_000_000_000L;
-	/** 上次输出开发模式读越界错误日志的单调时间戳 */
-	private static final AtomicLong LAST_DEV_READ_LOG_NANOS = new AtomicLong(0L);
+	/** 上次输出开发模式读越界错误日志的单调时间戳（预减一个间隔，兼容负数原点并保证首次告警必出） */
+	private static final AtomicLong LAST_DEV_READ_LOG_NANOS = new AtomicLong(System.nanoTime() - DEV_LOG_INTERVAL_NANOS);
 	/** 上次输出后被限频抑制的开发模式读越界告警累计次数 */
 	private static final AtomicLong SUPPRESSED_DEV_READ_COUNT = new AtomicLong(0L);
 
@@ -82,8 +82,7 @@ public final class ModuleFieldAccessGuard {
 	 */
 	public static void beforeRead(Object target, String ownerClass, String fieldName) {
 		RunMode runMode = ServerContext.getInstance().getRunMode();
-		GuardEnforcementMode mode = GuardEnforcementMode.resolveReadMode(runMode);
-		if (mode == GuardEnforcementMode.DISABLED) {
+		if (runMode == null || runMode.isProduction() || runMode.isPressure()) {
 			return;
 		}
 		if (!(target instanceof BasePlayerModule module) || !module.isInitializedForGuard()) {
@@ -98,6 +97,11 @@ public final class ModuleFieldAccessGuard {
 		}
 		Long currentEntityId = MailboxExecutionScope.currentEntityId();
 		if (currentEntityId != null && currentEntityId.longValue() == ownerPlayerId) {
+			return;
+		}
+		// 仅在真正判定跨串行域越界后才解析系统属性，避免合法读热路径产生属性查找与字符串分配开销
+		GuardEnforcementMode mode = GuardEnforcementMode.resolveReadMode(runMode);
+		if (mode == GuardEnforcementMode.DISABLED) {
 			return;
 		}
 		String summary = "target=" + ownerClass + "#" + fieldName

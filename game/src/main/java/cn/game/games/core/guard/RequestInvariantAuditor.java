@@ -102,7 +102,9 @@ public final class RequestInvariantAuditor {
 		if (isExemptRequest(handler, msgId)) {
 			return null;
 		}
-		RequestAuditSession session = new RequestAuditSession(player, msgId, protocol.getSeq(), mode);
+		boolean rewardAuditExempt = handler != null && GuardEnforcementMode.isExemptForRule(
+				handler.getClass(), ArchitectureGuardExempt.RULE_RUNTIME_REWARD_AUDIT);
+		RequestAuditSession session = new RequestAuditSession(player, msgId, protocol.getSeq(), mode, rewardAuditExempt);
 		captureBeforeSnapshots(session);
 		ACTIVE_SESSION.set(session);
 		return session;
@@ -288,7 +290,8 @@ public final class RequestInvariantAuditor {
 		if (handler instanceof GmBaseHandler || handler instanceof ServerHandler) {
 			return true;
 		}
-		if (handler != null && handler.getClass().isAnnotationPresent(ArchitectureGuardExempt.class)) {
+		if (handler != null && GuardEnforcementMode.isExemptForRule(
+				handler.getClass(), ArchitectureGuardExempt.RULE_RUNTIME_REQUEST_AUDIT)) {
 			return true;
 		}
 		return false;
@@ -333,12 +336,10 @@ public final class RequestInvariantAuditor {
 					continue;
 				}
 				Map<String, Object> beforeMain = session.beforeMainByModule.get(key);
-				if (beforeMain != null) {
-					Map<String, Object> afterMain = PersistenceAuditSnapshotter.extractMainDomainSnapshot(module);
-					if (afterMain != null && !Objects.equals(beforeMain, afterMain)) {
-						changedMainModules.put(key, module);
-						afterMainSnapshots.put(key, afterMain);
-					}
+				Map<String, Object> afterMain = PersistenceAuditSnapshotter.extractMainDomainSnapshot(module);
+				if (afterMain != null && (beforeMain == null || !Objects.equals(beforeMain, afterMain))) {
+					changedMainModules.put(key, module);
+					afterMainSnapshots.put(key, afterMain);
 				}
 				Map<Class<?>, Map<String, Object>> afterStandalone = PersistenceAuditSnapshotter.extractStandaloneByMapper(module);
 				Map<Class<?>, Map<String, Object>> beforeStandalone = session.beforeStandaloneByModule.getOrDefault(key, Map.of());
@@ -373,13 +374,19 @@ public final class RequestInvariantAuditor {
 		}
 
 		// 仅对本次发生变更的主表模块子集执行 CBOR+Snappy 压缩与冷读往返比对
-		byte[] compressed = captureCompressedSubset(changedMainModules);
-		HashMap<String, BasePlayerModule> reloaded = decompressSubset(compressed);
+		byte[] compressed = captureCompressedSubset(session, changedMainModules);
+		if (compressed == null) {
+			return;
+		}
+		HashMap<String, BasePlayerModule> reloaded = decompressSubset(session, compressed);
+		if (reloaded == null) {
+			return;
+		}
 		MailboxExecutionScope.runWithExemption(ExemptionReason.GM_AND_INSPECT, () -> {
 			for (Map.Entry<String, Map<String, Object>> entry : afterMainSnapshots.entrySet()) {
 				String key = entry.getKey();
 				Map<String, Object> afterMain = entry.getValue();
-				BasePlayerModule reloadedModule = reloaded != null ? reloaded.get(key) : null;
+				BasePlayerModule reloadedModule = reloaded.get(key);
 				if (reloadedModule == null) {
 					handleViolation(
 							session,
@@ -402,31 +409,42 @@ public final class RequestInvariantAuditor {
 		});
 	}
 
-	private static byte[] captureCompressedSubset(Map<String, BasePlayerModule> changedMainModules) {
+	private static byte[] captureCompressedSubset(RequestAuditSession session, Map<String, BasePlayerModule> changedMainModules) {
 		try {
 			return MailboxExecutionScope.callWithExemption(
 					ExemptionReason.SAVE_SNAPSHOT,
 					() -> CborSnappyUtil.compress(new HashMap<>(changedMainModules)));
 		} catch (Exception e) {
 			log.warn("主表审计子集 CBOR 压缩失败 modules={}", changedMainModules.keySet(), e);
-			throw new RuntimeException("主表审计子集 CBOR 压缩失败", e);
+			handleViolation(
+					session,
+					CODE_PERSISTENCE_ROUNDTRIP_MISMATCH,
+					"msg=" + HexUtil.toHexString(session.msgId)
+							+ ", modules=" + changedMainModules.keySet()
+							+ ", reason=CBOR 压缩失败: " + e.getClass().getSimpleName() + ": " + e.getMessage());
+			return null;
 		}
 	}
 
 	@SuppressWarnings("unchecked")
-	private static HashMap<String, BasePlayerModule> decompressSubset(byte[] compressed) {
+	private static HashMap<String, BasePlayerModule> decompressSubset(RequestAuditSession session, byte[] compressed) {
 		try {
 			return MailboxExecutionScope.callWithExemption(
 					ExemptionReason.INIT_AND_LOAD,
 					() -> (HashMap<String, BasePlayerModule>) CborSnappyUtil.decompress(compressed));
 		} catch (Exception e) {
 			log.warn("主表审计子集 CBOR 冷读解压失败", e);
-			throw new RuntimeException("主表审计子集 CBOR 冷读解压失败", e);
+			handleViolation(
+					session,
+					CODE_PERSISTENCE_ROUNDTRIP_MISMATCH,
+					"msg=" + HexUtil.toHexString(session.msgId)
+							+ ", reason=CBOR 冷读解压失败: " + e.getClass().getSimpleName() + ": " + e.getMessage());
+			return null;
 		}
 	}
 
 	private static void verifyRewardConservation(RequestAuditSession session) {
-		if (!session.responseCaptured) {
+		if (!session.responseCaptured || session.rewardAuditExempt) {
 			return;
 		}
 		for (Map.Entry<String, Long> entry : session.responseRewardLedger.entrySet()) {
@@ -460,7 +478,9 @@ public final class RequestInvariantAuditor {
 			throw new ArchitectureInvariantError(invariantCode, playerId, summary);
 		}
 		long nowNanos = System.nanoTime();
-		AtomicLong last = LAST_DEV_LOG_BY_CODE.computeIfAbsent(invariantCode, ignored -> new AtomicLong(0L));
+		// 预减一个限频间隔，兼容负数 nanoTime 原点并保证首次违规告警必出
+		AtomicLong last = LAST_DEV_LOG_BY_CODE.computeIfAbsent(
+				invariantCode, ignored -> new AtomicLong(nowNanos - DEV_LOG_INTERVAL_NANOS));
 		long prev = last.get();
 		if (nowNanos - prev >= DEV_LOG_INTERVAL_NANOS && last.compareAndSet(prev, nowNanos)) {
 			log.error("[ARCHITECTURE_INVARIANT_VIOLATION] code={}, playerId={}, context={}", invariantCode, playerId, summary);
@@ -515,6 +535,8 @@ public final class RequestInvariantAuditor {
 		private final int seq;
 		/** 本次请求生效的审计强度 */
 		private final GuardEnforcementMode enforcementMode;
+		/** Handler 类是否显式豁免运行时奖励守恒对账 */
+		private final boolean rewardAuditExempt;
 		/** 是否实际进入业务 Invoker（排除重复 seq 重放及前置拦截） */
 		private boolean invokerEntered;
 		/** 是否进入 PlayerWriteGuard 保护作用域 */
@@ -544,11 +566,17 @@ public final class RequestInvariantAuditor {
 		/** 请求前各独立/混合模块按 Mapper 分组的 DbEntity 快照 */
 		private final Map<String, Map<Class<?>, Map<String, Object>>> beforeStandaloneByModule = new HashMap<>();
 
-		private RequestAuditSession(Player player, int msgId, int seq, GuardEnforcementMode enforcementMode) {
+		private RequestAuditSession(
+				Player player,
+				int msgId,
+				int seq,
+				GuardEnforcementMode enforcementMode,
+				boolean rewardAuditExempt) {
 			this.player = player;
 			this.msgId = msgId;
 			this.seq = seq;
 			this.enforcementMode = enforcementMode;
+			this.rewardAuditExempt = rewardAuditExempt;
 		}
 
 		/**

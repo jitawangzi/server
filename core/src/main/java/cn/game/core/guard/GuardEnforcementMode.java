@@ -1,5 +1,6 @@
 package cn.game.core.guard;
 
+import java.lang.reflect.AnnotatedElement;
 import java.util.Locale;
 
 import org.slf4j.Logger;
@@ -84,6 +85,34 @@ public enum GuardEnforcementMode {
 			return global;
 		}
 		return defaultForNonProd(runMode);
+	}
+
+	/**
+	 * 判断目标类或成员上的 {@link ArchitectureGuardExempt} 是否精确豁免指定规则。
+	 * 未标注注解、规则为空或未包含目标规则名时一律返回 {@code false}，避免宽泛豁免误关运行时守卫。
+	 *
+	 * @param element 类、字段或方法反射元素
+	 * @param ruleId 目标规则标识（精确匹配）
+	 * @return true 表示精确命中豁免规则
+	 */
+	public static boolean isExemptForRule(AnnotatedElement element, String ruleId) {
+		if (element == null || ruleId == null || ruleId.isBlank()) {
+			return false;
+		}
+		ArchitectureGuardExempt exempt = element.getAnnotation(ArchitectureGuardExempt.class);
+		if (exempt == null) {
+			return false;
+		}
+		String[] rules = exempt.rules();
+		if (rules == null || rules.length == 0) {
+			return false;
+		}
+		for (String declared : rules) {
+			if (declared != null && ruleId.equals(declared.trim())) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	private static boolean isHardDisabledMode(RunMode runMode) {

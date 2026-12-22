@@ -5,10 +5,13 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -29,9 +32,12 @@ public final class FrozenBaselineStore {
 
 	/** 按精确指纹键索引的冻结基线条目 */
 	private final Map<String, BaselineEntry> entriesByKey;
+	/** 基线中已备案的合法豁免 {@code ownerClass|memberSignature} 集合 */
+	private final Set<String> approvedExemptAllowlist;
 
-	private FrozenBaselineStore(Map<String, BaselineEntry> entriesByKey) {
+	private FrozenBaselineStore(Map<String, BaselineEntry> entriesByKey, Set<String> approvedExemptAllowlist) {
 		this.entriesByKey = entriesByKey;
+		this.approvedExemptAllowlist = Collections.unmodifiableSet(new LinkedHashSet<>(approvedExemptAllowlist));
 	}
 
 	/**
@@ -117,7 +123,27 @@ public final class FrozenBaselineStore {
 				throw new IllegalStateException("静态架构冻结基线存在重复指纹键: " + entry.fingerprintKey());
 			}
 		}
-		return new FrozenBaselineStore(map);
+		Set<String> approvedExempts = new LinkedHashSet<>();
+		JsonNode exemptsNode = root.get("approvedExempts");
+		if (exemptsNode != null) {
+			if (!exemptsNode.isArray()) {
+				throw new IllegalStateException("静态架构冻结基线 approvedExempts 必须为数组: " + source);
+			}
+			for (int i = 0; i < exemptsNode.size(); i++) {
+				JsonNode item = exemptsNode.get(i);
+				if (item == null || !item.isObject()) {
+					throw new IllegalStateException("静态架构冻结基线 approvedExempts 条目不是对象 index=" + i);
+				}
+				String ownerClass = requireNonBlankNoWildcard(item, "ownerClass", i);
+				String memberSignature = requireNonBlank(item, "memberSignature", i);
+				String reason = requireNonBlank(item, "reason", i);
+				if (reason.length() < 10) {
+					throw new IllegalStateException("静态架构冻结基线 approvedExempts reason 至少 10 个字符 index=" + i);
+				}
+				approvedExempts.add(ownerClass + "|" + memberSignature);
+			}
+		}
+		return new FrozenBaselineStore(map, approvedExempts);
 	}
 
 	private static String requireNonBlankNoWildcard(JsonNode node, String field, int index) {
@@ -143,6 +169,15 @@ public final class FrozenBaselineStore {
 	 */
 	public List<BaselineEntry> getEntries() {
 		return List.copyOf(entriesByKey.values());
+	}
+
+	/**
+	 * 获取基线中已备案的合法豁免 {@code ownerClass|memberSignature} 只读集合。
+	 *
+	 * @return 已备案豁免集合
+	 */
+	public Set<String> getApprovedExemptAllowlist() {
+		return approvedExemptAllowlist;
 	}
 
 	/**
