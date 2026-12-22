@@ -51,6 +51,16 @@ public abstract class BaseHandler implements Handler {
 		return true;
 	}
 
+	/**
+	 * 即将实际进入业务 Invoker 执行前触发的扩展钩子。
+	 * 仅在 {@code client.needProcess(protocol)} 与 {@code checkExt} 均通过后调用，重复 seq 缓存重放不会触发。
+	 *
+	 * @param client 当前请求连接
+	 * @param protocol 已解码的请求协议
+	 */
+	protected void beforeInvokerInvoke(NetClient client, IProtocol<?> protocol) {
+	}
+
 	@PostConstruct
 	public final void init() {
 		this.dispatcher.put(getModule(), this);
@@ -66,6 +76,7 @@ public abstract class BaseHandler implements Handler {
 				try {
 					Object message = protocol.getData();
 					if (client.needProcess(protocol) && this.checkExt(client, protocol)) {
+						this.beforeInvokerInvoke(client, protocol);
 						invoker.invoke(client, message);
 						client.afterProcess(protocol);
 					}

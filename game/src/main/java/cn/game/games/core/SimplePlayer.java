@@ -95,6 +95,12 @@ public class SimplePlayer implements Serializable {
 	 *            根据在线的player对象，构造实例
 	 */
 	public SimplePlayer(Player player) {
+		cn.game.core.guard.MailboxExecutionScope.runWithExemption(
+				cn.game.core.guard.ExemptionReason.SAVE_SNAPSHOT,
+				() -> fillFromPlayer(player));
+	}
+
+	private void fillFromPlayer(Player player) {
 		this.id = player.getData().getPlayerId();
 		this.name = player.getData().getName();
 		this.combatEffectiveness = (int)player.getAttrModule().getPower();

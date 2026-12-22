@@ -1,0 +1,3952 @@
+{
+  "schemaVersion" : "1.0",
+  "entries" : [ {
+    "ruleId" : "ARCH_CROSS_BOUNDARY",
+    "ownerClass" : "cn.game.games.net.game.gm.command.ActivityGm",
+    "memberSignature" : "<class>",
+    "targetSymbol" : "cn.game.games.net.cross.activity.CrossGlobalActivityManager",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_CROSS_BOUNDARY",
+    "ownerClass" : "cn.game.games.net.game.gm.web.CrossClusterDiagnosticsService",
+    "memberSignature" : "<class>",
+    "targetSymbol" : "cn.game.games.net.cross.activity.CrossGlobalActivityManager",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_CROSS_BOUNDARY",
+    "ownerClass" : "cn.game.games.net.game.gm.web.CrossClusterDiagnosticsService",
+    "memberSignature" : "<class>",
+    "targetSymbol" : "cn.game.games.net.cross.activity.service.CrossActivityService",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_CROSS_BOUNDARY",
+    "ownerClass" : "cn.game.games.net.game.helper.ServerHelper",
+    "memberSignature" : "<class>",
+    "targetSymbol" : "cn.game.games.net.cross.activity.service.CrossActivityServiceImpl",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_CROSS_BOUNDARY",
+    "ownerClass" : "cn.game.games.net.game.helper.ServerHelper",
+    "memberSignature" : "<class>",
+    "targetSymbol" : "cn.game.games.net.cross.guild.service.GuildService",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_CROSS_BOUNDARY",
+    "ownerClass" : "cn.game.games.net.game.module.activity.PlayerActivityBase",
+    "memberSignature" : "<class>",
+    "targetSymbol" : "cn.game.games.net.cross.activity.RedisCrossActivityDirectory",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.center.WeiXinParamManager",
+    "memberSignature" : "getAccessToken()Ljava/lang/String;",
+    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.center.WeiXinParamManager",
+    "memberSignature" : "getAccessToken()Ljava/lang/String;",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.base.ServerContext",
+    "memberSignature" : "handleStartFail(Ljava/lang/Throwable;)V",
+    "targetSymbol" : "java/lang/Throwable.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.base.ServerContext",
+    "memberSignature" : "initHotUpdate()V",
+    "targetSymbol" : "java/lang/Thread.<init>:(Ljava/lang/Runnable;Ljava/lang/String;)V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.base.ServerContext",
+    "memberSignature" : "runDynamicAttachSync(Ljava/util/function/Supplier;Lcn/game/core/base/ServerContext$DynamicAgentAttacher;)Lcn/game/core/hotupdate/HotUpdateRuntimeState$AttachStatus;",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.base.ServerContext",
+    "memberSignature" : "shutdown()V",
+    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.cache.CachePerformanceMonitor",
+    "memberSignature" : "<init>()V",
+    "targetSymbol" : "java/util/concurrent/Executors.newScheduledThreadPool:(I)Ljava/util/concurrent/ScheduledExecutorService;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.db.JsonClobStreamingTypeHandler",
+    "memberSignature" : "setNonNullParameter(Ljava/sql/PreparedStatement;ILjava/lang/Object;Lorg/apache/ibatis/type/JdbcType;)V",
+    "targetSymbol" : "java/lang/Thread.<init>:(Ljava/lang/Runnable;Ljava/lang/String;)V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.execute.OneToOneMailboxManager",
+    "memberSignature" : "mapToMailboxId0()J",
+    "targetSymbol" : "java/util/concurrent/ThreadLocalRandom.current:()Ljava/util/concurrent/ThreadLocalRandom;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.execute.example.TestPlayerManager",
+    "memberSignature" : "lambda$main$0(Lcn/game/core/execute/example/TestPlayerManager;Lio/vertx/core/Vertx;)V",
+    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.execute.example.TestPlayerManager",
+    "memberSignature" : "lambda$main$0(Lcn/game/core/execute/example/TestPlayerManager;Lio/vertx/core/Vertx;)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 4,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.execute.example.TestPlayerManager",
+    "memberSignature" : "main([Ljava/lang/String;)V",
+    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.health.HealthGuard",
+    "memberSignature" : "<init>(Lcn/game/core/health/SelfDestructGuardConfig;Lorg/redisson/api/RedissonClient;Lorg/apache/curator/framework/CuratorFramework;)V",
+    "targetSymbol" : "java/util/concurrent/Executors.newSingleThreadScheduledExecutor:(Ljava/util/concurrent/ThreadFactory;)Ljava/util/concurrent/ScheduledExecutorService;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.health.HealthGuard",
+    "memberSignature" : "lambda$new$0(Ljava/lang/Runnable;)Ljava/lang/Thread;",
+    "targetSymbol" : "java/lang/Thread.<init>:(Ljava/lang/Runnable;Ljava/lang/String;)V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.health.RedisHealth",
+    "memberSignature" : "initTargets()V",
+    "targetSymbol" : "java/util/concurrent/ThreadLocalRandom.current:()Ljava/util/concurrent/ThreadLocalRandom;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.health.RedisHealth",
+    "memberSignature" : "lambda$runWithSoftTimeout$0(Ljava/lang/Runnable;)Ljava/lang/Thread;",
+    "targetSymbol" : "java/lang/Thread.<init>:(Ljava/lang/Runnable;Ljava/lang/String;)V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.health.RedisHealth",
+    "memberSignature" : "runWithSoftTimeout(Ljava/util/concurrent/Callable;Ljava/time/Duration;)Ljava/lang/Object;",
+    "targetSymbol" : "java/util/concurrent/Executors.newSingleThreadExecutor:(Ljava/util/concurrent/ThreadFactory;)Ljava/util/concurrent/ExecutorService;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.hotupdate.HotUpdateRuntimeState",
+    "memberSignature" : "markAgentmainActive(Ljava/lang/String;J)V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.hotupdate.HotUpdateRuntimeState",
+    "memberSignature" : "markPremainActive(Ljava/lang/String;J)V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.id.SnowflakeService",
+    "memberSignature" : "<init>(Ljava/lang/String;)V",
+    "targetSymbol" : "java/util/concurrent/Executors.newSingleThreadScheduledExecutor:(Ljava/util/concurrent/ThreadFactory;)Ljava/util/concurrent/ScheduledExecutorService;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.id.SnowflakeService",
+    "memberSignature" : "allocateWorkerId()I",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.id.SnowflakeService",
+    "memberSignature" : "createNode(I)V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.id.SnowflakeService",
+    "memberSignature" : "lambda$new$0(Ljava/lang/Runnable;)Ljava/lang/Thread;",
+    "targetSymbol" : "java/lang/Thread.<init>:(Ljava/lang/Runnable;Ljava/lang/String;)V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.id.SnowflakeService",
+    "memberSignature" : "updateNodeData(I)V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.leader.LeaderLeaseManager",
+    "memberSignature" : "scheduleAcquireWithBackoff()V",
+    "targetSymbol" : "java/util/concurrent/ThreadLocalRandom.current:()Ljava/util/concurrent/ThreadLocalRandom;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.map.RingChecker",
+    "memberSignature" : "printPathData()V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 6,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.net.mq.MqNetClient",
+    "memberSignature" : "sendProtocol(Ljava/lang/Object;)V",
+    "targetSymbol" : "org/apache/rocketmq/client/exception/MQClientException.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.net.mq.RocketMQRpcClient",
+    "memberSignature" : "send(Ljava/lang/Object;)V",
+    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.net.mq.RocketMQRpcClient",
+    "memberSignature" : "send(Lorg/apache/rocketmq/common/message/Message;)V",
+    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.net.pressure.GlobalMessageStatistics",
+    "memberSignature" : "lambda$calculateStatistics$0(Lorg/apache/commons/csv/CSVPrinter;Lorg/apache/commons/csv/CSVPrinter;Ljava/util/Map$Entry;)V",
+    "targetSymbol" : "java/io/IOException.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.net.vertx.EventBusMessageInterceptor",
+    "memberSignature" : "lambda$register$0(Lio/vertx/core/eventbus/DeliveryContext;)V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 3,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.net.vertx.EventBusMessageInterceptor",
+    "memberSignature" : "lambda$register$1(Lio/vertx/core/eventbus/DeliveryContext;)V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.net.vertx.EventBusMessageInterceptor",
+    "memberSignature" : "lambda$startDiagnostics$0(Ljava/lang/Long;)V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.net.vertx.EventLoopHealthChecker",
+    "memberSignature" : "lambda$startChecking$0(Lio/vertx/core/Vertx;Ljava/lang/Long;)V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.net.vertx.EventLoopHealthChecker",
+    "memberSignature" : "lambda$startChecking$1(JILjava/lang/Void;)V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.net.vertx.MessageTracker",
+    "memberSignature" : "handleReply(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Lcn/game/core/net/vertx/MessageInfo;",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.net.vertx.MessageTracker",
+    "memberSignature" : "lambda$startPeriodicCleanup$0(Ljava/lang/Long;)V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.net.vertx.Runner",
+    "memberSignature" : "lambda$runExample$0(Lio/vertx/core/DeploymentOptions;Ljava/lang/String;Lio/vertx/core/Vertx;)V",
+    "targetSymbol" : "java/lang/Throwable.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.net.vertx.VxContextRegistry",
+    "memberSignature" : "waitAllTaskFinish()V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 2,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.performance.LoadManager",
+    "memberSignature" : "startMonitorThread()V",
+    "targetSymbol" : "java/lang/Thread.<init>:(Ljava/lang/Runnable;)V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.performance.metric.system.DiskMetricCollector",
+    "memberSignature" : "doCollect()D",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.performance.metric.system.NetworkMetricCollector",
+    "memberSignature" : "doCollect()D",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.sdk.ChangYouPaymentNotification$ChangYouReceipt",
+    "memberSignature" : "main([Ljava/lang/String;)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 2,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.task.TaskManager$1",
+    "memberSignature" : "accept(Ljava/lang/Object;)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 2,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.task.TaskManager$2",
+    "memberSignature" : "accept(Ljava/lang/Object;)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 2,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.task.TaskManager$3",
+    "memberSignature" : "apply(Ljava/lang/Object;)Ljava/lang/Object;",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 2,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.task.TaskManager",
+    "memberSignature" : "addAsyncTask(Ljava/lang/Runnable;)V",
+    "targetSymbol" : "java/lang/Throwable.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.task.TaskManager",
+    "memberSignature" : "addMainTask(Ljava/lang/Runnable;)V",
+    "targetSymbol" : "java/lang/Throwable.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.task.TaskManager",
+    "memberSignature" : "addWorkerTask(Ljava/lang/Runnable;)V",
+    "targetSymbol" : "java/lang/Throwable.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.task.TaskManager",
+    "memberSignature" : "delayedUpperCase(Ljava/lang/String;)Ljava/lang/String;",
+    "targetSymbol" : "java/lang/InterruptedException.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.task.TaskManager",
+    "memberSignature" : "delayedUpperCase(Ljava/lang/String;)Ljava/lang/String;",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 2,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.task.TaskManager",
+    "memberSignature" : "lambda$testBlock$0()V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.task.TaskManager",
+    "memberSignature" : "lambda$testBlock$1(Ljava/lang/String;)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 2,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.task.TaskManager",
+    "memberSignature" : "lambda$testBlock$2()Ljava/lang/String;",
+    "targetSymbol" : "java/lang/InterruptedException.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.task.TaskManager",
+    "memberSignature" : "lambda$testBlock$2()Ljava/lang/String;",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 2,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.task.TaskManager",
+    "memberSignature" : "lambda$testBlock$3()V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.task.TaskManager",
+    "memberSignature" : "lambda$testFuture$0()Ljava/lang/String;",
+    "targetSymbol" : "java/lang/InterruptedException.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.task.TaskManager",
+    "memberSignature" : "lambda$testFuture$0()Ljava/lang/String;",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 2,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.task.TaskManager",
+    "memberSignature" : "lambda$testFuture$1()Ljava/lang/String;",
+    "targetSymbol" : "java/lang/InterruptedException.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.task.TaskManager",
+    "memberSignature" : "lambda$testFuture$1()Ljava/lang/String;",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 2,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.task.TaskManager",
+    "memberSignature" : "lambda$testFuture$2()Ljava/lang/String;",
+    "targetSymbol" : "java/lang/InterruptedException.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.task.TaskManager",
+    "memberSignature" : "lambda$testFuture$2()Ljava/lang/String;",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 2,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.task.TaskManager",
+    "memberSignature" : "lambda$testFuture$3(Ljava/util/concurrent/CompletableFuture;Ljava/util/concurrent/CompletableFuture;Ljava/util/concurrent/CompletableFuture;Ljava/lang/Void;Ljava/lang/Throwable;)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 4,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.task.TaskManager",
+    "memberSignature" : "shutdownPlayerExecutors()V",
+    "targetSymbol" : "java/lang/InterruptedException.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.task.TaskManager",
+    "memberSignature" : "testBlock()V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.task.TaskManager",
+    "memberSignature" : "testFuncOrder()V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.task.TaskManager",
+    "memberSignature" : "testMutiTaskNoOrder()V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.task.TaskManager",
+    "memberSignature" : "testMutiTaskOrder()V",
+    "targetSymbol" : "java/lang/InterruptedException.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.task.TaskManager",
+    "memberSignature" : "testMutiTaskOrder()V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.util.AsyncUtils",
+    "memberSignature" : "executeWithMonitoring(Ljava/lang/String;Ljava/util/function/Supplier;Z)Ljava/lang/Object;",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 2,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.util.VertxFutureConverter",
+    "memberSignature" : "<clinit>()V",
+    "targetSymbol" : "java/util/concurrent/Executors.newCachedThreadPool:()Ljava/util/concurrent/ExecutorService;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.zookeeper.examples.UsageExample",
+    "memberSignature" : "lambda$main$1(Lcn/game/core/zookeeper/NodeChangeType;Ljava/lang/Object;Lcn/game/core/zookeeper/codec/ActiveServerNode;)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 3,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.zookeeper.examples.UsageExample",
+    "memberSignature" : "lambda$main$5(Lcn/game/core/zookeeper/NodeChangeType;Ljava/lang/Object;Lcn/game/core/zookeeper/examples/UsageExample$1GroupMap;)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.zookeeper.examples.UsageExample",
+    "memberSignature" : "lambda$main$8(Lcn/game/core/zookeeper/examples/UsageExample$1GroupMap;)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.zookeeper.examples.UsageExample",
+    "memberSignature" : "main([Ljava/lang/String;)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.zookeeper.server.ValidServerService",
+    "memberSignature" : "scheduleOpen(Ljava/lang/String;Ljava/time/LocalDateTime;)V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.cache.entity.FriendApplication",
+    "memberSignature" : "valueOf(JJLjava/lang/String;)Lcn/game/games/cache/entity/FriendApplication;",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.cache.entity.Mail",
+    "memberSignature" : "valueOf(JI[Ljava/lang/Object;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/util/List;)Lcn/game/games/cache/entity/Mail;",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.cache.entity.Member",
+    "memberSignature" : "reset()V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.cache.entity.Member",
+    "memberSignature" : "valueOf(JJI)Lcn/game/games/cache/entity/Member;",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.cache.entity.MonthCard",
+    "memberSignature" : "valueOf(JIJJ)Lcn/game/games/cache/entity/MonthCard;",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.cache.entity.Player",
+    "memberSignature" : "<clinit>()V",
+    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.cache.entity.Player",
+    "memberSignature" : "addMonthSignNotifyTask()V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.cache.entity.Player",
+    "memberSignature" : "lambda$initModule$0(Ljava/util/HashMap;)V",
+    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.cache.entity.Player",
+    "memberSignature" : "lambda$initModuleCheck$0(Ljava/util/HashMap;)V",
+    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.core.GoodsModule",
+    "memberSignature" : "setInstance(Lcn/game/games/cache/entity/Item;II)Lcn/game/games/cache/entity/Item;",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.core.SimplePlayer",
+    "memberSignature" : "getPlayerBattleAttrs()Lcn/game/protocol/protobuf/BattleMsg$PlayerBattleAttrs;",
+    "targetSymbol" : "com/google/protobuf/InvalidProtocolBufferException.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.core.clazz.ClassManager",
+    "memberSignature" : "scanClassesWithAnnotation(Ljava/lang/String;Ljava/lang/Class;)Ljava/util/List;",
+    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.core.log.GameSSLogger",
+    "memberSignature" : "teClose()V",
+    "targetSymbol" : "java/lang/System.err",
+    "maxAllowedCount" : 2,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.core.log.GameSSLogger",
+    "memberSignature" : "teFlush()V",
+    "targetSymbol" : "java/lang/System.err",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.core.log.GameSSLogger",
+    "memberSignature" : "uploadTEEvent(JLjava/lang/String;Ljava/util/Map;)V",
+    "targetSymbol" : "java/lang/System.err",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.core.log.GameSSLogger",
+    "memberSignature" : "uploadTEEvent(Ljava/lang/String;Ljava/lang/String;Ljava/util/Map;)V",
+    "targetSymbol" : "java/lang/System.err",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.core.log.GameSSLogger",
+    "memberSignature" : "uploadTEUserSet(JLjava/lang/String;Ljava/util/Map;)V",
+    "targetSymbol" : "java/lang/System.err",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.core.log.GameSSLogger",
+    "memberSignature" : "uploadTEUserSet(Ljava/lang/String;Ljava/lang/String;Ljava/util/Map;)V",
+    "targetSymbol" : "java/lang/System.err",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.core.log.GameSSLogger",
+    "memberSignature" : "uploadTEUserSetOnce(Ljava/lang/String;Ljava/lang/String;Ljava/util/Map;)V",
+    "targetSymbol" : "java/lang/System.err",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.core.netty.WebSocketEchoHandler",
+    "memberSignature" : "lambda$channelRead0$0(Lio/netty/util/concurrent/Future;)V",
+    "targetSymbol" : "java/lang/System.err",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.core.netty.WebSocketEchoHandler",
+    "memberSignature" : "lambda$channelRead0$0(Lio/netty/util/concurrent/Future;)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 2,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.core.netty.WebSocketHandler",
+    "memberSignature" : "channelRead0(Lio/netty/channel/ChannelHandlerContext;Lio/netty/handler/codec/http/websocketx/BinaryWebSocketFrame;)V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.core.netty.WebSocketServerInitializer",
+    "memberSignature" : "<clinit>()V",
+    "targetSymbol" : "java/util/concurrent/Executors.newScheduledThreadPool:(I)Ljava/util/concurrent/ScheduledExecutorService;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.core.push.MessageQueue$1",
+    "memberSignature" : "newThread(Ljava/lang/Runnable;)Ljava/lang/Thread;",
+    "targetSymbol" : "java/lang/Thread.<init>:(Ljava/lang/Runnable;Ljava/lang/String;)V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.core.push.MessageQueue$2",
+    "memberSignature" : "newThread(Ljava/lang/Runnable;)Ljava/lang/Thread;",
+    "targetSymbol" : "java/lang/Thread.<init>:(Ljava/lang/Runnable;Ljava/lang/String;)V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.core.push.MessageQueue",
+    "memberSignature" : "<init>(Lcn/game/games/core/push/TagSystem;Ljava/util/function/BiConsumer;)V",
+    "targetSymbol" : "java/util/concurrent/Executors.newScheduledThreadPool:(ILjava/util/concurrent/ThreadFactory;)Ljava/util/concurrent/ScheduledExecutorService;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.core.push.MessageQueue",
+    "memberSignature" : "<init>(Lcn/game/games/core/push/TagSystem;Ljava/util/function/BiConsumer;)V",
+    "targetSymbol" : "java/util/concurrent/Executors.newSingleThreadExecutor:(Ljava/util/concurrent/ThreadFactory;)Ljava/util/concurrent/ExecutorService;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.core.vertx.WebSocketVerticle",
+    "memberSignature" : "lambda$start$1(Lio/vertx/core/http/ServerWebSocket;Lcn/game/core/net/process/Processor;Lio/vertx/core/buffer/Buffer;)V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.diagnostics.PaymentEnablementCli",
+    "memberSignature" : "run([Ljava/lang/String;Lcn/game/games/diagnostics/PaymentEnablementCli$Reader;J)Ljava/util/Map;",
+    "targetSymbol" : "java/lang/Thread.ofPlatform:()Ljava/lang/Thread$Builder$OfPlatform;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.diagnostics.PaymentEnablementCli",
+    "memberSignature" : "run([Ljava/lang/String;Lcn/game/games/diagnostics/PaymentEnablementCli$Reader;J)Ljava/util/Map;",
+    "targetSymbol" : "java/util/concurrent/Executors.newSingleThreadExecutor:(Ljava/util/concurrent/ThreadFactory;)Ljava/util/concurrent/ExecutorService;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.client.GameClient",
+    "memberSignature" : "<init>(Lio/vertx/core/http/ServerWebSocket;)V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.client.GameClient",
+    "memberSignature" : "isIdleTimeOut(J)Z",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.client.GameClient",
+    "memberSignature" : "needProcess(Lcn/game/core/net/protocol/IProtocol;)Z",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.client.GameGateClient",
+    "memberSignature" : "isIdleTimeOut(J)Z",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.cross.CrossServer$1",
+    "memberSignature" : "<init>(Lcn/game/games/net/cross/CrossServer;)V",
+    "targetSymbol" : "java/lang/Thread.<init>:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.cross.CrossServer",
+    "memberSignature" : "start([Ljava/lang/String;)V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 2,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.cross.CrossServer",
+    "memberSignature" : "start([Ljava/lang/String;)V",
+    "targetSymbol" : "java/lang/System.err",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.cross.CrossServer",
+    "memberSignature" : "start([Ljava/lang/String;)V",
+    "targetSymbol" : "java/lang/Thread.<init>:(Ljava/lang/Runnable;Ljava/lang/String;)V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.cross.guild.GuildCrossHandler",
+    "memberSignature" : "lambda$dispatchMsg$0(IJJLcom/google/protobuf/Message;Ljava/util/List;Lcn/game/core/net/client/NetClient;)V",
+    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.cross.guild.GuildHelper",
+    "memberSignature" : "lambda$getSimpleGuildAsync$1(Lio/vertx/core/Promise;Ljava/lang/Throwable;)Ljava/lang/Void;",
+    "targetSymbol" : "java/lang/Throwable.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.cross.guild.GuildManager",
+    "memberSignature" : "lambda$loadAllData$0(JLjava/lang/Object;)V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.cross.guild.GuildManager",
+    "memberSignature" : "lambda$loadAllData$1(Lcn/game/games/cache/entity/GuildData;)V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.cross.guild.GuildManager",
+    "memberSignature" : "lambda$loadAllData$2(Ljava/lang/Throwable;)V",
+    "targetSymbol" : "java/lang/Throwable.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.cross.guild.GuildManager",
+    "memberSignature" : "lambda$loadGuildList$0(Lcn/game/games/cache/entity/GuildData;)V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.cross.guild.GuildManager",
+    "memberSignature" : "loadAllData()V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.cross.guild.GuildManager",
+    "memberSignature" : "saveAllGuildData(Z)Lio/vertx/core/Future;",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 2,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.cross.guild.GuildMember",
+    "memberSignature" : "<init>(JI)V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.cross.guild.GuildModuleData",
+    "memberSignature" : "handleEvent(Lcn/game/games/net/cross/guild/GuildConstants$GuildEvenType;Lcn/game/games/net/cross/guild/Guild;[Ljava/lang/Object;)V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 2,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.cross.guild.GuildOptLog",
+    "memberSignature" : "addLog(Lcn/game/games/net/cross/guild/Guild;I[Ljava/lang/String;)V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.cross.guild.GuildSetting",
+    "memberSignature" : "changeGuildName(Lcn/game/games/net/cross/guild/Guild;Ljava/lang/String;Ljava/lang/String;)Z",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.cross.guild.GuildSetting",
+    "memberSignature" : "changeWx(Ljava/lang/String;)V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.cross.guild.GuildSetting",
+    "memberSignature" : "toProto()Lcn/game/protocol/protobuf/GuildMsg$GuildSettingProto$Builder;",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.cross.guild.Guild",
+    "memberSignature" : "init(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;IIJJ)V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.cross.guild.Guild",
+    "memberSignature" : "init(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;IIJJ)V",
+    "targetSymbol" : "java/util/Date.<init>:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.cross.guild.Guild",
+    "memberSignature" : "joinGuild(JI)Z",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.cross.guild.Guild",
+    "memberSignature" : "lambda$kickMember$2(Ljava/lang/Throwable;)V",
+    "targetSymbol" : "java/lang/Throwable.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.cross.match.MatchRoom",
+    "memberSignature" : "<init>(Lcn/game/games/cache/entity/Player;J)V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.cross.match.MatchRoom",
+    "memberSignature" : "matchPlayer(Lcn/game/games/cache/entity/Player;)Z",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.data.DataServer$1",
+    "memberSignature" : "run()V",
+    "targetSymbol" : "java/lang/Throwable.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.data.DataServer",
+    "memberSignature" : "main([Ljava/lang/String;)V",
+    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
+    "maxAllowedCount" : 2,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.data.DataServer",
+    "memberSignature" : "testDB()V",
+    "targetSymbol" : "java/lang/InterruptedException.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.data.DataServer",
+    "memberSignature" : "testDB()V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 3,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.data.DataServer",
+    "memberSignature" : "testDB()V",
+    "targetSymbol" : "java/lang/System.err",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.data.DataServer",
+    "memberSignature" : "testDB()V",
+    "targetSymbol" : "java/util/concurrent/Executors.newCachedThreadPool:()Ljava/util/concurrent/ExecutorService;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.data.remote.DataGameServerImpl",
+    "memberSignature" : "exec(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/Object;)Ljava/lang/Object;",
+    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.data.remote.DataGameServerImpl",
+    "memberSignature" : "exec(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/Object;)Ljava/lang/Object;",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 2,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.data.remote.DataGameServerImpl",
+    "memberSignature" : "execMutiTasks(Ljava/util/List;)Ljava/lang/Object;",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 2,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.data.remote.DataGameServerImpl",
+    "memberSignature" : "lambda$exec$0(Ljava/lang/Exception;)V",
+    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.data.remote.DataGameServerImpl",
+    "memberSignature" : "shutdown()V",
+    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.GameServer$1",
+    "memberSignature" : "<init>(Lcn/game/games/net/game/GameServer;)V",
+    "targetSymbol" : "java/lang/Thread.<init>:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.GameServer",
+    "memberSignature" : "initLoadManager()V",
+    "targetSymbol" : "java/lang/System.err",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.GameServer",
+    "memberSignature" : "initLoadManager()V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.GameServer",
+    "memberSignature" : "initLoadManager()V",
+    "targetSymbol" : "java/lang/Thread.<init>:(Ljava/lang/Runnable;)V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.GameServer",
+    "memberSignature" : "kickClientsAfterChangeTime()V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.GameServer",
+    "memberSignature" : "lambda$kickClientsAfterChangeTime$0(Ljava/util/concurrent/atomic/AtomicLong;)V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.GameServer",
+    "memberSignature" : "shutdown()V",
+    "targetSymbol" : "java/lang/System.err",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.GameServer",
+    "memberSignature" : "shutdown()V",
+    "targetSymbol" : "java/lang/Throwable.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.GameServer",
+    "memberSignature" : "start([Ljava/lang/String;)V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 2,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.GameServer",
+    "memberSignature" : "start([Ljava/lang/String;)V",
+    "targetSymbol" : "java/lang/System.err",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.GameServer",
+    "memberSignature" : "start([Ljava/lang/String;)V",
+    "targetSymbol" : "java/lang/Thread.<init>:(Ljava/lang/Runnable;Ljava/lang/String;)V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.gm.GmHandler",
+    "memberSignature" : "gmSendMail(Lcn/game/core/net/client/NetClient;Ljava/lang/Object;)V",
+    "targetSymbol" : "java/util/Date.<init>:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.gm.GmHandler",
+    "memberSignature" : "lambda$checkMail$2(Lcn/game/core/net/client/NetClient;Lcn/game/protocol/protobuf/GmMsg$GmMailCheckRequest_77000044;Lcn/game/protocol/protobuf/GmMsg$GmMailCheckResponse_77000045$Builder;Ljava/lang/Throwable;)V",
+    "targetSymbol" : "java/lang/Throwable.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.gm.GmHandler",
+    "memberSignature" : "lambda$gmSendMail$1(Lcn/game/core/net/client/NetClient;Lcn/game/protocol/protobuf/GmMsg$GmMailServerSendRequest_77000048;Lcn/game/protocol/protobuf/GmMsg$GmMailServerSendResponse_77000049$Builder;Ljava/lang/Throwable;)V",
+    "targetSymbol" : "java/lang/Throwable.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.gm.GmHandler",
+    "memberSignature" : "lambda$selectGmMailList$1(Lcn/game/protocol/protobuf/GmMsg$GmMailResponse_77000043$Builder;Lcn/game/games/cache/entity/GmMail;)V",
+    "targetSymbol" : "java/text/ParseException.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.gm.GmHandler",
+    "memberSignature" : "lambda$selectGmMailList$2(Lcn/game/core/net/client/NetClient;Lcn/game/protocol/protobuf/GmMsg$GmMailListRequest_77000042;Lcn/game/protocol/protobuf/GmMsg$GmMailResponse_77000043$Builder;Ljava/lang/Throwable;)V",
+    "targetSymbol" : "java/lang/Throwable.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.gm.VirtualClockService",
+    "memberSignature" : "getStatus()Lcn/game/games/net/game/gm/VirtualClockService$VirtualClockStatus;",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.gm.VirtualClockService",
+    "memberSignature" : "persistState(J)V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.gm.VirtualClockService",
+    "memberSignature" : "resetOffset(ZZ)Lcn/game/games/net/game/gm/VirtualClockService$VirtualClockResult;",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.gm.VirtualClockService",
+    "memberSignature" : "setTargetTime(Ljava/lang/String;ZZ)Lcn/game/games/net/game/gm/VirtualClockService$VirtualClockResult;",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.gm.acceptance.AcceptanceContext",
+    "memberSignature" : "extractStackExcerpt(Ljava/lang/Throwable;)Ljava/lang/String;",
+    "targetSymbol" : "java/lang/Throwable.printStackTrace:(Ljava/io/PrintWriter;)V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard",
+    "memberSignature" : "acquireSandboxPlayerInternal(JI)Lcn/game/games/cache/entity/Player;",
+    "targetSymbol" : "java/util/Date.<init>:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.gm.acceptance.suites.GuildModuleAcceptanceSuite",
+    "memberSignature" : "<clinit>()V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.gm.hotupdate.CodeHotUpdateManager",
+    "memberSignature" : "pruneExpiredTombstonesLocked()V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.gm.hotupdate.CodeHotUpdateManager",
+    "memberSignature" : "recordTombstoneLocked(Ljava/lang/String;)V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.gm.hotupdate.HotUpdateClusterCoordinator",
+    "memberSignature" : "applyCluster(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/util/Map;",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.gm.hotupdate.HotUpdateClusterCoordinator",
+    "memberSignature" : "dryRunCluster(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/util/Map;",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.gm.hotupdate.HotUpdateClusterCoordinator",
+    "memberSignature" : "pruneExpiredTokensLocked()V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.gm.hotupdate.HotUpdateSnapshotStore",
+    "memberSignature" : "recordAppliedBatch(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/Map;)Lcn/game/games/net/game/gm/hotupdate/HotUpdateSnapshotStore$BatchRecord;",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 2,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.gm.hotupdate.HotUpdateSnapshotStore",
+    "memberSignature" : "recordBaselineIfAbsent(Ljava/lang/String;[BLjava/lang/String;)V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.gm.repair.patch.HotRepairPatchClusterCoordinator",
+    "memberSignature" : "approveDraft(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/util/Map;",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.gm.repair.patch.HotRepairPatchClusterCoordinator",
+    "memberSignature" : "createPendingApprovalDraft(Ljava/lang/String;[BLjava/lang/String;Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/util/Map;",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.gm.repair.patch.HotRepairPatchClusterCoordinator",
+    "memberSignature" : "listPendingDrafts()Ljava/util/List;",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.gm.repair.patch.HotRepairPatchClusterCoordinator",
+    "memberSignature" : "pruneExpiredDrafts()V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.gm.web.OpsCustomPanelService",
+    "memberSignature" : "consumeTicketAndRender(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Lcn/game/games/net/game/gm/web/OpsCustomPanelService$RenderedPanel;",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.gm.web.OpsCustomPanelService",
+    "memberSignature" : "issueTicket(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/util/Map;",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.gm.web.OpsCustomPanelService",
+    "memberSignature" : "pruneExpiredTickets()V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.handler.PlayerHandler",
+    "memberSignature" : "createPlayerData(Lcn/game/games/net/game/module/account/Account;Lcn/game/core/net/client/NetClient;JLjava/lang/String;ZI)Lio/vertx/core/Future;",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.handler.PlayerHandler",
+    "memberSignature" : "heartbeat(Lcn/game/core/net/client/NetClient;Ljava/lang/Object;)V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.handler.PlayerHandler",
+    "memberSignature" : "lambda$reconnect$0(Lcn/game/core/net/client/NetClient;JLcn/game/protocol/protobuf/PlayerMsg$PlayerReconnecResponse_01000066$Builder;Lcn/game/games/cache/entity/Player;)V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.handler.ServerHandler",
+    "memberSignature" : "db(Lcn/game/core/net/client/NetClient;Ljava/lang/Object;)V",
+    "targetSymbol" : "java/lang/ClassNotFoundException.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.handler.ServerHandler",
+    "memberSignature" : "dbBatch(Lcn/game/core/net/client/NetClient;Ljava/lang/Object;)V",
+    "targetSymbol" : "java/lang/ClassNotFoundException.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.handler.ServerHandler",
+    "memberSignature" : "gameOp(Lcn/game/core/net/client/NetClient;Ljava/lang/Object;)V",
+    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.handler.ServerHandler",
+    "memberSignature" : "gameOp(Lcn/game/core/net/client/NetClient;Ljava/lang/Object;)V",
+    "targetSymbol" : "java/util/concurrent/CompletableFuture.runAsync:(Ljava/lang/Runnable;)Ljava/util/concurrent/CompletableFuture;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.handler.TestHandler",
+    "memberSignature" : "configCheck(Lcn/game/core/net/client/NetClient;Ljava/lang/Object;)V",
+    "targetSymbol" : "java/lang/System.err",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.handler.TestHandler",
+    "memberSignature" : "drawTest(Lcn/game/games/cache/entity/Player;)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.handler.TestHandler",
+    "memberSignature" : "drawTest2(Lcn/game/games/cache/entity/Player;)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.handler.TestHandler",
+    "memberSignature" : "lambda$configCheck$0(Lcn/game/games/net/game/module/battle/BattleHandler;Lcn/game/core/net/client/NetClient;Ljava/lang/Integer;Ljava/util/List;)V",
+    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.handler.TestHandler",
+    "memberSignature" : "lambda$test$0(Lcn/game/games/core/SimplePlayer;Ljava/lang/Throwable;)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 3,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.handler.TestHandler",
+    "memberSignature" : "lambda$test$1(Lcn/game/games/core/SimplePlayer;)Lio/vertx/core/Future;",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 2,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.handler.TestHandler",
+    "memberSignature" : "test(Lcn/game/core/net/client/NetClient;Ljava/lang/Object;)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 3,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.handler.TestHandler",
+    "memberSignature" : "testcalcPower(Lcn/game/games/cache/entity/Player;)V",
+    "targetSymbol" : "java/lang/System.err",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.handler.TestHandler",
+    "memberSignature" : "testcalcPower(Lcn/game/games/cache/entity/Player;)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 33,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.helper.MailHelper",
+    "memberSignature" : "addGlobalGmMail(Ljava/lang/String;Ljava/lang/String;JJB)V",
+    "targetSymbol" : "java/util/Date.<init>:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.helper.MailHelper",
+    "memberSignature" : "canAddMail(Lcn/game/games/cache/entity/Player;Lcn/game/games/cache/entity/GmMail;)Z",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.helper.MailHelper",
+    "memberSignature" : "lambda$addGlobalMail$0(Lcn/game/games/cache/entity/GmMail;Ljava/util/List;Lcn/game/games/cache/entity/Player;)V",
+    "targetSymbol" : "java/text/ParseException.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.helper.MailHelper",
+    "memberSignature" : "lambda$onLoginAddGlobalMail$0(Lcn/game/games/cache/entity/Player;Lcn/game/games/cache/entity/GmMail;)V",
+    "targetSymbol" : "java/text/ParseException.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.helper.PaymentCapacityMonitor$Publisher",
+    "memberSignature" : "<init>(Ljava/lang/String;)V",
+    "targetSymbol" : "java/lang/Thread.ofPlatform:()Ljava/lang/Thread$Builder$OfPlatform;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.helper.PlayerHelper",
+    "memberSignature" : "lambda$checkContextData$1(Lio/vertx/core/Promise;Ljava/lang/Throwable;)V",
+    "targetSymbol" : "java/lang/Throwable.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.helper.PlayerHelper",
+    "memberSignature" : "logout(J)Lio/vertx/core/Future;",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.helper.PlayerHelper",
+    "memberSignature" : "logoutDebug(J)Lio/vertx/core/Future;",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.helper.PlayerHelper",
+    "memberSignature" : "reconnectGuarded(Lcn/game/games/net/client/GameClient;ZJLcn/game/games/net/game/module/account/Account;Lcn/game/games/cache/entity/Player;)Z",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.helper.PlayerHelper",
+    "memberSignature" : "reconnectNewGuarded(Lcn/game/games/net/client/GameClient;ZJLcn/game/games/cache/entity/Player;)Z",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.helper.PlayerSaveCoordinator$Shared",
+    "memberSignature" : "<clinit>()V",
+    "targetSymbol" : "java/lang/Thread.ofPlatform:()Ljava/lang/Thread$Builder$OfPlatform;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.helper.PlayerSaveCoordinator$Shared",
+    "memberSignature" : "<clinit>()V",
+    "targetSymbol" : "java/util/concurrent/Executors.newSingleThreadScheduledExecutor:(Ljava/util/concurrent/ThreadFactory;)Ljava/util/concurrent/ScheduledExecutorService;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.helper.PlayerSaveCoordinator",
+    "memberSignature" : "finish(JLcn/game/games/net/game/helper/PlayerSaveCoordinator$Job;Lcn/game/games/net/game/helper/PlayerSaveCoordinator$WriteResult;)V",
+    "targetSymbol" : "java/lang/Thread.startVirtualThread:(Ljava/lang/Runnable;)Ljava/lang/Thread;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.helper.PlayerSaveCoordinator",
+    "memberSignature" : "timeout(JLcn/game/games/net/game/helper/PlayerSaveCoordinator$Job;)V",
+    "targetSymbol" : "java/lang/Thread.startVirtualThread:(Ljava/lang/Runnable;)Ljava/lang/Thread;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.helper.PlayerSnapshotWriter",
+    "memberSignature" : "<clinit>()V",
+    "targetSymbol" : "java/util/concurrent/Executors.newVirtualThreadPerTaskExecutor:()Ljava/util/concurrent/ExecutorService;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.jobs.StoreStaminaJob",
+    "memberSignature" : "execute(Lorg/quartz/JobExecutionContext;)V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.manager.DataFixManager",
+    "memberSignature" : "deleteInactivePlayers()V",
+    "targetSymbol" : "java/lang/System.err",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.manager.DataFixManager",
+    "memberSignature" : "markFixExecuted(Ljava/lang/String;)V",
+    "targetSymbol" : "java/util/Date.<init>:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.manager.DataFixManager",
+    "memberSignature" : "runFix(Ljava/lang/reflect/Method;Lcn/game/games/net/game/manager/DataFixManager$DataFix;)V",
+    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.manager.PlayerManager",
+    "memberSignature" : "forbidAccount(JLjava/lang/String;Ljava/lang/String;I)Lcn/game/games/cache/entity/ForbidAccount;",
+    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.manager.PlayerManager",
+    "memberSignature" : "forbidAccount(JLjava/lang/String;Ljava/lang/String;I)Lcn/game/games/cache/entity/ForbidAccount;",
+    "targetSymbol" : "java/util/Date.<init>:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.manager.PlayerManager",
+    "memberSignature" : "getForbidAccount()Ljava/util/List;",
+    "targetSymbol" : "java/util/Date.<init>:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.manager.PlayerManager",
+    "memberSignature" : "isForbidAccount(J)Z",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.manager.PlayerManager",
+    "memberSignature" : "isForbidChat(J)Z",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.manager.PlayerManager",
+    "memberSignature" : "lambda$batchGetSimplePlayerFromRedisAsync$3(Ljava/util/concurrent/CompletableFuture;Ljava/lang/Throwable;)V",
+    "targetSymbol" : "java/lang/Throwable.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.manager.PlayerNameManager",
+    "memberSignature" : "getRandomUsername(I)Lorg/redisson/api/RFuture;",
+    "targetSymbol" : "java/util/concurrent/ThreadLocalRandom.current:()Ljava/util/concurrent/ThreadLocalRandom;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.manager.PlayerNameManager",
+    "memberSignature" : "lambda$createUserNameRetry$1(Ljava/lang/String;Ljava/lang/Integer;)Ljava/util/concurrent/CompletionStage;",
+    "targetSymbol" : "java/util/concurrent/ThreadLocalRandom.current:()Ljava/util/concurrent/ThreadLocalRandom;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.manager.PlayerNameManager",
+    "memberSignature" : "tryCreateUsername(Ljava/lang/String;I)Ljava/util/concurrent/CompletionStage;",
+    "targetSymbol" : "java/util/concurrent/ThreadLocalRandom.current:()Ljava/util/concurrent/ThreadLocalRandom;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.manager.PressureTestManager",
+    "memberSignature" : "lambda$init$0(Ljava/lang/Long;)V",
+    "targetSymbol" : "java/io/IOException.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.account.Account",
+    "memberSignature" : "<init>(Lcn/game/protocol/protobuf/PlayerMsg$PlayerLoginRequest_01000001;)V",
+    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.activity.MultiPlayerActivityBase",
+    "memberSignature" : "joinActivity(J)V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.award.RewardHelper",
+    "memberSignature" : "main([Ljava/lang/String;)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 4,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.award.UnionApply",
+    "memberSignature" : "valueOf(J)Lcn/game/games/net/game/module/award/UnionApply;",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.backpack.AbstractBackpackGoodsModule",
+    "memberSignature" : "add(IILcn/game/protocol/manual/OpType;)Ljava/lang/Object;",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.backpack.Backpack",
+    "memberSignature" : "addItem(Lcn/game/games/cache/entity/Item;Lcn/game/protocol/manual/OpType;)Z",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.backpack.Backpack",
+    "memberSignature" : "splitItem(II)Z",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.battle.DaShengXunShanBattle",
+    "memberSignature" : "lambda$initMountainMapData$2(Lcn/game/games/net/game/module/battle/MountainMapNodeData;)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.battle.EquipTowerBattle",
+    "memberSignature" : "lambda$addHelpRewards$0(Ljava/lang/Throwable;)V",
+    "targetSymbol" : "java/lang/System.err",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.battle.PVEVPBattle",
+    "memberSignature" : "lambda$fillMainShowRankAsync$1(Ljava/util/List;Ljava/lang/Void;)Ljava/util/concurrent/CompletionStage;",
+    "targetSymbol" : "java/util/concurrent/CompletableFuture.thenAccept:(Ljava/util/function/Consumer;)Ljava/util/concurrent/CompletableFuture;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.battle.PVEVPBattle",
+    "memberSignature" : "lambda$getRadomPlayer$15(Ljava/util/Map;)Ljava/util/concurrent/CompletionStage;",
+    "targetSymbol" : "java/util/concurrent/CompletableFuture.supplyAsync:(Ljava/util/function/Supplier;)Ljava/util/concurrent/CompletableFuture;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.battle.PVEVPBattle",
+    "memberSignature" : "lambda$getRadomPlayer$18(Ljava/lang/Void;)Ljava/util/concurrent/CompletionStage;",
+    "targetSymbol" : "java/util/concurrent/CompletableFuture.supplyAsync:(Ljava/util/function/Supplier;)Ljava/util/concurrent/CompletableFuture;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.battle.PVEVPBattle",
+    "memberSignature" : "lambda$getRadomPlayer$5(Ljava/util/Map;)Ljava/util/concurrent/CompletionStage;",
+    "targetSymbol" : "java/util/concurrent/CompletableFuture.supplyAsync:(Ljava/util/function/Supplier;)Ljava/util/concurrent/CompletableFuture;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.battle.PVEVPBattle",
+    "memberSignature" : "lambda$getRadomPlayer$8(Ljava/lang/Void;)Ljava/util/concurrent/CompletionStage;",
+    "targetSymbol" : "java/util/concurrent/CompletableFuture.supplyAsync:(Ljava/util/function/Supplier;)Ljava/util/concurrent/CompletableFuture;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.chat.ChatHandler",
+    "memberSignature" : "lambda$chat$1(Lcn/game/core/net/client/NetClient;Lcn/game/protocol/protobuf/ChatMsg$ChatResponse_31000002$Builder;Ljava/lang/Throwable;)V",
+    "targetSymbol" : "java/lang/Throwable.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.currency.MoneyRecoverModule",
+    "memberSignature" : "handleEvent(Lcn/game/games/core/event/PlayerEvent;)V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 2,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.currency.MoneyRecoverModule",
+    "memberSignature" : "startRecoveryTask(II)V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.currency.MoneyRecoverModule",
+    "memberSignature" : "timeToRecovery(I)V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.guild.GuildHandler",
+    "memberSignature" : "dissolveGuild(Lcn/game/core/net/client/NetClient;Ljava/lang/Object;)V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.guild.GuildHandler",
+    "memberSignature" : "lambda$autoForwardGuildServer$2(Lcn/game/core/net/client/NetClient;Lcom/google/protobuf/Message$Builder;Ljava/lang/Throwable;)V",
+    "targetSymbol" : "java/lang/Throwable.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.guild.GuildHandler",
+    "memberSignature" : "lambda$guildList$2(Lcn/game/core/net/client/NetClient;Lcn/game/protocol/protobuf/GuildMsg$GuildListResponse_40000002$Builder;Ljava/lang/Throwable;)Ljava/lang/Void;",
+    "targetSymbol" : "java/lang/Throwable.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.guild.GuildHandler",
+    "memberSignature" : "lambda$guildList$3(Lcn/game/core/net/client/NetClient;Lcn/game/protocol/protobuf/GuildMsg$GuildListResponse_40000002$Builder;Ljava/lang/Throwable;)Ljava/lang/Object;",
+    "targetSymbol" : "java/lang/Throwable.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.guild.GuildHandler",
+    "memberSignature" : "lambda$sendMsgToGuildServer$1(Lio/vertx/core/Promise;Ljava/lang/Throwable;)V",
+    "targetSymbol" : "java/lang/Throwable.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.guild.GuildHandler",
+    "memberSignature" : "quickJoinGuild(Lcn/game/core/net/client/NetClient;Ljava/lang/Object;)V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.guild.GuildModule",
+    "memberSignature" : "checkJoinCd()V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.guild.GuildModule",
+    "memberSignature" : "quit(I)V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.invite.InviteModule",
+    "memberSignature" : "lambda$initFromDb$3(Ljava/lang/Throwable;)V",
+    "targetSymbol" : "java/lang/Throwable.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.mail.MailModule",
+    "memberSignature" : "see(J)Lcn/game/games/cache/entity/Mail;",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.match.MatchRoom",
+    "memberSignature" : "<init>(Lcn/game/games/cache/entity/Player;J)V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.match.MatchRoom",
+    "memberSignature" : "matchPlayer(Lcn/game/games/cache/entity/Player;)Z",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.player.VarModule",
+    "memberSignature" : "handleEvent(Lcn/game/games/core/event/PlayerEvent;)V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.pvp.OfflineBattleHandler",
+    "memberSignature" : "endBattle(Lcn/game/core/net/client/NetClient;Ljava/lang/Object;)V",
+    "targetSymbol" : "java/util/concurrent/CompletableFuture.thenCompose:(Ljava/util/function/Function;)Ljava/util/concurrent/CompletableFuture;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.pvp.OfflineBattleHandler",
+    "memberSignature" : "lambda$endBattle$2(Ljava/util/List;Lcn/game/protocol/protobuf/BattleMsg$BattlePvPEndRequest_13000115;Lcn/game/protocol/protobuf/BattleMsg$BattlePvPEndResponse_13000116$Builder;Lcn/game/games/cache/entity/Player;Lcn/game/games/net/game/module/pvp/OfflineBattleModule;Lcn/game/core/net/client/NetClient;)V",
+    "targetSymbol" : "java/util/concurrent/CompletableFuture.thenAccept:(Ljava/util/function/Consumer;)Ljava/util/concurrent/CompletableFuture;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.pvp.OfflineBattleHandler",
+    "memberSignature" : "lambda$getInfo$4(Lcn/game/core/net/client/NetClient;Lcn/game/protocol/protobuf/BattleMsg$BattlePvPInfoResponse_13000118$Builder;Ljava/lang/Throwable;)V",
+    "targetSymbol" : "java/lang/Throwable.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.pvp.OfflineBattleHandler",
+    "memberSignature" : "lambda$searchTargetList$2(Lcn/game/core/net/client/NetClient;Lcn/game/protocol/protobuf/BattleMsg$BattlePvPTargetListResponse_13000112$Builder;Ljava/lang/Throwable;)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.pvp.OfflineBattleHandler",
+    "memberSignature" : "lambda$startBattle$1(Lcn/game/protocol/protobuf/BattleMsg$BattlePvPStartResponse_13000114$Builder;Lcn/game/games/net/game/module/pvp/OfflineBattleModule;Lcn/game/games/cache/entity/Player;Lcn/game/core/net/client/NetClient;Lcn/game/games/core/SimplePlayer;)V",
+    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.pvp.OfflineBattleHandler",
+    "memberSignature" : "lambda$startBattle$1(Lcn/game/protocol/protobuf/BattleMsg$BattlePvPStartResponse_13000114$Builder;Lcn/game/games/net/game/module/pvp/OfflineBattleModule;Lcn/game/games/cache/entity/Player;Lcn/game/core/net/client/NetClient;Lcn/game/games/core/SimplePlayer;)V",
+    "targetSymbol" : "java/util/concurrent/CompletableFuture.whenComplete:(Ljava/util/function/BiConsumer;)Ljava/util/concurrent/CompletableFuture;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.pvp.OfflineBattleModule",
+    "memberSignature" : "checkAndAddTicker()V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.pvp.OfflineBattleModule",
+    "memberSignature" : "getMatchPidMapFuture([[II)Ljava/util/concurrent/CompletableFuture;",
+    "targetSymbol" : "java/util/concurrent/CompletableFuture.thenCompose:(Ljava/util/function/Function;)Ljava/util/concurrent/CompletableFuture;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.pvp.OfflineBattleModule",
+    "memberSignature" : "getSerachTargetScoreList(Ljava/util/List;Ljava/util/List;)Ljava/util/concurrent/CompletionStage;",
+    "targetSymbol" : "java/util/concurrent/CompletableFuture.whenComplete:(Ljava/util/function/BiConsumer;)Ljava/util/concurrent/CompletableFuture;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.pvp.OfflineBattleModule",
+    "memberSignature" : "isJoin()Z",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.pvp.OfflineBattleModule",
+    "memberSignature" : "isPlay()Z",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.pvp.OfflineBattleModule",
+    "memberSignature" : "lambda$getSerachTargetScoreList$0(Ljava/util/List;Ljava/util/List;Lcn/game/games/core/SimplePlayer;)V",
+    "targetSymbol" : "java/util/concurrent/CompletableFuture.thenAccept:(Ljava/util/function/Consumer;)Ljava/util/concurrent/CompletableFuture;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.pvp.OfflineBattleModule",
+    "memberSignature" : "lambda$getSerachTargetScoreList$2(Ljava/util/concurrent/CompletableFuture;Ljava/lang/Void;Ljava/lang/Throwable;)V",
+    "targetSymbol" : "java/lang/Throwable.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.pvp.OfflineBattleModule",
+    "memberSignature" : "lambda$getTargetPlayer$1(Lio/vertx/core/Promise;Ljava/lang/Throwable;)V",
+    "targetSymbol" : "java/lang/Throwable.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.pvp.OfflineBattleModule",
+    "memberSignature" : "lambda$searchTargetList$6(Lio/vertx/core/Promise;Ljava/lang/Throwable;)Ljava/lang/Void;",
+    "targetSymbol" : "java/lang/Throwable.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.pvp.OfflineBattleModule",
+    "memberSignature" : "tryResetSeasonData()V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.quest.Quest",
+    "memberSignature" : "<init>(JI)V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.quest.Quest",
+    "memberSignature" : "clear()V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.quest.Quest",
+    "memberSignature" : "receive()Z",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.rank.RankExample",
+    "memberSignature" : "lambda$main$0(Ljava/lang/Boolean;)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.rank.RankExample",
+    "memberSignature" : "lambda$main$1(Ljava/lang/Double;)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.rank.RankExample",
+    "memberSignature" : "lambda$main$2(Ljava/util/List;)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 2,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.rank.RankExample",
+    "memberSignature" : "lambda$main$3(JLjava/lang/Integer;)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.rank.RankExample",
+    "memberSignature" : "main([Ljava/lang/String;)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 6,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.rank.RankService",
+    "memberSignature" : "lambda$reward$0(Ljava/util/List;Ljava/lang/String;JJLjava/util/List;)Ljava/util/concurrent/CompletionStage;",
+    "targetSymbol" : "java/util/concurrent/CompletableFuture.thenCompose:(Ljava/util/function/Function;)Ljava/util/concurrent/CompletableFuture;",
+    "maxAllowedCount" : 2,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.rank.RankService",
+    "memberSignature" : "reward([Ljava/lang/String;[I)V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 2,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.rank.RankService",
+    "memberSignature" : "serverOpenActivityReward([Ljava/lang/String;[I)V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 2,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.shop.ShopHandler",
+    "memberSignature" : "BuyXianShiLiBao(Lcn/game/core/net/client/NetClient;Ljava/lang/Object;)V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.shop.ShopHandler",
+    "memberSignature" : "XianShiLiBaoInfo(Lcn/game/core/net/client/NetClient;Ljava/lang/Object;)V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.shop.limitedtimegift.LimitedTimeGiftModule",
+    "memberSignature" : "addLimitedTimeGift(IZ)V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.shop.monthcard.MonthCardModule",
+    "memberSignature" : "checkExpire()V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.shop.xianshilibao.XianShiLiBaoModule",
+    "memberSignature" : "lambda$addNewLiBao$0(Lcn/game/protocol/generated/config/ActivityXianShiLiBaoConfig;)V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.union.UnionGameService",
+    "memberSignature" : "joinUnion(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Z",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.union.UnionService",
+    "memberSignature" : "createUnion(Ljava/lang/String;Lcn/game/games/net/game/module/union/UnionService$UnionInfo;)Z",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.union.UnionService",
+    "memberSignature" : "createUnionLog(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Lcn/game/games/net/game/module/union/UnionService$UnionLog;",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.vip.VipHandler",
+    "memberSignature" : "rewardFreeVipGift(Lcn/game/core/net/client/NetClient;Ljava/lang/Object;)V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.vip.VipModule",
+    "memberSignature" : "toPb()Lcn/game/protocol/protobuf/VipMsg$VipInfo;",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.remote.GameServerImpl",
+    "memberSignature" : "applyCodeHotUpdate(Ljava/lang/String;)Lio/vertx/core/Future;",
+    "targetSymbol" : "java/lang/Thread.ofVirtual:()Ljava/lang/Thread$Builder$OfVirtual;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.remote.GameServerImpl",
+    "memberSignature" : "dryRunCodeHotUpdate(Ljava/lang/String;)Lio/vertx/core/Future;",
+    "targetSymbol" : "java/lang/Thread.ofVirtual:()Ljava/lang/Thread$Builder$OfVirtual;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.remote.GameServerImpl",
+    "memberSignature" : "executeOpsRepair(Ljava/lang/String;JLjava/lang/String;Ljava/lang/String;ZLjava/lang/String;ZLjava/lang/String;)Lio/vertx/core/Future;",
+    "targetSymbol" : "java/lang/Thread.ofVirtual:()Ljava/lang/Thread$Builder$OfVirtual;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.remote.GameServerImpl",
+    "memberSignature" : "executeOpsRepairWithPatch(Ljava/lang/String;JLjava/lang/String;Ljava/lang/String;ZLjava/lang/String;ZLjava/lang/String;Ljava/lang/String;)Lio/vertx/core/Future;",
+    "targetSymbol" : "java/lang/Thread.ofVirtual:()Ljava/lang/Thread$Builder$OfVirtual;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.remote.GameServerImpl",
+    "memberSignature" : "loadOpsRepairPatch(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Lio/vertx/core/Future;",
+    "targetSymbol" : "java/lang/Thread.ofVirtual:()Ljava/lang/Thread$Builder$OfVirtual;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.remote.GameServerImpl",
+    "memberSignature" : "loadOpsRepairPatchFromArtifact(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Lio/vertx/core/Future;",
+    "targetSymbol" : "java/lang/Thread.ofVirtual:()Ljava/lang/Thread$Builder$OfVirtual;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.remote.GameServerImpl",
+    "memberSignature" : "queryCodeHotUpdateStatus()Lio/vertx/core/Future;",
+    "targetSymbol" : "java/lang/Thread.ofVirtual:()Ljava/lang/Thread$Builder$OfVirtual;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.remote.GameServerImpl",
+    "memberSignature" : "rollbackCodeHotUpdate(Ljava/lang/String;)Lio/vertx/core/Future;",
+    "targetSymbol" : "java/lang/Thread.ofVirtual:()Ljava/lang/Thread$Builder$OfVirtual;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.remote.GameServerImpl",
+    "memberSignature" : "screenOnlinePlayers(Ljava/lang/String;Ljava/lang/String;)Lio/vertx/core/Future;",
+    "targetSymbol" : "java/lang/Thread.ofVirtual:()Ljava/lang/Thread$Builder$OfVirtual;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.util.AddressUtil",
+    "memberSignature" : "getAddress(Ljava/lang/String;)Ljava/lang/String;",
+    "targetSymbol" : "java/io/IOException.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.util.AddressUtil",
+    "memberSignature" : "getAddress(Ljava/lang/String;)Ljava/lang/String;",
+    "targetSymbol" : "org/lionsoul/ip2region/DbMakerConfigException.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.util.AddressUtil",
+    "memberSignature" : "main([Ljava/lang/String;)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 10,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.util.CyLogCheck",
+    "memberSignature" : "main([Ljava/lang/String;)V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 2,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.util.CyLogCheck",
+    "memberSignature" : "main([Ljava/lang/String;)V",
+    "targetSymbol" : "java/lang/System.err",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.util.CyLogCheck",
+    "memberSignature" : "main([Ljava/lang/String;)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 2,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.util.DAO",
+    "memberSignature" : "invoke(Ljava/lang/Class;Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/Object;",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 2,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.util.SendMessageLogAnalyzer",
+    "memberSignature" : "analyzeLog(Ljava/lang/String;)V",
+    "targetSymbol" : "java/io/IOException.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.util.SendMessageLogAnalyzer",
+    "memberSignature" : "analyzeLog(Ljava/lang/String;)V",
+    "targetSymbol" : "java/lang/System.err",
+    "maxAllowedCount" : 2,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.util.SendMessageLogAnalyzer",
+    "memberSignature" : "analyzeLog(Ljava/lang/String;)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 3,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.util.SendMessageLogAnalyzer",
+    "memberSignature" : "generateTestLog(Ljava/lang/String;)V",
+    "targetSymbol" : "java/util/Random.<init>:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.util.SendMessageLogAnalyzer",
+    "memberSignature" : "main([Ljava/lang/String;)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.util.SendMessageLogAnalyzer",
+    "memberSignature" : "printDetailedStats(Ljava/util/Map;)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 8,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.util.SendMessageLogAnalyzer",
+    "memberSignature" : "printSummary(Ljava/util/Map;)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 5,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.login.CenterServer$1",
+    "memberSignature" : "<init>(Lcn/game/login/CenterServer;)V",
+    "targetSymbol" : "java/lang/Thread.<init>:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.login.CenterServer",
+    "memberSignature" : "main([Ljava/lang/String;)V",
+    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.login.CenterServer",
+    "memberSignature" : "main([Ljava/lang/String;)V",
+    "targetSymbol" : "java/lang/Throwable.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.login.CenterServer",
+    "memberSignature" : "start([Ljava/lang/String;)V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 2,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.login.CenterServer",
+    "memberSignature" : "start([Ljava/lang/String;)V",
+    "targetSymbol" : "java/lang/System.err",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.login.LoginServer$1",
+    "memberSignature" : "<init>(Lcn/game/login/LoginServer;)V",
+    "targetSymbol" : "java/lang/Thread.<init>:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.login.LoginServer",
+    "memberSignature" : "start([Ljava/lang/String;)V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 2,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.login.LoginServer",
+    "memberSignature" : "start([Ljava/lang/String;)V",
+    "targetSymbol" : "java/lang/System.err",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.login.cache.base.CacheFactory",
+    "memberSignature" : "getCache(Ljava/lang/Class;)Ljava/lang/Object;",
+    "targetSymbol" : "java/lang/ReflectiveOperationException.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.login.net.clientpacket.vertx.VertxLogicServerListReq",
+    "memberSignature" : "handle(Lio/vertx/ext/web/RoutingContext;)V",
+    "targetSymbol" : "com/google/protobuf/InvalidProtocolBufferException.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.login.net.clientpacket.vertx.VertxRegisterReq",
+    "memberSignature" : "handle(Lio/vertx/ext/web/RoutingContext;)V",
+    "targetSymbol" : "com/google/protobuf/InvalidProtocolBufferException.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.login.net.clientpacket.vertx.VertxRouterConfig",
+    "memberSignature" : "lambda$createRequestLogger$0(Lio/vertx/ext/web/RoutingContext;)V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.login.net.clientpacket.vertx.VertxRouterConfig",
+    "memberSignature" : "lambda$createRequestLogger$1(JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Lio/vertx/ext/web/RoutingContext;Ljava/lang/Void;)V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.login.net.clientpacket.vertx.VertxServerListReq",
+    "memberSignature" : "handle(Lio/vertx/ext/web/RoutingContext;)V",
+    "targetSymbol" : "com/google/protobuf/InvalidProtocolBufferException.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.login.net.clientpacket.vertx.VertxServerListReq",
+    "memberSignature" : "handle(Lio/vertx/ext/web/RoutingContext;)V",
+    "targetSymbol" : "java/util/Date.<init>:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.login.net.clientpacket.vertx.gm.GmSelectOrderReq",
+    "memberSignature" : "jsonPayPrder(Lcn/game/login/cache/entity/PayOrder;)Lcom/google/gson/JsonObject;",
+    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.login.net.clientpacket.vertx.gm.GmSelectOrderReq",
+    "memberSignature" : "main([Ljava/lang/String;)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.login.net.clientpacket.vertx.gm.IpWhitelistManger",
+    "memberSignature" : "addIpWhitelist(Ljava/lang/String;I)Z",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.login.net.clientpacket.vertx.gm.IpWhitelistManger",
+    "memberSignature" : "addIpWhitelist(Ljava/lang/String;I)Z",
+    "targetSymbol" : "java/util/Date.<init>:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.login.net.clientpacket.vertx.gm.IpWhitelistManger",
+    "memberSignature" : "isIpWhitelist(Ljava/lang/String;)Z",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.login.net.clientpacket.vertx.gm.IpWhitelistManger",
+    "memberSignature" : "refreshIpWhitelistList()V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.login.net.clientpacket.vertx.gm.NoticeManger",
+    "memberSignature" : "addNotice(ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;JJI)Z",
+    "targetSymbol" : "java/util/Date.<init>:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.login.net.clientpacket.vertx.gm.NoticeManger",
+    "memberSignature" : "refreshNoticeList()V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.login.net.clientpacket.vertx.sojump.SojumpCallbackReq",
+    "memberSignature" : "handle(Lio/vertx/ext/web/RoutingContext;)V",
+    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.login.net.clientpacket.vertx.wechat.IOSPayOrderProcessor",
+    "memberSignature" : "lambda$startRefreshAccessTokenTask$0()V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.login.net.clientpacket.vertx.wechat.IOSPayOrderProcessor",
+    "memberSignature" : "startRefreshAccessTokenTask()V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.login.net.clientpacket.vertx.wechat.IOSPayOrderProcessor",
+    "memberSignature" : "startRefreshAccessTokenTask()V",
+    "targetSymbol" : "java/lang/Thread.<init>:(Ljava/lang/Runnable;)V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.login.net.clientpacket.vertx.wechat.SHA1",
+    "memberSignature" : "getSHA1(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.login.net.clientpacket.vertx.wechat.WXBizMsgCrypt",
+    "memberSignature" : "decrypt(Ljava/lang/String;)Ljava/lang/String;",
+    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
+    "maxAllowedCount" : 2,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.login.net.clientpacket.vertx.wechat.WXBizMsgCrypt",
+    "memberSignature" : "encrypt(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.login.net.clientpacket.vertx.wechat.WXBizMsgCrypt",
+    "memberSignature" : "encryptMsg(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.login.net.clientpacket.vertx.wechat.WXBizMsgCrypt",
+    "memberSignature" : "getRandomStr()Ljava/lang/String;",
+    "targetSymbol" : "java/util/Random.<init>:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.login.net.clientpacket.vertx.wechat.WeChatCustomerServiceReq",
+    "memberSignature" : "delRunOrderData(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.login.net.clientpacket.vertx.wechat.WeChatCustomerServiceReq",
+    "memberSignature" : "doPost(Lio/vertx/core/http/HttpServerRequest;Lio/vertx/core/http/HttpServerResponse;Lio/vertx/ext/web/RoutingContext;)V",
+    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.login.net.clientpacket.vertx.wechat.WeChatCustomerServiceReq",
+    "memberSignature" : "getRunOrderId(Ljava/lang/String;)Ljava/lang/String;",
+    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.login.net.clientpacket.vertx.wechat.WeChatCustomerServiceReq",
+    "memberSignature" : "handle(Lio/vertx/ext/web/RoutingContext;)V",
+    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.login.net.clientpacket.vertx.wechat.WeChatCustomerServiceReq",
+    "memberSignature" : "lambda$sendCustomer$0(Ljava/lang/String;)V",
+    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.login.net.clientpacket.vertx.wechat.WeChatCustomerServiceReq",
+    "memberSignature" : "lambda$sendKFTest$0(Ljava/lang/String;)V",
+    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.login.net.clientpacket.vertx.wechat.WeChatCustomerServiceReq",
+    "memberSignature" : "sendCustomer(Lcn/game/login/cache/entity/PayOrder;Ljava/lang/String;)V",
+    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.login.net.clientpacket.vertx.wechat.WeChatCustomerServiceReq",
+    "memberSignature" : "sendKFTest(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.login.net.clientpacket.vertx.wechat.WeChatCustomerServiceReq",
+    "memberSignature" : "sendKFTest(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.login.net.clientpacket.vertx.wechat.WeChatPayPageReq",
+    "memberSignature" : "handle(Lio/vertx/ext/web/RoutingContext;)V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.login.net.clientpacket.vertx.wechat.WeChatPayPageReq",
+    "memberSignature" : "sign(Ljava/lang/String;Ljava/lang/String;J)Ljava/util/Map;",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.login.net.clientpacket.vertx.wechat.WechatHelper",
+    "memberSignature" : "checkRequest(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Z",
+    "targetSymbol" : "java/security/NoSuchAlgorithmException.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.login.net.clientpacket.vertx.wechat.WechatHelper",
+    "memberSignature" : "hmacSha256([B[B)Ljava/lang/String;",
+    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.login.net.clientpacket.vertx.wechat.WechatHelper",
+    "memberSignature" : "main([Ljava/lang/String;)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.login.net.clientpacket.vertx.wechat.XMLParse",
+    "memberSignature" : "extract(Ljava/lang/String;)[Ljava/lang/Object;",
+    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.login.net.clientpacket.vertx.wechat.XMLParse",
+    "memberSignature" : "loadDocumentElement(Ljava/lang/String;)Lorg/w3c/dom/Element;",
+    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.login.net.handler.LoginServerHandler",
+    "memberSignature" : "addGmOptRecord(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Z",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.login.net.handler.LoginServerHandler",
+    "memberSignature" : "addGmOptRecord(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Z",
+    "targetSymbol" : "java/util/Date.<init>:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.login.net.remote.LoginServerImpl",
+    "memberSignature" : "updateUserServer(Ljava/lang/String;JJLjava/lang/String;I)Lio/vertx/core/Future;",
+    "targetSymbol" : "java/util/Date.<init>:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.login.util.PasswordUtil",
+    "memberSignature" : "main([Ljava/lang/String;)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 5,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.login.vertx.Runner",
+    "memberSignature" : "lambda$runExample$0(Lio/vertx/core/DeploymentOptions;Ljava/lang/String;Lio/vertx/core/Vertx;)V",
+    "targetSymbol" : "java/lang/Throwable.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.ApolloLoader",
+    "memberSignature" : "<clinit>()V",
+    "targetSymbol" : "java/io/IOException.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.BinarySearchUtil",
+    "memberSignature" : "main([Ljava/lang/String;)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 4,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.CSVUtil",
+    "memberSignature" : "read(Ljava/lang/String;[Ljava/lang/String;)Ljava/util/List;",
+    "targetSymbol" : "java/io/IOException.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.CSVUtil",
+    "memberSignature" : "write(Ljava/util/List;Ljava/lang/String;[Ljava/lang/String;)V",
+    "targetSymbol" : "java/io/IOException.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.Config",
+    "memberSignature" : "load()V",
+    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.Config",
+    "memberSignature" : "loadKeyWord()V",
+    "targetSymbol" : "java/io/FileNotFoundException.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.Config",
+    "memberSignature" : "loadKeyWord()V",
+    "targetSymbol" : "java/io/IOException.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.DateUtil",
+    "memberSignature" : "main([Ljava/lang/String;)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.DiskUsageMonitor",
+    "memberSignature" : "getDiskUsageViaProcDiskstats()D",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 2,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.HttpHelp",
+    "memberSignature" : "lambda$sendForm$0(Lio/vertx/core/AsyncResult;)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.HttpHelp",
+    "memberSignature" : "main([Ljava/lang/String;)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.HttpHelp",
+    "memberSignature" : "postJSonUrl(Ljava/lang/String;Ljava/lang/Object;Ljava/util/function/Consumer;Ljava/util/function/Consumer;)V",
+    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.HttpUtil",
+    "memberSignature" : "get(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.HttpUtil",
+    "memberSignature" : "main([Ljava/lang/String;)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.HttpUtil",
+    "memberSignature" : "post(Ljava/lang/String;Ljava/util/Map;Ljava/lang/String;Ljava/util/Map;)Ljava/lang/String;",
+    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.IdWorker",
+    "memberSignature" : "nextId()J",
+    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.IdWorker",
+    "memberSignature" : "timeGen()J",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.IndexedEnumUtil",
+    "memberSignature" : "valueOf(Ljava/util/List;I)Lcn/game/util/IndexedEnum;",
+    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.IpUtil",
+    "memberSignature" : "main([Ljava/lang/String;)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.KeywordFilter",
+    "memberSignature" : "main([Ljava/lang/String;)V",
+    "targetSymbol" : "java/io/IOException.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.KeywordFilter",
+    "memberSignature" : "main([Ljava/lang/String;)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 3,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.KryoUtils",
+    "memberSignature" : "registerProtobufSerializers(Lcom/esotericsoftware/kryo/Kryo;)V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 2,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.LinuxTimeShift",
+    "memberSignature" : "checkTimedatectlSync(I)Z",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 2,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.LinuxTimeShift",
+    "memberSignature" : "checkTimedatectlSync(I)Z",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.LinuxTimeShift",
+    "memberSignature" : "main([Ljava/lang/String;)V",
+    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.LinuxTimeShift",
+    "memberSignature" : "main([Ljava/lang/String;)V",
+    "targetSymbol" : "java/lang/System.err",
+    "maxAllowedCount" : 5,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.LinuxTimeShift",
+    "memberSignature" : "maybeSaveOriginalState()V",
+    "targetSymbol" : "java/lang/System.err",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.LinuxTimeShift",
+    "memberSignature" : "maybeSaveOriginalState()V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.LinuxTimeShift",
+    "memberSignature" : "pipe(Ljava/io/InputStream;Ljava/io/OutputStream;)Ljava/lang/Thread;",
+    "targetSymbol" : "java/lang/Thread.<init>:(Ljava/lang/Runnable;)V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.LinuxTimeShift",
+    "memberSignature" : "pollChronyTrackingForSync(I)Z",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 2,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.LinuxTimeShift",
+    "memberSignature" : "printHelp()V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 14,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.LinuxTimeShift",
+    "memberSignature" : "restore()V",
+    "targetSymbol" : "java/lang/System.err",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.LinuxTimeShift",
+    "memberSignature" : "restore()V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 16,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.LinuxTimeShift",
+    "memberSignature" : "setAbsoluteTime(Ljava/lang/String;)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 2,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.LinuxTimeShift",
+    "memberSignature" : "shiftByOffset(Ljava/lang/String;Z)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 4,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.LinuxTimeShift",
+    "memberSignature" : "status()V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 14,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.LinuxTimeShift",
+    "memberSignature" : "tryHwclockSync()V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.LockUtil",
+    "memberSignature" : "lambda$main$0(Ljava/lang/Object;)V",
+    "targetSymbol" : "java/lang/System.err",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.LockUtil",
+    "memberSignature" : "lambda$main$2(Ljava/util/List;)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.LockUtil",
+    "memberSignature" : "lambda$main$3(Ljava/util/List;)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.LockUtil",
+    "memberSignature" : "main([Ljava/lang/String;)V",
+    "targetSymbol" : "java/lang/Thread.<init>:(Ljava/lang/Runnable;)V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.MailUtil",
+    "memberSignature" : "createMimeMessage(Ljavax/mail/Session;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljavax/mail/internet/MimeMessage;",
+    "targetSymbol" : "java/util/Date.<init>:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.MailUtil",
+    "memberSignature" : "receive([Ljava/lang/String;)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 4,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.MailUtil",
+    "memberSignature" : "receive([Ljava/lang/String;)V",
+    "targetSymbol" : "javax/mail/MessagingException.printStackTrace:()V",
+    "maxAllowedCount" : 5,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.MailUtil",
+    "memberSignature" : "receive([Ljava/lang/String;)V",
+    "targetSymbol" : "javax/mail/NoSuchProviderException.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.MapUtil",
+    "memberSignature" : "newHashMap(Ljava/lang/String;Ljava/lang/String;)Ljava/util/Map;",
+    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.MathUtils",
+    "memberSignature" : "main([Ljava/lang/String;)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.NonRedistributingServerMapper",
+    "memberSignature" : "addServer(Ljava/lang/String;)V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.ObjUtil",
+    "memberSignature" : "printNbObject(Ljava/lang/Object;)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.ObjUtil",
+    "memberSignature" : "printNbObject2Line(Ljava/lang/Object;)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.ObjUtil",
+    "memberSignature" : "printObject(Ljava/lang/Object;)V",
+    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.ObjUtil",
+    "memberSignature" : "printObject(Ljava/lang/Object;)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 9,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.ObjUtil",
+    "memberSignature" : "setDefaultValue(Ljava/lang/Object;)V",
+    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.ObjUtil",
+    "memberSignature" : "toNbString(Ljava/lang/Object;Ljava/lang/StringBuffer;ZZZ)Ljava/lang/StringBuffer;",
+    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.PriorityThreadFactory",
+    "memberSignature" : "newThread(Ljava/lang/Runnable;)Ljava/lang/Thread;",
+    "targetSymbol" : "java/lang/Thread.<init>:(Ljava/lang/ThreadGroup;Ljava/lang/Runnable;)V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.RedisUtil",
+    "memberSignature" : "lambda$setAsync$0(Ljava/lang/String;Ljava/lang/Object;Ljava/lang/Void;Ljava/lang/Throwable;)V",
+    "targetSymbol" : "java/lang/Throwable.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.RedisUtil",
+    "memberSignature" : "lambda$setAsync$1(Ljava/lang/String;Ljava/lang/Object;Ljava/lang/Void;Ljava/lang/Throwable;)V",
+    "targetSymbol" : "java/lang/Throwable.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.RedisUtil",
+    "memberSignature" : "lambda$setAsyncAndRun$0(Ljava/lang/String;Ljava/lang/Object;Ljava/util/function/Consumer;Lorg/redisson/api/RFuture;Ljava/lang/Void;Ljava/lang/Throwable;)V",
+    "targetSymbol" : "java/lang/Throwable.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.RedisUtil",
+    "memberSignature" : "lambda$stressTest$0(IILorg/redisson/api/RedissonClient;Ljava/util/concurrent/atomic/AtomicInteger;Ljava/util/concurrent/atomic/AtomicInteger;)V",
+    "targetSymbol" : "java/lang/System.err",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.RedisUtil",
+    "memberSignature" : "stressTest(Lorg/redisson/api/RedissonClient;II)V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 2,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.RedisUtil",
+    "memberSignature" : "stressTest(Lorg/redisson/api/RedissonClient;II)V",
+    "targetSymbol" : "java/lang/System.err",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.RedisUtil",
+    "memberSignature" : "stressTest(Lorg/redisson/api/RedissonClient;II)V",
+    "targetSymbol" : "java/util/concurrent/Executors.newFixedThreadPool:(I)Ljava/util/concurrent/ExecutorService;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.RedisUtil",
+    "memberSignature" : "testBasicOps(Lorg/redisson/api/RedissonClient;)V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.Rnd$ControlledRandom",
+    "memberSignature" : "<init>(J)V",
+    "targetSymbol" : "java/util/Random.<init>:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.Rnd$ControlledRandom",
+    "memberSignature" : "<init>(J)V",
+    "targetSymbol" : "java/util/Random.<init>:(J)V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.Rnd$ControlledRandom",
+    "memberSignature" : "<init>(Ljava/util/List;Ljava/util/List;Ljava/lang/Long;)V",
+    "targetSymbol" : "java/util/Random.<init>:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.Rnd$ControlledRandom",
+    "memberSignature" : "<init>(Ljava/util/List;Ljava/util/List;Ljava/lang/Long;)V",
+    "targetSymbol" : "java/util/Random.<init>:(J)V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.Rnd$ControlledRandom",
+    "memberSignature" : "getFallbackRandom()Ljava/util/Random;",
+    "targetSymbol" : "java/util/concurrent/ThreadLocalRandom.current:()Ljava/util/concurrent/ThreadLocalRandom;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.Rnd",
+    "memberSignature" : "main([Ljava/lang/String;)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.Runner",
+    "memberSignature" : "lambda$runExample$0(Lio/vertx/core/DeploymentOptions;Ljava/lang/String;Lio/vertx/core/Vertx;)V",
+    "targetSymbol" : "java/lang/Throwable.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.SingleLinkedList",
+    "memberSignature" : "print()V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 2,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.SingleLinkedList",
+    "memberSignature" : "testModifyWhileIterating()V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 2,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.SingleThreadFactory",
+    "memberSignature" : "newThread(Ljava/lang/Runnable;)Ljava/lang/Thread;",
+    "targetSymbol" : "java/lang/Thread.<init>:(Ljava/lang/ThreadGroup;Ljava/lang/Runnable;)V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.SpringContextLoader$1",
+    "memberSignature" : "run()V",
+    "targetSymbol" : "java/lang/Throwable.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.SpringContextLoader$2",
+    "memberSignature" : "run()V",
+    "targetSymbol" : "java/lang/Throwable.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.SpringContextLoader",
+    "memberSignature" : "loadWithContent([Ljava/lang/String;)V",
+    "targetSymbol" : "java/lang/Thread.<init>:(Ljava/lang/ThreadGroup;Ljava/lang/Runnable;)V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.SpringContextLoader",
+    "memberSignature" : "loadWithFile([Ljava/lang/String;)V",
+    "targetSymbol" : "java/lang/Thread.<init>:(Ljava/lang/ThreadGroup;Ljava/lang/Runnable;)V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.StrUtil",
+    "memberSignature" : "main([Ljava/lang/String;)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.ThreadPoolManager",
+    "memberSignature" : "<init>()V",
+    "targetSymbol" : "java/util/concurrent/Executors.newCachedThreadPool:(Ljava/util/concurrent/ThreadFactory;)Ljava/util/concurrent/ExecutorService;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.TreeWordFilter",
+    "memberSignature" : "loadWordLibs(Ljava/lang/String;)Ljava/util/List;",
+    "targetSymbol" : "java/io/IOException.printStackTrace:()V",
+    "maxAllowedCount" : 2,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.TreeWordFilter",
+    "memberSignature" : "main([Ljava/lang/String;)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.XmlUtils",
+    "memberSignature" : "document2String(Lorg/w3c/dom/Document;)Ljava/lang/String;",
+    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.XmlUtils",
+    "memberSignature" : "save(Ljava/lang/String;Lorg/w3c/dom/Document;)V",
+    "targetSymbol" : "javax/xml/transform/TransformerConfigurationException.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.XmlUtils",
+    "memberSignature" : "save(Ljava/lang/String;Lorg/w3c/dom/Document;)V",
+    "targetSymbol" : "javax/xml/transform/TransformerException.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.ai.AiContextExporter",
+    "memberSignature" : "<clinit>()V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.ai.AiContextExporter",
+    "memberSignature" : "main([Ljava/lang/String;)V",
+    "targetSymbol" : "java/lang/System.err",
+    "maxAllowedCount" : 7,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.ai.AiContextExporter",
+    "memberSignature" : "main([Ljava/lang/String;)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 2,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.ai.AiContextExporter",
+    "memberSignature" : "processFile(Ljava/io/File;)V",
+    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.ai.AiContextExporter",
+    "memberSignature" : "processFile(Ljava/io/File;)V",
+    "targetSymbol" : "java/lang/System.err",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.config.ConfigUtil",
+    "memberSignature" : "getBooleanConfig(Ljava/lang/String;Z)Z",
+    "targetSymbol" : "java/lang/System.err",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.config.ConfigUtil",
+    "memberSignature" : "getDoubleConfig(Ljava/lang/String;D)D",
+    "targetSymbol" : "java/lang/System.err",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.config.ConfigUtil",
+    "memberSignature" : "getIntConfig(Ljava/lang/String;I)I",
+    "targetSymbol" : "java/lang/System.err",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.config.ConfigUtil",
+    "memberSignature" : "getLongConfig(Ljava/lang/String;J)J",
+    "targetSymbol" : "java/lang/System.err",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.config.ConfigUtil",
+    "memberSignature" : "printConfigInfo(Ljava/lang/String;)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 6,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.db.HikariReporter",
+    "memberSignature" : "init()V",
+    "targetSymbol" : "java/lang/Thread.<init>:(Ljava/lang/Runnable;)V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.db.ShardingSphereUtil",
+    "memberSignature" : "createStorageUnitSql()V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.db.ShardingSphereUtil",
+    "memberSignature" : "genShardingRule()V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.db.ShardingSphereUtil",
+    "memberSignature" : "genShardingRuleFromSrcDb(Z)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.db.ShardingSphereUtil",
+    "memberSignature" : "genShardingRuleFromSrcDb(Z)V",
+    "targetSymbol" : "java/sql/SQLException.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.db.ShardingSphereUtil",
+    "memberSignature" : "showShardingRule()V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.db.ShardingSphereUtil",
+    "memberSignature" : "testInsertBlob()V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.db.ShardingSphereUtil",
+    "memberSignature" : "testInsertBlob2()V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.file.WatchDir",
+    "memberSignature" : "<init>(Ljava/nio/file/Path;Z)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 2,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.file.WatchDir",
+    "memberSignature" : "processEvents()V",
+    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.file.WatchDir",
+    "memberSignature" : "processEvents()V",
+    "targetSymbol" : "java/lang/System.err",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.file.WatchDir",
+    "memberSignature" : "processEvents()V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.file.WatchDir",
+    "memberSignature" : "register(Ljava/nio/file/Path;)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 2,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.file.WatchDir",
+    "memberSignature" : "usage()V",
+    "targetSymbol" : "java/lang/System.err",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.file.WatchServiceManager",
+    "memberSignature" : "run()V",
+    "targetSymbol" : "java/net/URISyntaxException.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.log.LogContext",
+    "memberSignature" : "newTraceId()Ljava/lang/String;",
+    "targetSymbol" : "java/util/concurrent/ThreadLocalRandom.current:()Ljava/util/concurrent/ThreadLocalRandom;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.log.LoggerManager",
+    "memberSignature" : "configureLog4j2()V",
+    "targetSymbol" : "java/lang/System.err",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.log.LoggerManager",
+    "memberSignature" : "configureLog4j2()V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 2,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.log.LoggerManager",
+    "memberSignature" : "init(Ljava/lang/String;Lcn/game/util/ServerType;)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.quartz.FileSystemJobInitializationPlugin$JobFile",
+    "memberSignature" : "initialize()V",
+    "targetSymbol" : "java/io/FileNotFoundException.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.quartz.QuartzInitializerNoConfigFile",
+    "memberSignature" : "Initializer()V",
+    "targetSymbol" : "org/quartz/SchedulerException.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.quartz.QuartzInitializerNoConfigFile",
+    "memberSignature" : "destroyed()V",
+    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.quartz.QuartzInitializer",
+    "memberSignature" : "Initializer()V",
+    "targetSymbol" : "org/quartz/SchedulerException.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.quartz.QuartzInitializer",
+    "memberSignature" : "destroyed()V",
+    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.reflect.ClassHelper",
+    "memberSignature" : "findJarPath(Ljava/lang/String;)Ljava/lang/String;",
+    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.reflect.ClassHelper",
+    "memberSignature" : "findSubclasses(Ljava/lang/String;Ljava/lang/Class;ZZ)Ljava/util/Set;",
+    "targetSymbol" : "java/lang/ClassNotFoundException.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.reflect.MethodUtil",
+    "memberSignature" : "getCurrentMethod(Ljava/lang/Class;)Ljava/util/Optional;",
+    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.reflect.MethodUtil",
+    "memberSignature" : "printMethodInfo(Ljava/lang/reflect/Method;)V",
+    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.reflect.MethodUtil",
+    "memberSignature" : "printMethodInfo(Ljava/lang/reflect/Method;)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 13,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "com.ubird.astar.ui.AStarMenuBar$1",
+    "memberSignature" : "<init>(Lcom/ubird/astar/ui/AStarMenuBar;)V",
+    "targetSymbol" : "java/io/IOException.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "com.ubird.astar.ui.AStarMenuBar",
+    "memberSignature" : "loadData()[[I",
+    "targetSymbol" : "java/io/IOException.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "com.ubird.astar.ui.AStarMenuBar",
+    "memberSignature" : "loadData()[[I",
+    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "com.ubird.astar.ui.AStarMenuBar",
+    "memberSignature" : "saveData2File([[I)V",
+    "targetSymbol" : "java/io/IOException.printStackTrace:()V",
+    "maxAllowedCount" : 2,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "com.ubird.astar.ui.AstarPanel$1",
+    "memberSignature" : "<init>(Lcom/ubird/astar/ui/AstarPanel;)V",
+    "targetSymbol" : "java/lang/Thread.<init>:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "com.ubird.astar.ui.AstarPanel$1",
+    "memberSignature" : "run()V",
+    "targetSymbol" : "java/lang/InterruptedException.printStackTrace:()V",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "com.ubird.astar.ui.AstarPanel",
+    "memberSignature" : "startFind()V",
+    "targetSymbol" : "java/lang/System.currentTimeMillis:()J",
+    "maxAllowedCount" : 2,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "com.ubird.sort.merge.core.MergeSort",
+    "memberSignature" : "main([Ljava/lang/String;)V",
+    "targetSymbol" : "java/lang/System.out",
+    "maxAllowedCount" : 2,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_PERSISTENCE_WIRING",
+    "ownerClass" : "cn.game.games.cache.entity.Chapter",
+    "memberSignature" : "getMapperClass()Ljava/lang/Class;",
+    "targetSymbol" : "MISSING_GET_MAPPER_CLASS",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_PERSISTENCE_WIRING",
+    "ownerClass" : "cn.game.games.cache.entity.GmOptData",
+    "memberSignature" : "getMapperClass()Ljava/lang/Class;",
+    "targetSymbol" : "MISSING_GET_MAPPER_CLASS",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_PROD_TEST_ISOLATION",
+    "ownerClass" : "cn.game.games.net.game.handler.TestHandler",
+    "memberSignature" : "<class>",
+    "targetSymbol" : "cn.game.games.net.game.gm.GmDispatcher",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_PROD_TEST_ISOLATION",
+    "ownerClass" : "cn.game.games.net.game.handler.TestHandler",
+    "memberSignature" : "<class>",
+    "targetSymbol" : "cn.game.games.net.game.helper.TestHelper",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_PROD_TEST_ISOLATION",
+    "ownerClass" : "cn.game.games.net.game.helper.PlayerHelper",
+    "memberSignature" : "<class>",
+    "targetSymbol" : "cn.game.games.net.game.helper.TestHelper",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_PROD_TEST_ISOLATION",
+    "ownerClass" : "cn.game.games.net.game.manager.DataFixManager",
+    "memberSignature" : "<class>",
+    "targetSymbol" : "cn.game.games.net.game.helper.TestHelper",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.center.WeiXinParamManager",
+    "memberSignature" : "accessToken:Ljava/lang/String;",
+    "targetSymbol" : "MUTABLE_INSTANCE_FIELD:accessToken:Ljava/lang/String;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.center.WeiXinParamManager",
+    "memberSignature" : "accessTokenExpiresTimer:J",
+    "targetSymbol" : "MUTABLE_INSTANCE_FIELD:accessTokenExpiresTimer:J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.center.WeiXinParamManager",
+    "memberSignature" : "lastRefreshTimer:J",
+    "targetSymbol" : "MUTABLE_INSTANCE_FIELD:lastRefreshTimer:J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.core.base.ActiveServerListManager",
+    "memberSignature" : "playerCountMap:Ljava/util/Map;",
+    "targetSymbol" : "MUTABLE_INSTANCE_FIELD:playerCountMap:Ljava/util/Map;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.core.base.ActiveServerListManager",
+    "memberSignature" : "serverListMap:Ljava/util/Map;",
+    "targetSymbol" : "MUTABLE_INSTANCE_FIELD:serverListMap:Ljava/util/Map;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.core.base.ServerListManager",
+    "memberSignature" : "serverListMap:Ljava/util/Map;",
+    "targetSymbol" : "MUTABLE_INSTANCE_FIELD:serverListMap:Ljava/util/Map;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.core.execute.TaskExecutorService",
+    "memberSignature" : "mailboxCleanFuture:Ljava/util/concurrent/ScheduledFuture;",
+    "targetSymbol" : "MUTABLE_INSTANCE_FIELD:mailboxCleanFuture:Ljava/util/concurrent/ScheduledFuture;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.core.performance.LoadManager",
+    "memberSignature" : "monitorThread:Ljava/lang/Thread;",
+    "targetSymbol" : "MUTABLE_INSTANCE_FIELD:monitorThread:Ljava/lang/Thread;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.core.performance.LoadManager",
+    "memberSignature" : "registry:Lio/micrometer/core/instrument/MeterRegistry;",
+    "targetSymbol" : "MUTABLE_INSTANCE_FIELD:registry:Lio/micrometer/core/instrument/MeterRegistry;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.core.performance.LoadManager",
+    "memberSignature" : "running:Z",
+    "targetSymbol" : "MUTABLE_INSTANCE_FIELD:running:Z",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.core.task.TaskManager",
+    "memberSignature" : "asyncExecutor:Ljava/util/concurrent/ExecutorService;",
+    "targetSymbol" : "MUTABLE_INSTANCE_FIELD:asyncExecutor:Ljava/util/concurrent/ExecutorService;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.core.task.TaskManager",
+    "memberSignature" : "mainExecutor:Ljava/util/concurrent/ExecutorService;",
+    "targetSymbol" : "MUTABLE_INSTANCE_FIELD:mainExecutor:Ljava/util/concurrent/ExecutorService;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.core.task.TaskManager",
+    "memberSignature" : "playerExecutors:[Ljava/util/concurrent/ExecutorService;",
+    "targetSymbol" : "MUTABLE_INSTANCE_FIELD:playerExecutors:[Ljava/util/concurrent/ExecutorService;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.core.task.TaskManager",
+    "memberSignature" : "scheduledThreadPool:Ljava/util/concurrent/ScheduledThreadPoolExecutor;",
+    "targetSymbol" : "MUTABLE_INSTANCE_FIELD:scheduledThreadPool:Ljava/util/concurrent/ScheduledThreadPoolExecutor;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.core.task.TaskManager",
+    "memberSignature" : "workerExecutor:Ljava/util/concurrent/ExecutorService;",
+    "targetSymbol" : "MUTABLE_INSTANCE_FIELD:workerExecutor:Ljava/util/concurrent/ExecutorService;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.games.core.push.PushService",
+    "memberSignature" : "messageQueue:Lcn/game/games/core/push/MessageQueue;",
+    "targetSymbol" : "MUTABLE_INSTANCE_FIELD:messageQueue:Lcn/game/games/core/push/MessageQueue;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.games.core.push.PushService",
+    "memberSignature" : "tagSystem:Lcn/game/games/core/push/TagSystem;",
+    "targetSymbol" : "MUTABLE_INSTANCE_FIELD:tagSystem:Lcn/game/games/core/push/TagSystem;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.games.net.common.module.activity.GameActivityService",
+    "memberSignature" : "eventTypes:[Lcn/game/core/event/ServerEventTypeEnum;",
+    "targetSymbol" : "MUTABLE_INSTANCE_FIELD:eventTypes:[Lcn/game/core/event/ServerEventTypeEnum;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.games.net.common.module.activity.GameActivityService",
+    "memberSignature" : "serverActivitysMap:Ljava/util/Map;",
+    "targetSymbol" : "MUTABLE_INSTANCE_FIELD:serverActivitysMap:Ljava/util/Map;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.games.net.common.module.activity.GameActivityService",
+    "memberSignature" : "sharedActivityManager:Lcn/game/games/net/common/module/activity/AbstractActivityManager;",
+    "targetSymbol" : "MUTABLE_INSTANCE_FIELD:sharedActivityManager:Lcn/game/games/net/common/module/activity/AbstractActivityManager;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.games.net.cross.activity.service.CrossActivityService",
+    "memberSignature" : "initialized:Z",
+    "targetSymbol" : "MUTABLE_INSTANCE_FIELD:initialized:Z",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.games.net.cross.activity.service.CrossActivityService",
+    "memberSignature" : "scopeResolver:Lcn/game/games/net/common/module/activity/ActivityScopeResolver;",
+    "targetSymbol" : "MUTABLE_INSTANCE_FIELD:scopeResolver:Lcn/game/games/net/common/module/activity/ActivityScopeResolver;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.games.net.cross.activity.service.CrossActivityService",
+    "memberSignature" : "store:Lcn/game/games/net/cross/activity/CrossActivityStore;",
+    "targetSymbol" : "MUTABLE_INSTANCE_FIELD:store:Lcn/game/games/net/cross/activity/CrossActivityStore;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.games.net.cross.guild.GuildManager",
+    "memberSignature" : "guildMap:Ljava/util/Map;",
+    "targetSymbol" : "MUTABLE_INSTANCE_FIELD:guildMap:Ljava/util/Map;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.games.net.cross.guild.GuildManager",
+    "memberSignature" : "lastCrossDayTimer:J",
+    "targetSymbol" : "MUTABLE_INSTANCE_FIELD:lastCrossDayTimer:J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.games.net.cross.match.MatchManager",
+    "memberSignature" : "roomId:Ljava/util/concurrent/atomic/AtomicLong;",
+    "targetSymbol" : "MUTABLE_INSTANCE_FIELD:roomId:Ljava/util/concurrent/atomic/AtomicLong;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.games.net.cross.match.MatchManager",
+    "memberSignature" : "rooms:Ljava/util/concurrent/ConcurrentMap;",
+    "targetSymbol" : "MUTABLE_INSTANCE_FIELD:rooms:Ljava/util/concurrent/ConcurrentMap;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.games.net.game.gm.ProtoCatalogService",
+    "memberSignature" : "cachedComments:Ljava/util/Map;",
+    "targetSymbol" : "MUTABLE_INSTANCE_FIELD:cachedComments:Ljava/util/Map;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.games.net.game.gm.ProtoCatalogService",
+    "memberSignature" : "cachedFileMetas:Ljava/util/Map;",
+    "targetSymbol" : "MUTABLE_INSTANCE_FIELD:cachedFileMetas:Ljava/util/Map;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.games.net.game.gm.RequestTraceService",
+    "memberSignature" : "enabled:Z",
+    "targetSymbol" : "MUTABLE_INSTANCE_FIELD:enabled:Z",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.games.net.game.gm.RequestTraceService",
+    "memberSignature" : "filterPlayerId:J",
+    "targetSymbol" : "MUTABLE_INSTANCE_FIELD:filterPlayerId:J",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.games.net.game.gm.VirtualClockService",
+    "memberSignature" : "stateFilePath:Ljava/nio/file/Path;",
+    "targetSymbol" : "MUTABLE_INSTANCE_FIELD:stateFilePath:Ljava/nio/file/Path;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.games.net.game.manager.GameClientManager",
+    "memberSignature" : "clients:Ljava/util/concurrent/ConcurrentMap;",
+    "targetSymbol" : "MUTABLE_INSTANCE_FIELD:clients:Ljava/util/concurrent/ConcurrentMap;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.games.net.game.manager.GameClientManager",
+    "memberSignature" : "connections:Ljava/util/concurrent/ConcurrentMap;",
+    "targetSymbol" : "MUTABLE_INSTANCE_FIELD:connections:Ljava/util/concurrent/ConcurrentMap;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.games.net.game.manager.GameClientManager",
+    "memberSignature" : "players:Ljava/util/concurrent/ConcurrentMap;",
+    "targetSymbol" : "MUTABLE_INSTANCE_FIELD:players:Ljava/util/concurrent/ConcurrentMap;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.games.net.game.manager.OnLineTaskManager",
+    "memberSignature" : "futures:Ljava/util/concurrent/ConcurrentMap;",
+    "targetSymbol" : "MUTABLE_INSTANCE_FIELD:futures:Ljava/util/concurrent/ConcurrentMap;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.games.net.game.manager.PlayerManager",
+    "memberSignature" : "forbidAccounts:Ljava/util/concurrent/ConcurrentHashMap;",
+    "targetSymbol" : "MUTABLE_INSTANCE_FIELD:forbidAccounts:Ljava/util/concurrent/ConcurrentHashMap;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.games.net.game.manager.PlayerManager",
+    "memberSignature" : "id_players:Ljava/util/concurrent/ConcurrentHashMap;",
+    "targetSymbol" : "MUTABLE_INSTANCE_FIELD:id_players:Ljava/util/concurrent/ConcurrentHashMap;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.games.net.game.manager.PlayerManager",
+    "memberSignature" : "runOfflineTaskMap:Ljava/util/concurrent/ConcurrentHashMap;",
+    "targetSymbol" : "MUTABLE_INSTANCE_FIELD:runOfflineTaskMap:Ljava/util/concurrent/ConcurrentHashMap;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.games.net.game.module.backpack.BackpackConfigManager",
+    "memberSignature" : "goodsTypeToBackpackType:Ljava/util/Map;",
+    "targetSymbol" : "MUTABLE_INSTANCE_FIELD:goodsTypeToBackpackType:Ljava/util/Map;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.games.net.game.module.backpack.BackpackConfigManager",
+    "memberSignature" : "useGridBackpack:Ljava/util/Map;",
+    "targetSymbol" : "MUTABLE_INSTANCE_FIELD:useGridBackpack:Ljava/util/Map;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.games.net.game.module.match.MatchManager",
+    "memberSignature" : "roomId:Ljava/util/concurrent/atomic/AtomicLong;",
+    "targetSymbol" : "MUTABLE_INSTANCE_FIELD:roomId:Ljava/util/concurrent/atomic/AtomicLong;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.games.net.game.module.match.MatchManager",
+    "memberSignature" : "rooms:Ljava/util/concurrent/ConcurrentMap;",
+    "targetSymbol" : "MUTABLE_INSTANCE_FIELD:rooms:Ljava/util/concurrent/ConcurrentMap;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.games.net.gateway.GateClientManager",
+    "memberSignature" : "clients:Ljava/util/concurrent/ConcurrentMap;",
+    "targetSymbol" : "MUTABLE_INSTANCE_FIELD:clients:Ljava/util/concurrent/ConcurrentMap;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.login.net.handler.LoginServerHandler",
+    "memberSignature" : "payOrderProcessor:Lcn/game/login/net/clientpacket/vertx/wechat/BasePayOrderProcessor;",
+    "targetSymbol" : "MUTABLE_INSTANCE_FIELD:payOrderProcessor:Lcn/game/login/net/clientpacket/vertx/wechat/BasePayOrderProcessor;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.login.net.handler.LoginServerHandler",
+    "memberSignature" : "payOrderProcessorMap:Ljava/util/Map;",
+    "targetSymbol" : "MUTABLE_INSTANCE_FIELD:payOrderProcessorMap:Ljava/util/Map;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.util.ThreadPoolManager",
+    "memberSignature" : "_generalPacketsThreadPool:Ljava/util/concurrent/ThreadPoolExecutor;",
+    "targetSymbol" : "MUTABLE_INSTANCE_FIELD:_generalPacketsThreadPool:Ljava/util/concurrent/ThreadPoolExecutor;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.util.ThreadPoolManager",
+    "memberSignature" : "_generalScheduledThreadPool:Ljava/util/concurrent/ScheduledThreadPoolExecutor;",
+    "targetSymbol" : "MUTABLE_INSTANCE_FIELD:_generalScheduledThreadPool:Ljava/util/concurrent/ScheduledThreadPoolExecutor;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.util.file.WatchServiceManager",
+    "memberSignature" : "resources:Ljava/util/Map;",
+    "targetSymbol" : "MUTABLE_INSTANCE_FIELD:resources:Ljava/util/Map;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.util.file.WatchServiceManager",
+    "memberSignature" : "watchDirs:[Ljava/lang/String;",
+    "targetSymbol" : "MUTABLE_INSTANCE_FIELD:watchDirs:[Ljava/lang/String;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  } ]
+}

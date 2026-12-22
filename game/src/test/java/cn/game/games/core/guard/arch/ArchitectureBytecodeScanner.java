@@ -1,0 +1,938 @@
+package cn.game.games.core.guard.arch;
+
+import java.io.IOException;
+import java.lang.classfile.Annotation;
+import java.lang.classfile.AnnotationElement;
+import java.lang.classfile.AnnotationValue;
+import java.lang.classfile.Attributes;
+import java.lang.classfile.ClassFile;
+import java.lang.classfile.ClassModel;
+import java.lang.classfile.CodeElement;
+import java.lang.classfile.CodeModel;
+import java.lang.classfile.FieldModel;
+import java.lang.classfile.Instruction;
+import java.lang.classfile.MethodModel;
+import java.lang.classfile.Opcode;
+import java.lang.classfile.attribute.RuntimeVisibleAnnotationsAttribute;
+import java.lang.classfile.attribute.SignatureAttribute;
+import java.lang.classfile.constantpool.ClassEntry;
+import java.lang.classfile.constantpool.PoolEntry;
+import java.lang.classfile.instruction.FieldInstruction;
+import java.lang.classfile.instruction.InvokeInstruction;
+import java.lang.classfile.instruction.ReturnInstruction;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.stream.Stream;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
+
+/**
+ * 基于 JDK 25 {@code java.lang.classfile} 的静态字节码架构门禁扫描器。
+ * 扫描全工程 5 个核心模块生产 {@code target/classes} 目录并执行五大确定性规则校验，
+ * 缺失目录或零类文件时严格 Fail-Closed 抛出 {@link IllegalStateException}。
+ */
+public final class ArchitectureBytecodeScanner {
+
+	private static final Logger log = LoggerFactory.getLogger(ArchitectureBytecodeScanner.class);
+
+	/** 默认强制扫描的 5 个 Maven 模块名称 */
+	public static final List<String> DEFAULT_MODULES = List.of(
+			"util", "core", "game", "login", "hotupdate-agent");
+
+	private static final String BASE_PLAYER_MODULE = "cn/game/games/core/BasePlayerModule";
+	private static final String DB_ENTITY_INTERFACE = "cn/game/games/cache/base/DbEntity";
+	private static final String BASE_HANDLER = "cn/game/core/net/socket/handler/BaseHandler";
+	private static final String BASE_VERTX_HANDLER = "cn/game/login/net/clientpacket/vertx/BaseVertxHandler";
+	private static final String EXEMPT_ANNOTATION_DESC = "Lcn/game/core/guard/ArchitectureGuardExempt;";
+
+	private static final Set<String> SPRING_SINGLETON_ANNOTATIONS = Set.of(
+			"Lorg/springframework/stereotype/Component;",
+			"Lorg/springframework/stereotype/Service;");
+
+	private static final Set<String> INJECT_FIELD_ANNOTATIONS = Set.of(
+			"Lorg/springframework/beans/factory/annotation/Autowired;",
+			"Ljakarta/annotation/Resource;",
+			"Ljavax/annotation/Resource;",
+			"Lorg/springframework/beans/factory/annotation/Value;");
+
+	private static final Set<String> STATELESS_FIELD_TYPES = Set.of(
+			"Lorg/slf4j/Logger;",
+			"Ljava/lang/System$Logger;",
+			"Ljava/lang/ThreadLocal;",
+			"Ljava/lang/ScopedValue;");
+
+	private static final Set<String> JSON_IGNORE_ANNOTATIONS = Set.of(
+			"Lcom/fasterxml/jackson/annotation/JsonIgnore;");
+
+	private static final Set<String> FORBIDDEN_PROD_TEST_TARGETS = Set.of(
+			"cn/game/games/net/game/gm/GmDispatcher",
+			"cn/game/games/net/game/helper/TestHelper",
+			"cn/game/games/net/game/gm/acceptance/InProcessAcceptanceKit",
+			"cn/game/games/net/game/gm/acceptance/ModuleAcceptanceEngine");
+
+	private static final Set<String> PLACEHOLDER_EXEMPT_REASONS = Set.of(
+			"skip", "exempt", "n/a", "na", "todo", "none", "ignore", "不适用", "跳过", "忽略");
+
+	private static final Set<String> COMPLETABLE_FUTURE_ASYNC_METHODS = Set.of(
+			"runAsync", "supplyAsync");
+
+	private static final List<String> COMPLETABLE_FUTURE_CALLBACK_PREFIXES = List.of(
+			"thenAccept", "thenApply", "thenCompose", "whenComplete", "handle");
+
+	/** 复用无状态 ClassFile 解析器 */
+	private static final ClassFile CLASS_FILE = ClassFile.of();
+
+	private ArchitectureBytecodeScanner() {
+	}
+
+	/**
+	 * 扫描全工程默认的 5 个模块生产类输出目录。
+	 *
+	 * @param repoRoot 仓库根目录
+	 * @return 检出的全部违规列表
+	 */
+	public static List<ArchViolation> scanDefaultModules(Path repoRoot) {
+		List<Path> dirs = new ArrayList<>(DEFAULT_MODULES.size());
+		for (String module : DEFAULT_MODULES) {
+			dirs.add(repoRoot.resolve(module).resolve("target").resolve("classes"));
+		}
+		return scanDirectories(dirs, Collections.emptySet());
+	}
+
+	/**
+	 * 扫描指定的 {@code target/classes} 目录集合。
+	 * 任一目录不存在、非目录或不包含任何 {@code .class} 文件时立即抛出 {@link IllegalStateException}。
+	 *
+	 * @param classDirs 待扫描的类输出目录列表
+	 * @param approvedExemptAllowlist 已备案的合法豁免 {@code ownerClass|memberSignature} 集合
+	 * @return 检出的全部违规列表
+	 */
+	public static List<ArchViolation> scanDirectories(List<Path> classDirs, Set<String> approvedExemptAllowlist) {
+		if (classDirs == null || classDirs.isEmpty()) {
+			throw new IllegalStateException("静态架构门禁待扫描目录集合不能为空");
+		}
+		Map<String, ClassModel> index = new LinkedHashMap<>();
+		for (Path dir : classDirs) {
+			loadClassesFromDirectory(dir, index);
+		}
+		return analyzeIndex(index, approvedExemptAllowlist != null ? approvedExemptAllowlist : Collections.emptySet());
+	}
+
+	/**
+	 * 扫描内存中动态合成的类字节码映射（专供单元测试验证五大规则确定性谓词）。
+	 *
+	 * @param bytecodeByInternalName 内部名 -> class 字节数组
+	 * @param approvedExemptAllowlist 已备案的合法豁免 {@code ownerClass|memberSignature} 集合
+	 * @return 检出的全部违规列表
+	 */
+	public static List<ArchViolation> scanInMemory(
+			Map<String, byte[]> bytecodeByInternalName,
+			Set<String> approvedExemptAllowlist) {
+		if (bytecodeByInternalName == null || bytecodeByInternalName.isEmpty()) {
+			throw new IllegalStateException("静态架构门禁内存字节码样本不能为空");
+		}
+		Map<String, ClassModel> index = new LinkedHashMap<>();
+		for (Map.Entry<String, byte[]> entry : bytecodeByInternalName.entrySet()) {
+			ClassModel model = CLASS_FILE.parse(entry.getValue());
+			index.put(model.thisClass().asInternalName(), model);
+		}
+		return analyzeIndex(index, approvedExemptAllowlist != null ? approvedExemptAllowlist : Collections.emptySet());
+	}
+
+	private static void loadClassesFromDirectory(Path dir, Map<String, ClassModel> index) {
+		if (dir == null || !Files.isDirectory(dir)) {
+			throw new IllegalStateException("静态架构门禁 Fail-Closed：目标类目录不存在或不可读取: " + dir);
+		}
+		List<Path> classFiles = new ArrayList<>();
+		try (Stream<Path> stream = Files.walk(dir)) {
+			stream.filter(Files::isRegularFile)
+					.filter(p -> p.getFileName().toString().endsWith(".class"))
+					.sorted()
+					.forEach(classFiles::add);
+		} catch (IOException e) {
+			log.warn("遍历静态架构扫描目录失败 dir={}", dir, e);
+			throw new IllegalStateException("遍历类输出目录失败: " + dir, e);
+		}
+		if (classFiles.isEmpty()) {
+			throw new IllegalStateException("静态架构门禁 Fail-Closed：目标类目录不包含任何 .class 文件: " + dir);
+		}
+		for (Path classFile : classFiles) {
+			try {
+				ClassModel model = CLASS_FILE.parse(classFile);
+				index.put(model.thisClass().asInternalName(), model);
+			} catch (IOException | RuntimeException e) {
+				log.warn("解析字节码文件失败 file={}", classFile, e);
+				throw new IllegalStateException("解析字节码文件失败: " + classFile, e);
+			}
+		}
+	}
+
+	private static List<ArchViolation> analyzeIndex(Map<String, ClassModel> index, Set<String> approvedExemptAllowlist) {
+		List<ArchViolation> violations = new ArrayList<>();
+		Map<String, String> dbEntityToMapper = buildDbEntityMapperMap(index);
+
+		for (ClassModel model : index.values()) {
+			String internalName = model.thisClass().asInternalName();
+			String ownerClass = internalName.replace('/', '.');
+
+			checkExemptAnnotations(model, ownerClass, approvedExemptAllowlist, violations);
+			checkForbiddenApis(model, internalName, ownerClass, index, violations);
+			checkStatelessSingleton(model, internalName, ownerClass, index, violations);
+			checkCrossBoundary(model, ownerClass, index, violations);
+			checkPersistenceWiring(model, internalName, ownerClass, index, dbEntityToMapper, violations);
+			checkProdTestIsolation(model, ownerClass, violations);
+		}
+		return violations;
+	}
+
+	private static void checkExemptAnnotations(
+			ClassModel model,
+			String ownerClass,
+			Set<String> approvedExemptAllowlist,
+			List<ArchViolation> violations) {
+		validateExemptOn(model.findAttribute(Attributes.runtimeVisibleAnnotations()), ownerClass, "<class>",
+				approvedExemptAllowlist, violations);
+		for (FieldModel field : model.fields()) {
+			String memberSig = field.fieldName().stringValue() + ":" + field.fieldType().stringValue();
+			validateExemptOn(field.findAttribute(Attributes.runtimeVisibleAnnotations()), ownerClass, memberSig,
+					approvedExemptAllowlist, violations);
+		}
+		for (MethodModel method : model.methods()) {
+			String memberSig = method.methodName().stringValue() + method.methodType().stringValue();
+			validateExemptOn(method.findAttribute(Attributes.runtimeVisibleAnnotations()), ownerClass, memberSig,
+					approvedExemptAllowlist, violations);
+		}
+	}
+
+	private static void validateExemptOn(
+			Optional<RuntimeVisibleAnnotationsAttribute> attrOpt,
+			String ownerClass,
+			String memberSig,
+			Set<String> approvedExemptAllowlist,
+			List<ArchViolation> violations) {
+		if (attrOpt.isEmpty()) {
+			return;
+		}
+		for (Annotation ann : attrOpt.get().annotations()) {
+			if (!EXEMPT_ANNOTATION_DESC.equals(ann.classSymbol().descriptorString())) {
+				continue;
+			}
+			List<String> rules = new ArrayList<>();
+			String reason = "";
+			for (AnnotationElement elem : ann.elements()) {
+				String elemName = elem.name().stringValue();
+				if ("rules".equals(elemName) && elem.value() instanceof AnnotationValue.OfArray arr) {
+					for (AnnotationValue v : arr.values()) {
+						if (v instanceof AnnotationValue.OfString s) {
+							rules.add(s.stringValue());
+						}
+					}
+				} else if ("reason".equals(elemName) && elem.value() instanceof AnnotationValue.OfString s) {
+					reason = s.stringValue();
+				}
+			}
+			String trimmedReason = reason != null ? reason.trim() : "";
+			boolean badRules = rules.isEmpty() || rules.stream().anyMatch(r -> r == null || r.trim().isBlank());
+			boolean badReason = trimmedReason.length() < 10
+					|| PLACEHOLDER_EXEMPT_REASONS.contains(trimmedReason.toLowerCase(Locale.ROOT));
+			String allowKey = ownerClass + "|" + memberSig;
+			boolean unregistered = !approvedExemptAllowlist.contains(allowKey);
+			if (badRules || badReason || unregistered) {
+				violations.add(new ArchViolation(
+						GuardRuleId.ARCH_FORBIDDEN_API,
+						ownerClass,
+						memberSig,
+						"INVALID_EXEMPT:" + (badRules ? "emptyRules" : badReason ? "weakReason" : "unregistered"),
+						"非法 @ArchitectureGuardExempt：必须声明非空 rules、不少于10字的具体技术 reason 并在基线备案"));
+			}
+		}
+	}
+
+	private static void checkForbiddenApis(
+			ClassModel model,
+			String internalName,
+			String ownerClass,
+			Map<String, ClassModel> index,
+			List<ArchViolation> violations) {
+		boolean isDateUtil = "cn.game.util.DateUtil".equals(ownerClass);
+		boolean isHotUpdateAgent = "cn.game.hotupdate.agent.HotUpdateAgent".equals(ownerClass);
+		boolean isRnd = "cn.game.util.Rnd".equals(ownerClass);
+		boolean isThreadInfra = ownerClass.startsWith("cn.game.core.execute.")
+				|| ownerClass.startsWith("cn.game.core.task.")
+				|| ownerClass.startsWith("cn.game.core.net.")
+				|| ownerClass.startsWith("cn.game.games.net.game.gm.");
+		boolean isPlayerBusiness = ownerClass.startsWith("cn.game.games.net.game.module.")
+				|| ownerClass.startsWith("cn.game.games.net.game.handler.");
+
+		for (MethodModel method : model.methods()) {
+			Optional<CodeModel> codeOpt = method.code();
+			if (codeOpt.isEmpty()) {
+				continue;
+			}
+			String memberSig = method.methodName().stringValue() + method.methodType().stringValue();
+			for (CodeElement elem : codeOpt.get()) {
+				if (elem instanceof FieldInstruction fi) {
+					String targetOwner = fi.owner().asInternalName();
+					String fieldName = fi.name().stringValue();
+					if ("java/lang/System".equals(targetOwner) && ("out".equals(fieldName) || "err".equals(fieldName))) {
+						violations.add(new ArchViolation(
+								GuardRuleId.ARCH_FORBIDDEN_API,
+								ownerClass,
+								memberSig,
+								"java/lang/System." + fieldName,
+								"禁止使用 System.out/err，请改用 SLF4J Logger"));
+					}
+				} else if (elem instanceof InvokeInstruction ii) {
+					String targetOwner = ii.owner().asInternalName();
+					String name = ii.name().stringValue();
+					String desc = ii.type().stringValue();
+					String target = targetOwner + "." + name + ":" + desc;
+
+					if ("java/lang/System".equals(targetOwner) && "currentTimeMillis".equals(name) && "()J".equals(desc)
+							&& !isDateUtil && !isHotUpdateAgent) {
+						violations.add(new ArchViolation(
+								GuardRuleId.ARCH_FORBIDDEN_API, ownerClass, memberSig, target,
+								"禁止直接调用 System.currentTimeMillis()，业务时间请改用 DateUtil.currentTimeMillis()"));
+					} else if ("java/util/Date".equals(targetOwner) && "<init>".equals(name) && "()V".equals(desc)
+							&& !isDateUtil) {
+						violations.add(new ArchViolation(
+								GuardRuleId.ARCH_FORBIDDEN_API, ownerClass, memberSig, target,
+								"禁止直接 new Date()，请改用 DateUtil.nowDateObj()"));
+					} else if ("java/util/Random".equals(targetOwner) && "<init>".equals(name) && !isRnd) {
+						violations.add(new ArchViolation(
+								GuardRuleId.ARCH_FORBIDDEN_API, ownerClass, memberSig, target,
+								"禁止直接 new Random()，请改用 cn.game.util.Rnd"));
+					} else if ("java/util/concurrent/ThreadLocalRandom".equals(targetOwner) && "current".equals(name) && !isRnd) {
+						violations.add(new ArchViolation(
+								GuardRuleId.ARCH_FORBIDDEN_API, ownerClass, memberSig, target,
+								"禁止直接调用 ThreadLocalRandom.current()，请改用 cn.game.util.Rnd"));
+					} else if ("printStackTrace".equals(name) && isThrowableType(targetOwner, index)) {
+						violations.add(new ArchViolation(
+								GuardRuleId.ARCH_FORBIDDEN_API, ownerClass, memberSig, target,
+								"禁止调用 printStackTrace，请使用 log.warn/error(..., e) 记录完整异常栈"));
+					} else if (!isThreadInfra && isForbiddenThreadApi(targetOwner, name)) {
+						violations.add(new ArchViolation(
+								GuardRuleId.ARCH_FORBIDDEN_API, ownerClass, memberSig, target,
+								"禁止业务层私建线程或线程池，请复用统一邮箱执行器"));
+					} else if (isPlayerBusiness && "java/util/concurrent/CompletableFuture".equals(targetOwner)
+							&& isForbiddenCompletableFutureMethod(name)) {
+						violations.add(new ArchViolation(
+								GuardRuleId.ARCH_FORBIDDEN_API, ownerClass, memberSig, target,
+								"玩家业务层禁止直接编排 CompletableFuture 异步回调链，请使用 AsyncUtils.await(...)"));
+					}
+				}
+			}
+		}
+	}
+
+	private static void checkStatelessSingleton(
+			ClassModel model,
+			String internalName,
+			String ownerClass,
+			Map<String, ClassModel> index,
+			List<ArchViolation> violations) {
+		if (ownerClass.startsWith("cn.game.protocol.generated.")) {
+			return;
+		}
+		int classFlags = model.flags().flagsMask();
+		if ((classFlags & ClassFile.ACC_INTERFACE) != 0) {
+			return;
+		}
+		boolean isHandler = isSubclassOf(internalName, BASE_HANDLER, index)
+				|| isSubclassOf(internalName, BASE_VERTX_HANDLER, index);
+		boolean isSingletonManagerOrService = isSingletonManagerOrService(model, internalName);
+		if (!isHandler && !isSingletonManagerOrService) {
+			return;
+		}
+		for (FieldModel field : model.fields()) {
+			int fieldFlags = field.flags().flagsMask();
+			if ((fieldFlags & ClassFile.ACC_STATIC) != 0 || (fieldFlags & ClassFile.ACC_FINAL) != 0) {
+				continue;
+			}
+			String fieldDesc = field.fieldType().stringValue();
+			if (STATELESS_FIELD_TYPES.contains(fieldDesc)) {
+				continue;
+			}
+			if (hasAnyAnnotation(field.findAttribute(Attributes.runtimeVisibleAnnotations()), INJECT_FIELD_ANNOTATIONS)) {
+				continue;
+			}
+			String memberSig = field.fieldName().stringValue() + ":" + fieldDesc;
+			violations.add(new ArchViolation(
+					GuardRuleId.ARCH_STATELESS_SINGLETON,
+					ownerClass,
+					memberSig,
+					"MUTABLE_INSTANCE_FIELD:" + memberSig,
+					"单例 Handler/Manager/Service 禁止持有可变非 final 实例字段"));
+		}
+	}
+
+	private static boolean isSingletonManagerOrService(ClassModel model, String internalName) {
+		String simpleName = simpleClassName(internalName);
+		if (!simpleName.endsWith("Manager") && !simpleName.endsWith("Service")) {
+			return false;
+		}
+		if (hasAnyAnnotation(model.findAttribute(Attributes.runtimeVisibleAnnotations()), SPRING_SINGLETON_ANNOTATIONS)) {
+			return true;
+		}
+		String selfDesc = "L" + internalName + ";";
+		for (FieldModel field : model.fields()) {
+			if ((field.flags().flagsMask() & ClassFile.ACC_STATIC) != 0
+					&& selfDesc.equals(field.fieldType().stringValue())) {
+				return true;
+			}
+		}
+		return hasZeroArgStaticSingletonGetter(model, internalName);
+	}
+
+	/**
+	 * 判定类是否声明了返回自身的无参静态单例获取器（如 getInstance/instance/shared）。
+	 * 排除带参数的静态工厂方法（如 DTO 的 success/fail/of/valueOf）。
+	 */
+	private static boolean hasZeroArgStaticSingletonGetter(ClassModel model, String internalName) {
+		String exactDesc = "()L" + internalName + ";";
+		for (MethodModel method : model.methods()) {
+			if ((method.flags().flagsMask() & ClassFile.ACC_STATIC) == 0) {
+				continue;
+			}
+			if (!exactDesc.equals(method.methodType().stringValue())) {
+				continue;
+			}
+			String name = method.methodName().stringValue();
+			if ("getInstance".equals(name) || "instance".equals(name) || "shared".equals(name)
+					|| name.toLowerCase(Locale.ROOT).startsWith("get")) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static void checkCrossBoundary(
+			ClassModel model,
+			String ownerClass,
+			Map<String, ClassModel> index,
+			List<ArchViolation> violations) {
+		if (!ownerClass.startsWith("cn.game.games.net.game.")
+				|| ownerClass.startsWith("cn.game.games.net.game.gm.acceptance.")) {
+			return;
+		}
+		String selfInternal = model.thisClass().asInternalName();
+		Set<String> allTargets = collectAllReferencedInternalTypes(model);
+		for (String targetInternal : allTargets) {
+			if (selfInternal.equals(targetInternal) || !targetInternal.startsWith("cn/game/games/net/cross/")) {
+				continue;
+			}
+			if (!isAllowedCrossTarget(targetInternal, index)) {
+				violations.add(new ArchViolation(
+						GuardRuleId.ARCH_CROSS_BOUNDARY,
+						ownerClass,
+						"<class>",
+						targetInternal.replace('/', '.'),
+						"业务服禁止直接引用跨服有状态服务/本地单例管理器，请改用 *ServiceInterface 远程代理"));
+			}
+		}
+	}
+
+	/**
+	 * 汇总类中常量池（含剥离数组维度后的元素类型）、字段/方法描述符及泛型签名引用的全部对象内部类名。
+	 */
+	private static Set<String> collectAllReferencedInternalTypes(ClassModel model) {
+		Set<String> targets = new LinkedHashSet<>();
+		for (PoolEntry entry : model.constantPool()) {
+			if (!(entry instanceof ClassEntry ce)) {
+				continue;
+			}
+			String raw = ce.asInternalName();
+			if (raw.startsWith("[")) {
+				extractObjectTypesFromDescriptor(raw, targets);
+			} else {
+				targets.add(raw);
+			}
+		}
+		for (FieldModel field : model.fields()) {
+			extractObjectTypesFromDescriptor(field.fieldType().stringValue(), targets);
+			field.findAttribute(Attributes.signature())
+					.ifPresent(sig -> extractObjectTypesFromDescriptor(sig.signature().stringValue(), targets));
+		}
+		for (MethodModel method : model.methods()) {
+			extractObjectTypesFromDescriptor(method.methodType().stringValue(), targets);
+			method.findAttribute(Attributes.signature())
+					.ifPresent(sig -> extractObjectTypesFromDescriptor(sig.signature().stringValue(), targets));
+		}
+		return targets;
+	}
+
+	private static boolean isAllowedCrossTarget(String targetInternal, Map<String, ClassModel> index) {
+		ClassModel target = index.get(targetInternal);
+		if (target == null) {
+			return false;
+		}
+		int flags = target.flags().flagsMask();
+		if ((flags & ClassFile.ACC_INTERFACE) != 0 || (flags & ClassFile.ACC_ENUM) != 0) {
+			return true;
+		}
+		String superInternal = target.superclass().map(ClassEntry::asInternalName).orElse(null);
+		if ("java/lang/Record".equals(superInternal)) {
+			return true;
+		}
+		if (hasAnyAnnotation(target.findAttribute(Attributes.runtimeVisibleAnnotations()), SPRING_SINGLETON_ANNOTATIONS)) {
+			return false;
+		}
+		if (isSubclassOf(targetInternal, BASE_HANDLER, index)) {
+			return false;
+		}
+		String selfDesc = "L" + targetInternal + ";";
+		for (FieldModel field : target.fields()) {
+			if ((field.flags().flagsMask() & ClassFile.ACC_STATIC) != 0
+					&& selfDesc.equals(field.fieldType().stringValue())) {
+				return false;
+			}
+		}
+		return !hasZeroArgStaticSingletonGetter(target, targetInternal);
+	}
+
+	private static void checkPersistenceWiring(
+			ClassModel model,
+			String internalName,
+			String ownerClass,
+			Map<String, ClassModel> index,
+			Map<String, String> dbEntityToMapper,
+			List<ArchViolation> violations) {
+		int flags = model.flags().flagsMask();
+		boolean isConcrete = (flags & ClassFile.ACC_ABSTRACT) == 0 && (flags & ClassFile.ACC_INTERFACE) == 0;
+		if (isConcrete && !BASE_PLAYER_MODULE.equals(internalName) && isSubclassOf(internalName, BASE_PLAYER_MODULE, index)) {
+			boolean hasAccessibleNoArgCtor = false;
+			for (MethodModel method : model.methods()) {
+				if ("<init>".equals(method.methodName().stringValue())
+						&& "()V".equals(method.methodType().stringValue())
+						&& (method.flags().flagsMask() & ClassFile.ACC_PRIVATE) == 0) {
+					hasAccessibleNoArgCtor = true;
+					break;
+				}
+			}
+			if (!hasAccessibleNoArgCtor) {
+				violations.add(new ArchViolation(
+						GuardRuleId.ARCH_PERSISTENCE_WIRING,
+						ownerClass,
+						"<init>()V",
+						"MISSING_NO_ARG_CTOR",
+						"非抽象 BasePlayerModule 子类必须提供非 private 无参构造器以支持反序列化"));
+			}
+			checkStandaloneFieldIsolation(model, internalName, ownerClass, index, dbEntityToMapper, violations);
+		}
+		if (isConcrete && !DB_ENTITY_INTERFACE.equals(internalName) && implementsInterface(internalName, DB_ENTITY_INTERFACE, index)) {
+			MethodModel mapperMethod = findMethodInClassHierarchy(internalName, "getMapperClass", "()Ljava/lang/Class;", index);
+			if (mapperMethod == null || isConstantNullReturnMethod(mapperMethod)) {
+				violations.add(new ArchViolation(
+						GuardRuleId.ARCH_PERSISTENCE_WIRING,
+						ownerClass,
+						"getMapperClass()Ljava/lang/Class;",
+						mapperMethod == null ? "MISSING_GET_MAPPER_CLASS" : "NULL_GET_MAPPER_CLASS",
+						"DbEntity 实现类必须在类继承链上显式覆写 getMapperClass() 并返回非空 Mapper Class"));
+			}
+		}
+	}
+
+	private static void checkStandaloneFieldIsolation(
+			ClassModel model,
+			String internalName,
+			String ownerClass,
+			Map<String, ClassModel> index,
+			Map<String, String> dbEntityToMapper,
+			List<ArchViolation> violations) {
+		// 沿父类链（排除 BasePlayerModule 本体）查找覆写方法，兼容多层抽象业务模块基类
+		MethodModel defaultMapperMethod = findMethodInClassHierarchyExcluding(
+				internalName, "defaultDbMapperClass", "()[Ljava/lang/Class;", BASE_PLAYER_MODULE, index);
+		MethodModel alwaysStandaloneMethod = findMethodInClassHierarchyExcluding(
+				internalName, "alwaysStoreDataInStandaloneTable", "()Z", BASE_PLAYER_MODULE, index);
+		boolean declaresStandalone = defaultMapperMethod != null
+				|| (alwaysStandaloneMethod != null && !isConstantFalseReturnMethod(alwaysStandaloneMethod));
+		if (!declaresStandalone) {
+			return;
+		}
+		Set<String> targetMappers = defaultMapperMethod != null
+				? extractReferencedClasses(defaultMapperMethod)
+				: Collections.emptySet();
+		boolean matchAllEntities = defaultMapperMethod == null;
+
+		for (FieldModel field : model.fields()) {
+			int fFlags = field.flags().flagsMask();
+			if ((fFlags & ClassFile.ACC_STATIC) != 0) {
+				continue;
+			}
+			boolean isolated = (fFlags & ClassFile.ACC_TRANSIENT) != 0
+					|| hasAnyAnnotation(field.findAttribute(Attributes.runtimeVisibleAnnotations()), JSON_IGNORE_ANNOTATIONS);
+			if (isolated) {
+				continue;
+			}
+			Set<String> referencedTypes = extractFieldReferencedTypes(field);
+			for (String typeInternal : referencedTypes) {
+				String entityMapper = dbEntityToMapper.get(typeInternal);
+				if (entityMapper == null) {
+					continue;
+				}
+				if (matchAllEntities || targetMappers.contains(entityMapper)) {
+					String memberSig = field.fieldName().stringValue() + ":" + field.fieldType().stringValue();
+					violations.add(new ArchViolation(
+							GuardRuleId.ARCH_PERSISTENCE_WIRING,
+							ownerClass,
+							memberSig,
+							typeInternal.replace('/', '.'),
+							"独立分表 DbEntity 字段必须标记 transient 或 @JsonIgnore，防止混入主表 CBOR 序列化"));
+					break;
+				}
+			}
+		}
+	}
+
+	private static void checkProdTestIsolation(
+			ClassModel model,
+			String ownerClass,
+			List<ArchViolation> violations) {
+		if (ownerClass.startsWith("cn.game.games.net.game.gm.")) {
+			return;
+		}
+		String selfInternal = model.thisClass().asInternalName();
+		Set<String> allTargets = collectAllReferencedInternalTypes(model);
+		for (String target : allTargets) {
+			// 排除自身类常量池/描述符自引用（如 TestHelper -> TestHelper）
+			if (selfInternal.equals(target)) {
+				continue;
+			}
+			if (FORBIDDEN_PROD_TEST_TARGETS.contains(target)) {
+				violations.add(new ArchViolation(
+						GuardRuleId.ARCH_PROD_TEST_ISOLATION,
+						ownerClass,
+						"<class>",
+						target.replace('/', '.'),
+						"生产代码严禁引用 GmDispatcher、TestHelper 或模块双轨验收引擎"));
+			}
+		}
+	}
+
+	private static Map<String, String> buildDbEntityMapperMap(Map<String, ClassModel> index) {
+		Map<String, String> result = new HashMap<>();
+		for (ClassModel model : index.values()) {
+			String internalName = model.thisClass().asInternalName();
+			if ((model.flags().flagsMask() & ClassFile.ACC_INTERFACE) != 0) {
+				continue;
+			}
+			if (!implementsInterface(internalName, DB_ENTITY_INTERFACE, index)) {
+				continue;
+			}
+			MethodModel method = findMethodInClassHierarchy(internalName, "getMapperClass", "()Ljava/lang/Class;", index);
+			if (method == null || isConstantNullReturnMethod(method)) {
+				continue;
+			}
+			Set<String> refs = extractReferencedClasses(method);
+			for (String ref : refs) {
+				if (ref.endsWith("Mapper")) {
+					result.put(internalName, ref);
+					break;
+				}
+			}
+		}
+		return result;
+	}
+
+	private static MethodModel findMethodInClassHierarchy(
+			String startInternal,
+			String methodName,
+			String methodDesc,
+			Map<String, ClassModel> index) {
+		return findMethodInClassHierarchyExcluding(startInternal, methodName, methodDesc, "java/lang/Object", index);
+	}
+
+	private static MethodModel findMethodInClassHierarchyExcluding(
+			String startInternal,
+			String methodName,
+			String methodDesc,
+			String stopAtInternal,
+			Map<String, ClassModel> index) {
+		String cursor = startInternal;
+		Set<String> visited = new HashSet<>();
+		while (cursor != null && !"java/lang/Object".equals(cursor) && !stopAtInternal.equals(cursor) && visited.add(cursor)) {
+			ClassModel model = index.get(cursor);
+			if (model == null) {
+				return null;
+			}
+			for (MethodModel method : model.methods()) {
+				if (methodName.equals(method.methodName().stringValue())
+						&& methodDesc.equals(method.methodType().stringValue())) {
+					return method;
+				}
+			}
+			cursor = model.superclass().map(ClassEntry::asInternalName).orElse(null);
+		}
+		return null;
+	}
+
+	private static boolean isConstantNullReturnMethod(MethodModel method) {
+		Optional<CodeModel> codeOpt = method.code();
+		if (codeOpt.isEmpty()) {
+			return false;
+		}
+		List<Instruction> instructions = new ArrayList<>();
+		for (CodeElement elem : codeOpt.get()) {
+			if (elem instanceof Instruction inst) {
+				instructions.add(inst);
+			}
+		}
+		return instructions.size() == 2
+				&& instructions.get(0).opcode() == Opcode.ACONST_NULL
+				&& instructions.get(1) instanceof ReturnInstruction;
+	}
+
+	private static boolean isConstantFalseReturnMethod(MethodModel method) {
+		Optional<CodeModel> codeOpt = method.code();
+		if (codeOpt.isEmpty()) {
+			return false;
+		}
+		List<Instruction> instructions = new ArrayList<>();
+		for (CodeElement elem : codeOpt.get()) {
+			if (elem instanceof Instruction inst) {
+				instructions.add(inst);
+			}
+		}
+		return instructions.size() == 2
+				&& instructions.get(0).opcode() == Opcode.ICONST_0
+				&& instructions.get(1) instanceof ReturnInstruction;
+	}
+
+	private static Set<String> extractReferencedClasses(MethodModel method) {
+		Set<String> classes = new LinkedHashSet<>();
+		Optional<CodeModel> codeOpt = method.code();
+		if (codeOpt.isEmpty()) {
+			return classes;
+		}
+		for (CodeElement elem : codeOpt.get()) {
+			if (elem instanceof java.lang.classfile.instruction.ConstantInstruction.LoadConstantInstruction ldc
+					&& ldc.constantValue() instanceof java.lang.constant.ClassDesc cd) {
+				String desc = cd.descriptorString();
+				if (desc.startsWith("L") && desc.endsWith(";")) {
+					classes.add(desc.substring(1, desc.length() - 1));
+				}
+			} else if (elem instanceof java.lang.classfile.instruction.TypeCheckInstruction tci) {
+				classes.add(tci.type().asInternalName());
+			} else if (elem instanceof InvokeInstruction ii) {
+				classes.add(ii.owner().asInternalName());
+			}
+		}
+		return classes;
+	}
+
+	private static Set<String> extractFieldReferencedTypes(FieldModel field) {
+		Set<String> types = new LinkedHashSet<>();
+		extractObjectTypesFromDescriptor(field.fieldType().stringValue(), types);
+		Optional<SignatureAttribute> sigOpt = field.findAttribute(Attributes.signature());
+		if (sigOpt.isPresent()) {
+			extractObjectTypesFromDescriptor(sigOpt.get().signature().stringValue(), types);
+		}
+		return types;
+	}
+
+	private static void extractObjectTypesFromDescriptor(String text, Set<String> output) {
+		int idx = 0;
+		while (idx < text.length()) {
+			int start = text.indexOf('L', idx);
+			if (start < 0) {
+				break;
+			}
+			int semi = text.indexOf(';', start + 1);
+			int angle = text.indexOf('<', start + 1);
+			if (angle >= 0 && (semi < 0 || angle < semi)) {
+				output.add(text.substring(start + 1, angle));
+				idx = angle + 1;
+			} else if (semi >= 0) {
+				output.add(text.substring(start + 1, semi));
+				idx = semi + 1;
+			} else {
+				break;
+			}
+		}
+	}
+
+	private static boolean isSubclassOf(String startInternal, String targetInternal, Map<String, ClassModel> index) {
+		String cursor = startInternal;
+		Set<String> visited = new HashSet<>();
+		while (cursor != null && !"java/lang/Object".equals(cursor) && visited.add(cursor)) {
+			ClassModel model = index.get(cursor);
+			if (model == null) {
+				return false;
+			}
+			String superName = model.superclass().map(ClassEntry::asInternalName).orElse(null);
+			if (targetInternal.equals(superName)) {
+				return true;
+			}
+			cursor = superName;
+		}
+		return false;
+	}
+
+	private static boolean implementsInterface(String startInternal, String targetInterface, Map<String, ClassModel> index) {
+		Set<String> visited = new HashSet<>();
+		return implementsInterfaceRecursive(startInternal, targetInterface, index, visited);
+	}
+
+	private static boolean implementsInterfaceRecursive(
+			String currentInternal,
+			String targetInterface,
+			Map<String, ClassModel> index,
+			Set<String> visited) {
+		if (currentInternal == null || !visited.add(currentInternal)) {
+			return false;
+		}
+		ClassModel model = index.get(currentInternal);
+		if (model == null) {
+			return false;
+		}
+		for (ClassEntry iface : model.interfaces()) {
+			String ifaceName = iface.asInternalName();
+			if (targetInterface.equals(ifaceName)
+					|| implementsInterfaceRecursive(ifaceName, targetInterface, index, visited)) {
+				return true;
+			}
+		}
+		String superName = model.superclass().map(ClassEntry::asInternalName).orElse(null);
+		return superName != null && implementsInterfaceRecursive(superName, targetInterface, index, visited);
+	}
+
+	private static boolean isThrowableType(String internalName, Map<String, ClassModel> index) {
+		if ("java/lang/Throwable".equals(internalName)
+				|| "java/lang/Exception".equals(internalName)
+				|| "java/lang/Error".equals(internalName)
+				|| "java/lang/RuntimeException".equals(internalName)) {
+			return true;
+		}
+		if (isSubclassOf(internalName, "java/lang/Throwable", index)) {
+			return true;
+		}
+		if (index.get(internalName) == null) {
+			String className = internalName.replace('/', '.');
+			try {
+				Class<?> loaded = Class.forName(className, false, ArchitectureBytecodeScanner.class.getClassLoader());
+				return Throwable.class.isAssignableFrom(loaded);
+			} catch (ClassNotFoundException | LinkageError e) {
+				log.warn("无法解析异常类型判定 printStackTrace，按命名后缀兜底 class={}", className, e);
+				return className.endsWith("Exception") || className.endsWith("Error");
+			}
+		}
+		return false;
+	}
+
+	private static boolean isForbiddenThreadApi(String targetOwner, String methodName) {
+		if ("java/lang/Thread".equals(targetOwner)) {
+			return "<init>".equals(methodName)
+					|| "ofVirtual".equals(methodName)
+					|| "ofPlatform".equals(methodName)
+					|| "startVirtualThread".equals(methodName);
+		}
+		if ("java/util/concurrent/Executors".equals(targetOwner)) {
+			return methodName.startsWith("new");
+		}
+		return false;
+	}
+
+	private static boolean isForbiddenCompletableFutureMethod(String methodName) {
+		if (COMPLETABLE_FUTURE_ASYNC_METHODS.contains(methodName)) {
+			return true;
+		}
+		for (String prefix : COMPLETABLE_FUTURE_CALLBACK_PREFIXES) {
+			if (methodName.startsWith(prefix)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static boolean hasAnyAnnotation(
+			Optional<RuntimeVisibleAnnotationsAttribute> attrOpt,
+			Set<String> targetDescriptors) {
+		if (attrOpt.isEmpty()) {
+			return false;
+		}
+		for (Annotation ann : attrOpt.get().annotations()) {
+			if (targetDescriptors.contains(ann.classSymbol().descriptorString())) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static String simpleClassName(String internalName) {
+		int slash = internalName.lastIndexOf('/');
+		String name = slash >= 0 ? internalName.substring(slash + 1) : internalName;
+		int dollar = name.lastIndexOf('$');
+		return dollar >= 0 ? name.substring(dollar + 1) : name;
+	}
+
+	/**
+	 * 仅供人工初始化或核对基线使用的导出入口；扫描测试运行期间绝不调用此方法写回基线。
+	 *
+	 * @param args 传参格式：{@code --export=<输出JSON路径>}
+	 * @throws Exception 导出失败时抛出异常
+	 */
+	public static void main(String[] args) throws Exception {
+		Path exportPath = null;
+		if (args != null) {
+			for (String arg : args) {
+				if (arg != null && arg.startsWith("--export=")) {
+					exportPath = Path.of(arg.substring("--export=".length()));
+				}
+			}
+		}
+		if (exportPath == null) {
+			throw new IllegalArgumentException("请显式指定 --export=<基线输出路径>");
+		}
+		Path repoRoot = Path.of(".").toAbsolutePath().normalize();
+		if (!Files.isDirectory(repoRoot.resolve("game"))) {
+			repoRoot = repoRoot.getParent();
+		}
+		List<ArchViolation> violations = scanDefaultModules(repoRoot);
+		Map<String, Integer> counts = new TreeMap<>();
+		Map<String, ArchViolation> sampleByKey = new LinkedHashMap<>();
+		for (ArchViolation v : violations) {
+			String key = v.fingerprintKey();
+			counts.merge(key, 1, Integer::sum);
+			sampleByKey.putIfAbsent(key, v);
+		}
+		List<Map<String, Object>> entries = new ArrayList<>(counts.size());
+		for (Map.Entry<String, Integer> entry : counts.entrySet()) {
+			ArchViolation sample = sampleByKey.get(entry.getKey());
+			Map<String, Object> item = new LinkedHashMap<>();
+			item.put("ruleId", sample.ruleId().name());
+			item.put("ownerClass", sample.ownerClass());
+			item.put("memberSignature", sample.memberSignature());
+			item.put("targetSymbol", sample.targetSymbol());
+			item.put("maxAllowedCount", entry.getValue());
+			item.put("reason", "历史存量冻结，禁止扩容");
+			entries.add(item);
+		}
+		Map<String, Object> root = new LinkedHashMap<>();
+		root.put("schemaVersion", "1.0");
+		root.put("entries", entries);
+
+		if (exportPath.getParent() != null) {
+			Files.createDirectories(exportPath.getParent());
+		}
+		ObjectMapper mapper = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
+		mapper.writeValue(exportPath.toFile(), root);
+		log.info("导出静态架构冻结基线完成 entries={} totalViolations={} path={}",
+				entries.size(), violations.size(), exportPath);
+	}
+}

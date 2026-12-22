@@ -3,6 +3,7 @@ package cn.game.core.base;
 import java.io.IOException;
 import java.lang.management.ManagementFactory;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -57,7 +58,10 @@ public class ServerContext {
 	public static final String SERVER_RUN_MODE = "server.run.mode";
 	private static final String LEADER_PATH = "/server/leader/";
 	private boolean pressureDev = Boolean.getBoolean("pressureDev");
-	private RunMode runMode = RunMode.PRODUCTION;
+	/** 当前服务运行模式，未显式初始化前默认处于最安全的生产模式 */
+	private volatile RunMode runMode = RunMode.PRODUCTION;
+	/** 标记是否已从系统属性或环境变量完成过运行模式懒初始化 */
+	private volatile boolean runModeInitialized;
 	private RLock lock;
 	private String serverId;
 	private ServerType serverType = ServerType.Game; // 默认是游戏服务器类型;
@@ -160,18 +164,35 @@ public class ServerContext {
 	}
 
 	public RunMode getRunMode() {
+		if (!runModeInitialized) {
+			synchronized (this) {
+				if (!runModeInitialized) {
+					initRunModeFromEnvironment();
+				}
+			}
+		}
 		return runMode;
 	}
 
 	public void setRunMode() {
-		String mode = System.getProperty(SERVER_RUN_MODE);
-		if (mode == null) {
-			mode = System.getenv(SERVER_RUN_MODE);
+		synchronized (this) {
+			initRunModeFromEnvironment();
 		}
-		if (mode != null) {
-			this.runMode = RunMode.valueOf(mode.toUpperCase());
-		}
+	}
 
+	private void initRunModeFromEnvironment() {
+		String mode = System.getProperty(SERVER_RUN_MODE);
+		if (mode == null || mode.trim().isBlank()) {
+			String envMode = System.getenv(SERVER_RUN_MODE);
+			if (envMode != null && !envMode.trim().isBlank()) {
+				mode = envMode;
+			}
+		}
+		// 跳过空白字符串以防误抛 IllegalArgumentException；未配置时维持既有运行模式（启动默认 PRODUCTION）
+		if (mode != null && !mode.trim().isBlank()) {
+			this.runMode = RunMode.valueOf(mode.trim().toUpperCase(Locale.ROOT));
+		}
+		this.runModeInitialized = true;
 	}
 
 	public boolean isPressureDev() {

@@ -158,11 +158,27 @@ public class PlayerInspectService {
 				try {
 					future.complete(inspectSnapshot(targetPlayer, moduleFilters, scope));
 				} catch (Throwable e) {
+					cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(e);
+					if (invariant != null) {
+						log.error("玩家邮箱只读自省触发架构不变量违背 playerId={} code={}",
+								playerId, invariant.getInvariantCode(), invariant);
+						future.completeExceptionally(invariant);
+						return;
+					}
 					log.warn("玩家邮箱内只读自省异常 playerId={}", playerId, e);
 					future.complete(GmResult.fail(ErrorMsgEnum.unknown, "玩家模块自省异常: " + e.getMessage()));
 				}
 			});
 			return future.get(MAILBOX_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+		} catch (java.util.concurrent.ExecutionException ee) {
+			cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(ee);
+			if (invariant != null) {
+				log.error("等待玩家邮箱只读自省解包到架构不变量违背，原样重抛 playerId={} code={}",
+						playerId, invariant.getInvariantCode(), invariant);
+				throw invariant;
+			}
+			log.warn("等待玩家邮箱只读自省执行异常 playerId={}", playerId, ee);
+			return GmResult.fail(ErrorMsgEnum.unknown, "等待玩家自省执行异常: " + ee.getMessage());
 		} catch (Exception e) {
 			log.warn("等待玩家邮箱只读自省结果失败 playerId={}", playerId, e);
 			return GmResult.fail(ErrorMsgEnum.unknown, "等待玩家自省超时或中断: " + e.getMessage());
@@ -178,7 +194,17 @@ public class PlayerInspectService {
 	 */
 	@SuppressWarnings("unchecked")
 	public Map<String, Object> captureModulesSnapshot(Player player, Collection<String> moduleFilters) {
-		GmResult res = inspectSnapshot(player, moduleFilters, "player");
+		GmResult res;
+		try {
+			res = cn.game.core.guard.MailboxExecutionScope.callWithExemption(
+					cn.game.core.guard.ExemptionReason.GM_AND_INSPECT,
+					() -> inspectSnapshot(player, moduleFilters, "player"));
+		} catch (RuntimeException | Error e) {
+			throw e;
+		} catch (Exception e) {
+			log.warn("采集模块自省快照异常 playerId={}", player != null ? player.getPlayerId() : 0L, e);
+			throw new RuntimeException("采集模块自省快照异常", e);
+		}
 		if (res != null && res.isOk() && res.getData() instanceof Map<?, ?> map) {
 			Object modulesObj = map.get("modules");
 			if (modulesObj instanceof Map<?, ?> m) {
@@ -224,8 +250,16 @@ public class PlayerInspectService {
 				continue;
 			}
 			try {
-				moduleSnapshots.put(simpleName, module.inspectState());
+				moduleSnapshots.put(simpleName, cn.game.core.guard.MailboxExecutionScope.callWithExemption(
+						cn.game.core.guard.ExemptionReason.GM_AND_INSPECT,
+						module::inspectState));
 			} catch (Throwable e) {
+				cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(e);
+				if (invariant != null) {
+					log.error("只读自省单模块触发架构不变量违背 playerId={} module={} code={}",
+							player.getPlayerId(), simpleName, invariant.getInvariantCode(), invariant);
+					throw invariant;
+				}
 				log.warn("只读自省单模块异常 playerId={} module={}", player.getPlayerId(), simpleName, e);
 				Map<String, Object> errorNode = new LinkedHashMap<>();
 				errorNode.put("_inspectError", e.getClass().getSimpleName() + ": " + (e.getMessage() == null ? "" : e.getMessage()));

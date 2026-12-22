@@ -1,0 +1,1787 @@
+package cn.game.games.core.guard;
+
+import java.io.InputStream;
+import java.lang.classfile.ClassFile;
+import java.lang.classfile.ClassModel;
+import java.lang.classfile.CodeElement;
+import java.lang.classfile.CodeModel;
+import java.lang.classfile.MethodModel;
+import java.lang.classfile.instruction.ConstantInstruction;
+import java.lang.classfile.instruction.InvokeInstruction;
+import java.lang.reflect.Field;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Date;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Isolated;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import com.fasterxml.jackson.annotation.JsonIgnore;
+
+import cn.game.core.base.RunMode;
+import cn.game.core.base.ServerContext;
+import cn.game.core.exception.LogicException;
+import cn.game.core.execute.TaskExecutionConfig;
+import cn.game.core.execute.TaskExecutorService;
+import cn.game.core.execute.error.ErrorHandler;
+import cn.game.core.execute.error.ErrorPolicy;
+import cn.game.core.guard.ArchitectureInvariantError;
+import cn.game.core.guard.ExemptionReason;
+import cn.game.core.guard.GuardEnforcementMode;
+import cn.game.core.guard.MailboxExecutionScope;
+import cn.game.core.net.client.NetClient;
+import cn.game.core.net.process.Processor;
+import cn.game.core.net.protocol.IProtocol;
+import cn.game.core.net.protocol.object.ProtobufProtocol;
+import cn.game.core.net.socket.controller.Dispatcher;
+import cn.game.core.net.socket.controller.DispatcherImpl;
+import cn.game.core.net.socket.handler.Handler;
+import cn.game.games.cache.entity.GuildJoin;
+import cn.game.games.cache.entity.Mail;
+import cn.game.games.cache.entity.Player;
+import cn.game.games.cache.entity.ShopItem;
+import cn.game.games.core.BasePlayerModule;
+import cn.game.games.core.SimplePlayer;
+import cn.game.games.core.clazz.ClassManager;
+import cn.game.games.core.event.EventTypeEnum;
+import cn.game.games.core.event.PlayerEvent;
+import cn.game.games.core.event.PlayerEventHandler;
+import cn.game.games.core.event.server.ServerEventBus;
+import cn.game.games.net.client.GameClient;
+import cn.game.games.net.data.mapper.GuildJoinMapper;
+import cn.game.games.net.data.mapper.MailMapper;
+import cn.game.games.net.game.gm.GmResult;
+import cn.game.games.net.game.gm.PlayerInspectService;
+import cn.game.games.net.game.gm.acceptance.AcceptanceCaseResult;
+import cn.game.games.net.game.gm.acceptance.AcceptanceCaseStatus;
+import cn.game.games.net.game.gm.acceptance.AcceptanceContext;
+import cn.game.games.net.game.gm.acceptance.AcceptanceRunMode;
+import cn.game.games.net.game.gm.acceptance.ConditionSatisfier;
+import cn.game.games.net.game.gm.acceptance.CostProvisioner;
+import cn.game.games.net.game.gm.acceptance.InProcessAcceptanceKit;
+import cn.game.games.net.game.gm.acceptance.ModuleAcceptanceEngine;
+import cn.game.games.net.game.gm.acceptance.ModuleAcceptanceReport;
+import cn.game.games.net.game.gm.acceptance.ModuleAcceptanceSuite;
+import cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard;
+import cn.game.games.net.game.gm.acceptance.SandboxResetter;
+import cn.game.games.net.game.gm.proto.ProtocolCaptureSession;
+import cn.game.games.net.game.gm.proto.ProtocolSimulationService;
+import cn.game.games.net.game.handler.GameBaseHandler;
+import cn.game.games.net.game.handler.GmBaseHandler;
+import cn.game.games.net.game.handler.ServerHandler;
+import cn.game.games.net.game.handler.TestHandler;
+import cn.game.games.net.game.helper.PlayerHelper;
+import cn.game.games.net.game.helper.PlayerWriteGuard;
+import cn.game.games.net.game.module.activity.PlayerActivityManager;
+import cn.game.games.net.game.module.func.FuncModule;
+import cn.game.games.net.game.module.guild.GuildHandler;
+import cn.game.games.net.game.module.guild.GuildModule;
+import cn.game.games.net.game.module.item.ItemHandler;
+import cn.game.games.net.game.module.mail.MailHandler;
+import cn.game.games.net.game.module.shop.ShopHandler;
+import cn.game.games.net.game.module.shop.ShopHelper;
+import cn.game.games.net.game.module.shop.ShopModule;
+import cn.game.protocol.generated.config.FixItemStoreConfig;
+import cn.game.protocol.generated.config.GuildDonateConfig;
+import cn.game.protocol.generated.config.ShopConfig;
+import cn.game.protocol.generated.config.ShopItemConfig;
+import cn.game.protocol.generated.enume.Asset;
+import cn.game.protocol.generated.enume.InitialUI;
+import cn.game.protocol.generated.helper.ManagerHelper;
+import cn.game.protocol.generated.manager.FixItemStoreManager;
+import cn.game.protocol.generated.manager.GuildDonateManager;
+import cn.game.protocol.generated.manager.ShopItemManager;
+import cn.game.protocol.generated.manager.ShopManager;
+import cn.game.protocol.manual.ErrorMsgEnum;
+import cn.game.protocol.manual.OpType;
+import cn.game.protocol.protobuf.BaseMsg.AssetInfo;
+import cn.game.protocol.protobuf.BaseMsg.DefenceSkinInfo;
+import cn.game.protocol.protobuf.BaseMsg.DragonInfo;
+import cn.game.protocol.protobuf.BaseMsg.DragonSkillInfo;
+import cn.game.protocol.protobuf.BaseMsg.EquipInfo;
+import cn.game.protocol.protobuf.BaseMsg.GemInfo;
+import cn.game.protocol.protobuf.BaseMsg.HCHeroInfo;
+import cn.game.protocol.protobuf.BaseMsg.HeroFashionInfo;
+import cn.game.protocol.protobuf.BaseMsg.HeroInfo;
+import cn.game.protocol.protobuf.BaseMsg.HeroSwordInfo;
+import cn.game.protocol.protobuf.BaseMsg.ItemInfo;
+import cn.game.protocol.protobuf.BaseMsg.MergeEquipmentInfo;
+import cn.game.protocol.protobuf.BaseMsg.PetInfo;
+import cn.game.protocol.protobuf.BaseMsg.SecretscriptInfo;
+import cn.game.protocol.protobuf.ItemMsg.ItemUseRequest_0b000003;
+import cn.game.protocol.protobuf.ItemMsg.ItemUseResponse_0b000004;
+import cn.game.protocol.protobuf.PbProtocol;
+import cn.game.protocol.protobuf.PlayerMsg.PlayerAllInfo;
+import cn.game.protocol.protobuf.PlayerMsg.PlayerErrorPush_01000099;
+import cn.game.protocol.protobuf.PlayerMsg.PlayerHeartbeatRequest_01000005;
+import cn.game.protocol.protobuf.PlayerMsg.PlayerLoginRequest_01000001;
+import cn.game.protocol.protobuf.PlayerMsg.PlayerLogoutRequest_01000003;
+import cn.game.protocol.protobuf.PlayerMsg.PlayerReconnecRequest_01000065;
+import cn.game.protocol.protobuf.RewardMsg.RewardInfo;
+import cn.game.protocol.protobuf.RewardMsg.RewardPush_55000501;
+import cn.game.protocol.protobuf.RewardMsg.RewardShowPush_55002501;
+import cn.game.protocol.protobuf.ShopMsg.ShopItemBuyRequest_15000003;
+import cn.game.util.CborSnappyUtil;
+import cn.game.util.DateUtil;
+
+/**
+ * 运行时架构守卫全量集成测试套件（覆盖 TC-AGP-02 至 TC-AGP-08）。
+ * 验证动态自挂载与字节码织入、双域持久化闭环、奖励账本守恒、五大边界防吞、
+ * 生产/压测短路、旧协议表征金样及 FAIL_FAST 激活态下存量验收套件兼容性。
+ */
+@Isolated
+public class RuntimeArchitectureGuardTest {
+
+	/** 测试套件日志记录器 */
+	private static final Logger log = LoggerFactory.getLogger(RuntimeArchitectureGuardTest.class);
+	/** 表征测试隔离沙盒玩家 ID */
+	private static final long CHARACTERIZATION_PLAYER_ID = 900_000_000_107L;
+	/** 守卫行为测试隔离沙盒玩家 ID */
+	private static final long GUARD_TEST_PLAYER_ID = 900_000_000_108L;
+	/** 另一玩家串行域越界测试 ID */
+	private static final long OTHER_PLAYER_ID = 900_000_000_109L;
+	/** 离线虚拟公会上下文 ID */
+	private static final long SANDBOX_VIRTUAL_GUILD_ID = 900_000_001L;
+	/** 临时注册到全局验收引擎的异常测试套件模块号 */
+	private static final int TEMP_INVARIANT_SUITE_MODULE_ID = 0x7b;
+	/** 基类受框架直接管理的全部 7 个字段名精确集合 */
+	private static final Set<String> EXPECTED_FRAMEWORK_FIELDS = Set.of(
+			"log",
+			"player",
+			"playerId",
+			"defaultDbMapperClass",
+			"defaultSelectMethodName",
+			"tableCount",
+			"initial");
+
+	/** 进入每条用例前保存的原始 server.run.mode 系统属性 */
+	private String originalServerRunModeProp;
+	/** 进入每条用例前保存的原始全局守卫强度系统属性 */
+	private String originalGlobalGuardProp;
+	/** 进入每条用例前保存的原始读守卫强度系统属性 */
+	private String originalReadGuardProp;
+	/** 进入每条用例前保存的原始请求审计强度系统属性 */
+	private String originalRequestGuardProp;
+	/** 进入每条用例前保存的原始 ServerContext RunMode */
+	private RunMode originalRunMode;
+	/** 进入每条用例前保存的原始虚拟时钟毫秒偏移量 */
+	private long originalTimeOffsetMillis;
+
+	/**
+	 * 初始化测试所需的全局类扫描、配表管理器与事件总线。
+	 */
+	@BeforeAll
+	public static void beforeAll() {
+		try {
+			ClassManager.getInstance().init();
+			ManagerHelper.init();
+			if (ServerContext.getInstance().getEventBus() == null) {
+				ServerContext.getInstance().setEventBus(ServerEventBus.getInstance());
+			}
+		} catch (Throwable t) {
+			// 单测环境缺少完整 Spring/网络容器时记录告警后继续走内联沙盒链路
+			log.warn("运行时架构守卫测试初始化全局依赖告警", t);
+		}
+	}
+
+	/**
+	 * 保存原始运行模式与系统属性，并将当前用例初始化为 TEST 强校验模式。
+	 */
+	@BeforeEach
+	public void setUp() {
+		originalServerRunModeProp = System.getProperty(ServerContext.SERVER_RUN_MODE);
+		originalGlobalGuardProp = System.getProperty(GuardEnforcementMode.PROP_GLOBAL_ENFORCEMENT);
+		originalReadGuardProp = System.getProperty(GuardEnforcementMode.PROP_MAILBOX_READ_MODE);
+		originalRequestGuardProp = System.getProperty(GuardEnforcementMode.PROP_REQUEST_MODE);
+		originalRunMode = ServerContext.getInstance().getRunMode();
+		originalTimeOffsetMillis = DateUtil.getTimeOffsetMillis();
+
+		System.clearProperty(GuardEnforcementMode.PROP_GLOBAL_ENFORCEMENT);
+		System.clearProperty(GuardEnforcementMode.PROP_MAILBOX_READ_MODE);
+		System.clearProperty(GuardEnforcementMode.PROP_REQUEST_MODE);
+		System.setProperty(ServerContext.SERVER_RUN_MODE, RunMode.TEST.name());
+		ServerContext.getInstance().setRunMode();
+		DateUtil.resetTimeOffset();
+	}
+
+	/**
+	 * 无条件恢复原始 RunMode、系统属性与虚拟时钟，并清理任何残留线程上下文。
+	 */
+	@AfterEach
+	public void tearDown() {
+		restoreProperty(GuardEnforcementMode.PROP_GLOBAL_ENFORCEMENT, originalGlobalGuardProp);
+		restoreProperty(GuardEnforcementMode.PROP_MAILBOX_READ_MODE, originalReadGuardProp);
+		restoreProperty(GuardEnforcementMode.PROP_REQUEST_MODE, originalRequestGuardProp);
+		if (originalRunMode != null) {
+			System.setProperty(ServerContext.SERVER_RUN_MODE, originalRunMode.name());
+			ServerContext.getInstance().setRunMode();
+		}
+		restoreProperty(ServerContext.SERVER_RUN_MODE, originalServerRunModeProp);
+		DateUtil.setTimeOffsetMillis(originalTimeOffsetMillis);
+		GameClient.endThreadLocalCapture();
+		RequestInvariantAuditor.RequestAuditSession leftover = RequestInvariantAuditor.currentSession();
+		if (leftover != null) {
+			RequestInvariantAuditor.endRequestAndVerify(leftover, new RuntimeException("test teardown cleanup"));
+		}
+		SandboxExecutionGuard.setSandboxThreadMuted(false);
+	}
+
+	/**
+	 * TC-AGP-02：动态自挂载强自检、lambda$* 闭包与四类型字段独立越界、基类 7 框架字段真跨邮箱与字节码跳过、
+	 * 读分级、无代理显式写入口与三类豁免域验证。
+	 *
+	 * @throws Exception 并发线程或字节码读取异常
+	 */
+	@Test
+	public void testMailboxScopeDynamicAttachLambdaWeavingAndExemptions() throws Exception {
+		Assertions.assertTrue(
+				ModuleMailboxGuardInstaller.installIfEligible()
+						&& ModuleMailboxGuardInstaller.isBytecodeGuardInstrumented(),
+				"非生产 TEST 模式下必须成功激活动态自挂载字节码守卫");
+
+		// 验证转换器精确跳过 BasePlayerModule 本体及全部 7 个基类框架字段，并真实织入 4 个业务字段
+		Assertions.assertEquals(EXPECTED_FRAMEWORK_FIELDS, ModuleFieldAccessTransformer.BASE_MODULE_FRAMEWORK_FIELDS,
+				"BASE_MODULE_FRAMEWORK_FIELDS 必须精确包含基类 7 个框架字段");
+		ModuleFieldAccessTransformer transformer = ModuleMailboxGuardInstaller.getRegisteredTransformer();
+		Assertions.assertNotNull(transformer, "已注册的字节码转换器不应为空");
+		byte[] baseBytes = loadClassBytes(BasePlayerModule.class);
+		Assertions.assertNull(transformer.transform(
+				BasePlayerModule.class.getClassLoader(),
+				BasePlayerModule.class.getName().replace('.', '/'),
+				BasePlayerModule.class,
+				null,
+				baseBytes), "转换器必须跳过 BasePlayerModule 本体");
+		verifyProbeBytecodeWeaving(transformer);
+
+		// 并发多线程重复调用安装器验证幂等门闩安全
+		int threadCount = 8;
+		CountDownLatch ready = new CountDownLatch(threadCount);
+		CountDownLatch start = new CountDownLatch(1);
+		AtomicInteger okCount = new AtomicInteger();
+		try (ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor()) {
+			List<Future<?>> futures = new ArrayList<>(threadCount);
+			for (int i = 0; i < threadCount; i++) {
+				futures.add(pool.submit(() -> {
+					ready.countDown();
+					try {
+						start.await();
+					} catch (InterruptedException e) {
+						Thread.currentThread().interrupt();
+						log.warn("并发验证 installIfEligible 等待门闩被中断", e);
+						throw new RuntimeException(e);
+					}
+					if (ModuleMailboxGuardInstaller.installIfEligible()
+							&& ModuleMailboxGuardInstaller.isBytecodeGuardInstrumented()) {
+						okCount.incrementAndGet();
+					}
+				}));
+			}
+			Assertions.assertTrue(ready.await(3, TimeUnit.SECONDS));
+			start.countDown();
+			for (Future<?> f : futures) {
+				f.get(5, TimeUnit.SECONDS);
+			}
+		}
+		Assertions.assertEquals(threadCount, okCount.get(), "并发调用 installIfEligible 必须全部返回真实完成态 true");
+
+		Player sandboxPlayer = SandboxExecutionGuard.acquireSandboxPlayer(GUARD_TEST_PLAYER_ID, 0x15);
+		try {
+			GuardProbeModule probe = new GuardProbeModule();
+			probe.initDefault(sandboxPlayer);
+
+			// 所属邮箱作用域下普通方法与 lambda$* 方法读写四类型字段值与栈平衡必须 100% 正确
+			MailboxExecutionScope.runWithEntity(GUARD_TEST_PLAYER_ID, () -> {
+				probe.writeInt(42);
+				probe.writeLong(9_876_543_210L);
+				probe.writeDouble(3.1415926d);
+				probe.writeStr("hello");
+				Assertions.assertEquals(42, probe.readInt());
+				Assertions.assertEquals(9_876_543_210L, probe.readLong());
+				Assertions.assertEquals(3.1415926d, probe.readDouble(), 0.000001d);
+				Assertions.assertEquals("hello", probe.readStr());
+				probe.writeIntViaLambda(99);
+				probe.writeLongViaLambda(1_234_567_890_123L);
+				probe.writeDoubleViaLambda(2.7182818d);
+				probe.writeStrViaLambda("lambda-ok");
+				Assertions.assertEquals(99, probe.readInt());
+				Assertions.assertEquals(1_234_567_890_123L, probe.readLong());
+				Assertions.assertEquals(2.7182818d, probe.readDouble(), 0.000001d);
+				Assertions.assertEquals("lambda-ok", probe.readStr());
+			});
+
+			// 在未绑定线程与跨玩家邮箱内直接读取基类框架字段均不得误报
+			Assertions.assertDoesNotThrow(probe::readAllFrameworkFields, "未绑定线程读取基类框架字段不得误报");
+			Assertions.assertDoesNotThrow(
+					() -> MailboxExecutionScope.runWithEntity(OTHER_PLAYER_ID, probe::readAllFrameworkFields),
+					"跨玩家邮箱读取基类框架字段不得误报");
+
+			// InlineSandboxProcessor 绑定下读写正常放行，且 supplyUnbound 临时解绑立即生效
+			new InProcessAcceptanceKit.InlineSandboxProcessor().process(GUARD_TEST_PLAYER_ID, () -> {
+				probe.writeInt(101);
+				probe.writeStr("inline");
+				Assertions.assertEquals("inline", probe.readStr());
+				Long unboundVal = MailboxExecutionScope.supplyUnbound(MailboxExecutionScope::currentEntityId);
+				Assertions.assertNull(unboundVal, "supplyUnbound 作用域内 currentEntityId 必须返回 null");
+				Assertions.assertEquals(GUARD_TEST_PLAYER_ID, MailboxExecutionScope.currentEntityId(),
+						"退出 supplyUnbound 后必须自动还原外层邮箱 ID");
+			});
+
+			// 真实 TaskExecutorService 虚拟线程邮箱下读写正常放行
+			try (TaskExecutorService executor = new TaskExecutorService(TaskExecutionConfig.getDefault())) {
+				String result = executor.executeAndAwait(GUARD_TEST_PLAYER_ID, () -> {
+					probe.writeStrViaLambda("mailbox");
+					return probe.readStr();
+				}, true, "guard-probe-mailbox", 5000L);
+				Assertions.assertEquals("mailbox", result);
+			}
+
+			// 异常退栈后 ScopedValue 必须立即恢复为 null
+			Assertions.assertThrows(IllegalStateException.class, () -> MailboxExecutionScope.runWithEntity(
+					GUARD_TEST_PLAYER_ID,
+					() -> MailboxExecutionScope.runWithExemption(ExemptionReason.GM_AND_INSPECT, () -> {
+						throw new IllegalStateException("forced-unwind");
+					})));
+			Assertions.assertNull(MailboxExecutionScope.currentEntityId(), "ScopedValue 异常退栈后 currentEntityId 必须为 null");
+			Assertions.assertNull(MailboxExecutionScope.currentExemption(), "ScopedValue 异常退栈后 currentExemption 必须为 null");
+
+			// 未绑定线程与跨玩家邮箱下四类型字段（普通与 lambda$*）独立 PUTFIELD 在 TEST/CHECK/DEV 均硬抛 MAILBOX_WRITE_VIOLATION
+			for (RunMode mode : List.of(RunMode.TEST, RunMode.CHECK, RunMode.DEV)) {
+				switchRunMode(mode);
+				assertWriteViolation(() -> probe.writeInt(1), mode + " 未绑定 int PUTFIELD");
+				assertWriteViolation(() -> probe.writeLong(2L), mode + " 未绑定 long PUTFIELD");
+				assertWriteViolation(() -> probe.writeDouble(3.0d), mode + " 未绑定 double PUTFIELD");
+				assertWriteViolation(() -> probe.writeStr("x"), mode + " 未绑定 String PUTFIELD");
+				assertWriteViolation(() -> MailboxExecutionScope.runWithEntity(OTHER_PLAYER_ID, () -> probe.writeIntViaLambda(1)),
+						mode + " 跨玩家 lambda int PUTFIELD");
+				assertWriteViolation(() -> MailboxExecutionScope.runWithEntity(OTHER_PLAYER_ID, () -> probe.writeLongViaLambda(2L)),
+						mode + " 跨玩家 lambda long PUTFIELD");
+				assertWriteViolation(() -> MailboxExecutionScope.runWithEntity(OTHER_PLAYER_ID, () -> probe.writeDoubleViaLambda(3.0d)),
+						mode + " 跨玩家 lambda double PUTFIELD");
+				assertWriteViolation(() -> MailboxExecutionScope.runWithEntity(OTHER_PLAYER_ID, () -> probe.writeStrViaLambda("y")),
+						mode + " 跨玩家 lambda String PUTFIELD");
+			}
+
+			// GETFIELD 在 TEST/CHECK 抛 MAILBOX_READ_VIOLATION，在 DEV 仅限频记 ERROR 不抛错
+			switchRunMode(RunMode.TEST);
+			ArchitectureInvariantError readTestErr = Assertions.assertThrows(
+					ArchitectureInvariantError.class,
+					() -> MailboxExecutionScope.runWithEntity(OTHER_PLAYER_ID, probe::readLong));
+			Assertions.assertEquals(ModuleFieldAccessGuard.CODE_MAILBOX_READ_VIOLATION, readTestErr.getInvariantCode());
+
+			switchRunMode(RunMode.CHECK);
+			ArchitectureInvariantError readCheckErr = Assertions.assertThrows(ArchitectureInvariantError.class, probe::readInt);
+			Assertions.assertEquals(ModuleFieldAccessGuard.CODE_MAILBOX_READ_VIOLATION, readCheckErr.getInvariantCode());
+
+			switchRunMode(RunMode.DEV);
+			Assertions.assertDoesNotThrow(probe::readDouble, "DEV 默认 WARN_ONLY 下跨线程 GETFIELD 不应抛错");
+			switchRunMode(RunMode.TEST);
+
+			// 显式写入口降级核验在跨玩家与未绑定线程下均抛 MAILBOX_WRITE_VIOLATION
+			assertWriteViolation(
+					() -> ModuleFieldAccessGuard.verifyExplicitMutationOwnership(sandboxPlayer, "PlayerWriteGuard#begin"),
+					"显式写入口未绑定核验");
+			assertWriteViolation(
+					() -> MailboxExecutionScope.runWithEntity(OTHER_PLAYER_ID, () -> PlayerWriteGuard.begin(sandboxPlayer)),
+					"跨玩家 PlayerWriteGuard#begin");
+			assertWriteViolation(
+					() -> PlayerHelper.addResources(sandboxPlayer, Asset.gold.ID, 1, OpType.GM, false),
+					"未绑定 PlayerHelper#addResources");
+			assertWriteViolation(
+					() -> PlayerHelper.delResources(sandboxPlayer, Asset.gold.ID, 1, OpType.GM, false),
+					"未绑定 PlayerHelper#delResources");
+
+			// 三类豁免域语义边界：INIT_AND_LOAD 放行读写；SAVE_SNAPSHOT 与 GM_AND_INSPECT 仅放行读取、仍硬阻断 PUTFIELD
+			MailboxExecutionScope.runWithExemption(ExemptionReason.INIT_AND_LOAD, () -> {
+				probe.writeInt(11);
+				probe.writeLong(22L);
+				probe.writeDouble(33.0d);
+				Assertions.assertEquals(11, probe.readInt());
+			});
+			MailboxExecutionScope.runWithExemption(ExemptionReason.SAVE_SNAPSHOT, () -> {
+				Assertions.assertEquals(22L, probe.readLong());
+				assertWriteViolation(() -> probe.writeInt(12), "SAVE_SNAPSHOT 下 PUTFIELD 必须仍被硬阻断");
+			});
+			MailboxExecutionScope.runWithExemption(ExemptionReason.GM_AND_INSPECT, () -> {
+				Assertions.assertEquals(33.0d, probe.readDouble(), 0.00001d);
+				assertWriteViolation(() -> probe.writeStr("illegal"), "GM_AND_INSPECT 下 PUTFIELD 必须仍被硬阻断");
+			});
+			Assertions.assertNotNull(new SimplePlayer(sandboxPlayer), "SimplePlayer 构造器应自动包裹 SAVE_SNAPSHOT 豁免");
+			Assertions.assertNotNull(PlayerInspectService.getInstance().captureModulesSnapshot(sandboxPlayer, List.of("ShopModule")),
+					"PlayerInspectService 应自动包裹 GM_AND_INSPECT 豁免");
+			Assertions.assertNotNull(sandboxPlayer.toGmProto(), "Player#toGmProto 应自动包裹 GM_AND_INSPECT 豁免");
+		} finally {
+			SandboxExecutionGuard.releaseSandboxPlayer(sandboxPlayer);
+		}
+	}
+
+	/**
+	 * TC-AGP-03：双域持久化闭环、14 项冻结白名单、嵌套遍历边界、写保护门禁与独立表 Mapper 核验。
+	 */
+	@Test
+	public void testDualDomainPersistenceClosureFrozenWhitelistAndStandaloneMapper() {
+		Assertions.assertTrue(ModuleMailboxGuardInstaller.installIfEligible());
+		InProcessAcceptanceKit.ensureHandlerRegistered(0x12, MailHandler::new);
+		InProcessAcceptanceKit.ensureHandlerRegistered(0x40, GuildHandler::new);
+
+		// 验证嵌套遍历边界：MAX_DEPTH、循环引用与 DAG 共享引用、MAX_ELEMENTS 确定性排序切片与 _totalSize
+		DeepNode root = new DeepNode("root");
+		DeepNode cursor = root;
+		for (int i = 0; i < 10; i++) {
+			DeepNode next = new DeepNode("level-" + i);
+			cursor.next = next;
+			cursor = next;
+		}
+		@SuppressWarnings("unchecked")
+		Map<String, Object> deepSnap = (Map<String, Object>) PersistenceAuditSnapshotter.toDeterministicSnapshot(
+				root, 1, new IdentityHashMap<>());
+		Assertions.assertTrue(String.valueOf(deepSnap).contains("<maxDepth>"), "超过 MAX_DEPTH=8 必须产出 <maxDepth>");
+
+		DeepNode cycle = new DeepNode("cycle");
+		cycle.next = cycle;
+		@SuppressWarnings("unchecked")
+		Map<String, Object> cycleSnap = (Map<String, Object>) PersistenceAuditSnapshotter.toDeterministicSnapshot(
+				cycle, 1, new IdentityHashMap<>());
+		Assertions.assertEquals("<circular:DeepNode>", cycleSnap.get("next"), "祖先链环必须产出 <circular:...>");
+
+		DeepNode shared = new DeepNode("shared");
+		Map<String, Object> dagMap = new HashMap<>();
+		dagMap.put("a", shared);
+		dagMap.put("b", shared);
+		@SuppressWarnings("unchecked")
+		Map<String, Object> dagSnap = (Map<String, Object>) PersistenceAuditSnapshotter.toDeterministicSnapshot(
+				dagMap, 1, new IdentityHashMap<>());
+		Assertions.assertFalse(String.valueOf(dagSnap).contains("<circular:"), "DAG 共享引用不得被误判为环");
+
+		Map<String, Integer> bigMapAsc = new HashMap<>();
+		Map<String, Integer> bigMapDesc = new HashMap<>();
+		Set<String> bigSetAsc = new HashSet<>();
+		Set<String> bigSetDesc = new HashSet<>();
+		for (int i = 0; i < 220; i++) {
+			int rev = 219 - i;
+			bigMapAsc.put(String.format("k%03d", i), i);
+			bigMapDesc.put(String.format("k%03d", rev), rev);
+			bigSetAsc.add(String.format("v%03d", i));
+			bigSetDesc.add(String.format("v%03d", rev));
+		}
+		@SuppressWarnings("unchecked")
+		Map<String, Object> bigMapSnap1 = (Map<String, Object>) PersistenceAuditSnapshotter.toDeterministicSnapshot(
+				bigMapAsc, 1, new IdentityHashMap<>());
+		@SuppressWarnings("unchecked")
+		Map<String, Object> bigMapSnap2 = (Map<String, Object>) PersistenceAuditSnapshotter.toDeterministicSnapshot(
+				bigMapDesc, 1, new IdentityHashMap<>());
+		Assertions.assertEquals(Boolean.TRUE, bigMapSnap1.get("_truncated"), "超过 200 元素 Map 必须标记 _truncated");
+		Assertions.assertEquals(220, bigMapSnap1.get("_totalSize"), "截断 Map 必须记录真实 _totalSize=220");
+		Assertions.assertEquals(bigMapSnap1, bigMapSnap2, "不同插入顺序的 Map 快照必须确定性一致");
+		Assertions.assertEquals(new ArrayList<>(bigMapSnap1.keySet()), new ArrayList<>(bigMapSnap2.keySet()),
+				"不同插入顺序的 Map 快照键序必须完全一致");
+
+		@SuppressWarnings("unchecked")
+		List<Object> bigSetSnap1 = (List<Object>) PersistenceAuditSnapshotter.toDeterministicSnapshot(
+				bigSetAsc, 1, new IdentityHashMap<>());
+		@SuppressWarnings("unchecked")
+		List<Object> bigSetSnap2 = (List<Object>) PersistenceAuditSnapshotter.toDeterministicSnapshot(
+				bigSetDesc, 1, new IdentityHashMap<>());
+		Assertions.assertEquals(bigSetSnap1, bigSetSnap2, "不同插入顺序的 Set 快照必须确定性一致");
+		Assertions.assertEquals(Map.of("_truncated", true, "_totalSize", 220), bigSetSnap1.get(bigSetSnap1.size() - 1),
+				"超过 200 元素 Set 末项必须包含 _truncated 与 _totalSize=220");
+
+		// 验证常用 JDK 值类型保真输出且 @JsonIgnore 嵌套字段被跳过
+		ValueTypesHolder holder = new ValueTypesHolder();
+		@SuppressWarnings("unchecked")
+		Map<String, Object> valueSnap = (Map<String, Object>) PersistenceAuditSnapshotter.toDeterministicSnapshot(
+				holder, 1, new IdentityHashMap<>());
+		String valueStr = String.valueOf(valueSnap);
+		Assertions.assertFalse(valueStr.contains("<opaque:"), "Date/UUID/TemporalAccessor/AtomicBoolean/Optional 不得落入 <opaque:...>: " + valueStr);
+		Assertions.assertEquals("Date:" + holder.date.getTime(), valueSnap.get("date"), "Date 值应保真序列化");
+		Assertions.assertEquals("UUID:" + holder.uuid, valueSnap.get("uuid"), "UUID 值应保真序列化");
+		Assertions.assertEquals("LocalDateTime:" + holder.ldt, valueSnap.get("ldt"), "LocalDateTime 值应保真序列化");
+		Assertions.assertEquals(holder.flag.get(), valueSnap.get("flag"), "AtomicBoolean 值应保真序列化");
+		Assertions.assertEquals("ok", valueSnap.get("opt"), "Optional 内层值应保真序列化");
+		Assertions.assertFalse(valueSnap.containsKey("ignored"), "嵌套 @JsonIgnore 字段必须被跳过");
+
+		// 验证 14 项冻结白名单与 6 项独立分表清单
+		Assertions.assertEquals(14, PersistenceAuditSnapshotter.LEGACY_TRANSIENT_RUNTIME_FIELDS.size(),
+				"LEGACY_TRANSIENT_RUNTIME_FIELDS 必须精确冻结为 14 项");
+		Assertions.assertEquals(6, PersistenceAuditSnapshotter.STANDALONE_TABLE_FIELDS.size(),
+				"STANDALONE_TABLE_FIELDS 必须精确冻结为 6 项");
+		Mail mailSample = new Mail();
+		mailSample.setId(1L);
+		@SuppressWarnings("unchecked")
+		Map<String, Object> mailSampleSnap = (Map<String, Object>) PersistenceAuditSnapshotter.toDeterministicSnapshot(
+				mailSample, 1, new IdentityHashMap<>());
+		Assertions.assertFalse(mailSampleSnap.containsKey("attachmentList"), "嵌套 Mail 必须跳过 transient attachmentList");
+
+		Player player = SandboxExecutionGuard.acquireSandboxPlayer(GUARD_TEST_PLAYER_ID, 0x12);
+		try {
+			// 使用非空 Player 实例验证嵌套 PlayerActivityManager#player transient 字段被真实跳过
+			PlayerActivityManager nestedMgr = new PlayerActivityManager(player);
+			@SuppressWarnings("unchecked")
+			Map<String, Object> mgrSnap = (Map<String, Object>) PersistenceAuditSnapshotter.toDeterministicSnapshot(
+					nestedMgr, 1, new IdentityHashMap<>());
+			Assertions.assertFalse(mgrSnap.containsKey("player"), "携带非空 Player 的嵌套 PlayerActivityManager 必须跳过 transient player 字段");
+
+			BadTransientModule badModule = new BadTransientModule();
+			MailboxExecutionScope.runWithEntity(GUARD_TEST_PLAYER_ID, () -> {
+				badModule.initDefault(player);
+				player.getModules().put(BadTransientModule.class.getName(), badModule);
+			});
+
+			// 场景 A：修改未备案 transient 业务字段必触发 PERSISTENCE_ROUNDTRIP_MISMATCH
+			IProtocol<?> dummyProto = new ProtobufProtocol(PbProtocol.ShopItemListRequest_15000001,
+					cn.game.protocol.protobuf.ShopMsg.ShopItemListRequest_15000001.getDefaultInstance(), 1);
+			GameBaseHandler shopHandler = (GameBaseHandler) DispatcherImpl.getModuleHandlers().get(0x15);
+			if (shopHandler == null) {
+				InProcessAcceptanceKit.ensureHandlerRegistered(0x15, ShopHandler::new);
+				shopHandler = (GameBaseHandler) DispatcherImpl.getModuleHandlers().get(0x15);
+			}
+			final GameBaseHandler finalShopHandler = shopHandler;
+			ArchitectureInvariantError transientErr = Assertions.assertThrows(ArchitectureInvariantError.class, () -> {
+				MailboxExecutionScope.runWithEntity(GUARD_TEST_PLAYER_ID, () -> {
+					RequestInvariantAuditor.RequestAuditSession s = RequestInvariantAuditor.beginRequest(finalShopHandler, player, dummyProto);
+					RequestInvariantAuditor.markInvokerEntered(true);
+					Throwable thrown = null;
+					try {
+						badModule.setUnregisteredTransient(777);
+					} catch (Throwable t) {
+						thrown = t;
+						log.warn("场景 A 测试捕获异常并透传验证会话清理", t);
+						throw t;
+					} finally {
+						RequestInvariantAuditor.endRequestAndVerify(s, thrown);
+					}
+				});
+			});
+			Assertions.assertEquals(RequestInvariantAuditor.CODE_PERSISTENCE_ROUNDTRIP_MISMATCH, transientErr.getInvariantCode());
+			Assertions.assertNull(RequestInvariantAuditor.currentSession(), "异常退出后 ACTIVE_SESSION 必须彻底清理");
+
+			// 场景 B：未进入 PlayerWriteGuard（writeGuardEntered == false）修改主表必被拦截并包含明确提示
+			player.getModules().remove(BadTransientModule.class.getName());
+			ArchitectureInvariantError noGuardErr = Assertions.assertThrows(ArchitectureInvariantError.class, () -> {
+				MailboxExecutionScope.runWithEntity(GUARD_TEST_PLAYER_ID, () -> {
+					RequestInvariantAuditor.RequestAuditSession s = RequestInvariantAuditor.beginRequest(finalShopHandler, player, dummyProto);
+					RequestInvariantAuditor.markInvokerEntered(false);
+					player.getShopModule().setFreeOpenBoxCount(player.getShopModule().getFreeOpenBoxCount() + 1);
+					RequestInvariantAuditor.endRequestAndVerify(s, null);
+				});
+			});
+			Assertions.assertEquals(RequestInvariantAuditor.CODE_PERSISTENCE_ROUNDTRIP_MISMATCH, noGuardErr.getInvariantCode());
+			Assertions.assertTrue(noGuardErr.getMessage().contains("PlayerWriteGuard"),
+					"缺少写保护错误消息应明确指明 PlayerWriteGuard: " + noGuardErr.getMessage());
+			Assertions.assertNull(RequestInvariantAuditor.currentSession());
+
+			// 场景 C：混合模块 GuildModule 修改主表 donateMap 不误杀 GuildJoinMapper，并完成 CBOR 冷读值校验
+			MailboxExecutionScope.runWithEntity(GUARD_TEST_PLAYER_ID, () -> {
+				player.getGuildModule().getDonateMap().remove(1);
+				RequestInvariantAuditor.RequestAuditSession s = RequestInvariantAuditor.beginRequest(finalShopHandler, player, dummyProto);
+				RequestInvariantAuditor.markInvokerEntered(true);
+				player.getGuildModule().getDonateMap().add(1, 1);
+				RequestInvariantAuditor.endRequestAndVerify(s, null);
+				byte[] compressed = CborSnappyUtil.compress(player.getModules());
+				HashMap<String, BasePlayerModule> reloaded = CborSnappyUtil.decompress(compressed);
+				GuildModule reloadedGuild = (GuildModule) reloaded.get(GuildModule.class.getName());
+				Assertions.assertEquals(1, player.getGuildModule().getDonateMap().getValue(1), "内存 GuildModule donateMap 值应为 1");
+				Assertions.assertEquals(1, reloadedGuild.getDonateMap().getValue(1), "CBOR 冷读重建 GuildModule donateMap 值应为 1");
+			});
+
+			// 场景 D：独立表字段变更未调 DAO 或登记错误 Mapper 均触发 STANDALONE_TABLE_UNPERSISTED_MUTATION，正确 Mapper 放行
+			ArchitectureInvariantError standaloneErr = Assertions.assertThrows(ArchitectureInvariantError.class, () -> {
+				MailboxExecutionScope.runWithEntity(GUARD_TEST_PLAYER_ID, () -> {
+					RequestInvariantAuditor.RequestAuditSession s = RequestInvariantAuditor.beginRequest(finalShopHandler, player, dummyProto);
+					RequestInvariantAuditor.markInvokerEntered(true);
+					ConditionSatisfier.setSandboxGuildContext(player, 123456L);
+					RequestInvariantAuditor.endRequestAndVerify(s, null);
+				});
+			});
+			Assertions.assertEquals(RequestInvariantAuditor.CODE_STANDALONE_TABLE_UNPERSISTED, standaloneErr.getInvariantCode());
+			Assertions.assertNull(RequestInvariantAuditor.currentSession());
+
+			ArchitectureInvariantError wrongMapperErr = Assertions.assertThrows(ArchitectureInvariantError.class, () -> {
+				MailboxExecutionScope.runWithEntity(GUARD_TEST_PLAYER_ID, () -> {
+					RequestInvariantAuditor.RequestAuditSession s = RequestInvariantAuditor.beginRequest(finalShopHandler, player, dummyProto);
+					RequestInvariantAuditor.markInvokerEntered(true);
+					ConditionSatisfier.setSandboxGuildContext(player, 199999L);
+					RequestInvariantAuditor.recordDaoOperation(MailMapper.class, "updateByPrimaryKey", new Mail());
+					RequestInvariantAuditor.endRequestAndVerify(s, null);
+				});
+			});
+			Assertions.assertEquals(RequestInvariantAuditor.CODE_STANDALONE_TABLE_UNPERSISTED, wrongMapperErr.getInvariantCode());
+			Assertions.assertNull(RequestInvariantAuditor.currentSession());
+
+			Assertions.assertDoesNotThrow(() -> MailboxExecutionScope.runWithEntity(GUARD_TEST_PLAYER_ID, () -> {
+				RequestInvariantAuditor.RequestAuditSession s = RequestInvariantAuditor.beginRequest(finalShopHandler, player, dummyProto);
+				RequestInvariantAuditor.markInvokerEntered(true);
+				ConditionSatisfier.setSandboxGuildContext(player, 234567L);
+				RequestInvariantAuditor.recordDaoOperation(GuildJoinMapper.class, "updateByPrimaryKey", new GuildJoin());
+				RequestInvariantAuditor.endRequestAndVerify(s, null);
+			}), "已登记关联 GuildJoinMapper 的 DAO 写意图后应放行");
+
+			// 场景 E：纯只读 MailListRequest_12000001 零误报
+			Map<String, Object> mailRes = InProcessAcceptanceKit.invokeProto(
+					player.getPlayerId(), PbProtocol.MailListRequest_12000001, Collections.emptyMap());
+			InProcessAcceptanceKit.assertProtocolSuccess(mailRes);
+		} finally {
+			SandboxExecutionGuard.releaseSandboxPlayer(player);
+		}
+	}
+
+	/**
+	 * TC-AGP-04：回包 RewardInfo 20 字段归一化、双向守恒、两类推送抵扣、事件深度隔离、早退错误码与推送采集、豁免集与重放验证。
+	 */
+	@Test
+	public void testRewardLedgerConservationPushDeductionErrorPushAndReplay() {
+		InProcessAcceptanceKit.ensureHandlerRegistered(0x0b, ItemHandler::new);
+		InProcessAcceptanceKit.ensureHandlerRegistered(0x15, ShopHandler::new);
+		GameBaseHandler shopHandler = (GameBaseHandler) DispatcherImpl.getModuleHandlers().get(0x15);
+
+		// 验证 RewardMsg.proto 全部 20 个 RewardInfo 子字段归一化无遗漏
+		RewardInfo full20 = RewardInfo.newBuilder()
+				.setAsset(AssetInfo.newBuilder().setId(1).setCount(10).build())
+				.setItem(ItemInfo.newBuilder().setId(2).setCount(20).build())
+				.setRole(HeroInfo.newBuilder().setConfigId(3).build())
+				.setEquip(EquipInfo.newBuilder().setConfigId(7).build())
+				.setFashion(HeroFashionInfo.newBuilder().setConfigId(8).build())
+				.setGem(GemInfo.newBuilder().setConfigId(9).build())
+				.setDragon(DragonInfo.newBuilder().setId(10).build())
+				.setDragonSkill(DragonSkillInfo.newBuilder().setId(11).build())
+				.setSword(HeroSwordInfo.newBuilder().setConfigId(12).build())
+				.setMergeEquip(MergeEquipmentInfo.newBuilder().setId(20).build())
+				.setHcHero(HCHeroInfo.newBuilder().setConfigId(21).build())
+				.setHead(22)
+				.setHeroSkin(23)
+				.setPet(PetInfo.newBuilder().setId(25).build())
+				.setSecretscript(SecretscriptInfo.newBuilder().setId(26).build())
+				.setHeadPortrait(30)
+				.setFigure(32)
+				.setDefenceSkin(DefenceSkinInfo.newBuilder().setConfigId(33).build())
+				.setTitle(34)
+				.setChatBox(35)
+				.build();
+		Map<String, Long> ledger20 = new HashMap<>();
+		RewardLedgerNormalizer.accumulateSingle(full20, ledger20);
+		Assertions.assertEquals(20, ledger20.size(), "RewardLedgerNormalizer 必须覆盖全部 20 个 RewardInfo 子字段");
+
+		// 引用待核验协议号确保与覆盖矩阵映射一致
+		Assertions.assertNotEquals(0, PbProtocol.ItemUseRequest_0b000003);
+		Assertions.assertNotEquals(0, PbProtocol.ItemSellRequest_0b000007);
+		Assertions.assertNotEquals(0, PbProtocol.ShopHeishiRefreshRequest_15000005);
+
+		Player player = SandboxExecutionGuard.acquireSandboxPlayer(GUARD_TEST_PLAYER_ID, 0x0b);
+		try {
+			IProtocol<?> bizProto = new ProtobufProtocol(PbProtocol.ItemUseRequest_0b000003,
+					ItemUseRequest_0b000003.getDefaultInstance(), 1);
+			RewardInfo asset40 = RewardInfo.newBuilder()
+					.setAsset(AssetInfo.newBuilder().setId(Asset.gold.ID).setCount(40).build()).build();
+			RewardInfo asset50 = RewardInfo.newBuilder()
+					.setAsset(AssetInfo.newBuilder().setId(Asset.gold.ID).setCount(50).build()).build();
+			RewardInfo asset100 = RewardInfo.newBuilder()
+					.setAsset(AssetInfo.newBuilder().setId(Asset.gold.ID).setCount(100).build()).build();
+
+			// 场景 A：未调 addResources 伪造回包与部分超发（入账 40 回包 50）均触发 REWARD_RESPONSE_EXCEEDS_LEDGER
+			ArchitectureInvariantError forgedErr = Assertions.assertThrows(ArchitectureInvariantError.class, () -> {
+				MailboxExecutionScope.runWithEntity(GUARD_TEST_PLAYER_ID, () -> {
+					RequestInvariantAuditor.RequestAuditSession s = RequestInvariantAuditor.beginRequest(shopHandler, player, bizProto);
+					RequestInvariantAuditor.markInvokerEntered(true);
+					ItemUseResponse_0b000004 resp = ItemUseResponse_0b000004.newBuilder().addReward(asset50).build();
+					RequestInvariantAuditor.recordOutboundPacket(GUARD_TEST_PLAYER_ID,
+							PbProtocol.ItemUseResponse_0b000004, 1, resp.toByteArray(), 0);
+					RequestInvariantAuditor.endRequestAndVerify(s, null);
+				});
+			});
+			Assertions.assertEquals(RequestInvariantAuditor.CODE_REWARD_EXCEEDS_LEDGER, forgedErr.getInvariantCode());
+
+			ArchitectureInvariantError partialExceedErr = Assertions.assertThrows(ArchitectureInvariantError.class, () -> {
+				MailboxExecutionScope.runWithEntity(GUARD_TEST_PLAYER_ID, () -> {
+					RequestInvariantAuditor.RequestAuditSession s = RequestInvariantAuditor.beginRequest(shopHandler, player, bizProto);
+					RequestInvariantAuditor.markInvokerEntered(true);
+					RequestInvariantAuditor.recordCreditedRewards(GUARD_TEST_PLAYER_ID, List.of(asset40), OpType.GM, false);
+					ItemUseResponse_0b000004 resp = ItemUseResponse_0b000004.newBuilder().addReward(asset50).build();
+					RequestInvariantAuditor.recordOutboundPacket(GUARD_TEST_PLAYER_ID,
+							PbProtocol.ItemUseResponse_0b000004, 1, resp.toByteArray(), 0);
+					RequestInvariantAuditor.endRequestAndVerify(s, null);
+				});
+			});
+			Assertions.assertEquals(RequestInvariantAuditor.CODE_REWARD_EXCEEDS_LEDGER, partialExceedErr.getInvariantCode());
+
+			// 场景 B：notify=false 入账且漏填或仅部分推送抵扣（入账 100 推 50 漏回包）均触发 REWARD_RESPONSE_OMITTED
+			ArchitectureInvariantError omittedErr = Assertions.assertThrows(ArchitectureInvariantError.class, () -> {
+				MailboxExecutionScope.runWithEntity(GUARD_TEST_PLAYER_ID, () -> {
+					RequestInvariantAuditor.RequestAuditSession s = RequestInvariantAuditor.beginRequest(shopHandler, player, bizProto);
+					RequestInvariantAuditor.markInvokerEntered(true);
+					RequestInvariantAuditor.recordCreditedRewards(GUARD_TEST_PLAYER_ID, List.of(asset50), OpType.GM, false);
+					RequestInvariantAuditor.recordOutboundPacket(GUARD_TEST_PLAYER_ID,
+							PbProtocol.ItemUseResponse_0b000004, 1, ItemUseResponse_0b000004.getDefaultInstance().toByteArray(), 0);
+					RequestInvariantAuditor.endRequestAndVerify(s, null);
+				});
+			});
+			Assertions.assertEquals(RequestInvariantAuditor.CODE_REWARD_OMITTED, omittedErr.getInvariantCode());
+
+			ArchitectureInvariantError partialPushErr = Assertions.assertThrows(ArchitectureInvariantError.class, () -> {
+				MailboxExecutionScope.runWithEntity(GUARD_TEST_PLAYER_ID, () -> {
+					RequestInvariantAuditor.RequestAuditSession s = RequestInvariantAuditor.beginRequest(shopHandler, player, bizProto);
+					RequestInvariantAuditor.markInvokerEntered(true);
+					RequestInvariantAuditor.recordCreditedRewards(GUARD_TEST_PLAYER_ID, List.of(asset100), OpType.GM, false);
+					RequestInvariantAuditor.recordOutboundPacket(GUARD_TEST_PLAYER_ID,
+							PbProtocol.RewardPush_55000501, 1,
+							RewardPush_55000501.newBuilder().addRewards(asset50).build().toByteArray(), 0);
+					RequestInvariantAuditor.recordOutboundPacket(GUARD_TEST_PLAYER_ID,
+							PbProtocol.ItemUseResponse_0b000004, 1, ItemUseResponse_0b000004.getDefaultInstance().toByteArray(), 0);
+					RequestInvariantAuditor.endRequestAndVerify(s, null);
+				});
+			});
+			Assertions.assertEquals(RequestInvariantAuditor.CODE_REWARD_OMITTED, partialPushErr.getInvariantCode());
+
+			// 场景 C：eventDispatchDepth == 0 时 RewardPush_55000501 与 RewardShowPush_55002501 抵扣零误报
+			Assertions.assertDoesNotThrow(() -> MailboxExecutionScope.runWithEntity(GUARD_TEST_PLAYER_ID, () -> {
+				RequestInvariantAuditor.RequestAuditSession s = RequestInvariantAuditor.beginRequest(shopHandler, player, bizProto);
+				RequestInvariantAuditor.markInvokerEntered(true);
+				RequestInvariantAuditor.recordCreditedRewards(GUARD_TEST_PLAYER_ID, List.of(asset50), OpType.GM, false);
+				RequestInvariantAuditor.recordOutboundPacket(GUARD_TEST_PLAYER_ID,
+						PbProtocol.RewardPush_55000501, 1,
+						RewardPush_55000501.newBuilder().addRewards(asset50).build().toByteArray(), 0);
+				RequestInvariantAuditor.recordCreditedRewards(GUARD_TEST_PLAYER_ID, List.of(asset50), OpType.GM, false);
+				RequestInvariantAuditor.recordOutboundPacket(GUARD_TEST_PLAYER_ID,
+						PbProtocol.RewardShowPush_55002501, 1,
+						RewardShowPush_55002501.newBuilder().addRewards(asset50).build().toByteArray(), 0);
+				RequestInvariantAuditor.recordOutboundPacket(GUARD_TEST_PLAYER_ID,
+						PbProtocol.ItemUseResponse_0b000004, 1, ItemUseResponse_0b000004.getDefaultInstance().toByteArray(), 0);
+				RequestInvariantAuditor.endRequestAndVerify(s, null);
+			}));
+
+			// 场景 D：eventDispatchDepth > 0 时推送不得抵扣主链路 unnotifiedDirectLedger
+			ArchitectureInvariantError eventDepthErr = Assertions.assertThrows(ArchitectureInvariantError.class, () -> {
+				MailboxExecutionScope.runWithEntity(GUARD_TEST_PLAYER_ID, () -> {
+					RequestInvariantAuditor.RequestAuditSession s = RequestInvariantAuditor.beginRequest(shopHandler, player, bizProto);
+					RequestInvariantAuditor.markInvokerEntered(true);
+					RequestInvariantAuditor.recordCreditedRewards(GUARD_TEST_PLAYER_ID, List.of(asset50), OpType.GM, false);
+					RequestInvariantAuditor.enterEventDispatch();
+					try {
+						RequestInvariantAuditor.recordOutboundPacket(GUARD_TEST_PLAYER_ID,
+								PbProtocol.RewardPush_55000501, 1,
+								RewardPush_55000501.newBuilder().addRewards(asset50).build().toByteArray(), 0);
+					} finally {
+						RequestInvariantAuditor.exitEventDispatch();
+					}
+					Assertions.assertEquals(0, s.getEventDispatchDepth(), "退出事件传播后 eventDispatchDepth 必须精确归零");
+					RequestInvariantAuditor.recordOutboundPacket(GUARD_TEST_PLAYER_ID,
+							PbProtocol.ItemUseResponse_0b000004, 1, ItemUseResponse_0b000004.getDefaultInstance().toByteArray(), 0);
+					RequestInvariantAuditor.endRequestAndVerify(s, null);
+				});
+			});
+			Assertions.assertEquals(RequestInvariantAuditor.CODE_REWARD_OMITTED, eventDepthErr.getInvariantCode());
+
+			// 场景 E：!isMirrorToRealClient() 早退路径下非零 errorCode 与 RewardPush_55000501 抵扣均必须被准确采集
+			Assertions.assertDoesNotThrow(() -> MailboxExecutionScope.runWithEntity(GUARD_TEST_PLAYER_ID, () -> {
+				GameClient client = player.getGameClient();
+				RequestInvariantAuditor.RequestAuditSession s = RequestInvariantAuditor.beginRequest(shopHandler, player, bizProto);
+				RequestInvariantAuditor.markInvokerEntered(true);
+				GameClient.beginThreadLocalCapture(new ProtocolCaptureSession(GUARD_TEST_PLAYER_ID, client, false));
+				try {
+					client.sendProtocol(PbProtocol.PlayerErrorPush_01000099, 1,
+							PlayerErrorPush_01000099.getDefaultInstance().toByteArray(),
+							ErrorMsgEnum.request_parameter_error.getId(), false);
+				} finally {
+					GameClient.endThreadLocalCapture();
+				}
+				Assertions.assertEquals(ErrorMsgEnum.request_parameter_error.getId(), s.getLastErrorCode(),
+						"!isMirrorToRealClient() 早退路径前必须先记录非零 errorCode");
+				RequestInvariantAuditor.endRequestAndVerify(s, null);
+			}));
+
+			Assertions.assertDoesNotThrow(() -> MailboxExecutionScope.runWithEntity(GUARD_TEST_PLAYER_ID, () -> {
+				GameClient client = player.getGameClient();
+				RequestInvariantAuditor.RequestAuditSession s = RequestInvariantAuditor.beginRequest(shopHandler, player, bizProto);
+				RequestInvariantAuditor.markInvokerEntered(true);
+				RequestInvariantAuditor.recordCreditedRewards(GUARD_TEST_PLAYER_ID, List.of(asset50), OpType.GM, false);
+				GameClient.beginThreadLocalCapture(new ProtocolCaptureSession(GUARD_TEST_PLAYER_ID, client, false));
+				try {
+					client.sendProtocol(PbProtocol.RewardPush_55000501, 1,
+							RewardPush_55000501.newBuilder().addRewards(asset50).build().toByteArray(), 0, false);
+					client.sendProtocol(PbProtocol.ItemUseResponse_0b000004, 1,
+							ItemUseResponse_0b000004.getDefaultInstance().toByteArray(), 0, false);
+				} finally {
+					GameClient.endThreadLocalCapture();
+				}
+				RequestInvariantAuditor.endRequestAndVerify(s, null);
+			}), "!isMirrorToRealClient() 早退路径前必须先采集 RewardPush_55000501 抵扣账本");
+
+			// 场景 F：重复 seq 缓存重放（invokerEntered == false）直接放行
+			Assertions.assertDoesNotThrow(() -> MailboxExecutionScope.runWithEntity(GUARD_TEST_PLAYER_ID, () -> {
+				RequestInvariantAuditor.RequestAuditSession s = RequestInvariantAuditor.beginRequest(shopHandler, player, bizProto);
+				RequestInvariantAuditor.recordOutboundPacket(GUARD_TEST_PLAYER_ID,
+						PbProtocol.ItemUseResponse_0b000004, 1,
+						ItemUseResponse_0b000004.newBuilder().addReward(asset50).build().toByteArray(), 0);
+				RequestInvariantAuditor.endRequestAndVerify(s, null);
+			}));
+
+			// 场景 G：4 个生命周期协议、3 类内部/管理处理器及嵌套 beginRequest 全部返回 null
+			int[] exemptIds = new int[] {
+					PbProtocol.PlayerLoginRequest_01000001,
+					PbProtocol.PlayerReconnecRequest_01000065,
+					PbProtocol.PlayerHeartbeatRequest_01000005,
+					PbProtocol.PlayerLogoutRequest_01000003,
+					0x7d000001,
+					0x77000001,
+					0x6f000001
+			};
+			for (int msgId : exemptIds) {
+				IProtocol<?> p = new ProtobufProtocol(msgId, PlayerHeartbeatRequest_01000005.getDefaultInstance(), 1);
+				Assertions.assertNull(RequestInvariantAuditor.beginRequest(shopHandler, player, p),
+						"豁免协议必须返回 null: 0x" + Integer.toHexString(msgId));
+			}
+			Assertions.assertNull(RequestInvariantAuditor.beginRequest(new ServerHandler(), player, bizProto));
+			// TestHandler 继承自 GameBaseHandler，按其专属模块号 0x6f（而非 instanceof）命中豁免清单
+			IProtocol<?> testModuleProto = new ProtobufProtocol(0x6f000001, PlayerHeartbeatRequest_01000005.getDefaultInstance(), 1);
+			Assertions.assertNull(RequestInvariantAuditor.beginRequest(new TestHandler(), player, testModuleProto));
+			Assertions.assertNull(RequestInvariantAuditor.beginRequest(new GmBaseHandler() {
+				@Override
+				protected void inititialize() {
+				}
+
+				@Override
+				protected int getModule() {
+					return 0x77;
+				}
+			}, player, bizProto));
+
+			MailboxExecutionScope.runWithEntity(GUARD_TEST_PLAYER_ID, () -> {
+				RequestInvariantAuditor.RequestAuditSession outer = RequestInvariantAuditor.beginRequest(shopHandler, player, bizProto);
+				Assertions.assertNotNull(outer);
+				try {
+					Assertions.assertNull(RequestInvariantAuditor.beginRequest(shopHandler, player, bizProto),
+							"活跃外层会话内嵌套 beginRequest 必须返回 null");
+				} finally {
+					RequestInvariantAuditor.endRequestAndVerify(outer, null);
+				}
+				Assertions.assertNull(RequestInvariantAuditor.currentSession(), "最外层退出后 ACTIVE_SESSION 必须清除");
+			});
+		} finally {
+			SandboxExecutionGuard.releaseSandboxPlayer(player);
+		}
+	}
+
+	/**
+	 * TC-AGP-05：ArchitectureInvariantError 在五大执行边界零盲区防吞与双错保留首个根因验证。
+	 *
+	 * @throws Exception 异步邮箱或并发测试夹具异常
+	 */
+	@Test
+	public void testArchitectureInvariantErrorNeverSwallowedAcrossAllFiveBoundaries() throws Exception {
+		ArchitectureInvariantError rootError = new ArchitectureInvariantError("TEST_INVARIANT_ROOT", GUARD_TEST_PLAYER_ID, "root");
+		Player player = SandboxExecutionGuard.acquireSandboxPlayer(GUARD_TEST_PLAYER_ID, 0x15);
+
+		try {
+			// 边界：BaseHandler / GameBaseHandler 穿透不变量错误，但普通 LogicException 仍转错误码
+			GameBaseHandler throwingHandler = new GameBaseHandler() {
+				@Override
+				protected int getModule() {
+					return 0x15;
+				}
+
+				@Override
+				protected void inititialize() {
+					putInvoker(PbProtocol.ShopItemListRequest_15000001, (c, m) -> {
+						throw rootError;
+					});
+					putInvoker(PbProtocol.ShopItemBuyRequest_15000003, (c, m) -> {
+						throw new LogicException(ErrorMsgEnum.request_parameter_error.getId(), "normal");
+					});
+				}
+			};
+			Field df = cn.game.core.net.socket.handler.BaseHandler.class.getDeclaredField("dispatcher");
+			df.setAccessible(true);
+			df.set(throwingHandler, new DispatcherImpl() {
+				@Override
+				public void put(int module, Handler handler) {
+					// 局部测试处理器不写入全局静态 MODULE_HANDLERS，避免污染后续用例
+				}
+			});
+			throwingHandler.init();
+
+			IProtocol<?> listProto = new ProtobufProtocol(PbProtocol.ShopItemListRequest_15000001,
+					cn.game.protocol.protobuf.ShopMsg.ShopItemListRequest_15000001.getDefaultInstance(), 1);
+			Assertions.assertSame(rootError, Assertions.assertThrows(ArchitectureInvariantError.class,
+					() -> MailboxExecutionScope.runWithEntity(GUARD_TEST_PLAYER_ID,
+							() -> throwingHandler.dispatch(player.getGameClient(), listProto))));
+
+			IProtocol<?> logicProto = new ProtobufProtocol(PbProtocol.ShopItemBuyRequest_15000003,
+					ShopItemBuyRequest_15000003.getDefaultInstance(), 2);
+			Assertions.assertDoesNotThrow(
+					() -> MailboxExecutionScope.runWithEntity(GUARD_TEST_PLAYER_ID,
+							() -> throwingHandler.dispatch(player.getGameClient(), logicProto)),
+					"普通 LogicException 仍由 BaseHandler 正常转换为业务错误码");
+
+			// 边界：MailboxProcessor#processTask 跳过重试策略直接 failTask
+			AtomicInteger retryHandlerInvoked = new AtomicInteger();
+			ErrorHandler retryForever = ctx -> {
+				retryHandlerInvoked.incrementAndGet();
+				return ErrorPolicy.retryHeadImmediately();
+			};
+			try (TaskExecutorService executor = new TaskExecutorService(TaskExecutionConfig.getDefault())) {
+				Throwable caught = Assertions.assertThrows(Throwable.class,
+						() -> executor.executeAndAwait(GUARD_TEST_PLAYER_ID, () -> {
+							throw rootError;
+						}, true, "invariant-no-retry", 3000L, retryForever));
+				Assertions.assertSame(rootError, ArchitectureInvariantError.findInChain(caught), "邮箱任务必须原样失败于不变量错误");
+				Assertions.assertEquals(0, retryHandlerInvoked.get(), "ArchitectureInvariantError 严禁进入 ErrorHandler 重试策略");
+			}
+
+			// 边界：ProtocolSimulationService#invoke beforeSnapshot 违背时跳过 dispatch 并立即解包重抛
+			ArchitectureInvariantError secondError = new ArchitectureInvariantError("TEST_INVARIANT_SECOND", GUARD_TEST_PLAYER_ID, "second");
+			AtomicInteger dispatchCount = new AtomicInteger();
+			PlayerInspectService beforeFailingInspect = new PlayerInspectService(true) {
+				@Override
+				public Map<String, Object> captureModulesSnapshot(Player p, java.util.Collection<String> filters) {
+					throw rootError;
+				}
+			};
+			Dispatcher countingDispatcher = new DispatcherImpl() {
+				@Override
+				@SuppressWarnings("rawtypes")
+				public void dispatch(NetClient client, IProtocol protocol) {
+					dispatchCount.incrementAndGet();
+				}
+			};
+			try (TaskExecutorService executor = new TaskExecutorService(TaskExecutionConfig.getDefault())) {
+				Processor asyncProcessor = buildTestProcessor(executor, countingDispatcher);
+				ProtocolSimulationService sim = new ProtocolSimulationService(asyncProcessor, beforeFailingInspect, null, countingDispatcher);
+				ProtocolSimulationService.ProtoInvokeRequest req = new ProtocolSimulationService.ProtoInvokeRequest();
+				req.setPlayerId(GUARD_TEST_PLAYER_ID);
+				req.setMsgId(PbProtocol.ShopItemListRequest_15000001);
+				req.setPayload(Map.of("shopId", 1));
+				req.setWithDiff(true);
+				req.setTimeoutMs(3000);
+				ArchitectureInvariantError unwrapped = Assertions.assertThrows(ArchitectureInvariantError.class, () -> sim.invoke(req));
+				Assertions.assertSame(rootError, unwrapped, "beforeSnapshot 触发违背时 invoke() 必须立即解包重抛");
+				Assertions.assertEquals(0, dispatchCount.get(), "beforeSnapshot 命中不变量违背时必须跳过 dispatch");
+
+				// 边界：真双错场景——dispatch 抛 rootError 后 finally 中 afterSnapshot 抛 secondError，必须保留首个根因
+				AtomicInteger doubleErrSnapCalls = new AtomicInteger();
+				AtomicInteger afterErrSnapCalls = new AtomicInteger();
+				PlayerInspectService afterFailingInspect = new PlayerInspectService(true) {
+					@Override
+					public Map<String, Object> captureModulesSnapshot(Player p, java.util.Collection<String> filters) {
+						if (doubleErrSnapCalls.incrementAndGet() == 1) {
+							return Map.of("ShopModule", Map.of("ok", true));
+						}
+						afterErrSnapCalls.incrementAndGet();
+						throw secondError;
+					}
+				};
+				Dispatcher rootThrowingDispatcher = new DispatcherImpl() {
+					@Override
+					@SuppressWarnings("rawtypes")
+					public void dispatch(NetClient client, IProtocol protocol) {
+						throw rootError;
+					}
+				};
+				Processor rootThrowingProcessor = buildTestProcessor(executor, rootThrowingDispatcher);
+				ProtocolSimulationService doubleErrSim = new ProtocolSimulationService(
+						rootThrowingProcessor, afterFailingInspect, null, rootThrowingDispatcher);
+				ArchitectureInvariantError firstKept = Assertions.assertThrows(ArchitectureInvariantError.class, () -> doubleErrSim.invoke(req));
+				Assertions.assertEquals(1, afterErrSnapCalls.get(), "afterSnapshot 必须确实被执行过一次");
+				Assertions.assertSame(rootError, firstKept, "真双错场景下 afterSnapshot 的次生错误不得覆盖首个 rootError");
+
+				// 边界：ProtocolSimulationService#invokeConcurrent 虚拟线程 AtomicReference 重抛首个不变量错误，绝不返回 ok=true
+				ProtocolSimulationService simConcurrent = new ProtocolSimulationService(
+						rootThrowingProcessor, new PlayerInspectService(false), null, rootThrowingDispatcher);
+				Assertions.assertSame(rootError, Assertions.assertThrows(ArchitectureInvariantError.class,
+						() -> simConcurrent.invokeConcurrent(req, 2)));
+
+				// 边界：ProtocolSimulationService#captureSnapshotSafe 不吞没 inspectSnapshot 抛出的不变量错误
+				PlayerInspectService throwingSnapshotInspect = new PlayerInspectService(false) {
+					@Override
+					public GmResult inspectSnapshot(Player p, java.util.Collection<String> f, String s) {
+						throw rootError;
+					}
+				};
+				ProtocolSimulationService simSnapshot = new ProtocolSimulationService(
+						asyncProcessor, throwingSnapshotInspect, null, countingDispatcher);
+				Assertions.assertSame(rootError, Assertions.assertThrows(ArchitectureInvariantError.class,
+						() -> simSnapshot.invokeConcurrent(req, 2)));
+
+				// 边界：PlayerInspectService#inspectPlayer 异步 completeExceptionally 原样解包重抛
+				Assertions.assertSame(rootError, Assertions.assertThrows(ArchitectureInvariantError.class,
+						() -> throwingSnapshotInspect.inspectPlayer(player, List.of("ShopModule"), "player", asyncProcessor)));
+			}
+
+			// 边界：AcceptanceContext 硬归因 ASSERTION_FAILED + [ARCHITECTURE_INVARIANT_VIOLATION]
+			AcceptanceContext ctx = new AcceptanceContext(player, AcceptanceRunMode.CONTRACT, null, 10, List.of("B"));
+			ctx.executeContractCase("INV_CASE", "不变量违背用例", () -> {
+				throw rootError;
+			});
+			AcceptanceCaseResult r = ctx.getResults().get(0);
+			Assertions.assertEquals(AcceptanceCaseStatus.ASSERTION_FAILED, r.getStatus());
+			Assertions.assertEquals("[ARCHITECTURE_INVARIANT_VIOLATION]", r.getDefectCategory());
+
+			// 边界：ModuleAcceptanceEngine 重抛不变量错误，绝不吞入 warnings，且 finally 清理全局 suites 登记
+			ModuleAcceptanceSuite badSuite = new ModuleAcceptanceSuite() {
+				@Override
+				public int getModuleId() {
+					return TEMP_INVARIANT_SUITE_MODULE_ID;
+				}
+
+				@Override
+				public String getModuleKey() {
+					return "invTest";
+				}
+
+				@Override
+				public String getTitle() {
+					return "不变量穿透套件";
+				}
+
+				@Override
+				public List<String> getDeclaredBranches() {
+					return Collections.emptyList();
+				}
+
+				@Override
+				public List<String> getRelatedTables() {
+					return Collections.emptyList();
+				}
+
+				@Override
+				public void runContractCases(AcceptanceContext context) {
+					throw rootError;
+				}
+
+				@Override
+				public void runMatrixScan(AcceptanceContext context) {
+				}
+			};
+			ModuleAcceptanceEngine.getInstance().registerSuite(badSuite);
+			try {
+				Assertions.assertSame(rootError, Assertions.assertThrows(ArchitectureInvariantError.class,
+						() -> ModuleAcceptanceEngine.getInstance().runSuite(
+								TEMP_INVARIANT_SUITE_MODULE_ID, AcceptanceRunMode.CONTRACT, null, 5, false)));
+			} finally {
+				unregisterTempAcceptanceSuite(TEMP_INVARIANT_SUITE_MODULE_ID);
+			}
+
+			// 边界：Player#handleFail(Message, Throwable) 原样重抛
+			Assertions.assertSame(rootError, Assertions.assertThrows(ArchitectureInvariantError.class,
+					() -> player.handleFail(PlayerErrorPush_01000099.getDefaultInstance(), new RuntimeException("wrap", rootError))));
+
+			// 边界：BasePlayerModule#resetForTest 在跨玩家邮箱下触发并穿透 MAILBOX_WRITE_VIOLATION
+			assertWriteViolation(
+					() -> MailboxExecutionScope.runWithEntity(OTHER_PLAYER_ID, () -> player.getShopModule().resetForTest()),
+					"跨玩家 resetForTest");
+
+			// 边界：FuncModule#gmUnlockAllFuncs 不吞没监听器抛出的 ArchitectureInvariantError
+			PlayerEventHandler evilListener = new PlayerEventHandler() {
+				@Override
+				public EventTypeEnum[] getEventTypes() {
+					return new EventTypeEnum[] { EventTypeEnum.FuncOpen };
+				}
+
+				@Override
+				public void handleEvent(PlayerEvent event) {
+					throw rootError;
+				}
+			};
+			MailboxExecutionScope.runWithEntity(GUARD_TEST_PLAYER_ID, () -> {
+				player.registerEventHandler(evilListener);
+				try {
+					FuncModule funcModule = player.getFuncModule();
+					try {
+						Field funcOpenMapField = FuncModule.class.getDeclaredField("funcOpenMap");
+						funcOpenMapField.setAccessible(true);
+						@SuppressWarnings("unchecked")
+						Map<InitialUI, Boolean> funcOpenMap = (Map<InitialUI, Boolean>) funcOpenMapField.get(funcModule);
+						funcOpenMap.put(InitialUI.Shop, Boolean.FALSE);
+					} catch (ReflectiveOperationException e) {
+						log.warn("反射重置 FuncModule.funcOpenMap 失败", e);
+						throw new AssertionError("反射重置 FuncModule.funcOpenMap 失败", e);
+					}
+					Assertions.assertSame(rootError, Assertions.assertThrows(ArchitectureInvariantError.class, funcModule::gmUnlockAllFuncs));
+				} finally {
+					player.getPlayerEventBus().unregister(evilListener);
+				}
+			});
+		} finally {
+			SandboxExecutionGuard.releaseSandboxPlayer(player);
+			InProcessAcceptanceKit.ensureHandlerRegistered(0x15, ShopHandler::new);
+		}
+	}
+
+	/**
+	 * TC-AGP-06：PRODUCTION/PRESSURE 物理短路、细粒度属性不可绕过、空白 server.run.mode 防护与 PUTFIELD 不可降级验证。
+	 */
+	@Test
+	public void testProductionAndPressureShortCircuitAndPutfieldHardBlock() {
+		Assertions.assertTrue(ModuleMailboxGuardInstaller.installIfEligible());
+		InProcessAcceptanceKit.ensureHandlerRegistered(0x15, ShopHandler::new);
+		GameBaseHandler shopHandler = (GameBaseHandler) DispatcherImpl.getModuleHandlers().get(0x15);
+		IProtocol<?> proto = new ProtobufProtocol(PbProtocol.ShopItemListRequest_15000001,
+				cn.game.protocol.protobuf.ShopMsg.ShopItemListRequest_15000001.getDefaultInstance(), 1);
+
+		Player player = SandboxExecutionGuard.acquireSandboxPlayer(GUARD_TEST_PLAYER_ID, 0x15);
+		try {
+			GuardProbeModule probe = new GuardProbeModule();
+			MailboxExecutionScope.runWithEntity(GUARD_TEST_PLAYER_ID, () -> probe.initDefault(player));
+
+			// PRODUCTION 与 PRESSURE 下即便显式设置全局及细粒度 FAIL_FAST 系统属性也必须硬短路为 DISABLED
+			System.setProperty(GuardEnforcementMode.PROP_GLOBAL_ENFORCEMENT, "FAIL_FAST");
+			System.setProperty(GuardEnforcementMode.PROP_MAILBOX_READ_MODE, "FAIL_FAST");
+			System.setProperty(GuardEnforcementMode.PROP_REQUEST_MODE, "FAIL_FAST");
+			for (RunMode prodOrPressure : List.of(RunMode.PRODUCTION, RunMode.PRESSURE)) {
+				switchRunMode(prodOrPressure);
+				Assertions.assertEquals(GuardEnforcementMode.DISABLED, GuardEnforcementMode.resolveWriteMode(prodOrPressure));
+				Assertions.assertEquals(GuardEnforcementMode.DISABLED, GuardEnforcementMode.resolveReadMode(prodOrPressure));
+				Assertions.assertEquals(GuardEnforcementMode.DISABLED, GuardEnforcementMode.resolveRequestMode(prodOrPressure));
+				Assertions.assertFalse(ModuleMailboxGuardInstaller.installIfEligible(),
+						prodOrPressure + " 下 installIfEligible 必须首行短路返回 false");
+				Assertions.assertNull(RequestInvariantAuditor.beginRequest(shopHandler, player, proto),
+						prodOrPressure + " 下 beginRequest 必须首行物理短路返回 null");
+				Assertions.assertDoesNotThrow(() -> probe.writeInt(1),
+						prodOrPressure + " 下 beforeWrite 必须首行物理短路");
+				Assertions.assertDoesNotThrow(probe::readInt,
+						prodOrPressure + " 下 beforeRead 必须首行物理短路");
+			}
+			System.clearProperty(GuardEnforcementMode.PROP_MAILBOX_READ_MODE);
+			System.clearProperty(GuardEnforcementMode.PROP_REQUEST_MODE);
+
+			// 空白 server.run.mode 不得抛 IllegalArgumentException，且必须保留原 RunMode（当前为 PRESSURE）
+			System.setProperty(ServerContext.SERVER_RUN_MODE, "   ");
+			Assertions.assertDoesNotThrow(() -> ServerContext.getInstance().setRunMode(),
+					"空白字符串 server.run.mode 不得抛 IllegalArgumentException");
+			Assertions.assertEquals(RunMode.PRESSURE, ServerContext.getInstance().getRunMode(),
+					"空白 server.run.mode 不得覆盖当前 RunMode");
+
+			// 非生产 DEV/TEST 下设置 WARN_ONLY 或 DISABLED 绝不降级跨线程 PUTFIELD 硬阻断
+			for (String overrideMode : List.of("WARN_ONLY", "DISABLED")) {
+				System.setProperty(GuardEnforcementMode.PROP_GLOBAL_ENFORCEMENT, overrideMode);
+				for (RunMode nonProd : List.of(RunMode.DEV, RunMode.TEST)) {
+					switchRunMode(nonProd);
+					Assertions.assertEquals(GuardEnforcementMode.FAIL_FAST, GuardEnforcementMode.resolveWriteMode(nonProd),
+							nonProd + " + " + overrideMode + " 下写守卫必须保持 FAIL_FAST");
+					GuardEnforcementMode expectedSecondary = "DISABLED".equals(overrideMode)
+							? GuardEnforcementMode.DISABLED : GuardEnforcementMode.WARN_ONLY;
+					Assertions.assertEquals(expectedSecondary, GuardEnforcementMode.resolveReadMode(nonProd));
+					Assertions.assertEquals(expectedSecondary, GuardEnforcementMode.resolveRequestMode(nonProd));
+					assertWriteViolation(() -> probe.writeInt(9),
+							nonProd + " 下 " + overrideMode + " 绝不得降级跨线程 PUTFIELD 硬阻断");
+					Assertions.assertDoesNotThrow(probe::readInt);
+				}
+			}
+		} finally {
+			SandboxExecutionGuard.releaseSandboxPlayer(player);
+		}
+	}
+
+	/**
+	 * TC-AGP-07：旧分发代表协议表征回归金样（跨自然日 NewDay 后不先查直写、公会捐献、邮件只读及 CBOR 冷读重建）。
+	 */
+	@Test
+	public void testLegacyProtocolCharacterizationBypassQueryAndColdReload() {
+		InProcessAcceptanceKit.ensureHandlerRegistered(0x15, ShopHandler::new);
+		InProcessAcceptanceKit.ensureHandlerRegistered(0x40, GuildHandler::new);
+		InProcessAcceptanceKit.ensureHandlerRegistered(0x12, MailHandler::new);
+
+		// 核对目标协议处理器均沿用统一 GameBaseHandler 基类且验收引擎单例已就绪
+		Handler shopHandler = DispatcherImpl.getModuleHandlers().get(0x15);
+		Handler guildHandler = DispatcherImpl.getModuleHandlers().get(0x40);
+		Handler mailHandler = DispatcherImpl.getModuleHandlers().get(0x12);
+		Assertions.assertInstanceOf(GameBaseHandler.class, shopHandler, "ShopHandler 必须继承自 GameBaseHandler");
+		Assertions.assertInstanceOf(GameBaseHandler.class, guildHandler, "GuildHandler 必须继承自 GameBaseHandler");
+		Assertions.assertInstanceOf(GameBaseHandler.class, mailHandler, "MailHandler 必须继承自 GameBaseHandler");
+		Assertions.assertNotNull(ModuleAcceptanceEngine.getInstance(), "ModuleAcceptanceEngine 必须已初始化就绪");
+
+		Player player = SandboxExecutionGuard.acquireSandboxPlayer(CHARACTERIZATION_PLAYER_ID, 0x15);
+		Assertions.assertNotNull(player, "隔离沙盒玩家创建失败");
+
+		try {
+			// 优先从 FixItemStoreManager 选取真实归属于 ShopID=17 的每日重置有限购商品，避免跨店硬塞商品
+			DailyShopTarget target = findRealDailyResetShopItem(player);
+			Assertions.assertNotNull(target, "未在正式配表中找到受自然日 NewDay 重置的真实有限购商品");
+
+			final int targetShopId = target.shopId;
+			final ShopItemConfig targetCfg = target.itemConfig;
+			MailboxExecutionScope.runWithEntity(player.getPlayerId(), () -> {
+				SandboxResetter.resetModules(player, "shop", "currency", "item");
+				ConditionSatisfier.satisfyConditions(player, targetCfg.UnlockCondition, targetCfg.BuyCondition);
+				if (targetShopId == 17) {
+					ConditionSatisfier.setSandboxGuildContext(player, SANDBOX_VIRTUAL_GUILD_ID);
+				}
+				prepareShopItemForTarget(player, target);
+			});
+
+			// 先走正式查询协议确认商店列表可达，再按配表限额买满当日次数
+			Map<String, Object> listRes = InProcessAcceptanceKit.invokeProto(
+					player.getPlayerId(), PbProtocol.ShopItemListRequest_15000001, Map.of("shopId", targetShopId));
+			InProcessAcceptanceKit.assertProtocolSuccess(listRes);
+
+			int quota = targetCfg.ShopItemQuota;
+			MailboxExecutionScope.runWithEntity(player.getPlayerId(),
+					() -> CostProvisioner.provisionShopPayment(player, targetCfg.PurchaseParameter, quota));
+			Map<String, Object> buyReq = Map.of("shopId", targetShopId, "itemId", targetCfg.ID, "count", 1);
+			for (int i = 0; i < quota; i++) {
+				Map<String, Object> buyRes = InProcessAcceptanceKit.invokeProto(
+						player.getPlayerId(), PbProtocol.ShopItemBuyRequest_15000003, buyReq);
+				InProcessAcceptanceKit.assertProtocolSuccess(buyRes);
+			}
+
+			int countBeforeNewDay = callInEntity(player.getPlayerId(), () -> {
+				ShopItem boughtBeforeNewDay = player.getShopModule().getShopItem(targetShopId, targetCfg.ID);
+				Assertions.assertNotNull(boughtBeforeNewDay, "购买后商品记录不应丢失");
+				return boughtBeforeNewDay.getItemBuyTimes();
+			});
+			Assertions.assertEquals(quota, countBeforeNewDay, "买满后当日购买次数应等于配表限额");
+
+			// 未触发 EventTypeEnum.NewDay 前再次购买必须精确返回 shop_item_buy_count_max，锁定旧行为
+			MailboxExecutionScope.runWithEntity(player.getPlayerId(),
+					() -> CostProvisioner.provisionShopPayment(player, targetCfg.PurchaseParameter, 1));
+			Map<String, Object> overLimitRes = InProcessAcceptanceKit.invokeProto(
+					player.getPlayerId(), PbProtocol.ShopItemBuyRequest_15000003, buyReq);
+			InProcessAcceptanceKit.assertErrorCode(overLimitRes, ErrorMsgEnum.shop_item_buy_count_max.getId());
+
+			// setUp 已将虚拟时钟偏移归零，此处直接设置跨自然日增量并在玩家串行域内显式触发 refreshDay
+			long nowMillis = DateUtil.currentTimeMillis();
+			long nextDayTargetMillis = DateUtil.nextDayStartTime(nowMillis, 1) + DateUtil.SECOND_MILLIS;
+			DateUtil.setTimeOffsetMillis(nextDayTargetMillis - nowMillis);
+			MailboxExecutionScope.runWithEntity(player.getPlayerId(), () -> {
+				int previousRefreshDay = player.getData().getRefreshDay();
+				PlayerHelper.refreshDay(player);
+				Assertions.assertTrue(player.getData().getRefreshDay() > previousRefreshDay, "跨自然日后 refreshDay 应推进到新一天");
+				prepareShopItemIfRefreshedOut(player, target);
+				CostProvisioner.provisionShopPayment(player, targetCfg.PurchaseParameter, 1);
+			});
+
+			// 跨天重置后刻意跳过 ShopItemListRequest_15000001 查询，直接发起购买写操作验证扣费与发奖
+			Map<String, Object> directBuyRes = InProcessAcceptanceKit.invokeProto(
+					player.getPlayerId(), PbProtocol.ShopItemBuyRequest_15000003, buyReq);
+			InProcessAcceptanceKit.assertProtocolSuccess(directBuyRes);
+			assertShopPurchaseEconomy(directBuyRes, targetCfg);
+
+			int countAfterNewDay = callInEntity(player.getPlayerId(), () -> {
+				ShopItem boughtAfterNewDay = player.getShopModule().getShopItem(targetShopId, targetCfg.ID);
+				Assertions.assertNotNull(boughtAfterNewDay, "跨天直购后商品记录应存在");
+				return boughtAfterNewDay.getItemBuyTimes();
+			});
+			Assertions.assertEquals(1, countAfterNewDay, "跨自然日 NewDay 后直购次数应从 0 递增为 1");
+
+			// 注入离线虚拟公会上下文并执行 GuildDonateRequest_40000067 验证混合模块写操作无异常
+			GuildDonateConfig donateConfig = findAvailableDonateConfig();
+			Assertions.assertNotNull(donateConfig, "未在正式配表中找到可用的公会捐献配置");
+			MailboxExecutionScope.runWithEntity(player.getPlayerId(), () -> {
+				ConditionSatisfier.setSandboxGuildContext(player, SANDBOX_VIRTUAL_GUILD_ID);
+				player.getGuildModule().getDonateMap().remove(donateConfig.ID);
+				CostProvisioner.provisionShopPayment(player, donateConfig.Price, 1);
+			});
+			Map<String, Object> donateRes = InProcessAcceptanceKit.invokeProto(
+					player.getPlayerId(), PbProtocol.GuildDonateRequest_40000067, Map.of("id", donateConfig.ID));
+			InProcessAcceptanceKit.assertProtocolSuccess(donateRes);
+			int expectedDonateCount = callInEntity(player.getPlayerId(),
+					() -> player.getGuildModule().getDonateMap().getValue(donateConfig.ID));
+			Assertions.assertEquals(1, expectedDonateCount, "公会捐献后内存捐献次数应递增为 1");
+
+			// 执行独立表邮件只读列表查询并校验响应载荷与 MailModule 状态零副作用
+			Object mailStateBefore = callInEntity(player.getPlayerId(),
+					() -> player.getMailModule().inspectState());
+			Map<String, Object> mailListRes = InProcessAcceptanceKit.invokeProto(
+					player.getPlayerId(), PbProtocol.MailListRequest_12000001, Collections.emptyMap());
+			InProcessAcceptanceKit.assertProtocolSuccess(mailListRes);
+			Assertions.assertNotNull(mailListRes.get("response"), "邮件列表查询必须返回同步响应包");
+			Object mailStateAfter = callInEntity(player.getPlayerId(),
+					() -> player.getMailModule().inspectState());
+			Assertions.assertEquals(mailStateBefore, mailStateAfter, "只读邮件列表查询前后 MailModule 状态必须完全一致");
+
+			// 对玩家主表模块执行 CBOR+Snappy 压缩与冷读解压重建，断言持久化状态与内存一致
+			int expectedFreeOpenBox = callInEntity(player.getPlayerId(),
+					() -> player.getShopModule().getFreeOpenBoxCount());
+			byte[] compressed = callInEntity(player.getPlayerId(), () -> CborSnappyUtil.compress(player.getModules()));
+			Assertions.assertNotNull(compressed, "主表模块 CBOR 压缩结果不应为空");
+			HashMap<String, BasePlayerModule> reloaded = CborSnappyUtil.decompress(compressed);
+			Assertions.assertNotNull(reloaded, "主表模块 CBOR 冷读重建结果不应为空");
+
+			ShopModule reloadedShop = (ShopModule) reloaded.get(ShopModule.class.getName());
+			GuildModule reloadedGuild = (GuildModule) reloaded.get(GuildModule.class.getName());
+			Assertions.assertNotNull(reloadedShop, "冷读重建后应包含 ShopModule");
+			Assertions.assertNotNull(reloadedGuild, "冷读重建后应包含 GuildModule");
+
+			ShopItem reloadedItem = reloadedShop.getShopItem(targetShopId, targetCfg.ID);
+			Assertions.assertNotNull(reloadedItem, "冷读重建后的 ShopModule 应保留目标商品记录");
+			Assertions.assertEquals(countAfterNewDay, reloadedItem.getItemBuyTimes(),
+					"冷读重建后的商品购买次数必须与内存一致");
+			Assertions.assertEquals(expectedFreeOpenBox, reloadedShop.getFreeOpenBoxCount(),
+					"冷读重建后的免费开箱次数必须与内存一致");
+			Assertions.assertEquals(expectedDonateCount, reloadedGuild.getDonateMap().getValue(donateConfig.ID),
+					"冷读重建后的 GuildModule 捐献次数必须与内存一致");
+		} finally {
+			MailboxExecutionScope.runWithEntity(player.getPlayerId(), () -> ConditionSatisfier.clearSandboxGuildContext(player));
+			SandboxExecutionGuard.releaseSandboxPlayer(player);
+		}
+	}
+
+	/**
+	 * TC-AGP-08：FAIL_FAST 激活态下已注册存量双轨验收套件（Item/Shop/Guild）进程内兼容回归验证。
+	 *
+	 * @throws Exception 验收套件执行异常
+	 */
+	@Test
+	public void testRegisteredAcceptanceSuitesUnderFailFast() throws Exception {
+		System.setProperty(GuardEnforcementMode.PROP_GLOBAL_ENFORCEMENT, GuardEnforcementMode.FAIL_FAST.name());
+		switchRunMode(RunMode.TEST);
+		Assertions.assertTrue(
+				ModuleMailboxGuardInstaller.installIfEligible()
+						&& ModuleMailboxGuardInstaller.isBytecodeGuardInstrumented(),
+				"FAIL_FAST 回归前必须确认字节码守卫已激活");
+		Assertions.assertEquals(GuardEnforcementMode.FAIL_FAST,
+				GuardEnforcementMode.resolveRequestMode(ServerContext.getInstance().getRunMode()));
+
+		// 字面引用关键组件与代表协议号确保与覆盖矩阵映射一致
+		Assertions.assertNotNull(ProtocolSimulationService.getInstance());
+		Assertions.assertNotEquals(0, PbProtocol.ShopItemListRequest_15000001);
+		Assertions.assertNotEquals(0, PbProtocol.ShopItemBuyRequest_15000003);
+		Assertions.assertNotEquals(0, PbProtocol.ItemUseRequest_0b000003);
+		Assertions.assertNotEquals(0, PbProtocol.GuildDonateRequest_40000067);
+		Assertions.assertNotEquals(0, PbProtocol.MailListRequest_12000001);
+
+		ModuleAcceptanceEngine engine = ModuleAcceptanceEngine.getInstance();
+		ModuleAcceptanceReport itemContract = engine.runSuite(0x0b, AcceptanceRunMode.CONTRACT, null, 100);
+		Assertions.assertTrue(itemContract.isSuccess(), "FAIL_FAST 下道具 CONTRACT 必须通过: " + itemContract.getFailedItems());
+		Assertions.assertEquals(0, itemContract.getFailedCases());
+
+		ModuleAcceptanceReport shopContract = engine.runSuite(0x15, AcceptanceRunMode.CONTRACT, null, 100);
+		Assertions.assertTrue(shopContract.isSuccess(), "FAIL_FAST 下商店 CONTRACT 必须通过: " + shopContract.getFailedItems());
+		Assertions.assertEquals(0, shopContract.getFailedCases());
+
+		ModuleAcceptanceReport guildContract = engine.runSuite(0x40, AcceptanceRunMode.CONTRACT, null, 100);
+		Assertions.assertTrue(guildContract.isSuccess(), "FAIL_FAST 下公会 CONTRACT 必须通过: " + guildContract.getFailedItems());
+		Assertions.assertEquals(0, guildContract.getFailedCases());
+	}
+
+	private static void assertWriteViolation(org.junit.jupiter.api.function.Executable action, String desc) {
+		ArchitectureInvariantError err = Assertions.assertThrows(ArchitectureInvariantError.class, action, desc);
+		Assertions.assertEquals(ModuleFieldAccessGuard.CODE_MAILBOX_WRITE_VIOLATION, err.getInvariantCode(), desc + " 必须命中 MAILBOX_WRITE_VIOLATION");
+	}
+
+	private static byte[] loadClassBytes(Class<?> clazz) throws Exception {
+		String resourcePath = clazz.getName().replace('.', '/') + ".class";
+		try (InputStream is = clazz.getClassLoader().getResourceAsStream(resourcePath)) {
+			Assertions.assertNotNull(is, "无法读取类字节码资源: " + resourcePath);
+			return is.readAllBytes();
+		}
+	}
+
+	private static void verifyProbeBytecodeWeaving(ModuleFieldAccessTransformer transformer) throws Exception {
+		byte[] probeBytes = loadClassBytes(GuardProbeModule.class);
+		byte[] transformed = transformer.transform(
+				GuardProbeModule.class.getClassLoader(),
+				GuardProbeModule.class.getName().replace('.', '/'),
+				GuardProbeModule.class,
+				null,
+				probeBytes);
+		Assertions.assertNotNull(transformed, "GuardProbeModule 必须被字节码转换器真实织入");
+
+		ClassModel model = ClassFile.of().parse(transformed);
+		Set<String> guardedFieldNames = new HashSet<>();
+		int guardCallCount = 0;
+		for (MethodModel method : model.methods()) {
+			Optional<CodeModel> codeOpt = method.code();
+			if (codeOpt.isEmpty()) {
+				continue;
+			}
+			List<CodeElement> elements = codeOpt.get().elementList();
+			for (int i = 0; i < elements.size(); i++) {
+				if (elements.get(i) instanceof InvokeInstruction invoke
+						&& "cn/game/games/core/guard/ModuleFieldAccessGuard".equals(invoke.owner().asInternalName())
+						&& ("beforeWrite".equals(invoke.name().stringValue()) || "beforeRead".equals(invoke.name().stringValue()))) {
+					guardCallCount++;
+					if (i > 0 && elements.get(i - 1) instanceof ConstantInstruction.LoadConstantInstruction fieldLdc
+							&& fieldLdc.constantValue() instanceof String fieldName) {
+						guardedFieldNames.add(fieldName);
+					}
+				}
+			}
+		}
+		Assertions.assertTrue(guardCallCount > 0, "转换后 GuardProbeModule 必须包含守卫钩子调用");
+		Assertions.assertTrue(guardedFieldNames.containsAll(Set.of("intVal", "longVal", "doubleVal", "strVal")),
+				"转换后必须覆盖全部 4 个业务字段: " + guardedFieldNames);
+		for (String frameworkField : EXPECTED_FRAMEWORK_FIELDS) {
+			Assertions.assertFalse(guardedFieldNames.contains(frameworkField),
+					"转换后绝不得对基类框架字段插入守卫钩子: " + frameworkField);
+		}
+	}
+
+	private static Processor buildTestProcessor(TaskExecutorService executor, Dispatcher dispatcher) {
+		return new Processor() {
+			@Override
+			public void process(NetClient c, IProtocol<?> p) {
+				executor.submitTask(c.getPlayerId(), () -> dispatcher.dispatch(c, p));
+			}
+
+			@Override
+			public void process(Runnable task) {
+				executor.submitTask(GUARD_TEST_PLAYER_ID, task);
+			}
+
+			@Override
+			public void process(long objectId, NetClient c, IProtocol<?> p) {
+				process(c, p);
+			}
+
+			@Override
+			public void process(long objectId, Runnable task) {
+				executor.submitTask(objectId, task);
+			}
+
+			@Override
+			public void process(long objectId, Runnable task, boolean fast) {
+				executor.submitTask(objectId, task, fast);
+			}
+
+			@Override
+			public <T> T process(long objectId, java.util.concurrent.Callable<T> supplier) {
+				try {
+					return executor.executeAndAwait(objectId, supplier);
+				} catch (Exception e) {
+					log.warn("测试异步邮箱执行 callable 异常 objectId={}", objectId, e);
+					throw new RuntimeException(e);
+				}
+			}
+
+			@Override
+			public <T, R> io.vertx.core.Future<T> process(long objectId, java.util.concurrent.Callable<R> supplier,
+					java.util.function.Function<R, io.vertx.core.Future<T>> mapper) {
+				return io.vertx.core.Future.failedFuture("unused");
+			}
+		};
+	}
+
+	private static void unregisterTempAcceptanceSuite(int moduleId) {
+		try {
+			Field suitesField = ModuleAcceptanceEngine.class.getDeclaredField("suites");
+			suitesField.setAccessible(true);
+			@SuppressWarnings("unchecked")
+			Map<Integer, ModuleAcceptanceSuite> suites = (Map<Integer, ModuleAcceptanceSuite>) suitesField.get(ModuleAcceptanceEngine.getInstance());
+			suites.remove(moduleId);
+		} catch (ReflectiveOperationException e) {
+			log.warn("清理全局验收引擎临时套件失败 moduleId=0x{}", Integer.toHexString(moduleId), e);
+		}
+	}
+
+	private static void switchRunMode(RunMode mode) {
+		System.setProperty(ServerContext.SERVER_RUN_MODE, mode.name());
+		ServerContext.getInstance().setRunMode();
+	}
+
+	private static <T> T callInEntity(long entityId, Supplier<T> action) {
+		try {
+			return MailboxExecutionScope.callWithEntity(entityId, action::get);
+		} catch (RuntimeException | Error e) {
+			log.warn("邮箱串行域执行回调抛出运行时异常或错误 entityId={}", entityId, e);
+			throw e;
+		} catch (Exception e) {
+			log.warn("邮箱串行域执行回调异常 entityId={}", entityId, e);
+			throw new RuntimeException(e);
+		}
+	}
+
+	private static void restoreProperty(String key, String value) {
+		if (value == null) {
+			System.clearProperty(key);
+		} else {
+			System.setProperty(key, value);
+		}
+	}
+
+	private DailyShopTarget findRealDailyResetShopItem(Player player) {
+		if (ShopManager.instance() == null || ShopItemManager.instance() == null) {
+			return null;
+		}
+		// 优先从 FixItemStoreManager 查找真实归属于对应商店（含 ShopID=17 公会商店）的每日重置有限购商品
+		if (FixItemStoreManager.instance() != null) {
+			for (List<FixItemStoreConfig> group : FixItemStoreManager.instance().list()) {
+				for (FixItemStoreConfig fix : group) {
+					ShopConfig shopCfg = ShopManager.instance().getNullable(fix.ShopID);
+					if (shopCfg == null || shopCfg.Refresh != 4) {
+						continue;
+					}
+					ShopItemConfig itemCfg = ShopItemManager.instance().getNullable(fix.Item);
+					if (itemCfg != null && itemCfg.ResetType == 1 && itemCfg.ShopItemQuota > 0 && itemCfg.ShopItemQuota <= 5) {
+						return new DailyShopTarget(fix.ShopID, itemCfg, false);
+					}
+				}
+			}
+		}
+		// 其次查找整店每日刷新（Refresh=1）后实际位于商店内的有限购商品
+		List<ShopConfig> dailyShops = ShopManager.instance().getRefreshList(1);
+		if (dailyShops != null) {
+			for (ShopConfig shopConfig : dailyShops) {
+				List<ShopItem> shopItems = callInEntity(player.getPlayerId(),
+						() -> player.getShopModule().getShopItems(shopConfig.ID));
+				if (shopItems == null) {
+					continue;
+				}
+				for (ShopItem si : shopItems) {
+					ShopItemConfig cfg = ShopItemManager.instance().getNullable(si.getItemId());
+					if (cfg != null && cfg.ShopItemQuota > 0 && cfg.ShopItemQuota <= 5) {
+						return new DailyShopTarget(shopConfig.ID, cfg, true);
+					}
+				}
+			}
+		}
+		return null;
+	}
+
+	private void prepareShopItemForTarget(Player player, DailyShopTarget target) {
+		List<ShopItem> items = player.getShopModule().getShopItems(target.shopId);
+		ShopItem existing = player.getShopModule().getShopItem(target.shopId, target.itemConfig.ID);
+		if (existing == null) {
+			existing = new ShopItem(target.itemConfig.ID);
+			items.add(existing);
+		}
+		existing.setItemBuyTimes(0);
+	}
+
+	private void prepareShopItemIfRefreshedOut(Player player, DailyShopTarget target) {
+		if (!target.refreshedByWholeShop) {
+			return;
+		}
+		ShopItem existing = player.getShopModule().getShopItem(target.shopId, target.itemConfig.ID);
+		if (existing == null) {
+			ShopItem replacement = new ShopItem(target.itemConfig.ID);
+			replacement.setItemBuyTimes(0);
+			player.getShopModule().getShopItems(target.shopId).add(replacement);
+		}
+	}
+
+	private void assertShopPurchaseEconomy(Map<String, Object> buyResult, ShopItemConfig cfg) {
+		if (cfg.PurchaseParameter != null
+				&& cfg.PurchaseParameter.length >= 3
+				&& cfg.PurchaseParameter[0] == ShopHelper.COST_TYPE_RESOURCE
+				&& cfg.PurchaseParameter[2] > 0) {
+			InProcessAcceptanceKit.assertResourceDelta(buyResult, cfg.PurchaseParameter[1], -cfg.PurchaseParameter[2]);
+		}
+		if (cfg.Item != null && cfg.Item.length > 0) {
+			InProcessAcceptanceKit.assertHasRewardEvent(buyResult);
+		}
+	}
+
+	private GuildDonateConfig findAvailableDonateConfig() {
+		if (GuildDonateManager.instance() == null) {
+			return null;
+		}
+		for (GuildDonateConfig cfg : GuildDonateManager.instance().list()) {
+			if (cfg.DayCount > 0) {
+				return cfg;
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * 表征测试选中的每日重置限购商品上下文。
+	 */
+	private static final class DailyShopTarget {
+		/** 商店配置 ID */
+		private final int shopId;
+		/** 商品配置对象 */
+		private final ShopItemConfig itemConfig;
+		/** 是否属于跨天整店刷新类型 */
+		private final boolean refreshedByWholeShop;
+
+		private DailyShopTarget(int shopId, ShopItemConfig itemConfig, boolean refreshedByWholeShop) {
+			this.shopId = shopId;
+			this.itemConfig = itemConfig;
+			this.refreshedByWholeShop = refreshedByWholeShop;
+		}
+	}
+
+	/**
+	 * 供 TC-AGP-02/06 验证字节码织入与栈平衡的四类型字段探针模块。
+	 */
+	public static class GuardProbeModule extends BasePlayerModule {
+		/** 整型测试字段 */
+		private int intVal;
+		/** 长整型测试字段（Category-2 双槽位） */
+		private long longVal;
+		/** 双精度浮点测试字段（Category-2 双槽位） */
+		private double doubleVal;
+		/** 字符串引用测试字段 */
+		private String strVal;
+
+		/** 默认构造器（供 CBOR/反射实例化） */
+		public GuardProbeModule() {
+		}
+
+		/** {@inheritDoc} */
+		@Override
+		public void buildPlayerAllInfo(PlayerAllInfo.Builder builder) {
+		}
+
+		/** 写入整型业务字段 */
+		void writeInt(int i) {
+			this.intVal = i;
+		}
+
+		/** 写入长整型业务字段 */
+		void writeLong(long l) {
+			this.longVal = l;
+		}
+
+		/** 写入双精度浮点业务字段 */
+		void writeDouble(double d) {
+			this.doubleVal = d;
+		}
+
+		/** 写入字符串业务字段 */
+		void writeStr(String s) {
+			this.strVal = s;
+		}
+
+		/** 通过 lambda 写入整型业务字段 */
+		void writeIntViaLambda(int i) {
+			Runnable r = () -> this.intVal = i;
+			r.run();
+		}
+
+		/** 通过 lambda 写入长整型业务字段 */
+		void writeLongViaLambda(long l) {
+			Runnable r = () -> this.longVal = l;
+			r.run();
+		}
+
+		/** 通过 lambda 写入双精度浮点业务字段 */
+		void writeDoubleViaLambda(double d) {
+			Runnable r = () -> this.doubleVal = d;
+			r.run();
+		}
+
+		/** 通过 lambda 写入字符串业务字段 */
+		void writeStrViaLambda(String s) {
+			Runnable r = () -> this.strVal = s;
+			r.run();
+		}
+
+		/** 读取整型业务字段 */
+		int readInt() {
+			return this.intVal;
+		}
+
+		/** 读取长整型业务字段 */
+		long readLong() {
+			return this.longVal;
+		}
+
+		/** 读取双精度浮点业务字段 */
+		double readDouble() {
+			return this.doubleVal;
+		}
+
+		/** 读取字符串业务字段 */
+		String readStr() {
+			return this.strVal;
+		}
+
+		/** 读取基类受框架直接管理的全部可访问字段以核验跳过误报 */
+		void readAllFrameworkFields() {
+			Assertions.assertNotNull(this.log);
+			Assertions.assertNotNull(this.player);
+			Assertions.assertTrue(this.playerId > 0L);
+			Assertions.assertTrue(isInitializedForGuard());
+			getConfiguredDbMapperClasses();
+		}
+
+		/** {@inheritDoc} */
+		@Override
+		public EventTypeEnum[] getEventTypes() {
+			return null;
+		}
+
+		/** {@inheritDoc} */
+		@Override
+		public void handleEvent(PlayerEvent event) {
+		}
+	}
+
+	/**
+	 * 供 TC-AGP-03 验证误标 transient 业务字段检出的未备案模块。
+	 */
+	public static class BadTransientModule extends BasePlayerModule {
+		/** 未备案的误标 transient 业务字段 */
+		private transient int unregisteredTransient;
+
+		/** 默认构造器（供 CBOR 冷读重建实例化） */
+		public BadTransientModule() {
+		}
+
+		/** 修改未备案 transient 字段值 */
+		void setUnregisteredTransient(int val) {
+			this.unregisteredTransient = val;
+		}
+
+		/** {@inheritDoc} */
+		@Override
+		public void buildPlayerAllInfo(PlayerAllInfo.Builder builder) {
+		}
+
+		/** {@inheritDoc} */
+		@Override
+		public EventTypeEnum[] getEventTypes() {
+			return null;
+		}
+
+		/** {@inheritDoc} */
+		@Override
+		public void handleEvent(PlayerEvent event) {
+		}
+	}
+
+	/**
+	 * 供 TC-AGP-03 验证深度上限与祖先链环检测的递归节点。
+	 */
+	public static class DeepNode {
+		/** 节点名称 */
+		private String name;
+		/** 下一节点引用 */
+		private DeepNode next;
+
+		private DeepNode(String name) {
+			this.name = name;
+		}
+	}
+
+	/**
+	 * 供 TC-AGP-03 验证常用 JDK 值类型不被误折叠为 opaque 的样本载体。
+	 */
+	public static class ValueTypesHolder {
+		/** Date 值类型字段 */
+		private final Date date = DateUtil.nowDateObj();
+		/** UUID 值类型字段 */
+		private final UUID uuid = UUID.randomUUID();
+		/** TemporalAccessor 值类型字段 */
+		private final LocalDateTime ldt = DateUtil.nowDateTime();
+		/** AtomicBoolean 值类型字段 */
+		private final AtomicBoolean flag = new AtomicBoolean(true);
+		/** Optional 值类型字段 */
+		private final Optional<String> opt = Optional.of("ok");
+		/** JsonIgnore 嵌套字段应被 depth >= 1 跳过 */
+		@JsonIgnore
+		private final String ignored = "skip";
+	}
+}

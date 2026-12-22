@@ -1,0 +1,130 @@
+package cn.game.core.guard;
+
+import java.util.concurrent.Callable;
+import java.util.function.Supplier;
+
+import cn.game.core.execute.MailboxProcessor;
+
+/**
+ * 基于 JDK 25 {@link ScopedValue} 的邮箱串行域与框架豁免作用域。
+ * 使用词法作用域确保退出或异常时自动还原绑定状态，避免线程池或虚拟线程复用引发上下文泄漏。
+ */
+public final class MailboxExecutionScope {
+
+	/** 当前词法作用域绑定的实体 ID（显式绑定为 null 表示模拟非邮箱驱动线程） */
+	private static final ScopedValue<Long> CURRENT_ENTITY_ID = ScopedValue.newInstance();
+	/** 当前词法作用域激活的框架豁免原因 */
+	private static final ScopedValue<ExemptionReason> ACTIVE_EXEMPTION = ScopedValue.newInstance();
+
+	private MailboxExecutionScope() {
+	}
+
+	/**
+	 * 在指定实体邮箱串行域内执行无返回值动作。
+	 *
+	 * @param entityId 目标实体 ID；小于等于 0 时不绑定并直接执行
+	 * @param action 待执行动作
+	 */
+	public static void runWithEntity(long entityId, Runnable action) {
+		if (action == null) {
+			return;
+		}
+		if (entityId <= 0L) {
+			action.run();
+			return;
+		}
+		ScopedValue.where(CURRENT_ENTITY_ID, entityId).run(action);
+	}
+
+	/**
+	 * 在指定实体邮箱串行域内执行有返回值动作。
+	 *
+	 * @param entityId 目标实体 ID；小于等于 0 时不绑定并直接执行
+	 * @param action 待执行回调
+	 * @param <T> 返回值类型
+	 * @return 回调返回值
+	 * @throws Exception 回调抛出的受检或非受检异常
+	 */
+	public static <T> T callWithEntity(long entityId, Callable<T> action) throws Exception {
+		if (action == null) {
+			return null;
+		}
+		if (entityId <= 0L) {
+			return action.call();
+		}
+		return ScopedValue.where(CURRENT_ENTITY_ID, entityId).call(action::call);
+	}
+
+	/**
+	 * 临时解除当前线程的实体串行域绑定并执行动作。
+	 * 仅用于驱动线程在进入业务邮箱之前验证非邮箱越界场景，避免 {@link #currentEntityId()} 回退读取旧 ThreadLocal。
+	 *
+	 * @param action 待执行动作
+	 * @param <T> 返回值类型
+	 * @return 动作返回值
+	 */
+	public static <T> T supplyUnbound(Supplier<T> action) {
+		if (action == null) {
+			return null;
+		}
+		return ScopedValue.where(CURRENT_ENTITY_ID, null).call(action::get);
+	}
+
+	/**
+	 * 在指定框架豁免作用域内执行无返回值动作。
+	 *
+	 * @param reason 豁免原因；为 null 时直接执行
+	 * @param action 待执行动作
+	 */
+	public static void runWithExemption(ExemptionReason reason, Runnable action) {
+		if (action == null) {
+			return;
+		}
+		if (reason == null) {
+			action.run();
+			return;
+		}
+		ScopedValue.where(ACTIVE_EXEMPTION, reason).run(action);
+	}
+
+	/**
+	 * 在指定框架豁免作用域内执行有返回值动作。
+	 *
+	 * @param reason 豁免原因；为 null 时直接执行
+	 * @param action 待执行回调
+	 * @param <T> 返回值类型
+	 * @return 回调返回值
+	 * @throws Exception 回调抛出的受检或非受检异常
+	 */
+	public static <T> T callWithExemption(ExemptionReason reason, Callable<T> action) throws Exception {
+		if (action == null) {
+			return null;
+		}
+		if (reason == null) {
+			return action.call();
+		}
+		return ScopedValue.where(ACTIVE_EXEMPTION, reason).call(action::call);
+	}
+
+	/**
+	 * 获取当前线程绑定的实体邮箱 ID。
+	 * 若当前处于 {@link #supplyUnbound(Supplier)} 显式解绑作用域，则直接返回 null 而不回退读取旧 ThreadLocal。
+	 *
+	 * @return 实体 ID；未绑定或显式解绑时返回 null
+	 */
+	public static Long currentEntityId() {
+		if (CURRENT_ENTITY_ID.isBound()) {
+			return CURRENT_ENTITY_ID.get();
+		}
+		return MailboxProcessor.currentEntityId();
+	}
+
+	/**
+	 * 获取当前线程激活的框架豁免原因。
+	 *
+	 * @return 豁免原因；未处于豁免作用域时返回 null
+	 */
+	public static ExemptionReason currentExemption() {
+		return ACTIVE_EXEMPTION.isBound() ? ACTIVE_EXEMPTION.get() : null;
+	}
+}

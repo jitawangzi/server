@@ -238,27 +238,64 @@ public class ModuleAcceptanceEngine {
 
         SandboxExecutionGuard.setSandboxThreadMuted(true);
         try {
+            final long sandboxPid = sandboxPlayer.getPlayerId();
+            if (cn.game.core.guard.MailboxExecutionScope.currentEntityId() == null) {
+                return cn.game.core.guard.MailboxExecutionScope.callWithEntity(
+                        sandboxPid,
+                        () -> executeSuiteWithContext(suite, moduleId, effectiveMode, caseId, maxMatrixRows, sandboxPlayer, topology, missingTypes));
+            }
+            return executeSuiteWithContext(suite, moduleId, effectiveMode, caseId, maxMatrixRows, sandboxPlayer, topology, missingTypes);
+        } finally {
+            if (sandboxPlayer != null) {
+                SandboxExecutionGuard.enableConditionBypass(sandboxPlayer.getPlayerId(), false);
+                SandboxExecutionGuard.unregisterLiveClusterRouting(sandboxPlayer.getPlayerId());
+            }
+            SandboxExecutionGuard.setSandboxThreadMuted(false);
+        }
+    }
+
+    private ModuleAcceptanceReport executeSuiteWithContext(
+            ModuleAcceptanceSuite suite,
+            int moduleId,
+            AcceptanceRunMode effectiveMode,
+            String caseId,
+            int maxMatrixRows,
+            Player sandboxPlayer,
+            Map<String, Object> topology,
+            List<String> missingTypes) {
             AcceptanceContext ctx = new AcceptanceContext(sandboxPlayer, effectiveMode, caseId, maxMatrixRows, suite.getDeclaredBranches());
             if (missingTypes != null && !missingTypes.isEmpty()) {
                 ctx.addWarning("CLUSTER_TOPOLOGY_MISSING:" + String.join(",", missingTypes));
             }
             long startNs = System.nanoTime();
 
-            // 1. 轨道一：功能契约与状态机边界用例
+            // 轨道一：功能契约与状态机边界用例
             if (effectiveMode == AcceptanceRunMode.CONTRACT || effectiveMode == AcceptanceRunMode.ALL) {
                 try {
                     suite.runContractCases(ctx);
                 } catch (Throwable t) {
+                    cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
+                    if (invariant != null) {
+                        log.error("执行功能契约套件触发架构不变量违背，原样重抛: moduleId=0x{}, code={}",
+                                Integer.toHexString(moduleId), invariant.getInvariantCode(), invariant);
+                        throw invariant;
+                    }
                     log.warn("执行功能契约套件异常: moduleId=0x{}", Integer.toHexString(moduleId), t);
                     ctx.addWarning("契约用例套件抛出异常: " + t.getMessage());
                 }
             }
 
-            // 2. 轨道二：多态策略 × 配表全集扫描
+            // 轨道二：多态策略与配表全集扫描
             if ((effectiveMode == AcceptanceRunMode.MATRIX_SCAN || effectiveMode == AcceptanceRunMode.ALL) && !ctx.isCircuitBroken()) {
                 try {
                     suite.runMatrixScan(ctx);
                 } catch (Throwable t) {
+                    cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
+                    if (invariant != null) {
+                        log.error("执行配表矩阵扫描套件触发架构不变量违背，原样重抛: moduleId=0x{}, code={}",
+                                Integer.toHexString(moduleId), invariant.getInvariantCode(), invariant);
+                        throw invariant;
+                    }
                     log.warn("执行配表矩阵扫描套件异常: moduleId=0x{}", Integer.toHexString(moduleId), t);
                     ctx.addWarning("配表扫描套件抛出异常: " + t.getMessage());
                 }
@@ -273,12 +310,5 @@ public class ModuleAcceptanceEngine {
 
             long totalElapsedMs = Math.max(0L, (System.nanoTime() - startNs) / 1_000_000L);
             return ctx.buildReport(suite.getModuleId(), suite.getModuleKey(), suite.getTitle(), totalElapsedMs, topology);
-        } finally {
-            if (sandboxPlayer != null) {
-                SandboxExecutionGuard.enableConditionBypass(sandboxPlayer.getPlayerId(), false);
-                SandboxExecutionGuard.unregisterLiveClusterRouting(sandboxPlayer.getPlayerId());
-            }
-            SandboxExecutionGuard.setSandboxThreadMuted(false);
-        }
     }
 }

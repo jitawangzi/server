@@ -213,7 +213,22 @@ public class SandboxExecutionGuard {
         long effectiveId = preferredPlayerId >= PlayerSaveCoordinator.SANDBOX_PLAYER_ID_MIN
                 ? preferredPlayerId
                 : PlayerSaveCoordinator.SANDBOX_PLAYER_ID_MIN + Math.max(1L, (long) moduleId);
+        if (cn.game.core.guard.MailboxExecutionScope.currentEntityId() == null) {
+            try {
+                return cn.game.core.guard.MailboxExecutionScope.callWithEntity(
+                        effectiveId,
+                        () -> acquireSandboxPlayerInternal(effectiveId, moduleId));
+            } catch (RuntimeException | Error e) {
+                throw e;
+            } catch (Exception e) {
+                log.warn("获取沙盒玩家异常 effectiveId={} moduleId={}", effectiveId, moduleId, e);
+                throw new RuntimeException("获取沙盒玩家异常", e);
+            }
+        }
+        return acquireSandboxPlayerInternal(effectiveId, moduleId);
+    }
 
+    private static Player acquireSandboxPlayerInternal(long effectiveId, int moduleId) {
         Player existing = PlayerManager.getInstance().getPlayer(effectiveId);
         if (existing != null) {
             existing.setOnline(true);
@@ -288,6 +303,14 @@ public class SandboxExecutionGuard {
             return;
         }
         long pid = player.getPlayerId();
+        if (cn.game.core.guard.MailboxExecutionScope.currentEntityId() == null) {
+            cn.game.core.guard.MailboxExecutionScope.runWithEntity(pid, () -> releaseSandboxPlayerInternal(player, pid));
+            return;
+        }
+        releaseSandboxPlayerInternal(player, pid);
+    }
+
+    private static void releaseSandboxPlayerInternal(Player player, long pid) {
         enableConditionBypass(pid, false);
         unregisterLiveClusterRouting(pid);
         try {

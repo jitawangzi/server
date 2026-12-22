@@ -225,17 +225,19 @@ public class ModuleAcceptancePlatformTest {
         Assertions.assertNotNull(sandboxPlayer);
 
         try {
-            // 1. 验证 CostProvisioner 代金券预充与 RMB 直购同步完成
+            cn.game.core.guard.MailboxExecutionScope.runWithEntity(sandboxPlayerId, () -> {
+            // 验证 CostProvisioner 代金券预充与 RMB 直购同步完成
             int[] rmbCost = new int[]{2, 68, 1001};
             CostProvisioner.provisionShopPayment(sandboxPlayer, rmbCost, 1);
             Future<Boolean> payFuture = sandboxPlayer.pay(PayType.ShopItem, 1, rmbCost);
             Assertions.assertTrue(payFuture.isComplete(), "代金券充值后 RMB 直购必须同步完成");
             Assertions.assertEquals(Boolean.TRUE, payFuture.result(), "代金券抵扣应返回成功");
 
-            // 2. 验证 ConditionSatisfier 全功能解锁与虚拟公会设置
+            // 验证 ConditionSatisfier 全功能解锁与虚拟公会设置
             ConditionSatisfier.satisfyAllFunctionsAndBaseLevel(sandboxPlayer, 80, 10, 1005);
             ConditionSatisfier.setSandboxGuildContext(sandboxPlayer, 99L);
             Assertions.assertEquals(99L, sandboxPlayer.getGuildId(), "虚拟公会上下文设置失败");
+            });
 
             // 3. 验证微环中的四态精准归因
             List<String> declaredBranches = List.of("BRANCH_A", "BRANCH_B", "BRANCH_C", "BRANCH_D", "BRANCH_E");

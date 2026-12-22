@@ -1,0 +1,243 @@
+package cn.game.games.core.guard.arch;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+
+/**
+ * 静态架构门禁冻结基线加载与棘轮比对器。
+ * 严格校验 JSON Schema、禁止通配符与空理由；运行期只读比对，绝不自动扩容写回基线文件。
+ */
+public final class FrozenBaselineStore {
+
+	private static final Logger log = LoggerFactory.getLogger(FrozenBaselineStore.class);
+	private static final ObjectMapper MAPPER = new ObjectMapper();
+	/** 当前受支持的基线 Schema 版本 */
+	public static final String EXPECTED_SCHEMA_VERSION = "1.0";
+
+	/** 按精确指纹键索引的冻结基线条目 */
+	private final Map<String, BaselineEntry> entriesByKey;
+
+	private FrozenBaselineStore(Map<String, BaselineEntry> entriesByKey) {
+		this.entriesByKey = entriesByKey;
+	}
+
+	/**
+	 * 从磁盘文件路径加载并强校验冻结基线 JSON。
+	 *
+	 * @param path 基线文件路径
+	 * @return 已校验的冻结基线仓库
+	 */
+	public static FrozenBaselineStore load(Path path) {
+		if (path == null || !Files.isRegularFile(path)) {
+			throw new IllegalStateException("静态架构冻结基线文件不存在: " + path);
+		}
+		try (InputStream is = Files.newInputStream(path)) {
+			return parseAndValidate(is, path.toString());
+		} catch (IOException e) {
+			log.warn("读取静态架构冻结基线失败 path={}", path, e);
+			throw new IllegalStateException("读取静态架构冻结基线失败: " + path, e);
+		}
+	}
+
+	/**
+	 * 从测试类路径资源加载并强校验冻结基线 JSON。
+	 *
+	 * @param resourcePath 资源路径（如 {@code arch-guard-baseline.json}）
+	 * @return 已校验的冻结基线仓库
+	 */
+	public static FrozenBaselineStore loadFromClasspath(String resourcePath) {
+		ClassLoader loader = FrozenBaselineStore.class.getClassLoader();
+		try (InputStream is = loader.getResourceAsStream(resourcePath)) {
+			if (is == null) {
+				throw new IllegalStateException("类路径下未找到静态架构冻结基线资源: " + resourcePath);
+			}
+			return parseAndValidate(is, resourcePath);
+		} catch (IOException e) {
+			log.warn("读取类路径静态架构冻结基线失败 resource={}", resourcePath, e);
+			throw new IllegalStateException("读取类路径静态架构冻结基线失败: " + resourcePath, e);
+		}
+	}
+
+	private static FrozenBaselineStore parseAndValidate(InputStream is, String source) {
+		JsonNode root;
+		try {
+			root = MAPPER.readTree(is);
+		} catch (IOException e) {
+			log.warn("解析静态架构冻结基线 JSON 失败 source={}", source, e);
+			throw new IllegalStateException("静态架构冻结基线 JSON 语法损坏: " + source, e);
+		}
+		if (root == null || !root.isObject()) {
+			throw new IllegalStateException("静态架构冻结基线根节点必须为 JSON 对象: " + source);
+		}
+		JsonNode versionNode = root.get("schemaVersion");
+		if (versionNode == null || !versionNode.isTextual() || !EXPECTED_SCHEMA_VERSION.equals(versionNode.asText())) {
+			throw new IllegalStateException("静态架构冻结基线 schemaVersion 非法: " + versionNode + ", source=" + source);
+		}
+		JsonNode entriesNode = root.get("entries");
+		if (entriesNode == null || !entriesNode.isArray()) {
+			throw new IllegalStateException("静态架构冻结基线缺少 entries 数组: " + source);
+		}
+		Map<String, BaselineEntry> map = new LinkedHashMap<>();
+		for (int i = 0; i < entriesNode.size(); i++) {
+			JsonNode item = entriesNode.get(i);
+			if (item == null || !item.isObject()) {
+				throw new IllegalStateException("静态架构冻结基线条目不是对象 index=" + i);
+			}
+			GuardRuleId ruleId;
+			try {
+				ruleId = GuardRuleId.valueOf(item.path("ruleId").asText(""));
+			} catch (IllegalArgumentException e) {
+				log.warn("静态架构冻结基线包含未知 ruleId index={}", i, e);
+				throw new IllegalStateException("静态架构冻结基线包含未知 ruleId index=" + i, e);
+			}
+			String ownerClass = requireNonBlankNoWildcard(item, "ownerClass", i);
+			String memberSignature = requireNonBlank(item, "memberSignature", i);
+			String targetSymbol = requireNonBlank(item, "targetSymbol", i);
+			String reason = requireNonBlank(item, "reason", i);
+			JsonNode countNode = item.get("maxAllowedCount");
+			if (countNode == null || !countNode.isIntegralNumber() || !countNode.canConvertToInt() || countNode.intValue() < 1) {
+				throw new IllegalStateException("静态架构冻结基线 maxAllowedCount 必须为 >= 1 的整数 index=" + i);
+			}
+			int maxAllowed = countNode.intValue();
+			BaselineEntry entry = new BaselineEntry(ruleId, ownerClass, memberSignature, targetSymbol, maxAllowed, reason);
+			if (map.putIfAbsent(entry.fingerprintKey(), entry) != null) {
+				throw new IllegalStateException("静态架构冻结基线存在重复指纹键: " + entry.fingerprintKey());
+			}
+		}
+		return new FrozenBaselineStore(map);
+	}
+
+	private static String requireNonBlankNoWildcard(JsonNode node, String field, int index) {
+		String value = requireNonBlank(node, field, index);
+		if (value.contains("*")) {
+			throw new IllegalStateException("静态架构冻结基线禁止通配符 field=" + field + ", index=" + index + ", value=" + value);
+		}
+		return value;
+	}
+
+	private static String requireNonBlank(JsonNode node, String field, int index) {
+		JsonNode fieldNode = node.get(field);
+		if (fieldNode == null || !fieldNode.isTextual() || fieldNode.asText().trim().isBlank()) {
+			throw new IllegalStateException("静态架构冻结基线字段缺失或为空白 field=" + field + ", index=" + index);
+		}
+		return fieldNode.asText().trim();
+	}
+
+	/**
+	 * 获取基线条目只读视图。
+	 *
+	 * @return 条目列表
+	 */
+	public List<BaselineEntry> getEntries() {
+		return List.copyOf(entriesByKey.values());
+	}
+
+	/**
+	 * 对实测违规列表执行「只减不增」棘轮比对。
+	 *
+	 * @param actualViolations 当次扫描检出的全部违规
+	 * @return 比对结果（含超限新增违规列表与可收紧基线提示列表）
+	 */
+	public ComparisonResult compare(List<ArchViolation> actualViolations) {
+		Map<String, Integer> actualCounts = new HashMap<>();
+		Map<String, ArchViolation> sampleByKey = new HashMap<>();
+		if (actualViolations != null) {
+			for (ArchViolation violation : actualViolations) {
+				String key = violation.fingerprintKey();
+				actualCounts.merge(key, 1, Integer::sum);
+				sampleByKey.putIfAbsent(key, violation);
+			}
+		}
+
+		List<ViolationExcess> newViolations = new ArrayList<>();
+		for (Map.Entry<String, Integer> entry : actualCounts.entrySet()) {
+			String key = entry.getKey();
+			int actual = entry.getValue();
+			BaselineEntry baseline = entriesByKey.get(key);
+			int allowed = baseline != null ? baseline.maxAllowedCount() : 0;
+			if (actual > allowed) {
+				newViolations.add(new ViolationExcess(sampleByKey.get(key), actual, allowed));
+			}
+		}
+
+		List<ShrinkableEntry> shrinkable = new ArrayList<>();
+		for (BaselineEntry baseline : entriesByKey.values()) {
+			int actual = actualCounts.getOrDefault(baseline.fingerprintKey(), 0);
+			if (actual < baseline.maxAllowedCount()) {
+				ShrinkableEntry item = new ShrinkableEntry(baseline, actual);
+				shrinkable.add(item);
+				log.info("[ARCH_BASELINE_SHRINKABLE] ruleId={} ownerClass={} member={} target={} allowed={} actual={}",
+						baseline.ruleId(), baseline.ownerClass(), baseline.memberSignature(),
+						baseline.targetSymbol(), baseline.maxAllowedCount(), actual);
+			}
+		}
+		return new ComparisonResult(newViolations, shrinkable);
+	}
+
+	/**
+	 * 冻结基线单条记录。
+	 *
+	 * @param ruleId 规则标识
+	 * @param ownerClass 精确类全限定名
+	 * @param memberSignature 成员签名
+	 * @param targetSymbol 目标符号
+	 * @param maxAllowedCount 最大允许历史出现次数（大于等于 1）
+	 * @param reason 冻结原因
+	 */
+	public record BaselineEntry(
+			GuardRuleId ruleId,
+			String ownerClass,
+			String memberSignature,
+			String targetSymbol,
+			int maxAllowedCount,
+			String reason) {
+
+		/**
+		 * 生成用于基线精确匹配的四元组唯一指纹键。
+		 *
+		 * @return 指纹键字符串
+		 */
+		public String fingerprintKey() {
+			return ruleId.name() + "|" + ownerClass + "|" + memberSignature + "|" + targetSymbol;
+		}
+	}
+
+	/**
+	 * 超出冻结基线（或未登记）的新增违规记录。
+	 */
+	public record ViolationExcess(ArchViolation violation, int actualCount, int maxAllowedCount) {
+	}
+
+	/**
+	 * 实测计数低于冻结上限、提示后续收紧的基线条目。
+	 */
+	public record ShrinkableEntry(BaselineEntry entry, int actualCount) {
+	}
+
+	/**
+	 * 棘轮比对汇总结果。
+	 */
+	public record ComparisonResult(List<ViolationExcess> newViolations, List<ShrinkableEntry> shrinkableEntries) {
+		/**
+		 * 判断当次扫描是否存在新增或超限违规。
+		 *
+		 * @return true 表示存在新增违规需阻断门禁
+		 */
+		public boolean hasNewViolations() {
+			return !newViolations.isEmpty();
+		}
+	}
+}

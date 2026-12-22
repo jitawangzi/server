@@ -1,0 +1,348 @@
+package cn.game.games.core.guard;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.lang.classfile.ClassFile;
+import java.lang.classfile.ClassModel;
+import java.lang.classfile.ClassTransform;
+import java.lang.classfile.CodeBuilder;
+import java.lang.classfile.CodeElement;
+import java.lang.classfile.CodeTransform;
+import java.lang.classfile.FieldModel;
+import java.lang.classfile.MethodModel;
+import java.lang.classfile.Opcode;
+import java.lang.classfile.TypeKind;
+import java.lang.classfile.instruction.FieldInstruction;
+import java.lang.constant.ClassDesc;
+import java.lang.constant.MethodTypeDesc;
+import java.lang.instrument.ClassFileTransformer;
+import java.security.ProtectionDomain;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
+import java.util.WeakHashMap;
+import java.util.concurrent.ConcurrentHashMap;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import cn.game.core.guard.GuardEnforcementMode;
+import cn.game.core.base.ServerContext;
+
+/**
+ * 基于 JDK 25 {@code java.lang.classfile} 的玩家模块字段访问字节码转换器。
+ * 仅对 {@code BasePlayerModule} 子类（含 {@code lambda$*} 合成方法，跳过基类本体、构造器与桥接方法）
+ * 访问子类业务字段的 {@code PUTFIELD}/{@code GETFIELD} 织入串行域守卫调用，全程禁止调用 {@code Class.forName}。
+ */
+public final class ModuleFieldAccessTransformer implements ClassFileTransformer {
+
+	private static final Logger log = LoggerFactory.getLogger(ModuleFieldAccessTransformer.class);
+
+	/** 模块基类内部名 */
+	public static final String BASE_MODULE_INTERNAL = "cn/game/games/core/BasePlayerModule";
+	/** 守卫钩子类描述符 */
+	private static final ClassDesc GUARD_CLASS_DESC = ClassDesc.of("cn.game.games.core.guard.ModuleFieldAccessGuard");
+	/** 守卫钩子方法签名 (Object, String, String) -> void */
+	private static final MethodTypeDesc GUARD_METHOD_DESC = MethodTypeDesc.ofDescriptor("(Ljava/lang/Object;Ljava/lang/String;Ljava/lang/String;)V");
+
+	/** 基类 7 个受框架直接管理的字段集合，元数据解析失败时用作兜底过滤 */
+	public static final Set<String> BASE_MODULE_FRAMEWORK_FIELDS = Set.of(
+			"log",
+			"player",
+			"playerId",
+			"defaultDbMapperClass",
+			"defaultSelectMethodName",
+			"tableCount",
+			"initial");
+
+	/** 缺失字节码元数据时的缓存哨兵 */
+	private static final ClassMeta UNKNOWN_META = new ClassMeta(null, Collections.emptySet(), true);
+	/** 无类加载器（Bootstrap）时的缓存键 */
+	private static final ClassLoader BOOTSTRAP_SENTINEL = new ClassLoader(null) {
+	};
+
+	/** 按类加载器隔离的轻量字节码元数据缓存，防止内存泄漏 */
+	private static final Map<ClassLoader, ConcurrentHashMap<String, ClassMeta>> META_CACHE_BY_LOADER =
+			Collections.synchronizedMap(new WeakHashMap<>());
+	/** 按类加载器隔离的子类判定结果缓存 */
+	private static final Map<ClassLoader, ConcurrentHashMap<String, Boolean>> SUBCLASS_CACHE_BY_LOADER =
+			Collections.synchronizedMap(new WeakHashMap<>());
+
+	/** 复用无状态 ClassFile 解析与构建器实例 */
+	private static final ClassFile CLASS_FILE = ClassFile.of();
+
+	@Override
+	public byte[] transform(
+			ClassLoader loader,
+			String className,
+			Class<?> classBeingRedefined,
+			ProtectionDomain protectionDomain,
+			byte[] classfileBuffer) {
+		if (GuardEnforcementMode.resolveWriteMode(ServerContext.getInstance().getRunMode()) == GuardEnforcementMode.DISABLED) {
+			return null;
+		}
+		if (className == null || classfileBuffer == null || classfileBuffer.length == 0) {
+			return null;
+		}
+		// 严格跳过基类本体，避免初始化及基类框架字段内部读写产生递归或误判
+		if (BASE_MODULE_INTERNAL.equals(className)) {
+			return null;
+		}
+		// 仅关注业务包与测试守卫包下的潜在 BasePlayerModule 子类，避免对 JDK/第三方框架做多余资源读取
+		if (!className.startsWith("cn/game/")) {
+			return null;
+		}
+		try {
+			ClassModel model = CLASS_FILE.parse(classfileBuffer);
+			cacheParsedMeta(loader, className, model);
+			if (!isBasePlayerModuleSubclass(loader, className)) {
+				return null;
+			}
+			boolean[] modified = new boolean[] { false };
+			ClassTransform classTransform = ClassTransform.transformingMethods(
+					this::shouldTransformMethod,
+					(methodBuilder, methodElement) -> {
+						if (methodElement instanceof java.lang.classfile.CodeModel codeModel) {
+							methodBuilder.transformCode(codeModel, new FieldGuardCodeTransform(loader, modified));
+						} else {
+							methodBuilder.with(methodElement);
+						}
+					});
+			byte[] transformed = CLASS_FILE.transformClass(model, classTransform);
+			return modified[0] ? transformed : null;
+		} catch (Throwable t) {
+			// 单类解析或织入异常仅记录告警并跳过，防止阻塞其他模块或 JVM 类加载
+			log.warn("字节码守卫转换类失败，已跳过 class={}", className, t);
+			return null;
+		}
+	}
+
+	/**
+	 * 判定目标方法是否需要织入字段访问守卫。
+	 * 跳过构造器、静态初始化块及编译器桥接方法，保留包含 {@code ACC_SYNTHETIC} 的 {@code lambda$*} 闭包方法体。
+	 *
+	 * @param method 待检查方法模型
+	 * @return true 表示需要织入
+	 */
+	private boolean shouldTransformMethod(MethodModel method) {
+		String methodName = method.methodName().stringValue();
+		if ("<init>".equals(methodName) || "<clinit>".equals(methodName)) {
+			return false;
+		}
+		int flags = method.flags().flagsMask();
+		if ((flags & ClassFile.ACC_BRIDGE) != 0) {
+			return false;
+		}
+		if ((flags & ClassFile.ACC_ABSTRACT) != 0 || (flags & ClassFile.ACC_NATIVE) != 0) {
+			return false;
+		}
+		return true;
+	}
+
+	/**
+	 * 通过 {@link ClassLoader#getResource(String)} 解析并判断目标类是否为 {@code BasePlayerModule} 子类。
+	 *
+	 * @param loader 目标类加载器
+	 * @param internalName 目标类内部名（使用 {@code /} 分隔）
+	 * @return true 表示严格继承自 {@code BasePlayerModule}（不含基类自身）
+	 */
+	boolean isBasePlayerModuleSubclass(ClassLoader loader, String internalName) {
+		if (internalName == null || internalName.isEmpty() || BASE_MODULE_INTERNAL.equals(internalName)) {
+			return false;
+		}
+		if (internalName.startsWith("java/") || internalName.startsWith("javax/")
+				|| internalName.startsWith("jdk/") || internalName.startsWith("sun/")) {
+			return false;
+		}
+		ConcurrentHashMap<String, Boolean> cache = subclassCache(loader);
+		Boolean cached = cache.get(internalName);
+		if (cached != null) {
+			return cached;
+		}
+		boolean result = checkSubclassChain(loader, internalName, new HashSet<>());
+		cache.put(internalName, result);
+		return result;
+	}
+
+	private boolean checkSubclassChain(ClassLoader loader, String internalName, Set<String> visited) {
+		String cursor = internalName;
+		while (cursor != null && !"java/lang/Object".equals(cursor) && visited.add(cursor)) {
+			if (BASE_MODULE_INTERNAL.equals(cursor)) {
+				return true;
+			}
+			ClassMeta meta = loadMeta(loader, cursor);
+			if (meta == UNKNOWN_META || meta.superInternalName == null) {
+				return false;
+			}
+			if (BASE_MODULE_INTERNAL.equals(meta.superInternalName)) {
+				return true;
+			}
+			cursor = meta.superInternalName;
+		}
+		return false;
+	}
+
+	/**
+	 * 沿字节码父类链解析字段真实声明类。
+	 *
+	 * @param loader 目标类加载器
+	 * @param ownerInternal 字段访问指令携带的类内部名
+	 * @param fieldName 字段名
+	 * @param fieldDesc 字段描述符
+	 * @return 实际声明该字段的类内部名；元数据缺失时返回 null
+	 */
+	String resolveDeclaringClass(ClassLoader loader, String ownerInternal, String fieldName, String fieldDesc) {
+		String fieldKey = fieldName + ":" + fieldDesc;
+		String cursor = ownerInternal;
+		Set<String> visited = new HashSet<>();
+		while (cursor != null && !"java/lang/Object".equals(cursor) && visited.add(cursor)) {
+			ClassMeta meta = loadMeta(loader, cursor);
+			if (meta == UNKNOWN_META) {
+				return null;
+			}
+			if (meta.declaredFields.contains(fieldKey)) {
+				return cursor;
+			}
+			cursor = meta.superInternalName;
+		}
+		return null;
+	}
+
+	private ClassMeta loadMeta(ClassLoader loader, String internalName) {
+		ConcurrentHashMap<String, ClassMeta> cache = metaCache(loader);
+		ClassMeta cached = cache.get(internalName);
+		if (cached != null) {
+			return cached;
+		}
+		ClassLoader effectiveLoader = loader != null ? loader : ClassLoader.getSystemClassLoader();
+		String resourcePath = internalName + ".class";
+		try (InputStream is = effectiveLoader != null ? effectiveLoader.getResourceAsStream(resourcePath) : null) {
+			if (is == null) {
+				cache.put(internalName, UNKNOWN_META);
+				return UNKNOWN_META;
+			}
+			byte[] bytes = is.readAllBytes();
+			ClassModel model = CLASS_FILE.parse(bytes);
+			ClassMeta meta = extractMeta(model);
+			cache.put(internalName, meta);
+			return meta;
+		} catch (IOException | RuntimeException e) {
+			// 动态类或隐藏类缺少类文件资源时缓存 UNKNOWN，避免重复 IO 与异常干扰
+			log.warn("读取字节码元数据失败，已按 UNKNOWN 缓存 class={}", internalName, e);
+			cache.put(internalName, UNKNOWN_META);
+			return UNKNOWN_META;
+		}
+	}
+
+	private void cacheParsedMeta(ClassLoader loader, String internalName, ClassModel model) {
+		ConcurrentHashMap<String, ClassMeta> cache = metaCache(loader);
+		ClassMeta parsed = extractMeta(model);
+		// 允许后续真实解析到的字节码元数据覆盖此前因资源缺失写入的 UNKNOWN_META 占位
+		cache.compute(internalName, (key, existing) -> (existing == null || existing == UNKNOWN_META) ? parsed : existing);
+	}
+
+	private static ClassMeta extractMeta(ClassModel model) {
+		String superName = model.superclass().map(c -> c.asInternalName()).orElse(null);
+		Set<String> fields = new HashSet<>();
+		for (FieldModel field : model.fields()) {
+			fields.add(field.fieldName().stringValue() + ":" + field.fieldType().stringValue());
+		}
+		return new ClassMeta(superName, fields, false);
+	}
+
+	private static ConcurrentHashMap<String, ClassMeta> metaCache(ClassLoader loader) {
+		ClassLoader key = loader != null ? loader : BOOTSTRAP_SENTINEL;
+		synchronized (META_CACHE_BY_LOADER) {
+			return META_CACHE_BY_LOADER.computeIfAbsent(key, ignored -> new ConcurrentHashMap<>());
+		}
+	}
+
+	private static ConcurrentHashMap<String, Boolean> subclassCache(ClassLoader loader) {
+		ClassLoader key = loader != null ? loader : BOOTSTRAP_SENTINEL;
+		synchronized (SUBCLASS_CACHE_BY_LOADER) {
+			return SUBCLASS_CACHE_BY_LOADER.computeIfAbsent(key, ignored -> new ConcurrentHashMap<>());
+		}
+	}
+
+	/**
+	 * 轻量类字节码元数据，记录直接父类与当前类声明字段签名集合。
+	 */
+	private static final class ClassMeta {
+		/** 直接父类内部名 */
+		private final String superInternalName;
+		/** 当前类声明字段签名（name:desc）集合 */
+		private final Set<String> declaredFields;
+		/** 是否为未找到字节码资源的未知占位节点 */
+		private final boolean unknown;
+
+		private ClassMeta(String superInternalName, Set<String> declaredFields, boolean unknown) {
+			this.superInternalName = superInternalName;
+			this.declaredFields = declaredFields;
+			this.unknown = unknown;
+		}
+	}
+
+	/**
+	 * 方法字节码转换器，拦截属于 {@code BasePlayerModule} 子类业务字段的 {@code PUTFIELD}/{@code GETFIELD}。
+	 */
+	private final class FieldGuardCodeTransform implements CodeTransform {
+		/** 目标类加载器 */
+		private final ClassLoader loader;
+		/** 标记当前类是否发生实质织入 */
+		private final boolean[] modified;
+
+		private FieldGuardCodeTransform(ClassLoader loader, boolean[] modified) {
+			this.loader = loader;
+			this.modified = modified;
+		}
+
+		@Override
+		public void accept(CodeBuilder builder, CodeElement element) {
+			if (!(element instanceof FieldInstruction fieldInst)) {
+				builder.with(element);
+				return;
+			}
+			Opcode opcode = fieldInst.opcode();
+			if (opcode != Opcode.PUTFIELD && opcode != Opcode.GETFIELD) {
+				builder.with(element);
+				return;
+			}
+			String fieldOwner = fieldInst.owner().asInternalName();
+			if (!isBasePlayerModuleSubclass(loader, fieldOwner)) {
+				builder.with(element);
+				return;
+			}
+			String fieldName = fieldInst.name().stringValue();
+			String fieldDesc = fieldInst.type().stringValue();
+			String declaringClass = resolveDeclaringClass(loader, fieldOwner, fieldName, fieldDesc);
+			// 基类框架字段（以及元数据缺失且命中基类 7 字段名时）一律跳过，避免拦截框架基础设施字段
+			if (BASE_MODULE_INTERNAL.equals(declaringClass)
+					|| (declaringClass == null && BASE_MODULE_FRAMEWORK_FIELDS.contains(fieldName))) {
+				builder.with(element);
+				return;
+			}
+
+			String ownerDisplay = fieldOwner.replace('/', '.');
+			if (opcode == Opcode.PUTFIELD) {
+				// 使用局部槽位暂存写入值，统一兼容 Category-1 与 Category-2（long/double）双槽位栈平衡
+				TypeKind kind = TypeKind.fromDescriptor(fieldDesc).asLoadable();
+				int valueSlot = builder.allocateLocal(kind);
+				builder.storeLocal(kind, valueSlot);
+				builder.dup();
+				builder.ldc(ownerDisplay);
+				builder.ldc(fieldName);
+				builder.invokestatic(GUARD_CLASS_DESC, "beforeWrite", GUARD_METHOD_DESC);
+				builder.loadLocal(kind, valueSlot);
+				builder.with(fieldInst);
+			} else {
+				builder.dup();
+				builder.ldc(ownerDisplay);
+				builder.ldc(fieldName);
+				builder.invokestatic(GUARD_CLASS_DESC, "beforeRead", GUARD_METHOD_DESC);
+				builder.with(fieldInst);
+			}
+			modified[0] = true;
+		}
+	}
+}

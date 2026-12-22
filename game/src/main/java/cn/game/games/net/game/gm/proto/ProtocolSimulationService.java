@@ -190,6 +190,7 @@ public class ProtocolSimulationService {
 			TraceBuilder traceBuilder = null;
 			ProtocolCaptureSession captureSession = null;
 			Throwable executionException = null;
+			cn.game.core.guard.ArchitectureInvariantError invariantError = null;
 			int finalErrorCode = 0;
 			List<String> warnings = new ArrayList<>();
 
@@ -207,18 +208,28 @@ public class ProtocolSimulationService {
 			}
 
 			try {
-				// (1) 采集前置快照
+				// 采集前置快照
 				if (req.isWithDiff()) {
 					try {
 						beforeSnapshot = explicitInspectService.captureModulesSnapshot(player, req.getDiffModules());
 					} catch (Throwable t) {
-						log.warn("模拟发包前置Diff快照采集异常 playerId={}", playerId, t);
-						warnings.add("前置Diff快照采集异常: " + t.getMessage());
+						cn.game.core.guard.ArchitectureInvariantError found = cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
+						if (found != null) {
+							log.error("模拟发包前置Diff快照触发架构不变量违背 playerId={} msg={} code={}",
+									playerId, finalMsgName, found.getInvariantCode(), found);
+							// 仅保存首个根因不变量错误，避免后续步骤覆盖真实源头
+							if (invariantError == null) {
+								invariantError = found;
+							}
+						} else {
+							log.warn("模拟发包前置Diff快照采集异常 playerId={}", playerId, t);
+							warnings.add("前置Diff快照采集异常: " + t.getMessage());
+						}
 					}
 				}
 
-				// (2) 开启隔离 Trace
-				if (req.isWithTrace()) {
+				// 开启隔离 Trace
+				if (invariantError == null && req.isWithTrace()) {
 					try {
 						traceBuilder = RequestTraceService.getInstance().beginForcedTrace(playerId, finalMsgId, finalMsgName, req.getSeq());
 					} catch (Throwable t) {
@@ -227,24 +238,35 @@ public class ProtocolSimulationService {
 					}
 				}
 
-				// (3) 挂载 ThreadLocal 捕获探针
-				captureSession = new ProtocolCaptureSession(playerId, finalClient, req.isMirrorToRealClient());
-				GameClient.beginThreadLocalCapture(captureSession);
-
-				// (4) 构造正式协议对象并经由 Dispatcher 分发
-				IProtocol<?> protocolObj = new ProtobufProtocol(finalMsgId, finalReqMessage, req.getSeq());
-				Dispatcher dispatcher = this.explicitDispatcher != null ? this.explicitDispatcher : new DispatcherImpl();
-				dispatcher.dispatch(finalClient, protocolObj);
+				// 仅在前置快照未违背架构不变量时继续进入真实协议分发
+				if (invariantError == null) {
+					captureSession = new ProtocolCaptureSession(playerId, finalClient, req.isMirrorToRealClient());
+					GameClient.beginThreadLocalCapture(captureSession);
+					IProtocol<?> protocolObj = new ProtobufProtocol(finalMsgId, finalReqMessage, req.getSeq());
+					Dispatcher dispatcher = this.explicitDispatcher != null ? this.explicitDispatcher : new DispatcherImpl();
+					dispatcher.dispatch(finalClient, protocolObj);
+				}
 
 			} catch (LogicException le) {
 				executionException = le;
 				finalErrorCode = le.getErrorCode();
 			} catch (Throwable t) {
-				executionException = t;
-				finalErrorCode = ErrorMsgEnum.unknown.getId();
-				log.warn("协议模拟业务执行抛出异常 playerId={} msg={}", playerId, finalMsgName, t);
+				cn.game.core.guard.ArchitectureInvariantError found = cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
+				if (found != null) {
+					log.error("协议模拟业务执行触发架构不变量违背 playerId={} msg={} code={}",
+							playerId, finalMsgName, found.getInvariantCode(), found);
+					if (invariantError == null) {
+						invariantError = found;
+					}
+					executionException = invariantError;
+					finalErrorCode = ErrorMsgEnum.unknown.getId();
+				} else {
+					executionException = t;
+					finalErrorCode = ErrorMsgEnum.unknown.getId();
+					log.warn("协议模拟业务执行抛出异常 playerId={} msg={}", playerId, finalMsgName, t);
+				}
 			} finally {
-				// 严格无条件清理探针与 Trace 上下文 (EX-06, INV-CAPTURE-HOOK-CLEANUP)
+				// 严格无条件清理探针与 Trace 上下文
 				GameClient.endThreadLocalCapture();
 				if (isSandboxPlayer && !prevSandboxMuted) {
 					cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.setSandboxThreadMuted(false);
@@ -266,20 +288,43 @@ public class ProtocolSimulationService {
 						Map<String, Object> afterSnapshot = explicitInspectService.captureModulesSnapshot(player, req.getDiffModules());
 						diffList = GmStateDiffUtil.computeNestedDiff(beforeSnapshot, afterSnapshot);
 					} catch (Throwable t) {
-						log.warn("模拟发包后置Diff快照比对异常 playerId={}", playerId, t);
-						warnings.add("后置Diff快照比对异常: " + t.getMessage());
+						cn.game.core.guard.ArchitectureInvariantError found = cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
+						if (found != null) {
+							log.error("模拟发包后置Diff快照触发架构不变量违背 playerId={} msg={} code={}",
+									playerId, finalMsgName, found.getInvariantCode(), found);
+							if (invariantError == null) {
+								invariantError = found;
+							}
+						} else {
+							log.warn("模拟发包后置Diff快照比对异常 playerId={}", playerId, t);
+							warnings.add("后置Diff快照比对异常: " + t.getMessage());
+						}
 					}
 				}
 
-				// 整理捕获包结果
-				Map<String, Object> outcome = assembleOutcome(playerId, finalMsgId, finalMsgName, req.getSeq(),
-						finalReqMessage, captureSession, finalErrorCode, executionException, traceRecord, diffList, warnings, elapsedMs(invokeStartNs));
-				future.complete(outcome);
+				// 命中不变量错误时通过 completeExceptionally 立即唤醒等待方并跳过常规成功回包组装
+				if (invariantError != null) {
+					future.completeExceptionally(invariantError);
+				} else {
+					Map<String, Object> outcome = assembleOutcome(playerId, finalMsgId, finalMsgName, req.getSeq(),
+							finalReqMessage, captureSession, finalErrorCode, executionException, traceRecord, diffList, warnings, elapsedMs(invokeStartNs));
+					future.complete(outcome);
+				}
 			}
 		});
 
 		try {
 			return future.get(timeoutMs, TimeUnit.MILLISECONDS);
+		} catch (java.util.concurrent.ExecutionException ee) {
+			cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(ee);
+			if (invariant != null) {
+				log.error("协议模拟异步执行解包到架构不变量违背，原样重抛 playerId={} msgId={} code={}",
+						playerId, HexUtil.toHexString(msgId), invariant.getInvariantCode(), invariant);
+				throw invariant;
+			}
+			log.warn("协议模拟异步执行异常 playerId={}", playerId, ee);
+			return failResult(playerId, msgId, msgName, req.getSeq(),
+					ErrorMsgEnum.unknown.getId(), "执行异常: " + ee.getMessage(), requestMessage, elapsedMs(startNs));
 		} catch (TimeoutException te) {
 			log.warn("协议模拟等待邮箱执行超时 playerId={} msgId={}", playerId, HexUtil.toHexString(msgId));
 			return failResult(playerId, msgId, msgName, req.getSeq(),
@@ -335,6 +380,8 @@ public class ProtocolSimulationService {
 		@SuppressWarnings("unchecked")
 		Map<String, Object>[] attemptResults = new Map[n];
 		AtomicInteger baseSeq = new AtomicInteger(Math.max(1, baseReq.getSeq()));
+		java.util.concurrent.atomic.AtomicReference<cn.game.core.guard.ArchitectureInvariantError> firstInvariantError =
+				new java.util.concurrent.atomic.AtomicReference<>();
 
 		for (int i = 0; i < n; i++) {
 			final int index = i;
@@ -354,7 +401,14 @@ public class ProtocolSimulationService {
 					cloned.setTimeoutMs(baseReq.getTimeoutMs());
 					attemptResults[index] = invoke(cloned);
 				} catch (Throwable t) {
-					log.warn("并发协议测试工作线程异常 idx={} playerId={}", index, playerId, t);
+					cn.game.core.guard.ArchitectureInvariantError found = cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
+					if (found != null) {
+						firstInvariantError.compareAndSet(null, found);
+						log.error("并发协议测试工作线程捕获架构不变量违背 idx={} playerId={} code={}",
+								index, playerId, found.getInvariantCode(), found);
+					} else {
+						log.warn("并发协议测试工作线程异常 idx={} playerId={}", index, playerId, t);
+					}
 					attemptResults[index] = failResult(playerId, baseReq.resolveMsgId(), baseReq.getMsgName(), index + 1,
 							ErrorMsgEnum.unknown.getId(), "并发执行异常: " + t.getMessage(), null, 0L);
 				} finally {
@@ -371,6 +425,13 @@ public class ProtocolSimulationService {
 		} catch (InterruptedException ie) {
 			Thread.currentThread().interrupt();
 			log.warn("等待并发协议连发测试完成被中断 playerId={}", playerId, ie);
+		}
+
+		cn.game.core.guard.ArchitectureInvariantError concurrentInvariant = firstInvariantError.get();
+		if (concurrentInvariant != null) {
+			log.error("并发协议连发测试存在架构不变量违背，原样重抛 playerId={} code={}",
+					playerId, concurrentInvariant.getInvariantCode(), concurrentInvariant);
+			throw concurrentInvariant;
 		}
 
 		Map<String, Object> afterState = captureSnapshotSafe(player, monitorModules);
@@ -458,6 +519,12 @@ public class ProtocolSimulationService {
 				}
 			}
 		} catch (Throwable t) {
+			cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
+			if (invariant != null) {
+				log.error("并发测试采集快照触发架构不变量违背，原样重抛 playerId={} code={}",
+						player.getPlayerId(), invariant.getInvariantCode(), invariant);
+				throw invariant;
+			}
 			log.warn("并发测试采集玩家模块快照异常 playerId={}", player.getPlayerId(), t);
 		}
 		return Collections.emptyMap();

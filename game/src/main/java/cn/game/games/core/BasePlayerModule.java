@@ -68,17 +68,47 @@ public abstract class BasePlayerModule implements Comparable<BasePlayerModule>, 
 
 	public final void initDefault(Player player) {
 		if (!this.initial) {
-			this.player = player;
-			this.playerId = player.getPlayerId();
-			setDefaultDbMapperClass();
-			setDefaultSelectMethodName();
-			if (this instanceof EventHandler) {
-				player.registerEventHandler((PlayerEventHandler) this);
-			}
-			init();
-			initAfter();
-			initial = true;
+			cn.game.core.guard.MailboxExecutionScope.runWithExemption(cn.game.core.guard.ExemptionReason.INIT_AND_LOAD, () -> {
+				this.player = player;
+				this.playerId = player.getPlayerId();
+				setDefaultDbMapperClass();
+				setDefaultSelectMethodName();
+				if (this instanceof EventHandler) {
+					player.registerEventHandler((PlayerEventHandler) this);
+				}
+				init();
+				initAfter();
+				initial = true;
+			});
 		}
+	}
+
+	/**
+	 * 供运行时守卫判断当前模块是否已完成初始化。
+	 *
+	 * @return true 表示已完成初始化
+	 */
+	public final boolean isInitializedForGuard() {
+		return this.initial;
+	}
+
+	/**
+	 * 供运行时守卫获取当前模块归属的玩家 ID。
+	 *
+	 * @return 归属玩家 ID
+	 */
+	public final long getOwnerPlayerId() {
+		return this.playerId;
+	}
+
+	/**
+	 * 供双域持久化审计采集器获取模块配置的独立表 Mapper 类数组副本。
+	 * 返回防御性克隆数组以防止外部调用方篡改模块内部配置。
+	 *
+	 * @return Mapper 类数组副本，未配置独立表时返回 null
+	 */
+	public final Class<?>[] getConfiguredDbMapperClasses() {
+		return this.defaultDbMapperClass == null ? null : this.defaultDbMapperClass.clone();
 	}
 
 	public void init() {
@@ -112,15 +142,17 @@ public abstract class BasePlayerModule implements Comparable<BasePlayerModule>, 
 	}
 
 	public final void loadFromDb(ListIterator<?> iterator) {
-		int nextIndex = iterator.nextIndex();
-		initFromDb(iterator);
-		initFromDbAfter();
-		int nextIndexAfter = iterator.nextIndex();
-		if (nextIndexAfter - nextIndex != tableCount) {
-			String error = MessageFormat.format("PlayerModule[{0}]tableCount count[{1}] Iterator count[{2}]",
-					this.getClass().getSimpleName(), tableCount, (nextIndexAfter - nextIndex));
-			throw new IllegalArgumentException(error);
-		}
+		cn.game.core.guard.MailboxExecutionScope.runWithExemption(cn.game.core.guard.ExemptionReason.INIT_AND_LOAD, () -> {
+			int nextIndex = iterator.nextIndex();
+			initFromDb(iterator);
+			initFromDbAfter();
+			int nextIndexAfter = iterator.nextIndex();
+			if (nextIndexAfter - nextIndex != tableCount) {
+				String error = MessageFormat.format("PlayerModule[{0}]tableCount count[{1}] Iterator count[{2}]",
+						this.getClass().getSimpleName(), tableCount, (nextIndexAfter - nextIndex));
+				throw new IllegalArgumentException(error);
+			}
+		});
 	}
 
 	public final void initDbTasks(List<DbTask> dbTasks) {
@@ -265,6 +297,12 @@ public abstract class BasePlayerModule implements Comparable<BasePlayerModule>, 
 						Object value = field.get(this);
 						snapshot.put(field.getName(), toInspectValue(value, 0, activeAncestors));
 					} catch (Throwable e) {
+						cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(e);
+						if (invariant != null) {
+							log.error("读取模块只读快照字段触发架构不变量违背 module={} field={} playerId={} code={}",
+									this.getClass().getSimpleName(), field.getName(), this.playerId, invariant.getInvariantCode(), invariant);
+							throw invariant;
+						}
 						log.warn("读取模块只读快照字段失败 module={} field={}", this.getClass().getSimpleName(), field.getName(), e);
 						snapshot.put(field.getName(), Map.of("_inspectError", formatInspectError(e)));
 					}
@@ -407,6 +445,12 @@ public abstract class BasePlayerModule implements Comparable<BasePlayerModule>, 
 			}
 			return convertPojoSnapshot(value, depth, activeAncestors);
 		} catch (Throwable e) {
+			cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(e);
+			if (invariant != null) {
+				log.error("转换模块字段快照触发架构不变量违背 module={} valueType={} playerId={} code={}",
+						this.getClass().getSimpleName(), value.getClass().getName(), this.playerId, invariant.getInvariantCode(), invariant);
+				throw invariant;
+			}
 			log.warn("转换模块字段快照异常 module={} valueType={}", this.getClass().getSimpleName(), value.getClass().getName(), e);
 			return Map.of("_inspectError", formatInspectError(e));
 		} finally {
@@ -427,6 +471,12 @@ public abstract class BasePlayerModule implements Comparable<BasePlayerModule>, 
 			try {
 				result.put(key, toInspectValue(entry.getValue(), depth + 1, activeAncestors));
 			} catch (Throwable e) {
+				cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(e);
+				if (invariant != null) {
+					log.error("转换Map快照元素触发架构不变量违背 module={} key={} playerId={} code={}",
+							this.getClass().getSimpleName(), key, this.playerId, invariant.getInvariantCode(), invariant);
+					throw invariant;
+				}
 				log.warn("转换Map快照元素异常 module={} key={}", this.getClass().getSimpleName(), key, e);
 				result.put(key, Map.of("_inspectError", formatInspectError(e)));
 			}
@@ -447,6 +497,12 @@ public abstract class BasePlayerModule implements Comparable<BasePlayerModule>, 
 			try {
 				result.add(toInspectValue(item, depth + 1, activeAncestors));
 			} catch (Throwable e) {
+				cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(e);
+				if (invariant != null) {
+					log.error("转换集合快照元素触发架构不变量违背 module={} index={} playerId={} code={}",
+							this.getClass().getSimpleName(), count, this.playerId, invariant.getInvariantCode(), invariant);
+					throw invariant;
+				}
 				log.warn("转换集合快照元素异常 module={} index={}", this.getClass().getSimpleName(), count, e);
 				result.add(Map.of("_inspectError", formatInspectError(e)));
 			}
@@ -463,6 +519,12 @@ public abstract class BasePlayerModule implements Comparable<BasePlayerModule>, 
 			try {
 				result.add(toInspectValue(Array.get(array, i), depth + 1, activeAncestors));
 			} catch (Throwable e) {
+				cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(e);
+				if (invariant != null) {
+					log.error("转换数组快照元素触发架构不变量违背 module={} index={} playerId={} code={}",
+							this.getClass().getSimpleName(), i, this.playerId, invariant.getInvariantCode(), invariant);
+					throw invariant;
+				}
 				log.warn("转换数组快照元素异常 module={} index={}", this.getClass().getSimpleName(), i, e);
 				result.add(Map.of("_inspectError", formatInspectError(e)));
 			}
@@ -502,6 +564,13 @@ public abstract class BasePlayerModule implements Comparable<BasePlayerModule>, 
 					Object fv = field.get(pojo);
 					result.put(field.getName(), toInspectValue(fv, depth + 1, activeAncestors));
 				} catch (Throwable e) {
+					cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(e);
+					if (invariant != null) {
+						log.error("读取对象快照字段触发架构不变量违背 module={} type={} field={} playerId={} code={}",
+								this.getClass().getSimpleName(), pojo.getClass().getSimpleName(), field.getName(),
+								this.playerId, invariant.getInvariantCode(), invariant);
+						throw invariant;
+					}
 					log.warn("读取对象快照字段异常 module={} type={} field={}", this.getClass().getSimpleName(),
 							pojo.getClass().getSimpleName(), field.getName(), e);
 					result.put(field.getName(), Map.of("_inspectError", formatInspectError(e)));
@@ -536,12 +605,35 @@ public abstract class BasePlayerModule implements Comparable<BasePlayerModule>, 
 		if (cn.game.games.net.game.gm.GmSecurityPolicy.currentRunMode().isProduction()) {
 			throw new cn.game.core.exception.LogicException(cn.game.protocol.manual.ErrorMsgEnum.production_gm_not_allow.ID, "生产环境禁止执行模块重置");
 		}
+		if (this.playerId > 0L && cn.game.core.guard.MailboxExecutionScope.currentEntityId() == null) {
+			try {
+				return cn.game.core.guard.MailboxExecutionScope.callWithEntity(this.playerId, this::resetForTestInternal);
+			} catch (RuntimeException | Error e) {
+				throw e;
+			} catch (Exception e) {
+				log.warn("重置模块状态异常 module={} playerId={}", this.getClass().getSimpleName(), this.playerId, e);
+				throw new RuntimeException("重置模块状态异常", e);
+			}
+		}
+		return resetForTestInternal();
+	}
+
+	@SuppressWarnings("unchecked")
+	private Map<String, Object> resetForTestInternal() {
 		cn.game.games.net.game.helper.PlayerWriteGuard.Scope guard = null;
 		if (player != null) {
 			try {
 				guard = cn.game.games.net.game.helper.PlayerWriteGuard.begin(player);
 			} catch (Throwable e) {
-				// 未在PlayerSaveCoordinator登记的轻量测试实例降级直接执行
+				cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(e);
+				if (invariant != null) {
+					log.error("resetForTest 触发架构不变量违背 module={} playerId={} code={}",
+							this.getClass().getSimpleName(), this.playerId, invariant.getInvariantCode(), invariant);
+					throw invariant;
+				}
+				// 未在PlayerSaveCoordinator登记的轻量测试实例降级直接执行，但保留告警日志以便追溯
+				log.warn("未在 PlayerSaveCoordinator 登记的测试实例跳过写保护 module={} playerId={}",
+						this.getClass().getSimpleName(), this.playerId, e);
 			}
 		}
 		try (cn.game.games.net.game.helper.PlayerWriteGuard.Scope ignored = guard) {

@@ -32,6 +32,14 @@ public class SandboxResetter {
         if (player == null) {
             return;
         }
+        if (cn.game.core.guard.MailboxExecutionScope.currentEntityId() == null) {
+            cn.game.core.guard.MailboxExecutionScope.runWithEntity(player.getPlayerId(), () -> resetModulesInternal(player, moduleNames));
+            return;
+        }
+        resetModulesInternal(player, moduleNames);
+    }
+
+    private static void resetModulesInternal(Player player, String... moduleNames) {
         Map<String, BasePlayerModule> modules = player.getModules();
         if (modules == null || modules.isEmpty()) {
             return;
@@ -65,6 +73,12 @@ public class SandboxResetter {
                 try {
                     module.resetForTest();
                 } catch (Throwable t) {
+                    cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
+                    if (invariant != null) {
+                        log.error("重置模块状态触发架构不变量违背 playerId={} module={} code={}",
+                                player.getPlayerId(), simpleName, invariant.getInvariantCode(), invariant);
+                        throw invariant;
+                    }
                     log.warn("重置模块状态警告: playerId={} module={}", player.getPlayerId(), simpleName, t);
                 }
             }
@@ -73,6 +87,12 @@ public class SandboxResetter {
         try {
             ConditionSatisfier.setSandboxGuildContext(player, 0L);
         } catch (Throwable t) {
+            cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
+            if (invariant != null) {
+                log.error("重置沙盒公会上下文触发架构不变量违背 playerId={} code={}",
+                        player.getPlayerId(), invariant.getInvariantCode(), invariant);
+                throw invariant;
+            }
             log.warn("重置沙盒公会上下文警告: playerId={}", player.getPlayerId(), t);
         }
 

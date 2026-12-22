@@ -1,0 +1,590 @@
+package cn.game.games.core.guard;
+
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import com.google.protobuf.Descriptors;
+import com.google.protobuf.Message;
+import com.google.protobuf.Parser;
+
+import cn.game.core.base.RunMode;
+import cn.game.core.base.ServerContext;
+import cn.game.core.guard.ArchitectureGuardExempt;
+import cn.game.core.guard.ArchitectureInvariantError;
+import cn.game.core.guard.ExemptionReason;
+import cn.game.core.guard.GuardEnforcementMode;
+import cn.game.core.guard.MailboxExecutionScope;
+import cn.game.core.net.protocol.IProtocol;
+import cn.game.core.net.socket.handler.BaseHandler;
+import cn.game.games.cache.entity.Player;
+import cn.game.games.core.BasePlayerModule;
+import cn.game.games.net.game.handler.GmBaseHandler;
+import cn.game.games.net.game.handler.ServerHandler;
+import cn.game.protocol.manual.OpType;
+import cn.game.protocol.protobuf.PbProtocol;
+import cn.game.protocol.protobuf.RewardMsg.RewardInfo;
+import cn.game.util.CborSnappyUtil;
+import cn.game.util.HexUtil;
+
+/**
+ * 七段请求链路运行时不变量审计器。
+ * 在非生产模式下校验主表 CBOR 冷读往返闭环、{@code PlayerWriteGuard} 写保护、
+ * 独立分表 {@code Mapper} {@code DAO} 写意图以及回包 {@link RewardInfo} 双向账本守恒。
+ */
+public final class RequestInvariantAuditor {
+
+	private static final Logger log = LoggerFactory.getLogger(RequestInvariantAuditor.class);
+
+	/** 主表 CBOR 冷读往返不一致不变量码 */
+	public static final String CODE_PERSISTENCE_ROUNDTRIP_MISMATCH = "PERSISTENCE_ROUNDTRIP_MISMATCH";
+	/** 独立分表字段发生变更但未调用关联 Mapper DAO 写方法不变量码 */
+	public static final String CODE_STANDALONE_TABLE_UNPERSISTED = "STANDALONE_TABLE_UNPERSISTED_MUTATION";
+	/** 回包奖励超出权威入账账本不变量码 */
+	public static final String CODE_REWARD_EXCEEDS_LEDGER = "REWARD_RESPONSE_EXCEEDS_LEDGER";
+	/** 主链路未通知奖励在含 RewardInfo 字段的回包中漏填不变量码 */
+	public static final String CODE_REWARD_OMITTED = "REWARD_RESPONSE_OMITTED";
+
+	/** 豁免审计的 4 个玩家生命周期协议 */
+	private static final Set<Integer> EXEMPT_LIFECYCLE_MSG_IDS = Set.of(
+			PbProtocol.PlayerLoginRequest_01000001,
+			PbProtocol.PlayerReconnecRequest_01000065,
+			PbProtocol.PlayerHeartbeatRequest_01000005,
+			PbProtocol.PlayerLogoutRequest_01000003);
+
+	/** 豁免审计的内部/管理模块号（高 8 位）：ServerHandler=0x7d、GmBaseHandler=0x77、TestHandler=0x6f */
+	private static final Set<Integer> EXEMPT_MODULE_IDS = Set.of(0x7d, 0x77, 0x6f);
+
+	/** 当前线程活跃的最外层请求审计会话 */
+	private static final ThreadLocal<RequestAuditSession> ACTIVE_SESSION = new ThreadLocal<>();
+
+	/** 开发模式限频告警间隔（纳秒） */
+	private static final long DEV_LOG_INTERVAL_NANOS = 1_000_000_000L;
+	/** 按不变量码记录的上次开发模式告警时间 */
+	private static final ConcurrentHashMap<String, AtomicLong> LAST_DEV_LOG_BY_CODE = new ConcurrentHashMap<>();
+
+	private RequestInvariantAuditor() {
+	}
+
+	/**
+	 * 开启最外层请求审计会话。
+	 * 生产/压测模式、豁免协议/处理器、嵌套重入或无效玩家均立即返回 {@code null}。
+	 *
+	 * @param handler 当前协议处理器
+	 * @param player 目标玩家
+	 * @param protocol 请求协议对象
+	 * @return 新建的最外层会话；无需审计时返回 null
+	 */
+	public static RequestAuditSession beginRequest(BaseHandler handler, Player player, IProtocol<?> protocol) {
+		RunMode runMode = ServerContext.getInstance().getRunMode();
+		GuardEnforcementMode mode = GuardEnforcementMode.resolveRequestMode(runMode);
+		if (mode == GuardEnforcementMode.DISABLED) {
+			return null;
+		}
+		if (ACTIVE_SESSION.get() != null) {
+			// 嵌套子分发由最外层会话统一收口审计，避免提前清理会话状态
+			return null;
+		}
+		if (player == null || player.getPlayerId() <= 0L || protocol == null) {
+			return null;
+		}
+		int msgId = protocol.getMsgID();
+		if (isExemptRequest(handler, msgId)) {
+			return null;
+		}
+		RequestAuditSession session = new RequestAuditSession(player, msgId, protocol.getSeq(), mode);
+		captureBeforeSnapshots(session);
+		ACTIVE_SESSION.set(session);
+		return session;
+	}
+
+	/**
+	 * 标记当前请求已实际通过 {@code needProcess} 与 {@code checkExt} 进入业务 Invoker。
+	 *
+	 * @param writeGuardEntered 当前请求是否处于 {@code PlayerWriteGuard} 保护作用域内
+	 */
+	public static void markInvokerEntered(boolean writeGuardEntered) {
+		RequestAuditSession session = ACTIVE_SESSION.get();
+		if (session == null) {
+			return;
+		}
+		session.invokerEntered = true;
+		// 单调 OR 锁存，防止内层嵌套分发无写保护时覆写外层已确认的写保护标记
+		session.writeGuardEntered = session.writeGuardEntered || writeGuardEntered;
+	}
+
+	/**
+	 * 进入玩家事件传播作用域，隔离事件监听器级联发放或推送的衍生奖励。
+	 */
+	public static void enterEventDispatch() {
+		RequestAuditSession session = ACTIVE_SESSION.get();
+		if (session != null) {
+			session.eventDispatchDepth++;
+		}
+	}
+
+	/**
+	 * 退出玩家事件传播作用域，保证计数不会因异常变为负数。
+	 */
+	public static void exitEventDispatch() {
+		RequestAuditSession session = ACTIVE_SESSION.get();
+		if (session != null && session.eventDispatchDepth > 0) {
+			session.eventDispatchDepth--;
+		}
+	}
+
+	/**
+	 * 记录 {@code PlayerHelper.addResources} 真实入账的权威奖励清单。
+	 *
+	 * @param playerId 入账目标玩家 ID
+	 * @param rewards 真实产出的奖励列表
+	 * @param opType 业务操作类型
+	 * @param notify 是否已由调用方触发统一奖励推送
+	 */
+	public static void recordCreditedRewards(long playerId, List<RewardInfo> rewards, OpType opType, boolean notify) {
+		RequestAuditSession session = ACTIVE_SESSION.get();
+		if (session == null || !session.invokerEntered || session.player.getPlayerId() != playerId) {
+			return;
+		}
+		if (rewards == null || rewards.isEmpty()) {
+			return;
+		}
+		RewardLedgerNormalizer.accumulate(rewards, session.totalCreditedLedger);
+		// 仅将主链路未通知的直接奖励计入漏填核对账本，隔离事件级联衍生奖励
+		if (!notify && session.eventDispatchDepth == 0 && opType != OpType.Init) {
+			RewardLedgerNormalizer.accumulate(rewards, session.unnotifiedDirectLedger);
+		}
+	}
+
+	/**
+	 * 记录 {@code DAO} 写库意图（必须在沙盒免落库短路之前回调，兼容沙盒号段验收玩家）。
+	 *
+	 * @param mapperClass 操作的 Mapper 接口类
+	 * @param method 方法名
+	 * @param args 调用参数
+	 */
+	public static void recordDaoOperation(Class<?> mapperClass, String method, Object... args) {
+		RequestAuditSession session = ACTIVE_SESSION.get();
+		if (session == null || mapperClass == null || method == null) {
+			return;
+		}
+		String lower = method.toLowerCase(Locale.ROOT);
+		boolean isWriteMethod = !lower.startsWith("select")
+				&& !lower.startsWith("get")
+				&& !lower.startsWith("find")
+				&& !lower.startsWith("count");
+		if (isWriteMethod) {
+			session.recordedWriteMappers.add(mapperClass);
+		}
+	}
+
+	/**
+	 * 记录 {@code GameClient#sendProtocol} 出站数据包。
+	 * 必须位于早退分支之前调用；任何非零 {@code errorCode} 均先记录 {@code lastErrorCode}。
+	 *
+	 * @param playerId 接收方玩家 ID
+	 * @param msgId 出站协议 ID
+	 * @param seq 出站序号
+	 * @param data 序列化后的 Protobuf 字节数组
+	 * @param errorCode 出站错误码
+	 */
+	public static void recordOutboundPacket(long playerId, int msgId, int seq, byte[] data, int errorCode) {
+		RequestAuditSession session = ACTIVE_SESSION.get();
+		if (session == null || !session.invokerEntered || session.player.getPlayerId() != playerId) {
+			return;
+		}
+		// 无论后续是否忽略该包，非零错误码都必须优先落入会话以便终止成功态闭环核验
+		if (errorCode != 0) {
+			session.lastErrorCode = errorCode;
+			return;
+		}
+		if (msgId == PbProtocol.PlayerErrorPush_01000099
+				|| msgId == PbProtocol.SpendPush_55001501
+				|| msgId == PbProtocol.GoodsUpdatePush_55003501) {
+			return;
+		}
+		if (msgId == PbProtocol.RewardPush_55000501 || msgId == PbProtocol.RewardShowPush_55002501) {
+			// 仅在事件传播深度为 0 时允许推送抵扣主链路账本，防止事件衍生推送掩盖主响应漏填
+			if (session.eventDispatchDepth == 0 && data != null && data.length > 0) {
+				Message pushMsg = parseMessage(msgId, data);
+				if (pushMsg != null) {
+					Map<String, Long> pushed = RewardLedgerNormalizer.extractFromMessage(pushMsg);
+					RewardLedgerNormalizer.deduct(session.unnotifiedDirectLedger, pushed);
+				}
+			}
+			return;
+		}
+		String msgName = PbProtocol.idNameMap != null ? PbProtocol.idNameMap.get(msgId) : null;
+		if (msgName != null && msgName.contains("Push_")) {
+			return;
+		}
+		if (msgName != null && msgName.contains("Response")) {
+			session.responseCaptured = true;
+			session.responseMsgId = msgId;
+			session.responseMsgName = msgName;
+			Message respMsg = parseMessage(msgId, data != null ? data : new byte[0]);
+			if (respMsg != null) {
+				session.responseDescriptor = respMsg.getDescriptorForType();
+				Map<String, Long> respLedger = RewardLedgerNormalizer.extractFromMessage(respMsg);
+				for (Map.Entry<String, Long> entry : respLedger.entrySet()) {
+					session.responseRewardLedger.merge(entry.getKey(), entry.getValue(), Long::sum);
+				}
+			}
+		}
+	}
+
+	/**
+	 * 结束最外层请求审计会话并执行双域持久化闭环与奖励守恒对账。
+	 * 无论是否抛出异常，均无条件清理 {@link #ACTIVE_SESSION}。
+	 *
+	 * @param session 由 {@link #beginRequest(BaseHandler, Player, IProtocol)} 返回的会话对象
+	 * @param thrown 请求执行期抛出的异常，正常完成时为 null
+	 */
+	public static void endRequestAndVerify(RequestAuditSession session, Throwable thrown) {
+		if (session == null) {
+			return;
+		}
+		try {
+			if (thrown != null) {
+				return;
+			}
+			if (!session.invokerEntered || session.lastErrorCode != 0) {
+				return;
+			}
+			verifyRewardConservation(session);
+			verifyDualDomainPersistence(session);
+		} finally {
+			ACTIVE_SESSION.remove();
+		}
+	}
+
+	/**
+	 * 获取当前线程活跃的审计会话（仅供内部守卫或测试核验）。
+	 *
+	 * @return 当前会话，无活跃会话时返回 null
+	 */
+	public static RequestAuditSession currentSession() {
+		return ACTIVE_SESSION.get();
+	}
+
+	private static boolean isExemptRequest(BaseHandler handler, int msgId) {
+		if (EXEMPT_LIFECYCLE_MSG_IDS.contains(msgId)) {
+			return true;
+		}
+		int moduleId = (msgId >>> 24) & 0xFF;
+		if (EXEMPT_MODULE_IDS.contains(moduleId)) {
+			return true;
+		}
+		if (handler instanceof GmBaseHandler || handler instanceof ServerHandler) {
+			return true;
+		}
+		if (handler != null && handler.getClass().isAnnotationPresent(ArchitectureGuardExempt.class)) {
+			return true;
+		}
+		return false;
+	}
+
+	private static void captureBeforeSnapshots(RequestAuditSession session) {
+		Map<String, BasePlayerModule> modules = session.player.getModules();
+		if (modules == null || modules.isEmpty()) {
+			return;
+		}
+		MailboxExecutionScope.runWithExemption(ExemptionReason.GM_AND_INSPECT, () -> {
+			for (Map.Entry<String, BasePlayerModule> entry : modules.entrySet()) {
+				BasePlayerModule module = entry.getValue();
+				if (module == null) {
+					continue;
+				}
+				Map<String, Object> mainSnap = PersistenceAuditSnapshotter.extractMainDomainSnapshot(module);
+				if (mainSnap != null) {
+					session.beforeMainByModule.put(entry.getKey(), mainSnap);
+				}
+				Map<Class<?>, Map<String, Object>> standaloneSnap = PersistenceAuditSnapshotter.extractStandaloneByMapper(module);
+				if (!standaloneSnap.isEmpty()) {
+					session.beforeStandaloneByModule.put(entry.getKey(), standaloneSnap);
+				}
+			}
+		});
+	}
+
+	private static void verifyDualDomainPersistence(RequestAuditSession session) {
+		Map<String, BasePlayerModule> modules = session.player.getModules();
+		if (modules == null || modules.isEmpty()) {
+			return;
+		}
+		Map<String, BasePlayerModule> changedMainModules = new HashMap<>();
+		Map<String, Map<String, Object>> afterMainSnapshots = new HashMap<>();
+
+		MailboxExecutionScope.runWithExemption(ExemptionReason.GM_AND_INSPECT, () -> {
+			for (Map.Entry<String, BasePlayerModule> entry : modules.entrySet()) {
+				String key = entry.getKey();
+				BasePlayerModule module = entry.getValue();
+				if (module == null) {
+					continue;
+				}
+				Map<String, Object> beforeMain = session.beforeMainByModule.get(key);
+				if (beforeMain != null) {
+					Map<String, Object> afterMain = PersistenceAuditSnapshotter.extractMainDomainSnapshot(module);
+					if (afterMain != null && !Objects.equals(beforeMain, afterMain)) {
+						changedMainModules.put(key, module);
+						afterMainSnapshots.put(key, afterMain);
+					}
+				}
+				Map<Class<?>, Map<String, Object>> afterStandalone = PersistenceAuditSnapshotter.extractStandaloneByMapper(module);
+				Map<Class<?>, Map<String, Object>> beforeStandalone = session.beforeStandaloneByModule.getOrDefault(key, Map.of());
+				for (Map.Entry<Class<?>, Map<String, Object>> mapperEntry : afterStandalone.entrySet()) {
+					Class<?> mapperClass = mapperEntry.getKey();
+					Map<String, Object> afterFields = mapperEntry.getValue();
+					Map<String, Object> beforeFields = beforeStandalone.get(mapperClass);
+					if (!Objects.equals(beforeFields, afterFields) && !session.recordedWriteMappers.contains(mapperClass)) {
+						handleViolation(
+								session,
+								CODE_STANDALONE_TABLE_UNPERSISTED,
+								"msg=" + HexUtil.toHexString(session.msgId)
+										+ ", module=" + module.getClass().getSimpleName()
+										+ ", mapper=" + mapperClass.getSimpleName()
+										+ ", changedFields=" + diffKeys(beforeFields, afterFields));
+					}
+				}
+			}
+		});
+
+		if (changedMainModules.isEmpty()) {
+			return;
+		}
+		if (!session.writeGuardEntered) {
+			handleViolation(
+					session,
+					CODE_PERSISTENCE_ROUNDTRIP_MISMATCH,
+					"msg=" + HexUtil.toHexString(session.msgId)
+							+ ", modules=" + changedMainModules.keySet()
+							+ ", reason=主表状态发生变更但未进入 PlayerWriteGuard 保护作用域");
+			// 仅在 FAIL_FAST 模式下已抛错终止；WARN_ONLY 模式下继续执行 CBOR 冷读往返核验以暴露真实序列化缺陷
+		}
+
+		// 仅对本次发生变更的主表模块子集执行 CBOR+Snappy 压缩与冷读往返比对
+		byte[] compressed = captureCompressedSubset(changedMainModules);
+		HashMap<String, BasePlayerModule> reloaded = decompressSubset(compressed);
+		MailboxExecutionScope.runWithExemption(ExemptionReason.GM_AND_INSPECT, () -> {
+			for (Map.Entry<String, Map<String, Object>> entry : afterMainSnapshots.entrySet()) {
+				String key = entry.getKey();
+				Map<String, Object> afterMain = entry.getValue();
+				BasePlayerModule reloadedModule = reloaded != null ? reloaded.get(key) : null;
+				if (reloadedModule == null) {
+					handleViolation(
+							session,
+							CODE_PERSISTENCE_ROUNDTRIP_MISMATCH,
+							"msg=" + HexUtil.toHexString(session.msgId)
+									+ ", module=" + key
+									+ ", reason=CBOR 冷读重建后模块缺失");
+					continue;
+				}
+				Map<String, Object> reloadedMain = PersistenceAuditSnapshotter.extractMainDomainSnapshot(reloadedModule);
+				if (!Objects.equals(afterMain, reloadedMain)) {
+					handleViolation(
+							session,
+							CODE_PERSISTENCE_ROUNDTRIP_MISMATCH,
+							"msg=" + HexUtil.toHexString(session.msgId)
+									+ ", module=" + reloadedModule.getClass().getSimpleName()
+									+ ", diffFields=" + diffKeys(afterMain, reloadedMain));
+				}
+			}
+		});
+	}
+
+	private static byte[] captureCompressedSubset(Map<String, BasePlayerModule> changedMainModules) {
+		try {
+			return MailboxExecutionScope.callWithExemption(
+					ExemptionReason.SAVE_SNAPSHOT,
+					() -> CborSnappyUtil.compress(new HashMap<>(changedMainModules)));
+		} catch (Exception e) {
+			log.warn("主表审计子集 CBOR 压缩失败 modules={}", changedMainModules.keySet(), e);
+			throw new RuntimeException("主表审计子集 CBOR 压缩失败", e);
+		}
+	}
+
+	@SuppressWarnings("unchecked")
+	private static HashMap<String, BasePlayerModule> decompressSubset(byte[] compressed) {
+		try {
+			return MailboxExecutionScope.callWithExemption(
+					ExemptionReason.INIT_AND_LOAD,
+					() -> (HashMap<String, BasePlayerModule>) CborSnappyUtil.decompress(compressed));
+		} catch (Exception e) {
+			log.warn("主表审计子集 CBOR 冷读解压失败", e);
+			throw new RuntimeException("主表审计子集 CBOR 冷读解压失败", e);
+		}
+	}
+
+	private static void verifyRewardConservation(RequestAuditSession session) {
+		if (!session.responseCaptured) {
+			return;
+		}
+		for (Map.Entry<String, Long> entry : session.responseRewardLedger.entrySet()) {
+			String key = entry.getKey();
+			long respCount = entry.getValue() != null ? entry.getValue() : 0L;
+			long creditedCount = session.totalCreditedLedger.getOrDefault(key, 0L);
+			if (respCount > creditedCount) {
+				handleViolation(
+						session,
+						CODE_REWARD_EXCEEDS_LEDGER,
+						"msg=" + session.responseMsgName + "(" + HexUtil.toHexString(session.responseMsgId) + ")"
+								+ ", rewardKey=" + key
+								+ ", responseCount=" + respCount
+								+ ", creditedCount=" + creditedCount);
+			}
+		}
+		if (!session.unnotifiedDirectLedger.isEmpty()
+				&& session.responseRewardLedger.isEmpty()
+				&& RewardLedgerNormalizer.hasTopLevelRewardInfoField(session.responseDescriptor)) {
+			handleViolation(
+					session,
+					CODE_REWARD_OMITTED,
+					"msg=" + session.responseMsgName + "(" + HexUtil.toHexString(session.responseMsgId) + ")"
+							+ ", unnotifiedDirectLedger=" + session.unnotifiedDirectLedger);
+		}
+	}
+
+	private static void handleViolation(RequestAuditSession session, String invariantCode, String summary) {
+		long playerId = session.player.getPlayerId();
+		if (session.enforcementMode == GuardEnforcementMode.FAIL_FAST) {
+			throw new ArchitectureInvariantError(invariantCode, playerId, summary);
+		}
+		long nowNanos = System.nanoTime();
+		AtomicLong last = LAST_DEV_LOG_BY_CODE.computeIfAbsent(invariantCode, ignored -> new AtomicLong(0L));
+		long prev = last.get();
+		if (nowNanos - prev >= DEV_LOG_INTERVAL_NANOS && last.compareAndSet(prev, nowNanos)) {
+			log.error("[ARCHITECTURE_INVARIANT_VIOLATION] code={}, playerId={}, context={}", invariantCode, playerId, summary);
+		}
+	}
+
+	private static Message parseMessage(int msgId, byte[] data) {
+		if (PbProtocol.parsersMap == null) {
+			return null;
+		}
+		Parser<?> parser = PbProtocol.parsersMap.get(msgId);
+		if (parser == null) {
+			return null;
+		}
+		try {
+			Object parsed = parser.parseFrom(data);
+			return parsed instanceof Message msg ? msg : null;
+		} catch (Exception e) {
+			log.warn("审计器解析出站 Protobuf 包失败 msgId={}", HexUtil.toHexString(msgId), e);
+			return null;
+		}
+	}
+
+	private static Set<String> diffKeys(Map<String, Object> left, Map<String, Object> right) {
+		Set<String> diffs = new HashSet<>();
+		Set<String> allKeys = new HashSet<>();
+		if (left != null) {
+			allKeys.addAll(left.keySet());
+		}
+		if (right != null) {
+			allKeys.addAll(right.keySet());
+		}
+		for (String key : allKeys) {
+			Object lv = left != null ? left.get(key) : null;
+			Object rv = right != null ? right.get(key) : null;
+			if (!Objects.equals(lv, rv)) {
+				diffs.add(key);
+			}
+		}
+		return diffs;
+	}
+
+	/**
+	 * 单次最外层业务请求的运行时审计上下文。
+	 */
+	public static final class RequestAuditSession {
+		/** 当前请求归属玩家 */
+		private final Player player;
+		/** 请求协议 ID */
+		private final int msgId;
+		/** 请求协议序号 */
+		private final int seq;
+		/** 本次请求生效的审计强度 */
+		private final GuardEnforcementMode enforcementMode;
+		/** 是否实际进入业务 Invoker（排除重复 seq 重放及前置拦截） */
+		private boolean invokerEntered;
+		/** 是否进入 PlayerWriteGuard 保护作用域 */
+		private boolean writeGuardEntered;
+		/** 当前请求内事件传播嵌套深度 */
+		private int eventDispatchDepth;
+		/** 出站协议记录的首个或最新非零错误码 */
+		private int lastErrorCode;
+		/** 是否已捕获同步业务 Response */
+		private boolean responseCaptured;
+		/** 捕获到的响应协议 ID */
+		private int responseMsgId;
+		/** 捕获到的响应协议名 */
+		private String responseMsgName;
+		/** 捕获到的响应消息描述符 */
+		private Descriptors.Descriptor responseDescriptor;
+		/** 本次请求全部权威入账奖励总量 */
+		private final Map<String, Long> totalCreditedLedger = new LinkedHashMap<>();
+		/** 主链路未通过推送通知的直接奖励账本 */
+		private final Map<String, Long> unnotifiedDirectLedger = new LinkedHashMap<>();
+		/** 业务回包响应中携带的奖励账本 */
+		private final Map<String, Long> responseRewardLedger = new LinkedHashMap<>();
+		/** 本次请求登记的独立表写意图 Mapper 集合 */
+		private final Set<Class<?>> recordedWriteMappers = new HashSet<>();
+		/** 请求前各模块主表 CBOR 域快照 */
+		private final Map<String, Map<String, Object>> beforeMainByModule = new HashMap<>();
+		/** 请求前各独立/混合模块按 Mapper 分组的 DbEntity 快照 */
+		private final Map<String, Map<Class<?>, Map<String, Object>>> beforeStandaloneByModule = new HashMap<>();
+
+		private RequestAuditSession(Player player, int msgId, int seq, GuardEnforcementMode enforcementMode) {
+			this.player = player;
+			this.msgId = msgId;
+			this.seq = seq;
+			this.enforcementMode = enforcementMode;
+		}
+
+		/**
+		 * 获取是否已实际进入业务 Invoker。
+		 *
+		 * @return true 表示已进入业务处理器方法
+		 */
+		public boolean isInvokerEntered() {
+			return invokerEntered;
+		}
+
+		/**
+		 * 获取是否已进入 {@code PlayerWriteGuard} 保护作用域。
+		 *
+		 * @return true 表示受写保护覆盖
+		 */
+		public boolean isWriteGuardEntered() {
+			return writeGuardEntered;
+		}
+
+		/**
+		 * 获取当前出站记录的非零错误码。
+		 *
+		 * @return 错误码，0 表示未记录失败
+		 */
+		public int getLastErrorCode() {
+			return lastErrorCode;
+		}
+
+		/**
+		 * 获取当前事件传播嵌套深度。
+		 *
+		 * @return 嵌套深度，非负
+		 */
+		public int getEventDispatchDepth() {
+			return eventDispatchDepth;
+		}
+	}
+}

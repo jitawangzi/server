@@ -101,6 +101,15 @@ public class DAO {
 	 * @return
 	 */
 	public static Future<List<Object>> executeDbTaskList(List<DbTask> tasks) {
+		if (tasks != null) {
+			for (DbTask dbTask : tasks) {
+				if (dbTask != null) {
+					// 在沙盒短路之前登记写意图，确保独立分表验收玩家也能完成持久化闭环对账
+					cn.game.games.core.guard.RequestInvariantAuditor.recordDaoOperation(
+							dbTask.getMapper(), dbTask.getMethod(), dbTask.getArg());
+				}
+			}
+		}
 		if (cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted() || tasks == null || tasks.isEmpty()) {
 			return Future.succeededFuture(java.util.Collections.emptyList());
 		}
@@ -125,6 +134,7 @@ public class DAO {
 	}
 
 	public static <T> Future<@Nullable T> execute(Class<?> mapperClass, String method, Object... args) {
+		cn.game.games.core.guard.RequestInvariantAuditor.recordDaoOperation(mapperClass, method, args);
 		if (cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.shouldBypassDaoMethod(method, args)) {
 			return Future.succeededFuture(null);
 		}
@@ -152,6 +162,7 @@ public class DAO {
 
 	@SuppressWarnings("unchecked")
 	public static <T> T invoke(Class<?> mapperClass, String method, Object... args) {
+		cn.game.games.core.guard.RequestInvariantAuditor.recordDaoOperation(mapperClass, method, args);
 		if (cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.shouldBypassDaoMethod(method, args)) {
 			log.debug("SandboxExecutionGuard bypassed DAO.invoke: mapperClass[{}]method[{}]",
 					mapperClass != null ? mapperClass.getSimpleName() : "null", method);

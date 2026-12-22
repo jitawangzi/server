@@ -21,6 +21,8 @@ import cn.game.protocol.protobuf.PlayerMsg.PlayerErrorPush_01000099;
 public abstract class GameBaseHandler extends BaseHandler {
     /** handler 为共享单例，作用域须随调用线程和嵌套dispatch隔离。 */
     private final ThreadLocal<ArrayDeque<PlayerWriteGuard.Scope>> scopes = ThreadLocal.withInitial(ArrayDeque::new);
+    /** 记录每层 dispatch 进入时的 scopes 栈深，供 beforeInvokerInvoke 精确判定是否开启了 PlayerWriteGuard */
+    private final ThreadLocal<ArrayDeque<Integer>> entryDepths = ThreadLocal.withInitial(ArrayDeque::new);
     @Override
     public void dispatch(NetClient client, IProtocol<?> protocol) {
         long playerId = client != null ? client.getPlayerId() : 0L;
@@ -30,8 +32,9 @@ public abstract class GameBaseHandler extends BaseHandler {
                 : "UnknownProtocol";
         String accountId = null;
         String serverId = ServerContext.getInstance().getServerId();
+        Player existingPlayer = null;
         if (playerId > 0) {
-            Player existingPlayer = findPlayer(playerId);
+            existingPlayer = findPlayer(playerId);
             if (existingPlayer != null && existingPlayer.getData() != null) {
                 serverId = existingPlayer.getData().getServerId();
                 if (existingPlayer.getAccount() != null) {
@@ -52,7 +55,11 @@ public abstract class GameBaseHandler extends BaseHandler {
         }
         ArrayDeque<PlayerWriteGuard.Scope> stack = scopes.get();
         int depth = stack.size();
+        ArrayDeque<Integer> depthStack = entryDepths.get();
+        boolean depthPushed = false;
+        cn.game.games.core.guard.RequestInvariantAuditor.RequestAuditSession auditSession = null;
         int errCode = 0;
+        Throwable thrown = null;
         try (LogContext.Scope logScope = LogContext.push(
                 playerId > 0 ? Long.toString(playerId) : null,
                 accountId,
@@ -60,9 +67,14 @@ public abstract class GameBaseHandler extends BaseHandler {
                 traceId,
                 msgId != 0 ? HexUtil.toHexString(msgId) : null,
                 msgName)) {
+            depthStack.push(depth);
+            depthPushed = true;
+            cn.game.games.core.guard.ModuleMailboxGuardInstaller.installIfEligible();
+            auditSession = cn.game.games.core.guard.RequestInvariantAuditor.beginRequest(this, existingPlayer, protocol);
             super.dispatch(client, protocol);
         }
         catch (Throwable t) {
+            thrown = t;
             if (trace != null) {
                 trace.recordException(t);
             } else if (hasExistingTrace) {
@@ -77,10 +89,21 @@ public abstract class GameBaseHandler extends BaseHandler {
         } finally {
             while (stack.size() > depth) { stack.pop().close(); }
             if (stack.isEmpty()) { scopes.remove(); }
+            if (depthPushed && !depthStack.isEmpty()) { depthStack.pop(); }
+            if (depthStack.isEmpty()) { entryDepths.remove(); }
             if (trace != null) {
                 RequestTraceService.getInstance().endTrace(trace, errCode);
             }
+            cn.game.games.core.guard.RequestInvariantAuditor.endRequestAndVerify(auditSession, thrown);
         }
+    }
+
+    @Override
+    protected void beforeInvokerInvoke(NetClient client, IProtocol<?> protocol) {
+        ArrayDeque<Integer> depthStack = entryDepths.get();
+        int depth = depthStack.isEmpty() ? 0 : depthStack.peek();
+        boolean writeGuardEntered = scopes.get().size() > depth;
+        cn.game.games.core.guard.RequestInvariantAuditor.markInvokerEntered(writeGuardEntered);
     }
     /** 测试可注入独立协调器，不替换进程共享实例。 */
     protected PlayerWriteGuard.Scope beginWrite(Player player) { return PlayerWriteGuard.begin(player); }

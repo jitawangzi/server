@@ -8,6 +8,8 @@ import org.slf4j.LoggerFactory;
 
 import cn.game.core.execute.error.ErrorPolicy;
 import cn.game.core.execute.error.RetryContext;
+import cn.game.core.guard.ArchitectureInvariantError;
+import cn.game.core.guard.MailboxExecutionScope;
 import cn.game.util.log.LogContext;
 
 /**
@@ -69,8 +71,8 @@ public class MailboxProcessor implements Runnable {
 		ErrorPolicy delayedRetryPolicy = null;
 
 		try (LogContext.Scope logScope = LogContext.pushPlayer(entityId)) {
-			// 处理循环现在在需要延迟重试时，会返回一个策略。
-			delayedRetryPolicy = processMailboxTasks();
+			// 绑定 JDK 25 ScopedValue 实体串行域；处理循环在需要延迟重试时返回对应策略。
+			delayedRetryPolicy = MailboxExecutionScope.callWithEntity(entityId, this::processMailboxTasks);
 		} catch (Throwable e) {
 			// 在此级别捕获异常是一种安全措施，以防万一。
 			// 单个任务的异常应在 processTask 内部处理。
@@ -132,6 +134,14 @@ public class MailboxProcessor implements Runnable {
 			mailbox.getStats().completedTasks.incrementAndGet();
 		} catch (Throwable e) {
 			execution.end(TimingMetrics.Outcome.FAILURE);
+			ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(e);
+			if (invariant != null) {
+				// 架构不变量违背属于确定性缺陷，禁止进入重试队列以免掩盖根因或放大状态损坏
+				LOGGER.error("检测到架构不变量违背，跳过重试策略直接失败 entityId={} task={} code={}",
+						mailbox.getEntityId(), taskDescription, invariant.getInvariantCode(), invariant);
+				failTask(taskWrapper, invariant);
+				return null;
+			}
 			// 任务失败，应用错误处理策略。
 			LOGGER.warn("Task {} failed for mailbox {}", taskDescription, mailbox.getEntityId(), e);
 			return handleTaskFailure(taskWrapper, e);

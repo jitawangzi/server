@@ -1,0 +1,512 @@
+package cn.game.games.core.guard.arch;
+
+import java.lang.classfile.Annotation;
+import java.lang.classfile.AnnotationElement;
+import java.lang.classfile.AnnotationValue;
+import java.lang.classfile.ClassFile;
+import java.lang.classfile.attribute.RuntimeVisibleAnnotationsAttribute;
+import java.lang.constant.ClassDesc;
+import java.lang.constant.MethodTypeDesc;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import cn.game.games.net.game.handler.GameBaseHandler;
+
+/**
+ * 静态字节码架构门禁测试套件（TC-AGP-01）。
+ * 覆盖全工程 5 模块真实字节码冻结基线棘轮校验、五大确定性规则合成正反例、
+ * 缺失/空目录 Fail-Closed、非法豁免注解与损坏通配基线拦截。
+ */
+public class ArchitectureGuardSuiteTest {
+
+	private static final Logger log = LoggerFactory.getLogger(ArchitectureGuardSuiteTest.class);
+	private static final ClassFile CF = ClassFile.of();
+
+	/**
+	 * 静态字节码架构门禁五大确定性规则、缺失目录 Fail-Closed 与冻结基线棘轮正反例验证。
+	 *
+	 * @throws Exception 临时文件读写或摘要计算异常
+	 */
+	@Test
+	public void testFiveStaticRulesBaselineRatchetAndFailClosed() throws Exception {
+		Path repoRoot = resolveRepoRoot();
+		Path baselinePath = repoRoot.resolve("game/src/test/resources/arch-guard-baseline.json");
+		Assertions.assertTrue(Files.isRegularFile(baselinePath), "受控冻结基线文件必须存在: " + baselinePath);
+		String baselineHashBefore = sha256Hex(Files.readAllBytes(baselinePath));
+
+		// 验证基线加载合法且不含任何通配符
+		FrozenBaselineStore baseline = FrozenBaselineStore.load(baselinePath);
+		for (FrozenBaselineStore.BaselineEntry entry : baseline.getEntries()) {
+			Assertions.assertFalse(entry.ownerClass().contains("*"), "基线严禁通配符: " + entry.ownerClass());
+			Assertions.assertTrue(entry.maxAllowedCount() >= 1, "基线 maxAllowedCount 必须 >= 1: " + entry.ownerClass());
+		}
+
+		// 执行全工程 5 模块真实 target/classes 静态扫描并校验零新增违规
+		List<ArchViolation> realViolations = ArchitectureBytecodeScanner.scanDefaultModules(repoRoot);
+		FrozenBaselineStore.ComparisonResult comparison = baseline.compare(realViolations);
+		if (comparison.hasNewViolations()) {
+			StringBuilder detail = new StringBuilder("检出超出冻结基线的新增架构违规:");
+			for (FrozenBaselineStore.ViolationExcess excess : comparison.newViolations()) {
+				ArchViolation v = excess.violation();
+				detail.append("\n  [").append(v.ruleId()).append("] ")
+						.append(v.ownerClass()).append(" ").append(v.memberSignature())
+						.append(" -> ").append(v.targetSymbol())
+						.append(" (actual=").append(excess.actualCount())
+						.append(", allowed=").append(excess.maxAllowedCount())
+						.append(") 提示: ").append(v.remediationHint());
+			}
+			Assertions.fail(detail.toString());
+		}
+		log.info("全工程 5 模块静态架构扫描通过 totalViolations={} baselineEntries={} shrinkable={}",
+				realViolations.size(), baseline.getEntries().size(), comparison.shrinkableEntries().size());
+
+		// 确认运行期扫描绝未修改冻结基线文件
+		String baselineHashAfter = sha256Hex(Files.readAllBytes(baselinePath));
+		Assertions.assertEquals(baselineHashBefore, baselineHashAfter, "静态扫描运行期严禁自动修改或扩容冻结基线");
+
+		// 验证缺失目录与空目录均严格 Fail-Closed
+		Path tempDir = Files.createTempDirectory("arch-guard-test-");
+		try {
+			Path missingDir = tempDir.resolve("does-not-exist");
+			Assertions.assertThrows(IllegalStateException.class,
+					() -> ArchitectureBytecodeScanner.scanDirectories(List.of(missingDir), Set.of()),
+					"缺失 target/classes 目录时必须 Fail-Closed 抛出 IllegalStateException");
+			Path emptyDir = Files.createDirectories(tempDir.resolve("empty-classes"));
+			Assertions.assertThrows(IllegalStateException.class,
+					() -> ArchitectureBytecodeScanner.scanDirectories(List.of(emptyDir), Set.of()),
+					"空 target/classes 目录时必须 Fail-Closed 抛出 IllegalStateException");
+
+			// 合成五大规则正反例字节码样本（显式引用 GameBaseHandler 确认基类锚点真实存在）
+			Assertions.assertNotNull(GameBaseHandler.class);
+			Map<String, byte[]> samples = buildSyntheticRuleSamples();
+			List<ArchViolation> sampleViolations = ArchitectureBytecodeScanner.scanInMemory(samples, Set.of());
+
+			Assertions.assertTrue(hasRuleTarget(sampleViolations, GuardRuleId.ARCH_FORBIDDEN_API,
+					"cn.game.games.net.game.module.sample.BadApiModule", "System", "currentTimeMillis"),
+					"必须检出 ARCH_FORBIDDEN_API System.currentTimeMillis");
+			Assertions.assertTrue(hasRuleTarget(sampleViolations, GuardRuleId.ARCH_FORBIDDEN_API,
+					"cn.game.games.net.game.module.sample.BadApiModule", "java/util/Date", "<init>"),
+					"必须检出 ARCH_FORBIDDEN_API new Date()");
+			Assertions.assertTrue(hasRuleTarget(sampleViolations, GuardRuleId.ARCH_FORBIDDEN_API,
+					"cn.game.games.net.game.module.sample.BadApiModule", "System", "out"),
+					"必须检出 ARCH_FORBIDDEN_API System.out");
+			Assertions.assertTrue(hasRuleTarget(sampleViolations, GuardRuleId.ARCH_FORBIDDEN_API,
+					"cn.game.games.net.game.module.sample.BadApiModule", "printStackTrace", ""),
+					"必须检出 ARCH_FORBIDDEN_API printStackTrace");
+			Assertions.assertTrue(hasRuleTarget(sampleViolations, GuardRuleId.ARCH_FORBIDDEN_API,
+					"cn.game.games.net.game.module.sample.BadJdkExceptionCaller", "IOException", "printStackTrace"),
+					"必须检出 JDK 异常子类 java.io.IOException.printStackTrace");
+			Assertions.assertTrue(hasRuleTarget(sampleViolations, GuardRuleId.ARCH_FORBIDDEN_API,
+					"cn.game.games.net.game.module.sample.BadApiModule", "java/lang/Thread", "<init>"),
+					"必须检出 ARCH_FORBIDDEN_API new Thread");
+			Assertions.assertTrue(hasRuleTarget(sampleViolations, GuardRuleId.ARCH_FORBIDDEN_API,
+					"cn.game.games.net.game.module.sample.BadApiModule", "CompletableFuture", "thenAccept"),
+					"必须检出 ARCH_FORBIDDEN_API CompletableFuture.thenAccept");
+			Assertions.assertTrue(hasRuleTarget(sampleViolations, GuardRuleId.ARCH_FORBIDDEN_API,
+					"cn.game.games.net.game.module.sample.BadExemptClass", "INVALID_EXEMPT", ""),
+					"必须检出弱理由或未备案 @ArchitectureGuardExempt");
+
+			Assertions.assertTrue(hasRuleTarget(sampleViolations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+					"cn.game.games.net.game.handler.BadStatefulHandler", "MUTABLE_INSTANCE_FIELD", "tempCount"),
+					"必须检出继承 GameBaseHandler 的可变实例字段单例违规 ARCH_STATELESS_SINGLETON");
+			Assertions.assertTrue(hasRuleTarget(sampleViolations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+					"cn.game.games.net.game.module.sample.BadSingletonService", "MUTABLE_INSTANCE_FIELD", "state"),
+					"必须检出带 @Service 可变实例字段的 ARCH_STATELESS_SINGLETON");
+			Assertions.assertFalse(hasClassViolation(sampleViolations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+					"cn.game.games.net.game.module.sample.PlayerActivityManager"),
+					"非单例多例类 PlayerActivityManager 不得被 ARCH_STATELESS_SINGLETON 误报");
+
+			Assertions.assertTrue(hasRuleTarget(sampleViolations, GuardRuleId.ARCH_CROSS_BOUNDARY,
+					"cn.game.games.net.game.module.sample.BadCrossCaller", "BadCrossManager", ""),
+					"必须检出 ARCH_CROSS_BOUNDARY 引用跨服有状态单例");
+			Assertions.assertFalse(hasClassViolation(sampleViolations, GuardRuleId.ARCH_CROSS_BOUNDARY,
+					"cn.game.games.net.game.gm.acceptance.OkAcceptanceCaller"),
+					"gm.acceptance 包必须豁免 ARCH_CROSS_BOUNDARY");
+			Assertions.assertFalse(hasRuleTarget(sampleViolations, GuardRuleId.ARCH_CROSS_BOUNDARY,
+					"cn.game.games.net.game.module.sample.OkCrossCaller", "OkCrossInterface", ""),
+					"引用跨服接口必须放行");
+			Assertions.assertFalse(hasRuleTarget(sampleViolations, GuardRuleId.ARCH_CROSS_BOUNDARY,
+					"cn.game.games.net.game.module.sample.OkCrossCaller", "OkCrossEnum", ""),
+					"引用跨服枚举必须放行");
+			Assertions.assertFalse(hasRuleTarget(sampleViolations, GuardRuleId.ARCH_CROSS_BOUNDARY,
+					"cn.game.games.net.game.module.sample.OkCrossCaller", "OkCrossRecord", ""),
+					"引用跨服 Record 必须放行");
+			Assertions.assertFalse(hasRuleTarget(sampleViolations, GuardRuleId.ARCH_CROSS_BOUNDARY,
+					"cn.game.games.net.game.module.sample.OkCrossCaller", "OkCrossDto", ""),
+					"引用跨服纯数据 DTO 必须放行");
+			Assertions.assertFalse(hasRuleTarget(sampleViolations, GuardRuleId.ARCH_CROSS_BOUNDARY,
+					"cn.game.games.net.game.module.sample.OkCrossCaller", "OkCrossFactoryDto", ""),
+					"引用带参数静态工厂方法 success(String) 的跨服纯 DTO 必须放行");
+			Assertions.assertTrue(hasRuleTarget(sampleViolations, GuardRuleId.ARCH_CROSS_BOUNDARY,
+					"cn.game.games.net.game.module.sample.BadGenericCrossCaller", "BadCrossManager", ""),
+					"字段泛型签名 List<BadCrossManager> 与数组跨界引用必须检出 ARCH_CROSS_BOUNDARY");
+
+			Assertions.assertTrue(hasRuleTarget(sampleViolations, GuardRuleId.ARCH_PERSISTENCE_WIRING,
+					"cn.game.games.net.game.module.sample.NoDefaultCtorModule", "MISSING_NO_ARG_CTOR", ""),
+					"必须检出缺无参构造的 ARCH_PERSISTENCE_WIRING");
+			Assertions.assertTrue(hasRuleTarget(sampleViolations, GuardRuleId.ARCH_PERSISTENCE_WIRING,
+					"cn.game.games.cache.entity.BadMissingMapperEntity", "MISSING_GET_MAPPER_CLASS", ""),
+					"必须检出未覆写 getMapperClass 的 ARCH_PERSISTENCE_WIRING");
+			Assertions.assertTrue(hasRuleTarget(sampleViolations, GuardRuleId.ARCH_PERSISTENCE_WIRING,
+					"cn.game.games.cache.entity.BadNullMapperEntity", "NULL_GET_MAPPER_CLASS", ""),
+					"必须检出恒返 null getMapperClass 的 ARCH_PERSISTENCE_WIRING");
+			Assertions.assertTrue(hasRuleTarget(sampleViolations, GuardRuleId.ARCH_PERSISTENCE_WIRING,
+					"cn.game.games.net.game.module.sample.BadStandaloneModule", "GoodEntity", ""),
+					"必须检出独立表 DbEntity 字段未标 transient/@JsonIgnore 的 ARCH_PERSISTENCE_WIRING");
+
+			Assertions.assertTrue(hasRuleTarget(sampleViolations, GuardRuleId.ARCH_PROD_TEST_ISOLATION,
+					"cn.game.games.net.game.module.sample.BadProdTestCaller", "GmDispatcher", ""),
+					"必须检出生产类引用 GmDispatcher 的 ARCH_PROD_TEST_ISOLATION");
+			Assertions.assertFalse(hasClassViolation(sampleViolations, GuardRuleId.ARCH_PROD_TEST_ISOLATION,
+					"cn.game.games.net.game.helper.TestHelper"),
+					"TestHelper 自身常量池引用不得产生 ARCH_PROD_TEST_ISOLATION 自我误报");
+
+			// 验证棘轮超限必败与计数下降放行提示 [ARCH_BASELINE_SHRINKABLE]
+			Path ratchetOverFile = tempDir.resolve("ratchet-over.json");
+			Files.writeString(ratchetOverFile,
+					"{\"schemaVersion\":\"1.0\",\"entries\":[{\"ruleId\":\"ARCH_PROD_TEST_ISOLATION\","
+							+ "\"ownerClass\":\"cn.game.Sample\",\"memberSignature\":\"<class>\","
+							+ "\"targetSymbol\":\"cn.game.games.net.game.gm.GmDispatcher\","
+							+ "\"maxAllowedCount\":1,\"reason\":\"测试基线超限校验\"}]}",
+					StandardCharsets.UTF_8);
+			FrozenBaselineStore overStore = FrozenBaselineStore.load(ratchetOverFile);
+			ArchViolation dup = new ArchViolation(GuardRuleId.ARCH_PROD_TEST_ISOLATION, "cn.game.Sample",
+					"<class>", "cn.game.games.net.game.gm.GmDispatcher", "禁止引用");
+			Assertions.assertTrue(overStore.compare(List.of(dup, dup)).hasNewViolations(),
+					"actualCount(2) > maxAllowedCount(1) 时必须判定超限失败");
+
+			Path ratchetShrinkFile = tempDir.resolve("ratchet-shrink.json");
+			Files.writeString(ratchetShrinkFile,
+					"{\"schemaVersion\":\"1.0\",\"entries\":[{\"ruleId\":\"ARCH_PROD_TEST_ISOLATION\","
+							+ "\"ownerClass\":\"cn.game.Sample\",\"memberSignature\":\"<class>\","
+							+ "\"targetSymbol\":\"cn.game.games.net.game.gm.GmDispatcher\","
+							+ "\"maxAllowedCount\":3,\"reason\":\"测试基线可收紧提示\"}]}",
+					StandardCharsets.UTF_8);
+			FrozenBaselineStore shrinkStore = FrozenBaselineStore.load(ratchetShrinkFile);
+			FrozenBaselineStore.ComparisonResult shrinkResult = shrinkStore.compare(List.of(dup));
+			Assertions.assertFalse(shrinkResult.hasNewViolations(), "actualCount < maxAllowedCount 必须放行");
+			Assertions.assertEquals(1, shrinkResult.shrinkableEntries().size(),
+					"actualCount < maxAllowedCount 必须输出可收紧条目供 [ARCH_BASELINE_SHRINKABLE] 提示");
+
+			// 验证通配符基线与损坏 JSON 均 Fail-Closed
+			Path wildcardBaseline = tempDir.resolve("wildcard.json");
+			Files.writeString(wildcardBaseline,
+					"{\"schemaVersion\":\"1.0\",\"entries\":[{\"ruleId\":\"ARCH_FORBIDDEN_API\","
+							+ "\"ownerClass\":\"cn.game.*\",\"memberSignature\":\"<class>\","
+							+ "\"targetSymbol\":\"x\",\"maxAllowedCount\":1,\"reason\":\"禁止通配\"}]}",
+					StandardCharsets.UTF_8);
+			Assertions.assertThrows(IllegalStateException.class, () -> FrozenBaselineStore.load(wildcardBaseline),
+					"含 * 通配符基线必须 Fail-Closed 抛出 IllegalStateException");
+
+			Path corruptBaseline = tempDir.resolve("corrupt.json");
+			Files.writeString(corruptBaseline, "{not-valid-json", StandardCharsets.UTF_8);
+			Assertions.assertThrows(IllegalStateException.class, () -> FrozenBaselineStore.load(corruptBaseline),
+					"损坏基线 JSON 必须 Fail-Closed 抛出 IllegalStateException");
+		} finally {
+			deleteDirectoryRecursively(tempDir);
+		}
+	}
+
+	private static Map<String, byte[]> buildSyntheticRuleSamples() {
+		Map<String, byte[]> map = new LinkedHashMap<>();
+
+		// 提供基类与接口桩使内存索引可完整解析继承链
+		map.put("cn/game/core/net/socket/handler/BaseHandler",
+				CF.build(ClassDesc.of("cn.game.core.net.socket.handler.BaseHandler"), cb -> cb.withFlags(ClassFile.ACC_PUBLIC | ClassFile.ACC_ABSTRACT)));
+		map.put("cn/game/games/net/game/handler/GameBaseHandler",
+				CF.build(ClassDesc.of("cn.game.games.net.game.handler.GameBaseHandler"), cb -> cb
+						.withFlags(ClassFile.ACC_PUBLIC | ClassFile.ACC_ABSTRACT)
+						.withSuperclass(ClassDesc.of("cn.game.core.net.socket.handler.BaseHandler"))));
+		map.put("cn/game/games/core/BasePlayerModule",
+				CF.build(ClassDesc.of("cn.game.games.core.BasePlayerModule"), cb -> cb.withFlags(ClassFile.ACC_PUBLIC | ClassFile.ACC_ABSTRACT)));
+		map.put("cn/game/games/cache/base/DbEntity",
+				CF.build(ClassDesc.of("cn.game.games.cache.base.DbEntity"), cb -> cb.withFlags(ClassFile.ACC_PUBLIC | ClassFile.ACC_INTERFACE | ClassFile.ACC_ABSTRACT)));
+
+		// ARCH_FORBIDDEN_API 综合违规样本
+		map.put("cn/game/games/net/game/module/sample/BadApiModule",
+				CF.build(ClassDesc.of("cn.game.games.net.game.module.sample.BadApiModule"), cb -> {
+					cb.withFlags(ClassFile.ACC_PUBLIC);
+					cb.withMethodBody("bad", MethodTypeDesc.ofDescriptor("()V"), ClassFile.ACC_PUBLIC, code -> {
+						code.invokestatic(ClassDesc.of("java.lang.System"), "currentTimeMillis", MethodTypeDesc.ofDescriptor("()J"));
+						code.pop2();
+						code.new_(ClassDesc.of("java.util.Date"));
+						code.dup();
+						code.invokespecial(ClassDesc.of("java.util.Date"), "<init>", MethodTypeDesc.ofDescriptor("()V"));
+						code.pop();
+						code.getstatic(ClassDesc.of("java.lang.System"), "out", ClassDesc.of("java.io.PrintStream"));
+						code.pop();
+						code.new_(ClassDesc.of("java.lang.Throwable"));
+						code.dup();
+						code.invokespecial(ClassDesc.of("java.lang.Throwable"), "<init>", MethodTypeDesc.ofDescriptor("()V"));
+						code.invokevirtual(ClassDesc.of("java.lang.Throwable"), "printStackTrace", MethodTypeDesc.ofDescriptor("()V"));
+						code.new_(ClassDesc.of("java.lang.Thread"));
+						code.dup();
+						code.invokespecial(ClassDesc.of("java.lang.Thread"), "<init>", MethodTypeDesc.ofDescriptor("()V"));
+						code.pop();
+						code.aconst_null();
+						code.aconst_null();
+						code.invokevirtual(ClassDesc.of("java.util.concurrent.CompletableFuture"), "thenAccept",
+								MethodTypeDesc.ofDescriptor("(Ljava/util/function/Consumer;)Ljava/util/concurrent/CompletableFuture;"));
+						code.pop();
+						code.return_();
+					});
+				}));
+
+		// 非法 @ArchitectureGuardExempt 样本
+		map.put("cn/game/games/net/game/module/sample/BadExemptClass",
+				CF.build(ClassDesc.of("cn.game.games.net.game.module.sample.BadExemptClass"), cb -> {
+					cb.withFlags(ClassFile.ACC_PUBLIC);
+					cb.with(RuntimeVisibleAnnotationsAttribute.of(
+							Annotation.of(ClassDesc.of("cn.game.core.guard.ArchitectureGuardExempt"),
+									List.of(
+											AnnotationElement.of("rules", AnnotationValue.ofArray(AnnotationValue.ofString("ARCH_FORBIDDEN_API"))),
+											AnnotationElement.of("reason", AnnotationValue.ofString("skip"))))));
+				}));
+
+		// ARCH_STATELESS_SINGLETON 违规与多例合规样本
+		map.put("cn/game/games/net/game/handler/BadStatefulHandler",
+				CF.build(ClassDesc.of("cn.game.games.net.game.handler.BadStatefulHandler"), cb -> {
+					cb.withFlags(ClassFile.ACC_PUBLIC);
+					cb.withSuperclass(ClassDesc.of("cn.game.games.net.game.handler.GameBaseHandler"));
+					cb.withField("tempCount", ClassDesc.ofDescriptor("I"), ClassFile.ACC_PRIVATE);
+				}));
+		map.put("cn/game/games/net/game/module/sample/BadSingletonService",
+				CF.build(ClassDesc.of("cn.game.games.net.game.module.sample.BadSingletonService"), cb -> {
+					cb.withFlags(ClassFile.ACC_PUBLIC);
+					cb.with(RuntimeVisibleAnnotationsAttribute.of(
+							Annotation.of(ClassDesc.of("org.springframework.stereotype.Service"), List.of())));
+					cb.withField("state", ClassDesc.of("java.lang.String"), ClassFile.ACC_PRIVATE);
+				}));
+		map.put("cn/game/games/net/game/module/sample/PlayerActivityManager",
+				CF.build(ClassDesc.of("cn.game.games.net.game.module.sample.PlayerActivityManager"), cb -> {
+					cb.withFlags(ClassFile.ACC_PUBLIC);
+					cb.withField("activityState", ClassDesc.of("java.lang.String"), ClassFile.ACC_PRIVATE);
+				}));
+
+		// ARCH_CROSS_BOUNDARY 跨服目标与调用方样本
+		map.put("cn/game/games/net/cross/BadCrossManager",
+				CF.build(ClassDesc.of("cn.game.games.net.cross.BadCrossManager"), cb -> {
+					cb.withFlags(ClassFile.ACC_PUBLIC);
+					cb.withField("INSTANCE", ClassDesc.of("cn.game.games.net.cross.BadCrossManager"),
+							ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC | ClassFile.ACC_FINAL);
+				}));
+		map.put("cn/game/games/net/cross/OkCrossInterface",
+				CF.build(ClassDesc.of("cn.game.games.net.cross.OkCrossInterface"), cb -> cb.withFlags(ClassFile.ACC_PUBLIC | ClassFile.ACC_INTERFACE | ClassFile.ACC_ABSTRACT)));
+		map.put("cn/game/games/net/cross/OkCrossEnum",
+				CF.build(ClassDesc.of("cn.game.games.net.cross.OkCrossEnum"), cb -> cb.withFlags(ClassFile.ACC_PUBLIC | ClassFile.ACC_ENUM).withSuperclass(ClassDesc.of("java.lang.Enum"))));
+		map.put("cn/game/games/net/cross/OkCrossRecord",
+				CF.build(ClassDesc.of("cn.game.games.net.cross.OkCrossRecord"), cb -> cb.withFlags(ClassFile.ACC_PUBLIC | ClassFile.ACC_FINAL).withSuperclass(ClassDesc.of("java.lang.Record"))));
+		map.put("cn/game/games/net/cross/OkCrossDto",
+				CF.build(ClassDesc.of("cn.game.games.net.cross.OkCrossDto"), cb -> {
+					cb.withFlags(ClassFile.ACC_PUBLIC);
+					cb.withField("id", ClassDesc.ofDescriptor("J"), ClassFile.ACC_PUBLIC);
+				}));
+		map.put("cn/game/games/net/game/module/sample/BadCrossCaller",
+				CF.build(ClassDesc.of("cn.game.games.net.game.module.sample.BadCrossCaller"), cb -> cb
+						.withFlags(ClassFile.ACC_PUBLIC)
+						.withMethodBody("call", MethodTypeDesc.ofDescriptor("()V"), ClassFile.ACC_PUBLIC, code -> {
+							code.getstatic(ClassDesc.of("cn.game.games.net.cross.BadCrossManager"), "INSTANCE",
+									ClassDesc.of("cn.game.games.net.cross.BadCrossManager"));
+							code.pop();
+							code.return_();
+						})));
+		map.put("cn/game/games/net/game/gm/acceptance/OkAcceptanceCaller",
+				CF.build(ClassDesc.of("cn.game.games.net.game.gm.acceptance.OkAcceptanceCaller"), cb -> cb
+						.withFlags(ClassFile.ACC_PUBLIC)
+						.withMethodBody("call", MethodTypeDesc.ofDescriptor("()V"), ClassFile.ACC_PUBLIC, code -> {
+							code.getstatic(ClassDesc.of("cn.game.games.net.cross.BadCrossManager"), "INSTANCE",
+									ClassDesc.of("cn.game.games.net.cross.BadCrossManager"));
+							code.pop();
+							code.return_();
+						})));
+		map.put("cn/game/games/net/game/module/sample/OkCrossCaller",
+				CF.build(ClassDesc.of("cn.game.games.net.game.module.sample.OkCrossCaller"), cb -> {
+					cb.withFlags(ClassFile.ACC_PUBLIC);
+					cb.withField("iface", ClassDesc.of("cn.game.games.net.cross.OkCrossInterface"), ClassFile.ACC_PRIVATE);
+					cb.withField("en", ClassDesc.of("cn.game.games.net.cross.OkCrossEnum"), ClassFile.ACC_PRIVATE);
+					cb.withField("rec", ClassDesc.of("cn.game.games.net.cross.OkCrossRecord"), ClassFile.ACC_PRIVATE);
+					cb.withField("dto", ClassDesc.of("cn.game.games.net.cross.OkCrossDto"), ClassFile.ACC_PRIVATE);
+				}));
+
+		// ARCH_PERSISTENCE_WIRING 三类子规则违规样本
+		map.put("cn/game/games/net/game/module/sample/NoDefaultCtorModule",
+				CF.build(ClassDesc.of("cn.game.games.net.game.module.sample.NoDefaultCtorModule"), cb -> {
+					cb.withFlags(ClassFile.ACC_PUBLIC);
+					cb.withSuperclass(ClassDesc.of("cn.game.games.core.BasePlayerModule"));
+					cb.withMethodBody("<init>", MethodTypeDesc.ofDescriptor("(I)V"), ClassFile.ACC_PUBLIC, code -> {
+						code.aload(0);
+						code.invokespecial(ClassDesc.of("java.lang.Object"), "<init>", MethodTypeDesc.ofDescriptor("()V"));
+						code.return_();
+					});
+				}));
+		map.put("cn/game/games/cache/entity/BadMissingMapperEntity",
+				CF.build(ClassDesc.of("cn.game.games.cache.entity.BadMissingMapperEntity"), cb -> cb
+						.withFlags(ClassFile.ACC_PUBLIC)
+						.withInterfaceSymbols(ClassDesc.of("cn.game.games.cache.base.DbEntity"))));
+		map.put("cn/game/games/cache/entity/BadNullMapperEntity",
+				CF.build(ClassDesc.of("cn.game.games.cache.entity.BadNullMapperEntity"), cb -> {
+					cb.withFlags(ClassFile.ACC_PUBLIC);
+					cb.withInterfaceSymbols(ClassDesc.of("cn.game.games.cache.base.DbEntity"));
+					cb.withMethodBody("getMapperClass", MethodTypeDesc.ofDescriptor("()Ljava/lang/Class;"), ClassFile.ACC_PUBLIC, code -> {
+						code.aconst_null();
+						code.areturn();
+					});
+				}));
+		map.put("cn/game/games/cache/entity/GoodEntity",
+				CF.build(ClassDesc.of("cn.game.games.cache.entity.GoodEntity"), cb -> {
+					cb.withFlags(ClassFile.ACC_PUBLIC);
+					cb.withInterfaceSymbols(ClassDesc.of("cn.game.games.cache.base.DbEntity"));
+					cb.withMethodBody("getMapperClass", MethodTypeDesc.ofDescriptor("()Ljava/lang/Class;"), ClassFile.ACC_PUBLIC, code -> {
+						code.ldc(ClassDesc.of("cn.game.games.net.data.mapper.GoodMapper"));
+						code.areturn();
+					});
+				}));
+		map.put("cn/game/games/net/game/module/sample/BadStandaloneModule",
+				CF.build(ClassDesc.of("cn.game.games.net.game.module.sample.BadStandaloneModule"), cb -> {
+					cb.withFlags(ClassFile.ACC_PUBLIC);
+					cb.withSuperclass(ClassDesc.of("cn.game.games.core.BasePlayerModule"));
+					cb.withField("entity", ClassDesc.of("cn.game.games.cache.entity.GoodEntity"), ClassFile.ACC_PRIVATE);
+					cb.withMethodBody("<init>", MethodTypeDesc.ofDescriptor("()V"), ClassFile.ACC_PUBLIC, code -> {
+						code.aload(0);
+						code.invokespecial(ClassDesc.of("java.lang.Object"), "<init>", MethodTypeDesc.ofDescriptor("()V"));
+						code.return_();
+					});
+					cb.withMethodBody("defaultDbMapperClass", MethodTypeDesc.ofDescriptor("()[Ljava/lang/Class;"), ClassFile.ACC_PROTECTED, code -> {
+						code.iconst_1();
+						code.anewarray(ClassDesc.of("java.lang.Class"));
+						code.dup();
+						code.iconst_0();
+						code.ldc(ClassDesc.of("cn.game.games.net.data.mapper.GoodMapper"));
+						code.aastore();
+						code.areturn();
+					});
+				}));
+
+		// ARCH_PROD_TEST_ISOLATION 违规样本与 TestHelper 自引用合规样本
+		map.put("cn/game/games/net/game/module/sample/BadProdTestCaller",
+				CF.build(ClassDesc.of("cn.game.games.net.game.module.sample.BadProdTestCaller"), cb -> cb
+						.withFlags(ClassFile.ACC_PUBLIC)
+						.withMethodBody("call", MethodTypeDesc.ofDescriptor("()V"), ClassFile.ACC_PUBLIC, code -> {
+							code.invokestatic(ClassDesc.of("cn.game.games.net.game.gm.GmDispatcher"), "getInstance",
+									MethodTypeDesc.ofDescriptor("()Lcn/game/games/net/game/gm/GmDispatcher;"));
+							code.pop();
+							code.return_();
+						})));
+		map.put("cn/game/games/net/game/helper/TestHelper",
+				CF.build(ClassDesc.of("cn.game.games.net.game.helper.TestHelper"), cb -> cb
+						.withFlags(ClassFile.ACC_PUBLIC)
+						.withMethodBody("self", MethodTypeDesc.ofDescriptor("()V"), ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC, code -> {
+							code.ldc(ClassDesc.of("cn.game.games.net.game.helper.TestHelper"));
+							code.pop();
+							code.return_();
+						})));
+
+		// JDK 异常子类 printStackTrace 违规样本
+		map.put("cn/game/games/net/game/module/sample/BadJdkExceptionCaller",
+				CF.build(ClassDesc.of("cn.game.games.net.game.module.sample.BadJdkExceptionCaller"), cb -> cb
+						.withFlags(ClassFile.ACC_PUBLIC)
+						.withMethodBody("bad", MethodTypeDesc.ofDescriptor("()V"), ClassFile.ACC_PUBLIC, code -> {
+							code.new_(ClassDesc.of("java.io.IOException"));
+							code.dup();
+							code.invokespecial(ClassDesc.of("java.io.IOException"), "<init>", MethodTypeDesc.ofDescriptor("()V"));
+							code.invokevirtual(ClassDesc.of("java.io.IOException"), "printStackTrace", MethodTypeDesc.ofDescriptor("()V"));
+							code.return_();
+						})));
+
+		// 带参数静态工厂方法 success(String) 的跨服纯 DTO 合规样本
+		map.put("cn/game/games/net/cross/OkCrossFactoryDto",
+				CF.build(ClassDesc.of("cn.game.games.net.cross.OkCrossFactoryDto"), cb -> {
+					cb.withFlags(ClassFile.ACC_PUBLIC);
+					cb.withMethodBody("success",
+							MethodTypeDesc.ofDescriptor("(Ljava/lang/String;)Lcn/game/games/net/cross/OkCrossFactoryDto;"),
+							ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC, code -> {
+								code.aconst_null();
+								code.areturn();
+							});
+				}));
+
+		// 字段泛型签名 List<BadCrossManager> 跨界违规样本
+		map.put("cn/game/games/net/game/module/sample/BadGenericCrossCaller",
+				CF.build(ClassDesc.of("cn.game.games.net.game.module.sample.BadGenericCrossCaller"), cb -> {
+					cb.withFlags(ClassFile.ACC_PUBLIC);
+					cb.withField("managers", ClassDesc.of("java.util.List"), fb -> fb
+							.withFlags(ClassFile.ACC_PRIVATE)
+							.with(java.lang.classfile.attribute.SignatureAttribute.of(
+									java.lang.classfile.Signature.parseFrom("Ljava/util/List<Lcn/game/games/net/cross/BadCrossManager;>;"))));
+				}));
+
+		return map;
+	}
+
+	private static boolean hasRuleTarget(
+			List<ArchViolation> violations,
+			GuardRuleId ruleId,
+			String ownerClass,
+			String targetSubstr1,
+			String targetSubstr2) {
+		for (ArchViolation v : violations) {
+			if (v.ruleId() == ruleId
+					&& v.ownerClass().equals(ownerClass)
+					&& (v.targetSymbol().contains(targetSubstr1) || v.memberSignature().contains(targetSubstr1))
+					&& (targetSubstr2.isEmpty() || v.targetSymbol().contains(targetSubstr2) || v.memberSignature().contains(targetSubstr2))) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static boolean hasClassViolation(List<ArchViolation> violations, GuardRuleId ruleId, String ownerClass) {
+		for (ArchViolation v : violations) {
+			if (v.ruleId() == ruleId && v.ownerClass().equals(ownerClass)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static Path resolveRepoRoot() {
+		Path cwd = Path.of(".").toAbsolutePath().normalize();
+		if (Files.isDirectory(cwd.resolve("game")) && Files.isDirectory(cwd.resolve("core"))) {
+			return cwd;
+		}
+		Path parent = cwd.getParent();
+		if (parent != null && Files.isDirectory(parent.resolve("game"))) {
+			return parent;
+		}
+		return cwd;
+	}
+
+	private static String sha256Hex(byte[] bytes) throws Exception {
+		MessageDigest digest = MessageDigest.getInstance("SHA-256");
+		return HexFormat.of().formatHex(digest.digest(bytes));
+	}
+
+	private static void deleteDirectoryRecursively(Path dir) {
+		if (dir == null || !Files.exists(dir)) {
+			return;
+		}
+		try (var stream = Files.walk(dir)) {
+			stream.sorted((a, b) -> b.compareTo(a)).forEach(p -> {
+				try {
+					Files.deleteIfExists(p);
+				} catch (Exception e) {
+					log.warn("清理测试临时文件失败 path={}", p, e);
+				}
+			});
+		} catch (Exception e) {
+			log.warn("遍历清理测试临时目录失败 dir={}", dir, e);
+		}
+	}
+}
