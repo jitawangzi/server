@@ -375,30 +375,32 @@ public class ServerHandler extends GameBaseHandler {
     protected void ship(NetClient client, Object message) {
         PaymentOrderShipRequest_7d000022 request = (PaymentOrderShipRequest_7d000022) message;
         long playerId = request.getPlayerId();
-        final LogContext.Snapshot shipSnap = LogContext.capture();
-        log.info("PaymentOrder ship push, playerId={}, uid={}", playerId, request.getUid());
-        try {
-            Future<Player> loading = paymentLoads.get(playerId);
-            Player resident = paymentPlayer(playerId);
-            // 加载会先登记对象再回投初始化；重查在途加载，避免使用这个中间态。
-            if (loading == null) { loading = paymentLoads.get(playerId); }
-            Future<Player> selected = loading != null ? loading : resident != null
-                    ? Future.succeededFuture(resident) : sharedPaymentLoad(playerId);
-            selected.compose(player -> {
-                try (LogContext.Scope logScope = shipSnap.attachForEntity(playerId)) {
-                    if (player == null) { return Future.failedFuture("PAYMENT_PLAYER_MISSING"); }
-                    return submitPayment(playerId, () -> handlePaymentForPlayer(client, player,
-                            request.getUid(), request.getSdkOrderId(), player.isOnline()));
-                }
-            }).onFailure(failure -> {
-                try (LogContext.Scope logScope = shipSnap.attachForEntity(playerId)) {
-                    log.warn("充值加载或邮箱受理失败 playerId={} uid={}", playerId, request.getUid(), failure);
-                    replyPayment(client, false, playerId);
-                }
-            });
-        } catch (Exception failure) {
-            log.warn("充值投递失败 playerId={} uid={}", playerId, request.getUid(), failure);
-            replyPayment(client, false, playerId);
+        try (LogContext.Scope shipScope = LogContext.pushPlayer(playerId)) {
+            final LogContext.Snapshot shipSnap = LogContext.capture();
+            log.info("PaymentOrder ship push, playerId={}, uid={}", playerId, request.getUid());
+            try {
+                Future<Player> loading = paymentLoads.get(playerId);
+                Player resident = paymentPlayer(playerId);
+                // 加载会先登记对象再回投初始化；重查在途加载，避免使用这个中间态。
+                if (loading == null) { loading = paymentLoads.get(playerId); }
+                Future<Player> selected = loading != null ? loading : resident != null
+                        ? Future.succeededFuture(resident) : sharedPaymentLoad(playerId);
+                selected.compose(player -> {
+                    try (LogContext.Scope logScope = shipSnap.attachForEntity(playerId)) {
+                        if (player == null) { return Future.failedFuture("PAYMENT_PLAYER_MISSING"); }
+                        return submitPayment(playerId, () -> handlePaymentForPlayer(client, player,
+                                request.getUid(), request.getSdkOrderId(), player.isOnline()));
+                    }
+                }).onFailure(failure -> {
+                    try (LogContext.Scope logScope = shipSnap.attachForEntity(playerId)) {
+                        log.warn("充值加载或邮箱受理失败 playerId={} uid={}", playerId, request.getUid(), failure);
+                        replyPayment(client, false, playerId);
+                    }
+                });
+            } catch (Exception failure) {
+                log.warn("充值投递失败 playerId={} uid={}", playerId, request.getUid(), failure);
+                replyPayment(client, false, playerId);
+            }
         }
     }
 

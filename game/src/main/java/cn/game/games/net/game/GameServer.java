@@ -159,8 +159,8 @@ public class GameServer implements GameServerMBean {
 		String serverId = GameUtil.parseServerId(args, serverType);
 		if ("apollo".equalsIgnoreCase(System.getProperty("log4j2.source"))) {
 			LoggerManager.prepareProperties(serverId, serverType);
-			cn.game.games.core.runtime.RuntimeIdentity.prepare(serverId);
 			Log4j2ApolloLoader.getInstance().init();
+			cn.game.games.core.runtime.RuntimeIdentity.prepare(serverId);
 		} else {
 			LoggerManager.init(serverId, serverType);
 			cn.game.games.core.runtime.RuntimeIdentity.prepare(serverId);

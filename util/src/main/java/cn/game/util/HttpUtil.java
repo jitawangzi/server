@@ -275,7 +275,7 @@ public class HttpUtil {
 
 			// POST请求
 			DataOutputStream out = new DataOutputStream(connection.getOutputStream());
-			out.writeBytes(requestJSON);
+			out.write(requestJSON.getBytes(java.nio.charset.StandardCharsets.UTF_8));
 			out.flush();
 			out.close();
 
@@ -317,7 +317,7 @@ public class HttpUtil {
 			connection.connect();
 			// POST请求
 			DataOutputStream out = new DataOutputStream(connection.getOutputStream());
-			out.writeBytes(new StringEntity(requestJSON,"utf-8").toString());
+			out.write(requestJSON.getBytes(java.nio.charset.StandardCharsets.UTF_8));
 			out.flush();
 			out.close();
 

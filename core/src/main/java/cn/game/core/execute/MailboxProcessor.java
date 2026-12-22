@@ -122,8 +122,9 @@ public class MailboxProcessor implements Runnable {
 	 */
 	private <T> ErrorPolicy processTask(TaskWrapper<T> taskWrapper) {
 		LogContext.Snapshot taskLogSnap = taskWrapper.getLogSnapshot();
-		try (LogContext.Scope taskLogScope = (taskLogSnap != null && !taskLogSnap.isEmpty())
-				? taskLogSnap.attachForEntity(mailbox.getEntityId()) : null) {
+		LogContext.Snapshot effectiveSnap = (taskLogSnap != null && !taskLogSnap.isEmpty())
+				? taskLogSnap : LogContext.emptySnapshot();
+		try (LogContext.Scope taskLogScope = effectiveSnap.attachForEntity(mailbox.getEntityId())) {
 			taskWrapper.markStarted();
 			Task<T> task = taskWrapper.getTask();
 			String taskDescription = task.getDescription();

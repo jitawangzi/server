@@ -103,9 +103,17 @@ public class WebSocketVerticle extends AbstractVerticle {
 //				handlerState.addTotalPacketReceived();
 
 			}).textMessageHandler(r -> {
-				String preview = r != null ? cn.game.util.log.LogContext.maskSensitiveText(r) : "null";
-				if (preview.length() > 256) {
-					preview = preview.substring(0, 256) + "...";
+				String preview;
+				if (r == null) {
+					preview = "null";
+				} else {
+					String bounded = r.length() > 2048 ? r.substring(0, 2048) : r;
+					preview = cn.game.util.log.LogContext.maskSensitiveText(bounded);
+					if (preview.length() > 256) {
+						preview = preview.substring(0, 256) + "...";
+					} else if (r.length() > 2048) {
+						preview = preview + "...";
+					}
 				}
 				log.error("not support ws text message len={} preview={}", r != null ? r.length() : 0, preview);
 			}).closeHandler(v -> GameClientManager.getInstance().removeGameClientConnection(ws.binaryHandlerID())).exceptionHandler(r -> {

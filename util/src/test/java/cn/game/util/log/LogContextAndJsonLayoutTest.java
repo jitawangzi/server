@@ -463,8 +463,34 @@ public class LogContextAndJsonLayoutTest {
 		Assertions.assertEquals(
 				"{\\\\\\\'password\\\\\\\':\\\\\\\'***\\\\\\\',\\\\\\\'user\\\\\\\':\\\\\\\'bob\\\\\\\'}",
 				LogContext.maskSensitiveText("{\\\\\\\'password\\\\\\\':\\\\\\\'secret123\\\\\\\',\\\\\\\'user\\\\\\\':\\\\\\\'bob\\\\\\\'}"));
+		// R19：Authorization Digest、Set-Cookie 空属性/双分号/无空格时区、Bearer URL编码/+、%09/passphrase/小写PEM/JSON斜杠URL/多节点URI/连字符session
+		Assertions.assertEquals(
+				"Authorization: Digest ***",
+				LogContext.maskSensitiveText("Authorization: Digest username=\"alice\", response=\"REAL_DIGEST_HASH\""));
+		Assertions.assertEquals("Set-Cookie: ***", LogContext.maskSensitiveText("Set-Cookie: sid=abc; foo=; tok2=SECRET"));
+		Assertions.assertEquals("Cookie: ***", LogContext.maskSensitiveText("Cookie: a=1;; sid=REAL_SESSION_SECRET_999"));
+		Assertions.assertEquals(
+				"Set-Cookie: ***",
+				LogContext.maskSensitiveText("Set-Cookie: sid=abc123; Expires=Wed, 21 Oct 2026 07:28:00GMT; tok2=SECRET"));
+		Assertions.assertEquals(
+				"Bearer *** Bearer *** Bearer+***",
+				LogContext.maskSensitiveText("Bearer ab%2Bcdefghijkl Bearer abcdefghijkl%2Bmnop Bearer+REAL_BEARER_TOKEN_12345"));
+		Assertions.assertEquals("token%09=%09*** passphrase=***", LogContext.maskSensitiveText("token%09=%09SECRET123 passphrase=MY_SECRET"));
+		Assertions.assertEquals(
+				"-----begin private key-----***-----end private key-----",
+				LogContext.maskSensitiveText("-----begin private key-----\nSECRET\n-----end private key-----"));
+		Assertions.assertEquals(
+				"http:\\/\\/admin:***@example.com\\/api",
+				LogContext.maskSensitiveText("http:\\/\\/admin:SECRET@example.com\\/api"));
+		Assertions.assertEquals(
+				"redis://u:***@h1:6379,redis://u:***@h2:6379",
+				LogContext.maskSensitiveText("redis://u:p1@h1:6379,redis://u:p2@h2:6379"));
+		Assertions.assertEquals("error passport-session-***", LogContext.maskSensitiveText("error passport-session-abcdef123456"));
+		String maskedStack = LogContext.formatMaskedThrowable(new RuntimeException("boom https://api.wx.com/tok?secret=REAL_WX_SECRET_999"));
+		Assertions.assertFalse(maskedStack.contains("REAL_WX_SECRET_999"));
+		Assertions.assertTrue(maskedStack.contains("secret=***"));
 
-		// ReDoS 线性耗时保护：4000 个反斜杠、4000 个字母带冒号、重复未闭合 BEGIN、长 AWS4 头均须快速返回
+		// ReDoS 线性耗时保护：4000 个反斜杠、长 Bearer、多编码 Bearer、重复分号 Cookie、长 AWS4 头均须快速返回且无 StackOverflowError
 		long redosStart = System.nanoTime();
 		LogContext.maskSensitiveText("\\".repeat(4000) + ":x");
 		LogContext.maskSensitiveText("{\\\"password\\\":\\\"" + "\\".repeat(4000));
@@ -472,19 +498,30 @@ public class LogContextAndJsonLayoutTest {
 		LogContext.maskSensitiveText("\\\\\\\"password\\\\\\\":\\\\\\\"" + "\\".repeat(4000));
 		LogContext.maskSensitiveText("Authorization: AWS4-HMAC-SHA256 " + "a=b,".repeat(1000));
 		LogContext.maskSensitiveText("Authorization: AWS4-HMAC-SHA256 " + "SignedHeaders=a;b,".repeat(100));
+		LogContext.maskSensitiveText("Bearer " + "a".repeat(4000));
+		LogContext.maskSensitiveText("Bearer " + "%2B".repeat(4000));
+		LogContext.maskSensitiveText("Set-Cookie: a=1" + ";;;;".repeat(500));
 		LogContext.maskSensitiveText("INFO: " + "a".repeat(4000));
 		LogContext.maskSensitiveText("-----BEGIN PRIVATE KEY-----".repeat(80));
 		long redosElapsedMs = (System.nanoTime() - redosStart) / 1_000_000L;
 		Assertions.assertTrue(redosElapsedMs < 200, "ReDoS guard failed, elapsed=" + redosElapsedMs + "ms");
 
-		// RedisUtil.maskKey 扩展支持 - 分隔符、大小写不敏感 LOCK 后缀以及无歧义安全键族（保留裸 ticket 避免误伤游戏业务门票 Key）
+		// RedisUtil.maskKey 扩展支持 - 分隔符、大小写不敏感 LOCK 后缀、(?is) 多行以及无歧义安全键族（保留裸 ticket/sign）
 		Assertions.assertEquals("session-ab***89", cn.game.util.RedisUtil.maskKey("session-abcdefgh89"));
 		Assertions.assertEquals("api_key:ab***89-LOCK", cn.game.util.RedisUtil.maskKey("api_key:abcdefgh89-LOCK"));
 		Assertions.assertEquals("PASSPORT_SESSION_ab***89_lock", cn.game.util.RedisUtil.maskKey("PASSPORT_SESSION_abcdefgh89_lock"));
 		Assertions.assertEquals("mch_key_ab***89", cn.game.util.RedisUtil.maskKey("mch_key_abcdefgh89"));
 		Assertions.assertEquals("jsapi_ticket:ab***89", cn.game.util.RedisUtil.maskKey("jsapi_ticket:abcdefgh89"));
+		Assertions.assertEquals("API_V3_KEY_ab***89", cn.game.util.RedisUtil.maskKey("API_V3_KEY_abcdefgh89"));
+		Assertions.assertEquals("JS_CODE_ab***89", cn.game.util.RedisUtil.maskKey("JS_CODE_abcdefgh89"));
+		Assertions.assertEquals("PAY_SIGN_ab***89", cn.game.util.RedisUtil.maskKey("PAY_SIGN_abcdefgh89"));
+		Assertions.assertEquals("SESSION_ab***oo", cn.game.util.RedisUtil.maskKey("SESSION_abc123\nfoo"));
 		Assertions.assertEquals("TICKET_BOSS_1001", cn.game.util.RedisUtil.maskKey("TICKET_BOSS_1001"));
 		Assertions.assertEquals("SECRETSCRIPT_1001", cn.game.util.RedisUtil.maskKey("SECRETSCRIPT_1001"));
+
+		// XmlUtils XXE 防护：拒绝包含 DOCTYPE 的恶意 XML
+		Assertions.assertThrows(Exception.class, () -> cn.game.util.XmlUtils.loadString(
+				"<?xml version=\"1.0\"?><!DOCTYPE foo [<!ENTITY xxe SYSTEM \"file:///etc/passwd\">]><root>&xxe;</root>"));
 
 		// emptySnapshot 精确清除工作线程残留 MDC 并在退出时还原
 		try (LogContext.Scope outer = LogContext.push("1001", "acc_1", "s1", "tr_outer", "0x01", "OuterReq")) {

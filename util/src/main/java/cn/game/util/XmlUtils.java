@@ -9,7 +9,9 @@ import java.util.LinkedList;
 import java.util.List;
 import java.util.Properties;
 
+import javax.xml.XMLConstants;
 import javax.xml.parsers.DocumentBuilder;
+import javax.xml.parsers.DocumentBuilderFactory;
 import javax.xml.transform.OutputKeys;
 import javax.xml.transform.Transformer;
 import javax.xml.transform.TransformerConfigurationException;
@@ -18,6 +20,8 @@ import javax.xml.transform.TransformerFactory;
 import javax.xml.transform.dom.DOMSource;
 import javax.xml.transform.stream.StreamResult;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.w3c.dom.Comment;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
@@ -41,17 +45,27 @@ import org.xml.sax.InputSource;
  */
 public class XmlUtils {
 
+	private static final Logger log = LoggerFactory.getLogger(XmlUtils.class);
 	private static final String BR = System.getProperty("line.separator");
 
 	/**
-	 * load a xml file from OS file system and interpret it into a Document no
-	 * charset limited
-	 * 
-	 * @param xmlfile
-	 * @return Document
-	 * @throws Exception
+	 * 构造带完整 XXE/DTD 防护及有界属性上限的 {@link DocumentBuilderFactory}。
+	 *
+	 * @return 安全配置的解析器工厂
+	 * @throws Exception 特性设置失败时抛出
 	 */
-	private static void applyJdkXmlLimits(javax.xml.parsers.DocumentBuilderFactory factory) {
+	private static DocumentBuilderFactory newSecureDocumentBuilderFactory() throws Exception {
+		DocumentBuilderFactory factory = DocumentBuilderFactory.newDefaultInstance();
+		factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
+		factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+		factory.setXIncludeAware(false);
+		factory.setExpandEntityReferences(false);
+		try {
+			factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "");
+			factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_SCHEMA, "");
+		} catch (IllegalArgumentException ignored) {
+			// 非 JDK 默认 XML 解析器可能不支持外部访问属性
+		}
 		// JDK 24/25 将 elementAttributeLimit 默认阈值收紧至 200，本地配表 GlobalConst.xml 单节点超 250 属性；
 		// 仅将 elementAttributeLimit 放宽至有界上限，保持实体展开相关限制为 JDK 安全默认值。
 		try {
@@ -59,11 +73,11 @@ public class XmlUtils {
 		} catch (IllegalArgumentException ignored) {
 			// 非 JDK 默认 XML 解析器可能不支持 Oracle JAXP 属性
 		}
+		return factory;
 	}
 
 	public static Document load(String xmlfile) throws Exception {
-		javax.xml.parsers.DocumentBuilderFactory factory = javax.xml.parsers.DocumentBuilderFactory.newInstance();
-		applyJdkXmlLimits(factory);
+		DocumentBuilderFactory factory = newSecureDocumentBuilderFactory();
 		factory.setIgnoringComments(false);
 		factory.setIgnoringElementContentWhitespace(false);
 		factory.setValidating(false);
@@ -73,8 +87,7 @@ public class XmlUtils {
 		return builder.parse(xmlfile);
 	}
 	public static Document load(InputStream inputStream) throws Exception {
-		javax.xml.parsers.DocumentBuilderFactory factory = javax.xml.parsers.DocumentBuilderFactory.newInstance();
-		applyJdkXmlLimits(factory);
+		DocumentBuilderFactory factory = newSecureDocumentBuilderFactory();
 		factory.setIgnoringComments(false);
 		factory.setIgnoringElementContentWhitespace(false);
 		factory.setValidating(false);
@@ -94,8 +107,7 @@ public class XmlUtils {
 	 * @throws Exception
 	 */
 	public static Document load(File xmlfile) throws Exception {
-		javax.xml.parsers.DocumentBuilderFactory factory = javax.xml.parsers.DocumentBuilderFactory.newInstance();
-		applyJdkXmlLimits(factory);
+		DocumentBuilderFactory factory = newSecureDocumentBuilderFactory();
 		factory.setIgnoringComments(false);
 		factory.setIgnoringElementContentWhitespace(false);
 		factory.setValidating(false);
@@ -143,8 +155,7 @@ public class XmlUtils {
 	 * @throws Exception
 	 */
 	public static Document loadString(String domContent) throws Exception {
-		javax.xml.parsers.DocumentBuilderFactory factory = javax.xml.parsers.DocumentBuilderFactory.newInstance();
-		applyJdkXmlLimits(factory);
+		DocumentBuilderFactory factory = newSecureDocumentBuilderFactory();
 		factory.setIgnoringComments(false);
 		factory.setIgnoringElementContentWhitespace(false);
 		factory.setValidating(false);
@@ -310,7 +321,14 @@ public class XmlUtils {
 		StreamResult sr = new StreamResult(f);
 
 		try {
-			TransformerFactory tf = TransformerFactory.newInstance();
+			TransformerFactory tf = TransformerFactory.newDefaultInstance();
+			tf.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
+			try {
+				tf.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "");
+				tf.setAttribute(XMLConstants.ACCESS_EXTERNAL_STYLESHEET, "");
+			} catch (IllegalArgumentException ignored) {
+				// 非 JDK 默认实现可能不支持外部访问属性
+			}
 			Transformer t = tf.newTransformer();
 			Properties properties = t.getOutputProperties();
 			properties.setProperty(OutputKeys.ENCODING, "UTF-8");
@@ -319,9 +337,9 @@ public class XmlUtils {
 			t.transform(doms, sr);
 
 		} catch (TransformerConfigurationException tce) {
-			tce.printStackTrace();
+			log.error("XmlUtils save configuration error: file={}", xmlfile, tce);
 		} catch (TransformerException te) {
-			te.printStackTrace();
+			log.error("XmlUtils save transform error: file={}", xmlfile, te);
 		}
 
 	}

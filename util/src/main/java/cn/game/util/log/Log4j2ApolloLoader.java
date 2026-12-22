@@ -117,7 +117,16 @@ public class Log4j2ApolloLoader extends ApolloLoader {
 		ByteArrayInputStream configInputStream = new ByteArrayInputStream(configContent.getBytes(StandardCharsets.UTF_8));
 		ConfigurationSource source = new ConfigurationSource(configInputStream);
 		XmlConfiguration newConfig = new XmlConfiguration(context, source);
-		newConfig.initialize();
+		try {
+			newConfig.initialize();
+		} catch (Throwable t) {
+			try {
+				newConfig.stop();
+			} catch (Throwable suppressed) {
+				t.addSuppressed(suppressed);
+			}
+			throw t;
+		}
 		if (newConfig.getAppenders() == null || newConfig.getAppenders().isEmpty()) {
 			newConfig.stop();
 			return null;
@@ -154,6 +163,7 @@ public class Log4j2ApolloLoader extends ApolloLoader {
 		if (shouldFlushBiLogs(System.getProperty("LOG_SERVICE"))) {
 			LoggerManager.flushBiLoggers();
 		}
+		LoggerManager.markInitialized();
 	}
 
 	static boolean shouldFlushBiLogs(String logService) {

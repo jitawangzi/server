@@ -77,9 +77,9 @@ public class RedisUtil {
 
 	}
 
-	// 仅纳入无业务歧义的凭据前缀词，刻意不包含裸 ticket（避免误伤游戏内副本门票/活动入场券等业务缓存 Key）
+	// 仅纳入无业务歧义的凭据前缀词，刻意不包含裸 ticket/sign（避免误伤游戏内副本门票/活动入场券或签到等业务缓存 Key）
 	private static final java.util.regex.Pattern SENSITIVE_KEY_PATTERN = java.util.regex.Pattern.compile(
-			"(?i)^((?:.*[_:-])?(?:passport[_:-]?session|session|token|secret|password|passwd|api[_-]?key|mch[_-]?key|partner[_-]?key|encoding[_-]?aes[_-]?key|jsapi[_-]?ticket|private[_-]?key|receipt|credential)[_:-])(.+)$");
+			"(?is)^((?:.*[_:-])?(?:passport[_:-]?session|session|token|secret|password|passwd|api[_-]?key|api[_-]?v3[_-]?key|mch[_-]?key|partner[_-]?key|encoding[_-]?aes[_-]?key|js[_-]?code|jsapi[_-]?ticket|pay[_-]?sig(?:n)?|private[_-]?key|receipt|credential)[_:-])(.+)$");
 	private static final java.util.regex.Pattern STATIC_LOCK_KEY_SUFFIX = java.util.regex.Pattern.compile(
 			"(?i)^(?:refresh|init|sync|update|load|clean|expire)$");
 

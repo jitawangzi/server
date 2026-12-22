@@ -246,7 +246,9 @@ public class IOSPayOrderProcessor extends BasePayOrderProcessor {
 					Thread.currentThread().interrupt();
 					break;
 				} catch (Exception e) {
-					log.error("", e);
+					log.error("wx-access-token-refresh error: {}\n{}",
+							cn.game.util.log.LogContext.maskSensitiveText(e.getMessage()),
+							cn.game.util.log.LogContext.formatMaskedThrowable(e));
 				}
 			}
 		}, "wx-access-token-refresh");

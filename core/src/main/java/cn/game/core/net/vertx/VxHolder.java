@@ -520,7 +520,7 @@ public class VxHolder {
 				base = base.substring(0, authStart) + "***@" + base.substring(atIdx + 1);
 			}
 		}
-		return base;
+		return LogContext.maskSensitiveText(base);
 	}
 
 	public static ZookeeperClusterManager getZookeeperClusterManager() {

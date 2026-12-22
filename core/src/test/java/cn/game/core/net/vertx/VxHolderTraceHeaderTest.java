@@ -395,6 +395,9 @@ public class VxHolderTraceHeaderTest {
 		Assertions.assertEquals(
 				"http://127.0.0.1:8080/health",
 				VxHolder.sanitizeRequestUri("http://127.0.0.1:8080/health"));
+		Assertions.assertEquals(
+				"https://example.com/cb/token=***",
+				VxHolder.sanitizeRequestUri("https://example.com/cb/token=secretPathTok123?a=1"));
 	}
 
 	@Test

@@ -38,12 +38,28 @@ public class ServerClient extends AbstractNetClient {
 		return this.message != null && this.message.headers() != null ? this.message.headers().get(name) : null;
 	}
 
+	private static String sanitizeTraceId(String raw) {
+		if (raw == null || raw.isBlank()) {
+			return null;
+		}
+		StringBuilder sb = new StringBuilder(Math.min(raw.length(), 128));
+		for (int i = 0; i < raw.length() && sb.length() < 128; i++) {
+			char c = raw.charAt(i);
+			if (c >= 0x20 && c != 0x7F) {
+				sb.append(c);
+			}
+		}
+		String clean = sb.toString().trim();
+		return clean.isEmpty() ? null : clean;
+	}
+
 	@Override
 	public void sendProtocol(Object message) {
 		String headerTraceId = getHeader(cn.game.util.log.LogContext.HDR_TRACE_ID);
-		String traceId = (headerTraceId != null && !headerTraceId.isBlank())
+		String rawTraceId = (headerTraceId != null && !headerTraceId.isBlank())
 				? headerTraceId.trim()
 				: cn.game.util.log.LogContext.currentTraceId();
+		String traceId = sanitizeTraceId(rawTraceId);
 		String replyAddress = this.message != null ? this.message.replyAddress() : null;
 
 		DeliveryOptions deliveryOptions = (traceId != null && !traceId.isBlank())

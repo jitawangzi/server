@@ -76,7 +76,9 @@ public class WeiXinParamManager {
 			try {
 				refreshAccessToken(now);
 			} catch (Exception e) {
-				log.error("refreshAccessToken failed appid={}", cn.game.util.Config.wechat_appid, e);
+				log.error("refreshAccessToken failed appid={}, err={}\n{}", cn.game.util.Config.wechat_appid,
+						cn.game.util.log.LogContext.maskSensitiveText(e.getMessage()),
+						cn.game.util.log.LogContext.formatMaskedThrowable(e));
 			}
 		}
 		return accessToken;

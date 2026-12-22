@@ -113,15 +113,17 @@ public class HttpHelp {
 					.onFailure(
 							err -> {
 								try (LogContext.Scope logScope = logSnap.attach()) {
-									log.error("HTTP postJSonUrl failed url={} err={}", sanitizeUrlForLog(url),
-											err != null ? LogContext.maskSensitiveText(err.getMessage()) : "", err);
+									log.error("HTTP postJSonUrl failed url={} err={}\n{}", sanitizeUrlForLog(url),
+											err != null ? LogContext.maskSensitiveText(err.getMessage()) : "",
+											LogContext.formatMaskedThrowable(err));
 									if (failFun != null) {
 										failFun.accept(new RuntimeException(err));
 									}
 								}
 							});
 		} catch (Exception e) {
-			log.error("HTTP postJSonUrl failed url={} err={}", sanitizeUrlForLog(url), LogContext.maskSensitiveText(e.getMessage()), e);
+			log.error("HTTP postJSonUrl failed url={} err={}\n{}", sanitizeUrlForLog(url),
+					LogContext.maskSensitiveText(e.getMessage()), LogContext.formatMaskedThrowable(e));
 			if (failFun != null){
 				failFun.accept(e);
 			}

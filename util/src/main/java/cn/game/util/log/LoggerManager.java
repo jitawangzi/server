@@ -14,6 +14,13 @@ public class LoggerManager {
 	private static volatile boolean initialized = false;
 
 	/**
+	 * 供同包内 {@link Log4j2ApolloLoader} 初始化完成后标记日志系统已就绪，避免重复初始化。
+	 */
+	static void markInitialized() {
+		initialized = true;
+	}
+
+	/**
 	 * 使用默认节点信息初始化日志管理器，兼容既有无参调用。
 	 *
 	 * @throws Exception 找不到配置文件或路径解析失败时抛出
@@ -142,10 +149,12 @@ public class LoggerManager {
 		if (configPath == null) {
 			URL configUrl = LoggerManager.class.getClassLoader().getResource("log4j2.xml");
 			if (configUrl != null && "file".equals(configUrl.getProtocol())) {
-				// 如果是文件协议，转换为文件路径（支持热更新）
-				configPath = configUrl.getFile();
-				// 处理URL编码的路径（如空格等特殊字符）
-				configPath = java.net.URLDecoder.decode(configPath, "UTF-8");
+				// 如果是文件协议，优先用 URI 转 Path，避免 URLDecoder 将路径中的合法 '+' 误转为空格
+				try {
+					configPath = java.nio.file.Paths.get(configUrl.toURI()).toString();
+				} catch (Exception ignored) {
+					configPath = java.net.URLDecoder.decode(configUrl.getFile(), "UTF-8");
+				}
 				loadMethod = "classpath文件路径（支持热更新）";
 			} else if (configUrl != null) {
 				// 如果找到配置文件但不是文件协议（比如在jar包中），使用classpath方式

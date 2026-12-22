@@ -40,12 +40,28 @@ public class VertxRPCService<T> extends AbstractMessageHandlerService implements
 		this.rpcService = new RPCServiceImpl<>(wrappedService, serverId, serverType);
 	}
 
+	private static String sanitizeTraceHeader(String raw) {
+		if (raw == null || raw.isBlank()) {
+			return null;
+		}
+		StringBuilder sb = new StringBuilder(Math.min(raw.length(), 128));
+		for (int i = 0; i < raw.length() && sb.length() < 128; i++) {
+			char c = raw.charAt(i);
+			if (c >= 0x20 && c != 0x7F) {
+				sb.append(c);
+			}
+		}
+		String clean = sb.toString().trim();
+		return clean.isEmpty() ? null : clean;
+	}
+
 	@Override
 	public void handleMessage(Message<Object> message) {
 		Command command = (Command) message.body();
 		long objectId = command.getObjectId();
 		String traceId = message.headers().get(LogContext.HDR_TRACE_ID);
-		String effectiveTraceId = (traceId != null && !traceId.isBlank()) ? traceId.trim() : LogContext.newTraceId();
+		String cleanedTraceId = sanitizeTraceHeader(traceId);
+		String effectiveTraceId = cleanedTraceId != null ? cleanedTraceId : LogContext.newTraceId();
 		String headerPlayerId = message.headers().get(LogContext.HDR_PLAYER_ID);
 		String headerAccountId = message.headers().get(LogContext.HDR_ACCOUNT_ID);
 		String headerServerId = message.headers().get(LogContext.HDR_SERVER_ID);
@@ -60,14 +76,16 @@ public class VertxRPCService<T> extends AbstractMessageHandlerService implements
 		String replyAddress = message.replyAddress();
 
 		if (log.isDebugEnabled()) {
-			log.debug("Received RPC command: {}, objectId: {}, replyAddress: {}, traceId: {}", rpcMsgName, objectId, replyAddress, traceId == null ? "null" : traceId);
+			log.debug("Received RPC command: {}, objectId: {}, replyAddress: {}, traceId: {}", rpcMsgName, objectId, replyAddress,
+					effectiveTraceId);
 		}
 		// 回复 Promise 在入队之前建立，未执行拒绝与实际业务结果共用一个终态出口。
 		Promise<Object> promise = Promise.promise();
 		// 业务 Future 的失败也进入同一出口，须以本次调用的开始事实判定拒绝归属。
 		AtomicBoolean invocationStarted = new AtomicBoolean();
 		promise.future().onComplete(r -> {
-			try (LogContext.Scope logScope = LogContext.pushFromHeaders(effectiveTraceId, effectivePlayerId, effectiveAccountId, effectiveServerId, null, rpcMsgName)) {
+			try (LogContext.Scope cleanScope = LogContext.emptySnapshot().attach();
+					LogContext.Scope logScope = LogContext.pushFromHeaders(effectiveTraceId, effectivePlayerId, effectiveAccountId, effectiveServerId, null, rpcMsgName)) {
 				if (r.failed() || r.cause() != null || r.result() instanceof Exception) {
 					if (r.cause() != null) {
 						LogicException cause = ExceptionHelper.findCause(r.cause(), LogicException.class);
@@ -109,7 +127,8 @@ public class VertxRPCService<T> extends AbstractMessageHandlerService implements
 		processor.processAsync(objectId, () -> {
 			invocationStarted.set(true);
 			Object result;
-			try (LogContext.Scope logScope = LogContext.pushFromHeaders(effectiveTraceId, effectivePlayerId, effectiveAccountId, effectiveServerId, null, rpcMsgName)) {
+			try (LogContext.Scope cleanScope = LogContext.emptySnapshot().attach();
+					LogContext.Scope logScope = LogContext.pushFromHeaders(effectiveTraceId, effectivePlayerId, effectiveAccountId, effectiveServerId, null, rpcMsgName)) {
 				try {
 					result = invokeCommand(command);
 				} catch (Exception e) {

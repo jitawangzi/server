@@ -142,8 +142,9 @@ public class VertxRouterConfig {
 			String safePath = sanitizeForLog(ctx.request().path());
 			String msgName = ctx.request().method() + " " + safePath;
 
-			// 将requestId存入上下文
+			// 将requestId与已消毒路径存入上下文，供下游业务路由与错误处理器复用
 			ctx.put("requestId", requestId);
+			ctx.put("safePath", safePath);
 			ctx.response().putHeader("X-Trace-Id", requestId);
 
 			try (LogContext.Scope logScope = LogContext.push(null, null, serverId, requestId, null, msgName)) {
@@ -185,7 +186,9 @@ public class VertxRouterConfig {
 			String playerId = ctx.get(CTX_PLAYER_ID);
 			String accountId = ctx.get(CTX_ACCOUNT_ID);
 			String serverId = ServerContext.getInstance().getServerId();
-			String msgName = ctx.request().method() + " " + ctx.request().path();
+			String cachedSafePath = ctx.get("safePath");
+			String safePath = cachedSafePath != null ? cachedSafePath : sanitizeForLog(ctx.request().path());
+			String msgName = ctx.request().method() + " " + safePath;
 
 			try (LogContext.Scope logScope = LogContext.push(playerId, accountId, serverId, requestId, null, msgName)) {
 				String safeErrMsg = error != null && error.getMessage() != null
@@ -237,7 +240,9 @@ public class VertxRouterConfig {
 			String playerId = ctx.get(CTX_PLAYER_ID);
 			String accountId = ctx.get(CTX_ACCOUNT_ID);
 			String serverId = ServerContext.getInstance().getServerId();
-			String msgName = ctx.request().method() + " " + ctx.request().path();
+			String cachedSafePath = ctx.get("safePath");
+			String safePath = cachedSafePath != null ? cachedSafePath : sanitizeForLog(ctx.request().path());
+			String msgName = ctx.request().method() + " " + safePath;
 			try (LogContext.Scope logScope = LogContext.push(playerId, accountId, serverId, requestId, null, msgName)) {
 				handler.handle(ctx);
 			}

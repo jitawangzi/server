@@ -52,6 +52,7 @@ public class LoginServerHandler extends BaseHandler {
 
 	Map<Integer, BasePayOrderProcessor> payOrderProcessorMap = new HashMap<>();
 	// 总是使用畅游sdk支付
+	private static final org.slf4j.Logger STATIC_LOG = org.slf4j.LoggerFactory.getLogger(LoginServerHandler.class);
 	private BasePayOrderProcessor payOrderProcessor = new AndroidAppPayOrderProcessor(); 
 	@Override
 	protected int getModule() {
@@ -189,7 +190,7 @@ public class LoginServerHandler extends BaseHandler {
         opt.setOptResult(opt_result == null ? "null": opt_result);
         opt.setOptpid(optPid == null ? "" : optPid);
 		GmOptMapper gmOptMapper = SpringContextLoader.getContext().getBean(GmOptMapper.class);
-		org.slf4j.LoggerFactory.getLogger(LoginServerHandler.class).info("addGmOptRecord optmsg={}, optPid={}", optmsg, optPid);
+		STATIC_LOG.info("addGmOptRecord optmsg={}, optPid={}", LogContext.maskSensitiveText(optmsg), optPid);
 		return gmOptMapper.insert(opt) > 0;
     }
 
