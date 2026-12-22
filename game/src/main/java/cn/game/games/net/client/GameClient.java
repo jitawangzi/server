@@ -382,7 +382,7 @@ public class GameClient extends AbstractNetClient {
 			channel.close().onSuccess(r -> {
 				log.info("client[{}] close success", this);
 			}).onFailure(e -> {
-				log.info("client[{" + this + "}] close fail", e);
+				log.info("client[{}] close fail", this, e);
 			});
 		} else {
 			log.info("virtual client[{}] close ignored", this);

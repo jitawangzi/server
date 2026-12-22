@@ -31,6 +31,7 @@ import cn.game.util.JsonUtil;
 import cn.game.util.LockUtil;
 import cn.game.util.RedisUtil;
 import cn.game.util.SpringContextLoader;
+import cn.game.util.log.LogContext;
 import io.vertx.core.http.HttpMethod;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.http.HttpServerResponse;
@@ -310,20 +311,21 @@ public class WeChatCustomerServiceReq implements BaseVertxHandler {
              HttpHelp.postJSonUrl( sendUrl,   paramMap,
                     result -> {
                         try {
-                            log.info("sendCustomer,result: {}", result);
+                            String safeResult = LogContext.maskSensitiveText(result);
+                            log.info("sendCustomer,result: {}", safeResult);
                             if (JsonUtil.parserJson(result).get("errcode").getAsInt() != 0) {
-                                log.error("发送客服消息失败！result:{}", result);
+                                log.error("发送客服消息失败！result:{}", safeResult);
                             }
                         } catch (Exception e) {
-                            log.error("sendCustomer parse response error", e);
+                            log.error("sendCustomer parse response error: {}", LogContext.maskSensitiveText(e.getMessage()));
                         }
                     },
-                     e -> log.error("TEXT---发送客服消息失败！", e)
+                     e -> log.error("TEXT---发送客服消息失败！err={}", e != null ? LogContext.maskSensitiveText(e.getMessage()) : "unknown")
                     );
 //            String result = HttpUtil.requestHttpWithPostReturnString(sendUrl, JsonUtil.map2Json(paramMap), CharsetEncoding.ENCODING_UTF_8);
 
         } catch (Exception e) {
-            log.error("sendCustomer error, orderId={}", receipt.getId(), e);
+            log.error("sendCustomer error, orderId={}, err={}", receipt.getId(), LogContext.maskSensitiveText(e.getMessage()));
         }
     }
 
@@ -345,20 +347,21 @@ public class WeChatCustomerServiceReq implements BaseVertxHandler {
                         VxHolder.sanitizeRequestUri(sendUrl), msgType, fromUser);
                 HttpHelp.postJSonUrl(sendUrl,paramMap,
                         result -> {
-                            log.info("TEXT---sendCustomer,result: {}", result);
+                            String safeResult = LogContext.maskSensitiveText(result);
+                            log.info("TEXT---sendCustomer,result: {}", safeResult);
                             try {
                                 if (JsonUtil.parserJson(result).get("errcode").getAsInt() != 0) {
-                                    log.error("TEXT---发送客服消息失败！result:{}", result);
+                                    log.error("TEXT---发送客服消息失败！result:{}", safeResult);
                                 }
                             } catch (Exception e) {
-                                log.error("TEXT---sendCustomer parse response error", e);
+                                log.error("TEXT---sendCustomer parse response error: {}", LogContext.maskSensitiveText(e.getMessage()));
                             }
                         },
-                        e -> log.error("TEXT---发送客服消息失败！", e)
+                        e -> log.error("TEXT---发送客服消息失败！err={}", e != null ? LogContext.maskSensitiveText(e.getMessage()) : "unknown")
                 );
 
             } catch (Exception e) {
-                log.error("TEXT---sendCustomer error", e);
+                log.error("TEXT---sendCustomer error: {}", LogContext.maskSensitiveText(e.getMessage()));
             }
         }
         String rst = "<xml>" +

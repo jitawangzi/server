@@ -204,10 +204,12 @@ public class VertxRouterConfig {
 			String clientError = (runMode != null && runMode.isProduction())
 					? "Internal Server Error"
 					: (error != null && error.getMessage() != null ? LogContext.maskSensitiveText(error.getMessage()) : "Internal Server Error");
-			ctx.response()
-					.setStatusCode(ctx.statusCode() > 0 ? ctx.statusCode() : 500)
-					.putHeader("Content-Type", "application/json")
-					.end(new JsonObject().put("requestId", requestId).put("error", clientError).encode());
+			if (!ctx.response().ended() && !ctx.response().closed()) {
+				ctx.response()
+						.setStatusCode(ctx.statusCode() > 0 ? ctx.statusCode() : 500)
+						.putHeader("Content-Type", "application/json")
+						.end(new JsonObject().put("requestId", requestId).put("error", clientError).encode());
+			}
 		};
 	}
 

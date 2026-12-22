@@ -390,6 +390,9 @@ public class VxHolderTraceHeaderTest {
 				"https://***@example.com:8443/api/v1",
 				VxHolder.sanitizeRequestUri("https://user:pass123@example.com:8443/api/v1?access_token=tok"));
 		Assertions.assertEquals(
+				"https://***@api.example.com/v1",
+				VxHolder.sanitizeRequestUri("https://user:p@ssw@rd@api.example.com/v1?secret=xyz"));
+		Assertions.assertEquals(
 				"http://127.0.0.1:8080/health",
 				VxHolder.sanitizeRequestUri("http://127.0.0.1:8080/health"));
 	}

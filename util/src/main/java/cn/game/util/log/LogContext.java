@@ -47,39 +47,43 @@ public final class LogContext {
 			+ "pay[-_]?sig(?:n)?|session[-_]?key|passport[-_]?session[-_]?id|session[-_]?id|"
 			+ "js[-_]?code|jsapi[-_]?ticket|ticket|receipt|credential|authorization|(?:set[-_]?)?cookie";
 	private static final String SECRET_KEY_INDEX = "(?:(?:\\[|%(?:25)?5[bB])[A-Za-z0-9_.-]{0,32}(?:\\]|%(?:25)?5[dD]))?";
+	private static final String SECRET_KEY_WRAP_CLOSE = "(?:\\]|%(?:25)?5[dD])?";
 	private static final String SECRET_SEP = "(?:[ \\t]|%(?:25)?20)*(?:[:=]|%(?:25)?3[aAdD])(?:[ \\t]|%(?:25)?20)*";
 	private static final String SECRET_AUTH_SCHEME = "(?:(?:Bearer|Basic|Digest|Token|ApiKey|Negotiate|NTLM|OAuth|AWS4-HMAC-SHA256|WECHATPAY2-[A-Z0-9-]+)(?:[ \\t]+|%(?:25)?20))?";
 	private static final String SECRET_UNQUOTED_VAL = "(?:[^&\\s,;\"'\\\\\\}\\)\\]%]|\\\\[^\"'\\\\\\s&,;\\}\\)\\]\\r\\n]|%[^2\\s&]|%2[^256\\s&]|%25[^2\\s&]|%252[^26\\s&])+";
 	private static final String SECRET_COOKIE_VAL = "(?:\"(?:[^\"\\\\\\r\\n]|\\\\[^\\r\\n])*\"|" + SECRET_UNQUOTED_VAL + ")";
+	private static final String SECRET_COOKIE_EXPIRES = "Expires=(?:[A-Za-z]{3,9},[ \\t]{1,2})?[0-9]{1,2}[ \\t-][A-Za-z]{3}[ \\t-][0-9]{2,4}[ \\t]{1,2}[0-9]{2}:[0-9]{2}:[0-9]{2}[ \\t]{1,2}(?:GMT|UTC)";
 
 	private static final Pattern SECRET_PEM_KEY_PATTERN = Pattern.compile(
-			"(?s)(-----BEGIN [A-Z0-9 ]{0,32}PRIVATE KEY-----)[\\s\\S]*?(-----END [A-Z0-9 ]{0,32}PRIVATE KEY-----|$)");
+			"(?s)(-----BEGIN [A-Z0-9 ]{0,32}PRIVATE KEY(?: BLOCK)?-----)[\\s\\S]*?(-----END [A-Z0-9 ]{0,32}PRIVATE KEY(?: BLOCK)?-----|$)");
 	private static final Pattern SECRET_URL_USERINFO_PATTERN = Pattern.compile(
 			"([a-zA-Z][a-zA-Z0-9+.-]{0,15}://[^/\\s:@\"'\\\\]{0,64}:)[^/?#\\s\"'\\\\]+(@)");
 	private static final Pattern SECRET_MULTI_ESCAPED_QUOTED_KV_PATTERN = Pattern.compile(
-			"(?i)((?:\\\\{2,16}[\"'])?(?:" + SECRET_KEY_NAMES + ")" + SECRET_KEY_INDEX + "(?:\\\\{2,16}[\"'])?" + SECRET_SEP + "\\\\{2,16}\"" + SECRET_AUTH_SCHEME + ")(?:[^\"\\\\\\r\\n]|\\\\[^\"\\\\\\r\\n])+");
+			"(?i)((?:\\\\{2,16}[\"'])?(?:" + SECRET_KEY_NAMES + ")" + SECRET_KEY_INDEX + "(?:\\\\{2,16}[\"'])?" + SECRET_KEY_WRAP_CLOSE + SECRET_SEP + "\\\\{2,16}\"" + SECRET_AUTH_SCHEME + ")(?:[^\"\\\\\\r\\n]|\\\\[^\"\\\\\\r\\n])+");
 	private static final Pattern SECRET_ESCAPED_QUOTED_KV_PATTERN = Pattern.compile(
-			"(?i)((?:\\\\?[\"'])?(?:" + SECRET_KEY_NAMES + ")" + SECRET_KEY_INDEX + "(?:\\\\?[\"'])?" + SECRET_SEP + "\\\\\"" + SECRET_AUTH_SCHEME + ")(?:[^\"\\\\\\r\\n]|\\\\\\\\\\\\\"|\\\\[^\"\\r\\n])+");
+			"(?i)((?:\\\\?[\"'])?(?:" + SECRET_KEY_NAMES + ")" + SECRET_KEY_INDEX + "(?:\\\\?[\"'])?" + SECRET_KEY_WRAP_CLOSE + SECRET_SEP + "\\\\\"" + SECRET_AUTH_SCHEME + ")(?:[^\"\\\\\\r\\n]|\\\\\\\\\\\\\\\\|\\\\\\\\\\\\\"|\\\\\\\\[^\"\\\\\\r\\n]|\\\\[^\"\\\\\\r\\n])+");
 	private static final Pattern SECRET_DOUBLE_QUOTED_KV_PATTERN = Pattern.compile(
-			"(?i)((?:\\\\?[\"'])?(?:" + SECRET_KEY_NAMES + ")" + SECRET_KEY_INDEX + "(?:\\\\?[\"'])?" + SECRET_SEP + "\"" + SECRET_AUTH_SCHEME + ")(?:[^\"\\\\\\r\\n]|\\\\[^\\r\\n])+");
+			"(?i)((?:\\\\?[\"'])?(?:" + SECRET_KEY_NAMES + ")" + SECRET_KEY_INDEX + "(?:\\\\?[\"'])?" + SECRET_KEY_WRAP_CLOSE + SECRET_SEP + "\"" + SECRET_AUTH_SCHEME + ")(?:[^\"\\\\\\r\\n]|\\\\[^\\r\\n])+");
 	private static final Pattern SECRET_MULTI_ESCAPED_SINGLE_QUOTED_KV_PATTERN = Pattern.compile(
-			"(?i)((?:\\\\{2,16}[\"'])?(?:" + SECRET_KEY_NAMES + ")" + SECRET_KEY_INDEX + "(?:\\\\{2,16}[\"'])?" + SECRET_SEP + "\\\\{2,16}'" + SECRET_AUTH_SCHEME + ")(?:[^'\\\\\\r\\n]|\\\\[^'\\\\\\r\\n])+");
+			"(?i)((?:\\\\{2,16}[\"'])?(?:" + SECRET_KEY_NAMES + ")" + SECRET_KEY_INDEX + "(?:\\\\{2,16}[\"'])?" + SECRET_KEY_WRAP_CLOSE + SECRET_SEP + "\\\\{2,16}'" + SECRET_AUTH_SCHEME + ")(?:[^'\\\\\\r\\n]|\\\\[^'\\\\\\r\\n])+");
 	private static final Pattern SECRET_ESCAPED_SINGLE_QUOTED_KV_PATTERN = Pattern.compile(
-			"(?i)((?:\\\\?[\"'])?(?:" + SECRET_KEY_NAMES + ")" + SECRET_KEY_INDEX + "(?:\\\\?[\"'])?" + SECRET_SEP + "\\\\'" + SECRET_AUTH_SCHEME + ")(?:[^'\\\\\\r\\n]|\\\\\\\\\\\\'|\\\\[^'\\r\\n])+");
+			"(?i)((?:\\\\?[\"'])?(?:" + SECRET_KEY_NAMES + ")" + SECRET_KEY_INDEX + "(?:\\\\?[\"'])?" + SECRET_KEY_WRAP_CLOSE + SECRET_SEP + "\\\\'" + SECRET_AUTH_SCHEME + ")(?:[^'\\\\\\r\\n]|\\\\\\\\\\\\\\\\|\\\\\\\\\\\\'|\\\\\\\\[^'\\\\\\r\\n]|\\\\[^'\\\\\\r\\n])+");
 	private static final Pattern SECRET_SINGLE_QUOTED_KV_PATTERN = Pattern.compile(
-			"(?i)((?:\\\\?[\"'])?(?:" + SECRET_KEY_NAMES + ")" + SECRET_KEY_INDEX + "(?:\\\\?[\"'])?" + SECRET_SEP + "'" + SECRET_AUTH_SCHEME + ")(?:[^'\\\\\\r\\n]|\\\\[^\\r\\n])+");
+			"(?i)((?:\\\\?[\"'])?(?:" + SECRET_KEY_NAMES + ")" + SECRET_KEY_INDEX + "(?:\\\\?[\"'])?" + SECRET_KEY_WRAP_CLOSE + SECRET_SEP + "'" + SECRET_AUTH_SCHEME + ")(?:[^'\\\\\\r\\n]|\\\\[^\\r\\n])+");
 	private static final Pattern SECRET_MULTI_COOKIE_PATTERN = Pattern.compile(
-			"(?i)((?:\\\\?[\"'])?(?:set[-_]?)?cookie(?:\\\\?[\"'])?" + SECRET_SEP + ")(?:[A-Za-z0-9_.-]+=\"(?:[^\"\\\\\\r\\n]|\\\\[^\\r\\n])*\"|" + SECRET_UNQUOTED_VAL + ")(?:;[ \\t]*(?:(?:HttpOnly|Secure|Partitioned);[ \\t]*){0,3}[A-Za-z0-9_.-]+=" + SECRET_COOKIE_VAL + ")*");
+			"(?i)((?:\\\\?[\"'])?(?:set[-_]?)?cookie(?:\\\\?[\"'])?" + SECRET_SEP + ")(?:[A-Za-z0-9_.-]+=\"(?:[^\"\\\\\\r\\n]|\\\\[^\\r\\n])*\"|" + SECRET_UNQUOTED_VAL + ")(?:;[ \\t]*(?:(?:HttpOnly|Secure|Partitioned);[ \\t]*){0,3}(?:" + SECRET_COOKIE_EXPIRES + "|[A-Za-z0-9_.-]+=" + SECRET_COOKIE_VAL + "))*");
 	private static final Pattern SECRET_UNQUOTED_KV_PATTERN = Pattern.compile(
-			"(?i)((?:\\\\?[\"']|%(?:25)?22)?(?:" + SECRET_KEY_NAMES + ")" + SECRET_KEY_INDEX + "(?:\\\\?[\"']|%(?:25)?22)?" + SECRET_SEP + "(?:%(?:25)?22)?" + SECRET_AUTH_SCHEME + ")" + SECRET_UNQUOTED_VAL);
+			"(?i)((?:\\\\?[\"']|%(?:25)?22)?(?:" + SECRET_KEY_NAMES + ")" + SECRET_KEY_INDEX + "(?:\\\\?[\"']|%(?:25)?22)?" + SECRET_KEY_WRAP_CLOSE + SECRET_SEP + "(?:%(?:25)?22)?" + SECRET_AUTH_SCHEME + ")" + SECRET_UNQUOTED_VAL);
 	private static final Pattern SECRET_BRACKET_PATTERN = Pattern.compile(
 			"(?i)((?:" + SECRET_KEY_NAMES + ")\\[)(?:[^\\]\\\\\\r\\n]|\\\\[^\\r\\n])+");
 	private static final Pattern SECRET_JWT_PATTERN = Pattern.compile(
-			"\\beyJ[A-Za-z0-9_-]{10,}\\.eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\b");
+			"(^|[^A-Za-z0-9_])eyJ[A-Za-z0-9_-]{10,}\\.eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}");
 	private static final Pattern SECRET_BARE_BEARER_PATTERN = Pattern.compile(
-			"(?i)\\b(Bearer(?:[ \\t]+|%(?:25)?20))[A-Za-z0-9._~+/=-]{12,}");
+			"(?i)((?:^|[^A-Za-z0-9_])Bearer(?:[ \\t]+|%(?:25)?20))[A-Za-z0-9._~+/=-]{12,}");
 	private static final Pattern SECRET_BARE_SESSION_KEY_PATTERN = Pattern.compile(
-			"(?i)\\b(passport[_:]?session[_:]|session:)[A-Za-z0-9._-]{8,}");
+			"(?i)((?:^|[^A-Za-z0-9_])(?:passport[_:]?session[_:]|session:))[A-Za-z0-9._-]{8,}");
+
+	private static final Snapshot EMPTY_SNAPSHOT = new Snapshot(null, null, null, null, null, null);
 
 	private LogContext() {
 	}
@@ -208,6 +212,15 @@ public final class LogContext {
 	}
 
 	/**
+	 * 返回全部 6 个追踪键均为空的共享不可变快照；挂载后可清除工作线程残留的 MDC 字段并在退出时精确还原。
+	 *
+	 * @return 空日志上下文快照
+	 */
+	public static Snapshot emptySnapshot() {
+		return EMPTY_SNAPSHOT;
+	}
+
+	/**
 	 * 使用当前线程的日志上下文快照包装 {@link Runnable}，便于跨异步回调透传追踪字段。
 	 *
 	 * @param task 待包装任务
@@ -264,7 +277,7 @@ public final class LogContext {
 		masked = SECRET_MULTI_COOKIE_PATTERN.matcher(masked).replaceAll("$1***");
 		masked = SECRET_UNQUOTED_KV_PATTERN.matcher(masked).replaceAll("$1***");
 		masked = SECRET_BRACKET_PATTERN.matcher(masked).replaceAll("$1***");
-		masked = SECRET_JWT_PATTERN.matcher(masked).replaceAll("***");
+		masked = SECRET_JWT_PATTERN.matcher(masked).replaceAll("$1***");
 		masked = SECRET_BARE_BEARER_PATTERN.matcher(masked).replaceAll("$1***");
 		return SECRET_BARE_SESSION_KEY_PATTERN.matcher(masked).replaceAll("$1***");
 	}

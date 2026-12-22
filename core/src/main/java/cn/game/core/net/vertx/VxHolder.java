@@ -403,7 +403,7 @@ public class VxHolder {
 		} else {
 			throw new IllegalArgumentException("没有实现的http方法:  " + method);
 		}
-		responseFutrue.expecting(HttpResponseExpectation.SC_SUCCESS);
+		responseFutrue = responseFutrue.expecting(HttpResponseExpectation.SC_SUCCESS);
 		responseFutrue.onSuccess(response -> {
 			try (LogContext.Scope logScope = logSnap.attach()) {
 				if (successHandler != null) {
@@ -514,8 +514,9 @@ public class VxHolder {
 		if (schemeEnd >= 0) {
 			int authStart = schemeEnd + 3;
 			int pathStart = base.indexOf('/', authStart);
-			int atIdx = base.indexOf('@', authStart);
-			if (atIdx >= 0 && (pathStart < 0 || atIdx < pathStart)) {
+			int authorityEnd = pathStart >= 0 ? pathStart : base.length();
+			int atIdx = base.lastIndexOf('@', authorityEnd - 1);
+			if (atIdx >= authStart) {
 				base = base.substring(0, authStart) + "***@" + base.substring(atIdx + 1);
 			}
 		}

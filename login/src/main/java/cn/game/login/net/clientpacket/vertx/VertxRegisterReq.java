@@ -87,7 +87,6 @@ public class VertxRegisterReq implements BaseVertxHandler {
 								.setErrorCode(AccountErrorCode.ACCOUNT_EXIST)
 								.build();
 						response.end(Buffer.buffer(resp.setResult(httpResult).build().toByteArray()));
-						context.fail(ar.cause());
 					}
 				}
 			});

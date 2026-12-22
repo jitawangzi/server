@@ -390,18 +390,47 @@ public class LogContextAndJsonLayoutTest {
 				"password=*** token%5B0%5D=*** Authorization: Negotiate ***",
 				LogContext.maskSensitiveText("password=abc\\def token%5B0%5D=secret123 Authorization: Negotiate YIIsecret123"));
 
+		// 第16轮新增：Set-Cookie Expires HTTP-date、中文紧邻 JWT/Bearer/session、相邻 JWT、转义 JSON 尾反斜杠、PGP 私钥块、config[token]、小写 _lock 与 emptySnapshot 清残留
+		Assertions.assertEquals(
+				"Set-Cookie: ***",
+				LogContext.maskSensitiveText("Set-Cookie: sid=abc123; Expires=Wed, 21 Oct 2015 07:28:00 GMT; Path=/; tok2=REAL_SECRET"));
+		Assertions.assertEquals(
+				"Set-Cookie: ***; HttpOnly",
+				LogContext.maskSensitiveText("Set-Cookie: sid=abc123; Expires=Wed, 21 Oct 2015 07:28:00 GMT; HttpOnly"));
+		Assertions.assertEquals(
+				"令牌Bearer *** 用户***,*** 日志passport_session_*** 会话session:***",
+				LogContext.maskSensitiveText("令牌Bearer abcdef1234567890 用户eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3OCJ9.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c,eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI4NzY1NDMyMSJ9.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5- 日志passport_session_12345678 会话session:abcdef1234"));
+		Assertions.assertEquals(
+				"{\\\"password\\\":\\\"***\\\",\\\"token\\\":\\\"***\\\"} {\\'password\\':\\'***\\',\\'token\\':\\'***\\'}",
+				LogContext.maskSensitiveText("{\\\"password\\\":\\\"foo\\\\\\\\\\\",\\\"token\\\":\\\"SECRET_TOK\\\"} {\\'password\\':\\'foo\\\\\\\\\\',\\'token\\':\\'SECRET_TOK\\'}"));
+		Assertions.assertEquals(
+				"config[token]=***&ok=1 config%5Btoken%5D=***&ok=1 config[\"token\"]=\"***\" -----BEGIN PGP PRIVATE KEY BLOCK-----***-----END PGP PRIVATE KEY BLOCK-----",
+				LogContext.maskSensitiveText("config[token]=mysecret123&ok=1 config%5Btoken%5D=mysecret123&ok=1 config[\"token\"]=\"mysecret123\" -----BEGIN PGP PRIVATE KEY BLOCK-----\nlQOYBG...\n-----END PGP PRIVATE KEY BLOCK-----"));
+
 		// ReDoS 线性耗时保护：4000 个反斜杠、4000 个字母带冒号、重复未闭合 BEGIN 均须快速返回
 		long redosStart = System.nanoTime();
 		LogContext.maskSensitiveText("\\".repeat(4000) + ":x");
+		LogContext.maskSensitiveText("{\\\"password\\\":\\\"" + "\\".repeat(4000));
 		LogContext.maskSensitiveText("INFO: " + "a".repeat(4000));
 		LogContext.maskSensitiveText("-----BEGIN PRIVATE KEY-----".repeat(80));
 		long redosElapsedMs = (System.nanoTime() - redosStart) / 1_000_000L;
 		Assertions.assertTrue(redosElapsedMs < 200, "ReDoS guard failed, elapsed=" + redosElapsedMs + "ms");
 
-		// RedisUtil.maskKey 扩展支持 - 分隔符、-LOCK 后缀以及 secret/api_key/credential 键族
+		// RedisUtil.maskKey 扩展支持 - 分隔符、大小写不敏感 LOCK 后缀以及 secret/api_key/credential 键族
 		Assertions.assertEquals("session-ab***89", cn.game.util.RedisUtil.maskKey("session-abcdefgh89"));
 		Assertions.assertEquals("api_key:ab***89-LOCK", cn.game.util.RedisUtil.maskKey("api_key:abcdefgh89-LOCK"));
+		Assertions.assertEquals("PASSPORT_SESSION_ab***89_lock", cn.game.util.RedisUtil.maskKey("PASSPORT_SESSION_abcdefgh89_lock"));
 		Assertions.assertEquals("SECRETSCRIPT_1001", cn.game.util.RedisUtil.maskKey("SECRETSCRIPT_1001"));
+
+		// emptySnapshot 精确清除工作线程残留 MDC 并在退出时还原
+		try (LogContext.Scope outer = LogContext.push("1001", "acc_1", "s1", "tr_outer", "0x01", "OuterReq")) {
+			try (LogContext.Scope clean = LogContext.emptySnapshot().attach()) {
+				Assertions.assertNull(LogContext.currentPlayerId());
+				Assertions.assertNull(LogContext.currentTraceId());
+			}
+			Assertions.assertEquals("1001", LogContext.currentPlayerId());
+			Assertions.assertEquals("tr_outer", LogContext.currentTraceId());
+		}
 
 		// LogContext 控制字符清洗与长度上限、maskSecret 去控制符
 		Assertions.assertEquals("ab***89", LogContext.maskSecret("ab\r\ncdefgh89"));

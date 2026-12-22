@@ -168,18 +168,23 @@ public class Log4j2ApolloLoader extends ApolloLoader {
 		if (!listenerRegistered.compareAndSet(false, true)) {
 			return;
 		}
-		ConfigFile configFile = ConfigService.getConfigFile(NAMESPACE, ConfigFileFormat.XML);
-		configFile.addChangeListener(new ConfigFileChangeListener() {
-			@Override
-			public void onChange(ConfigFileChangeEvent changeEvent) {
-				try {
-					logger().info("Detected log4j2.xml changes from Apollo, reloading configuration...");
-					load(null);
-				} catch (Exception e) {
-					logger().error("Failed to reload log4j2 configuration", e);
+		try {
+			ConfigFile configFile = ConfigService.getConfigFile(NAMESPACE, ConfigFileFormat.XML);
+			configFile.addChangeListener(new ConfigFileChangeListener() {
+				@Override
+				public void onChange(ConfigFileChangeEvent changeEvent) {
+					try {
+						logger().info("Detected log4j2.xml changes from Apollo, reloading configuration...");
+						load(null);
+					} catch (Exception e) {
+						logger().error("Failed to reload log4j2 configuration", e);
+					}
 				}
-			}
-		});
+			});
+		} catch (Throwable t) {
+			listenerRegistered.set(false);
+			throw t;
+		}
 	}
 
 	@Override

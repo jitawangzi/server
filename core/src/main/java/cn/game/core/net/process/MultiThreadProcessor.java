@@ -48,9 +48,7 @@ public class MultiThreadProcessor extends AbstractProcessor {
 	public void process(Runnable task) {
 		final LogContext.Snapshot callerSnap = LogContext.capture();
 		executorService.execute(() -> {
-			try (LogContext.Scope logScope = callerSnap.isEmpty()
-					? LogContext.push(null, null, null, null, null, null)
-					: callerSnap.attach()) {
+			try (LogContext.Scope logScope = callerSnap.attach()) {
 				task.run();
 			}
 		});

@@ -368,18 +368,21 @@ public class HttpUtil {
 
 			// 获取响应代码
 			int responseCode = connection.getResponseCode();
-			InputStream inputStream = null;
 			if (responseCode == HttpURLConnection.HTTP_OK) {
-				inputStream = connection.getInputStream();
+				try (InputStream inputStream = connection.getInputStream()) {
+					return inputStream != null ? inputStream.readAllBytes() : new byte[0];
+				}
 			} else {
-				inputStream = connection.getErrorStream(); // 读取错误信息
-				// 记录错误流内容
-				String errText = inputStream != null ? new String(inputStream.readAllBytes()) : "";
+				String errText = "";
+				try (InputStream errorStream = connection.getErrorStream()) {
+					if (errorStream != null) {
+						errText = new String(errorStream.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+					}
+				}
 				String safeErr = cn.game.util.log.LogContext.maskSensitiveText(errText);
 				log.error("Server error: {}", safeErr);
 				throw new RuntimeException("HTTP Error" + safeErr);
 			}
-			return inputStream.readAllBytes();
 			// 关闭连接
 		} catch (Exception e) {
 			throw new RuntimeException(e);

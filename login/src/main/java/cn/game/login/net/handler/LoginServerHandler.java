@@ -106,13 +106,14 @@ public class LoginServerHandler extends BaseHandler {
 		HttpHelp.postJSonUrl(url,params,(result)->{
 			try (LogContext.Scope logScope = logSnap.attach()) {
 				log.info("notifyWechatSubscribeMessage ok templateId={}, touser={}, result={}",
-						req.getTemplateId(), req.getOpenid(), result);
+						req.getTemplateId(), req.getOpenid(), LogContext.maskSensitiveText(result));
 				client.sendProtocol(ServerMsg.NotifyWechatSubscribeMessageResponse_7d000044.newBuilder().setResult(true).build());
 			}
 		},(err)->{
 			try (LogContext.Scope logScope = logSnap.attach()) {
-				log.warn("notifyWechatSubscribeMessage failed templateId={}, touser={}",
-						req.getTemplateId(), req.getOpenid(), err);
+				String safeErr = err != null ? LogContext.maskSensitiveText(err.getMessage()) : "unknown";
+				log.warn("notifyWechatSubscribeMessage failed templateId={}, touser={}, err={}",
+						req.getTemplateId(), req.getOpenid(), safeErr);
 				client.sendProtocol(ServerMsg.NotifyWechatSubscribeMessageResponse_7d000044.newBuilder().setResult(false).build());
 			}
 		});

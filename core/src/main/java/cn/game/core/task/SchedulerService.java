@@ -23,8 +23,9 @@ import cn.game.util.log.LogContext;
 public class SchedulerService {
 	private static Logger log = LoggerFactory.getLogger(SchedulerService.class);
 	/** 保持 Spring 调度入口既有的异常记录策略，覆盖一次性任务的 Throwable。 */
-	private static final ErrorHandler SCHEDULE_ERROR_HANDLER =
-			t -> log.error("Unexpected error occurred in spring scheduled task: ", t);
+	private static final ErrorHandler SCHEDULE_ERROR_HANDLER = t -> log.error(
+			"Unexpected error occurred in spring scheduled task: {}",
+			t != null ? LogContext.maskSensitiveText(t.getMessage()) : "unknown", t);
 
 	private static final SchedulerService INSTANCE = new SchedulerService();
 	private final ThreadPoolTaskScheduler taskScheduler;
@@ -166,14 +167,15 @@ public class SchedulerService {
 
 		@Override
 		public void run() {
-			// 一次性任务继承提交方 MDC 快照；周期任务开启干净作用域并在退出时清理，防止 5 线程固定池残留串号
-			try (LogContext.Scope logScope = callerSnap != null
-					? callerSnap.attach()
-					: LogContext.push(null, null, null, null, null, null)) {
-				task.run();
-			} catch (Exception e) {
-				log.error("Error occurred while executing task: " + e.getMessage(), e);
-				// 可以在这里添加更多的错误处理逻辑，比如发送警报邮件等
+			// 一次性任务继承提交方 MDC 快照；周期任务挂载空快照清空残留键并在退出时还原，
+			// 且将 catch 保留在作用域内，确保异常日志携带完整 MDC 并脱敏异常消息
+			try (LogContext.Scope logScope = (callerSnap != null ? callerSnap : LogContext.emptySnapshot()).attach()) {
+				try {
+					task.run();
+				} catch (Exception e) {
+					log.error("Error occurred while executing task: {}", LogContext.maskSensitiveText(e.getMessage()), e);
+					// 可以在这里添加更多的错误处理逻辑，比如发送警报邮件等
+				}
 			}
 		}
 	}

@@ -95,9 +95,13 @@ public class RedisUtil {
 		}
 		String lockSuffix = "";
 		String baseKey = key;
-		if (key.endsWith("_LOCK") || key.endsWith(":LOCK") || key.endsWith("-LOCK")) {
-			lockSuffix = key.substring(key.length() - 5);
-			baseKey = key.substring(0, key.length() - 5);
+		if (key.length() > 5) {
+			String tail = key.substring(key.length() - 5);
+			char sep = tail.charAt(0);
+			if ((sep == '_' || sep == ':' || sep == '-') && "lock".equalsIgnoreCase(tail.substring(1))) {
+				lockSuffix = tail;
+				baseKey = key.substring(0, key.length() - 5);
+			}
 		}
 		java.util.regex.Matcher matcher = SENSITIVE_KEY_PATTERN.matcher(baseKey);
 		if (matcher.matches()) {

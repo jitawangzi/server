@@ -52,18 +52,12 @@ public class XmlUtils {
 	 * @throws Exception
 	 */
 	private static void applyJdkXmlLimits(javax.xml.parsers.DocumentBuilderFactory factory) {
-		// JDK 24/25 收紧了 JAXP 默认上限（例如 elementAttributeLimit=200），本地配表 GlobalConst.xml 超过该阈值
-		String[][] limits = {
-				{ "http://www.oracle.com/xml/jaxp/properties/elementAttributeLimit", "0" },
-				{ "http://www.oracle.com/xml/jaxp/properties/entityExpansionLimit", "0" },
-				{ "http://www.oracle.com/xml/jaxp/properties/totalEntitySizeLimit", "0" }
-		};
-		for (String[] limit : limits) {
-			try {
-				factory.setAttribute(limit[0], limit[1]);
-			} catch (IllegalArgumentException ignored) {
-				// 非 JDK 默认 XML 解析器可能不支持 Oracle JAXP 属性
-			}
+		// JDK 24/25 将 elementAttributeLimit 默认阈值收紧至 200，本地配表 GlobalConst.xml 单节点超 250 属性；
+		// 仅将 elementAttributeLimit 放宽至有界上限，保持实体展开相关限制为 JDK 安全默认值。
+		try {
+			factory.setAttribute("http://www.oracle.com/xml/jaxp/properties/elementAttributeLimit", "10000");
+		} catch (IllegalArgumentException ignored) {
+			// 非 JDK 默认 XML 解析器可能不支持 Oracle JAXP 属性
 		}
 	}
 
