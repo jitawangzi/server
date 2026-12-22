@@ -479,13 +479,13 @@ public class RedisUtil {
         logger.info("--- Configuration ---");
         if (config.isClusterConfig()) {
             logger.info("Mode: CLUSTER");
-            logger.info("Nodes: " + config.useClusterServers().getNodeAddresses());
+            logger.info("Nodes: {}", LogContext.maskSensitiveText(String.valueOf(config.useClusterServers().getNodeAddresses())));
             logger.info("Master pool: " + config.useClusterServers().getMasterConnectionPoolSize());
             logger.info("Slave pool: " + config.useClusterServers().getSlaveConnectionPoolSize());
             logger.info("Read mode: " + config.useClusterServers().getReadMode());
         } else {
             logger.info("Mode: SINGLE");
-            logger.info("Address: " + config.useSingleServer().getAddress());
+            logger.info("Address: {}", LogContext.maskSensitiveText(String.valueOf(config.useSingleServer().getAddress())));
             logger.info("Pool size: " + config.useSingleServer().getConnectionPoolSize());
         }
     }

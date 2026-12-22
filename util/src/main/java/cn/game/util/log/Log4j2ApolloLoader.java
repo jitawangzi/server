@@ -178,6 +178,9 @@ public class Log4j2ApolloLoader extends ApolloLoader {
 						load(null);
 					} catch (Exception e) {
 						logger().error("Failed to reload log4j2 configuration", e);
+					} catch (Error err) {
+						logger().error("Fatal error reloading log4j2 configuration", err);
+						throw err;
 					}
 				}
 			});

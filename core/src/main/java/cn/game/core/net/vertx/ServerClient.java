@@ -62,8 +62,9 @@ public class ServerClient extends AbstractNetClient {
 
 		try {
 			if (message instanceof Throwable) {
-				this.message.reply(new ServiceException(500, HelperUtils.generateDebugInfo((Throwable) message).toString()),
-						deliveryOptions);
+				String safeDebugInfo = cn.game.util.log.LogContext.maskSensitiveText(
+						HelperUtils.generateDebugInfo((Throwable) message).toString());
+				this.message.reply(new ServiceException(500, safeDebugInfo), deliveryOptions);
 			} else {
 				this.message.reply(message, deliveryOptions);
 			}
@@ -73,8 +74,11 @@ public class ServerClient extends AbstractNetClient {
 				logger.debug("ServerClient回复发送成功: replyAddress={}, traceId={}", replyAddress, traceId);
 
 				// 验证发送状态
+				final cn.game.util.log.LogContext.Snapshot timerSnap = cn.game.util.log.LogContext.capture();
 				VxHolder.vertx.setTimer(500, id -> {
-					logger.debug("ServerClient回复发送后验证(500ms): replyAddress={}, traceId={}, 集群节点数={}", replyAddress, traceId,VxHolder.getClusterNodeCount());
+					try (cn.game.util.log.LogContext.Scope logScope = timerSnap.attach()) {
+						logger.debug("ServerClient回复发送后验证(500ms): replyAddress={}, traceId={}, 集群节点数={}", replyAddress, traceId, VxHolder.getClusterNodeCount());
+					}
 				});
 			}
 		} catch (Exception e) {

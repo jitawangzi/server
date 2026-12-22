@@ -84,31 +84,42 @@ public class HttpHelp {
 
 	}
 
+	private static String sanitizeUrlForLog(String url) {
+		if (url == null || url.isEmpty()) {
+			return "";
+		}
+		int qIdx = url.indexOf('?');
+		String base = qIdx >= 0 ? url.substring(0, qIdx) : url;
+		return LogContext.maskSensitiveText(base);
+	}
+
 	public static void postJSonUrl( String url, Object body,Consumer<String> successFun , Consumer<Exception> failFun) {
 		final LogContext.Snapshot logSnap = LogContext.capture();
-		Future<HttpResponse<Buffer>> reslutFuture = getSharedClient().postAbs(url)
-//				.putHeader("Content-Type", "charset=utf-8")
-				.sendJson(body);
 		try {
-      reslutFuture
-          .onSuccess(
-              result -> {
-                try (LogContext.Scope logScope = logSnap.attach()) {
-                  if (result != null && successFun != null) {
-                    successFun.accept(result.bodyAsString());
-                  }
-                }
-              })
-          .onFailure(
-              err -> {
-                try (LogContext.Scope logScope = logSnap.attach()) {
-                  if (failFun != null) {
-                    failFun.accept(new RuntimeException(err));
-                  }
-                }
-              });
+			Future<HttpResponse<Buffer>> reslutFuture = getSharedClient().postAbs(url)
+//				.putHeader("Content-Type", "charset=utf-8")
+					.sendJson(body);
+			reslutFuture
+					.onSuccess(
+							result -> {
+								try (LogContext.Scope logScope = logSnap.attach()) {
+									if (result != null && successFun != null) {
+										successFun.accept(result.bodyAsString());
+									}
+								}
+							})
+					.onFailure(
+							err -> {
+								try (LogContext.Scope logScope = logSnap.attach()) {
+									log.error("HTTP postJSonUrl failed url={} err={}", sanitizeUrlForLog(url),
+											err != null ? LogContext.maskSensitiveText(err.getMessage()) : "", err);
+									if (failFun != null) {
+										failFun.accept(new RuntimeException(err));
+									}
+								}
+							});
 		} catch (Exception e) {
-			log.error("HTTP postJSonUrl failed", e);
+			log.error("HTTP postJSonUrl failed url={} err={}", sanitizeUrlForLog(url), LogContext.maskSensitiveText(e.getMessage()), e);
 			if (failFun != null){
 				failFun.accept(e);
 			}

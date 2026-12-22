@@ -96,8 +96,11 @@ public class VertxRPCService<T> extends AbstractMessageHandlerService implements
 						// 发送成功后的确认
 						LOGGER.debug("VertxRPCService回复发送成功: replyAddress={}, traceId={}", replyAddress, effectiveTraceId);
 						// 验证发送状态
+						final LogContext.Snapshot timerSnap = LogContext.capture();
 						vertx.setTimer(500, id -> {
-							LOGGER.debug("VertxRPCService回复发送后验证(500ms): replyAddress={}, traceId={}, 集群节点数={}", replyAddress, effectiveTraceId, VxHolder.getClusterNodeCount());
+							try (LogContext.Scope timerScope = timerSnap.attach()) {
+								LOGGER.debug("VertxRPCService回复发送后验证(500ms): replyAddress={}, traceId={}, 集群节点数={}", replyAddress, effectiveTraceId, VxHolder.getClusterNodeCount());
+							}
 						});
 					}
 				}

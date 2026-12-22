@@ -244,6 +244,10 @@ public class VertxThirdPartyConfirmReq implements BaseVertxHandler {
 		VertxRouterConfig.bindAccount(context, username);
 		cn.game.util.log.LogContext.Snapshot authSnap = cn.game.util.log.LogContext.capture();
 		RedisUtil.getAsync(CacheType.F_USER_NAME_ID.key(username)).onComplete(authSnap.wrapBiConsumer((asyncResult, e) -> {
+			if (e != null) {
+				log.warn("Redis query F_USER_NAME_ID failed for account={}, fallback to DB: {}",
+						username, cn.game.util.log.LogContext.maskSensitiveText(e.getMessage()), e);
+			}
 			User user = (User) asyncResult;
 			if (user != null) {
 				user.setExtInfo(ext);

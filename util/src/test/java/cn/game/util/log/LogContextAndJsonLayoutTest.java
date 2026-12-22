@@ -406,11 +406,42 @@ public class LogContextAndJsonLayoutTest {
 		Assertions.assertEquals(
 				"config[token]=***&ok=1 config%5Btoken%5D=***&ok=1 config[\"token\"]=\"***\" -----BEGIN PGP PRIVATE KEY BLOCK-----***-----END PGP PRIVATE KEY BLOCK-----",
 				LogContext.maskSensitiveText("config[token]=mysecret123&ok=1 config%5Btoken%5D=mysecret123&ok=1 config[\"token\"]=\"mysecret123\" -----BEGIN PGP PRIVATE KEY BLOCK-----\nlQOYBG...\n-----END PGP PRIVATE KEY BLOCK-----"));
+		// R17：数字时区 Expires、多重转义值内 \\ 与 \"、AWS4/WECHATPAY2 授权头、secret_access_key/mch_key、Cookie 空格等号、NBSP 与 100 字符用户名
+		Assertions.assertEquals(
+				"Set-Cookie: ***",
+				LogContext.maskSensitiveText("Set-Cookie: sid=topsecret123; Expires=Wed, 21 Oct 2026 07:28:00 +0000; HttpOnly; token2=leak456"));
+		Assertions.assertEquals(
+				"\\\\\"token\\\\\":\\\\\"***\\\\\",\\\\\"other\\\\\":\\\\\"ok\\\\\" \\\\\"token\\\\\":\\\\\"***\\\\\" \\\\'token\\\\':\\\\'***\\\\',\\\\'other\\\\':\\\\'ok\\\\'",
+				LogContext.maskSensitiveText("\\\\\"token\\\\\":\\\\\"part1\\\\\\\\part2\\\\\",\\\\\"other\\\\\":\\\\\"ok\\\\\" \\\\\"token\\\\\":\\\\\"part1\\\\\\\"part2\\\\\" \\\\'token\\\\':\\\\'part1\\\\\\\\part2\\\\',\\\\'other\\\\':\\\\'ok\\\\'"));
+		Assertions.assertEquals(
+				"Authorization: AWS4-HMAC-SHA256 ***",
+				LogContext.maskSensitiveText("Authorization: AWS4-HMAC-SHA256 Credential=AKIA1234567890/20261222/us-east-1/s3/aws4_request, SignedHeaders=host, Signature=abcdef123456"));
+		Assertions.assertEquals(
+				"Authorization: WECHATPAY2-SHA256-RSA2048 ***; ok=1",
+				LogContext.maskSensitiveText("Authorization: WECHATPAY2-SHA256-RSA2048 mchid=\"123456\",nonce_str=\"abc\",signature=\"sigsecret999\"; ok=1"));
+		Assertions.assertEquals(
+				"signature=normal_non_auth_sig",
+				LogContext.maskSensitiveText("signature=normal_non_auth_sig"));
+		Assertions.assertEquals(
+				"{\"secret_access_key\":\"***\",\"mch_key\":\"***\",\"partner_key\":\"***\"}",
+				LogContext.maskSensitiveText("{\"secret_access_key\":\"AWSSECRET123456\",\"mch_key\":\"WeChatMchKey123456\",\"partner_key\":\"PKEY999\"}"));
+		Assertions.assertEquals(
+				"Cookie: ***",
+				LogContext.maskSensitiveText("Cookie: sid = secretSid999; foo = bar"));
+		Assertions.assertEquals(
+				"token=***",
+				LogContext.maskSensitiveText("token=abc\u00a0tail"));
+		String longUser = "u".repeat(100);
+		Assertions.assertEquals(
+				"https://" + longUser + ":***@example.com/v1",
+				LogContext.maskSensitiveText("https://" + longUser + ":mysecret@example.com/v1"));
 
-		// ReDoS 线性耗时保护：4000 个反斜杠、4000 个字母带冒号、重复未闭合 BEGIN 均须快速返回
+		// ReDoS 线性耗时保护：4000 个反斜杠、4000 个字母带冒号、重复未闭合 BEGIN、长 AWS4 头均须快速返回
 		long redosStart = System.nanoTime();
 		LogContext.maskSensitiveText("\\".repeat(4000) + ":x");
 		LogContext.maskSensitiveText("{\\\"password\\\":\\\"" + "\\".repeat(4000));
+		LogContext.maskSensitiveText("\\\\\"password\\\\\":\\\\\"" + "\\".repeat(4000));
+		LogContext.maskSensitiveText("Authorization: AWS4-HMAC-SHA256 " + "a=b,".repeat(1000));
 		LogContext.maskSensitiveText("INFO: " + "a".repeat(4000));
 		LogContext.maskSensitiveText("-----BEGIN PRIVATE KEY-----".repeat(80));
 		long redosElapsedMs = (System.nanoTime() - redosStart) / 1_000_000L;

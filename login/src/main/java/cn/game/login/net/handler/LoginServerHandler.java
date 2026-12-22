@@ -294,9 +294,10 @@ public class LoginServerHandler extends BaseHandler {
 	protected void uid(NetClient client, Object message) {
 		LoginPlayerUidRequest_7d000018 request = (LoginPlayerUidRequest_7d000018) message;
 		String passportSessionId = request.getPassportSessionId();
+		final cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
 
 		// 查询用户
-		RedisUtil.getAndRunAsync(CacheType.PASSPORT_SESSION.key(passportSessionId), retU -> {
+		RedisUtil.getAndRunAsync(CacheType.PASSPORT_SESSION.key(passportSessionId), logSnap.wrapConsumer(retU -> {
 			if (retU == null) {
 				client.sendProtocol(LoginPlayerUidResponse_7d000019.getDefaultInstance(),
 						ErrorMsgEnum.session_not_exist.getId());
@@ -305,7 +306,7 @@ public class LoginServerHandler extends BaseHandler {
 			User u = (User) retU;
 			client.sendProtocol(
 					LoginPlayerUidResponse_7d000019.newBuilder().setUid(u.getId()).setAccountId(u.getUsername()).setDeviceId(u.getUsername()).build());
-		});
+		}));
 	}
 	protected void gameStatus(NetClient client, Object message) {
 		GameStatusPublish_7d000017 request = (GameStatusPublish_7d000017) message;

@@ -307,7 +307,7 @@ class SecurityHandler implements Handler<RoutingContext> {
 
 			// 路径安全检查
 			if (isInvalidPath(path)) {
-				logger.warn("[{}] 拦截危险路径: {}", requestId, path);
+				logger.warn("[{}] 拦截危险路径: {}", requestId, sanitizeForLog(path));
 				sendBlockResponse(ctx, 400, "Invalid path");
 				return;
 			}
@@ -320,9 +320,29 @@ class SecurityHandler implements Handler<RoutingContext> {
 
 			ctx.next();
 		} catch (Exception e) {
-			logger.error("安全检测异常: {}", e.getMessage(), e);
+			logger.error("安全检测异常: {}", sanitizeForLog(e.getMessage()), e);
 			sendBlockResponse(ctx, 500, "Security check failed");
 		}
+	}
+
+	private static String sanitizeForLog(String raw) {
+		if (raw == null || raw.isEmpty()) {
+			return "";
+		}
+		String masked = LogContext.maskSensitiveText(raw);
+		StringBuilder sb = new StringBuilder(Math.min(masked.length(), 256));
+		for (int i = 0; i < masked.length() && sb.length() < 256; i++) {
+			char c = masked.charAt(i);
+			if (c >= 0x20 && c != 0x7F) {
+				sb.append(c);
+			} else {
+				sb.append(' ');
+			}
+		}
+		if (masked.length() > 256) {
+			sb.append("...(truncated)");
+		}
+		return sb.toString();
 	}
 
 	private boolean isInvalidPath(String decodedPath) {

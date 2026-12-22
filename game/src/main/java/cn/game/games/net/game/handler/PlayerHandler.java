@@ -967,17 +967,19 @@ public class PlayerHandler extends GameBaseHandler {
 						})
 //						.compose(PlayerHelper::saveSimplePlayer)
 						.compose(r -> {
-							return ServerContext.getInstance().getProcessor().process(r.getPlayerId(), () -> {
-								// 这里可能有阻塞操作
-								try (cn.game.util.log.LogContext.Scope logScope = activeSnap.get().attach()) {
-									cn.game.util.log.LogContext.updatePlayer(
-											r.getPlayerId(),
-											account.accountId,
-											r.getData() != null ? r.getData().getServerId() : account.serverId);
-									PlayerWriteGuard.run(r, () -> handleLoginSuccess(newGameClient, r));
-								}
-								return null;
-							}, null);
+							try (cn.game.util.log.LogContext.Scope outerScope = activeSnap.get().attach()) {
+								return ServerContext.getInstance().getProcessor().process(r.getPlayerId(), () -> {
+									// 这里可能有阻塞操作
+									try (cn.game.util.log.LogContext.Scope logScope = activeSnap.get().attach()) {
+										cn.game.util.log.LogContext.updatePlayer(
+												r.getPlayerId(),
+												account.accountId,
+												r.getData() != null ? r.getData().getServerId() : account.serverId);
+										PlayerWriteGuard.run(r, () -> handleLoginSuccess(newGameClient, r));
+									}
+									return null;
+								}, null);
+							}
 						})
 						.onFailure(t -> {
 							try (cn.game.util.log.LogContext.Scope logScope = activeSnap.get().attach()) {
@@ -1057,17 +1059,19 @@ public class PlayerHandler extends GameBaseHandler {
 						})
 //					.compose(PlayerHelper::saveSimplePlayer)
 						.compose(r -> {
-							return ServerContext.getInstance().getProcessor().process(r.getPlayerId(), () -> {
-								// 这里可能有阻塞操作
-								try (cn.game.util.log.LogContext.Scope logScope = activeSnap.get().attach()) {
-									cn.game.util.log.LogContext.updatePlayer(
-											r.getPlayerId(),
-											account.accountId,
-											r.getData() != null ? r.getData().getServerId() : account.serverId);
-									PlayerWriteGuard.run(r, () -> handleLoginSuccess(newGameClient, r));
-								}
-								return null;
-							}, null);
+							try (cn.game.util.log.LogContext.Scope outerScope = activeSnap.get().attach()) {
+								return ServerContext.getInstance().getProcessor().process(r.getPlayerId(), () -> {
+									// 这里可能有阻塞操作
+									try (cn.game.util.log.LogContext.Scope logScope = activeSnap.get().attach()) {
+										cn.game.util.log.LogContext.updatePlayer(
+												r.getPlayerId(),
+												account.accountId,
+												r.getData() != null ? r.getData().getServerId() : account.serverId);
+										PlayerWriteGuard.run(r, () -> handleLoginSuccess(newGameClient, r));
+									}
+									return null;
+								}, null);
+							}
 						})
 						.onFailure(t -> {
 							try (cn.game.util.log.LogContext.Scope logScope = activeSnap.get().attach()) {

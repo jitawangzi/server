@@ -175,6 +175,9 @@ public class SchedulerService {
 				} catch (Exception e) {
 					log.error("Error occurred while executing task: {}", LogContext.maskSensitiveText(e.getMessage()), e);
 					// 可以在这里添加更多的错误处理逻辑，比如发送警报邮件等
+				} catch (Error err) {
+					log.error("Fatal error occurred while executing task: {}", LogContext.maskSensitiveText(err.getMessage()), err);
+					throw err;
 				}
 			}
 		}
