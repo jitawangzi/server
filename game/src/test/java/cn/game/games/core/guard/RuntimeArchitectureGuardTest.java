@@ -1807,11 +1807,42 @@ public class RuntimeArchitectureGuardTest {
 				&& ModuleMailboxGuardInstaller.isBytecodeGuardInstrumented(),
 				"字节码守卫必须处于激活就绪状态");
 
-		// 1) nanoTime 限频初始值不得为 0L（否则负数原点或 < 1s 时吞掉告警）
+		// 1) nanoTime 限频初始值不得为 0L，且在 DEV WARN_ONLY 下独立 invariantCode 首次告警必须立即触发并写入时间戳
 		Field lastDevLogField = ModuleFieldAccessGuard.class.getDeclaredField("LAST_DEV_READ_LOG_NANOS");
 		lastDevLogField.setAccessible(true);
 		AtomicLong lastDevLog = (AtomicLong) lastDevLogField.get(null);
 		Assertions.assertNotEquals(0L, lastDevLog.get(), "DEV 限频时间戳不得硬编码初始化为 0L");
+		{
+			Field mapField = RequestInvariantAuditor.class.getDeclaredField("LAST_DEV_LOG_BY_CODE");
+			mapField.setAccessible(true);
+			@SuppressWarnings("unchecked")
+			Map<String, AtomicLong> lastByCode = (Map<String, AtomicLong>) mapField.get(null);
+			java.lang.reflect.Method handleViolationMethod = RequestInvariantAuditor.class.getDeclaredMethod(
+					"handleViolation", RequestInvariantAuditor.RequestAuditSession.class, String.class, String.class);
+			handleViolationMethod.setAccessible(true);
+			String uniqueCode = "AUDIT_TEST_FIRST_DEV_LOG_" + System.nanoTime();
+			Player tempPlayer = SandboxExecutionGuard.acquireSandboxPlayer(GUARD_TEST_PLAYER_ID, 0x15);
+			try {
+				System.setProperty(ServerContext.SERVER_RUN_MODE, RunMode.DEV.name());
+				ServerContext.getInstance().setRunMode();
+				IProtocol<?> dummyDevProto = new ProtobufProtocol(
+						PbProtocol.ShopItemListRequest_15000001, PlayerHeartbeatRequest_01000005.getDefaultInstance(), 1);
+				RequestInvariantAuditor.RequestAuditSession devLogSession =
+						RequestInvariantAuditor.beginRequest(new StaticOnlyExemptHandler(), tempPlayer, dummyDevProto);
+				Assertions.assertNotNull(devLogSession);
+				long beforeNanos = System.nanoTime();
+				handleViolationMethod.invoke(null, devLogSession, uniqueCode, "verify first DEV WARN_ONLY log not swallowed");
+				AtomicLong recorded = lastByCode.get(uniqueCode);
+				Assertions.assertNotNull(recorded, "DEV 首次告警必须立即登记 LAST_DEV_LOG_BY_CODE");
+				Assertions.assertTrue(recorded.get() >= beforeNanos, "DEV 首次告警必须立即更新时间戳而非被限频吞掉");
+				RequestInvariantAuditor.endRequestAndVerify(devLogSession, null);
+			} finally {
+				lastByCode.remove(uniqueCode);
+				System.setProperty(ServerContext.SERVER_RUN_MODE, RunMode.TEST.name());
+				ServerContext.getInstance().setRunMode();
+				SandboxExecutionGuard.releaseSandboxPlayer(tempPlayer);
+			}
+		}
 
 		// 2) AtomicInteger / AtomicLong / LongAdder / DoubleAdder 值快照，避免引用相等漏检或假阳性
 		AtomicInteger ai1 = new AtomicInteger(1);
@@ -1870,7 +1901,8 @@ public class RuntimeArchitectureGuardTest {
 		Assertions.assertFalse(PersistenceAuditSnapshotter.isMainDomainAuditable(new RuntimePersistenceExemptModule()),
 				"显式声明 RULE_RUNTIME_PERSISTENCE_AUDIT 的模块应跳过主表持久化审计");
 
-		// 7a) Mapper 数组含 null 与重复项不得抛出 NPE / IAE；7b) 包私有无参构造 DbEntity 应可解析 Mapper
+		// 7a) Mapper 数组含 null 与重复项不得抛出 NPE / IAE；7b) 包私有无参构造 DbEntity 应可解析 Mapper；
+		// 7d) 新增独立表模块的 transient DbEntity 字段必须被主表域动态排除（无需硬编码进 STANDALONE_TABLE_FIELDS）
 		DupNullMapperStandaloneModule dupMapperModule = new DupNullMapperStandaloneModule();
 		Field mapperField = BasePlayerModule.class.getDeclaredField("defaultDbMapperClass");
 		mapperField.setAccessible(true);
@@ -1878,8 +1910,24 @@ public class RuntimeArchitectureGuardTest {
 		Map<Class<?>, Map<String, Object>> standaloneSnap = PersistenceAuditSnapshotter.extractStandaloneByMapper(dupMapperModule);
 		Assertions.assertTrue(standaloneSnap.containsKey(MailMapper.class),
 				"重复/含 null 的 Mapper 数组与包私有构造 DbEntity 应正常解析出 MailMapper 子快照");
+		Assertions.assertTrue(standaloneSnap.get(MailMapper.class).containsKey("nestedEntities"),
+				"嵌套泛型 Map<Integer, List<DbEntity>> 必须被递归识别进独立表域");
+		Assertions.assertTrue(standaloneSnap.get(MailMapper.class).containsKey("entityArray"),
+				"数组 DbEntity[] 必须被递归识别进独立表域");
+		Map<String, Object> dupMainSnap = PersistenceAuditSnapshotter.extractMainDomainSnapshot(dupMapperModule);
+		Assertions.assertNotNull(dupMainSnap);
+		Assertions.assertFalse(dupMainSnap.containsKey("entity"),
+				"动态独立表 DbEntity 字段必须从主表 CBOR 域排除，避免新增独立表模块必然误报");
+		Assertions.assertFalse(dupMainSnap.containsKey("nestedEntities"),
+				"动态嵌套泛型独立表字段必须从主表 CBOR 域排除");
+		Assertions.assertFalse(dupMainSnap.containsKey("entityArray"),
+				"动态数组独立表字段必须从主表 CBOR 域排除");
 
-		// 6) Nestmate 匿名内部类跨串行域写入外部模块 private 字段必须抛 ArchitectureInvariantError
+		// 8) 奖励描述符递归检测（含嵌套 RewardInfo 子消息）
+		Assertions.assertTrue(RewardLedgerNormalizer.hasAnyRewardInfoField(RewardPush_55000501.getDescriptor()),
+				"RewardPush_55000501 包含 RewardInfo 字段");
+
+		// 6) Nestmate 匿名内部类与外部非模块类跨串行域写入模块字段均必须抛 ArchitectureInvariantError
 		NestedTargetModule nestedModule = new NestedTargetModule();
 		Player sandboxPlayer = SandboxExecutionGuard.acquireSandboxPlayer(GUARD_TEST_PLAYER_ID, 0x15);
 		try {
@@ -1892,6 +1940,48 @@ public class RuntimeArchitectureGuardTest {
 					() -> MailboxExecutionScope.runWithEntity(OTHER_PLAYER_ID, () -> nestedModule.writeViaAnonymousRunnable(99)),
 					"匿名内部类跨玩家直改外部模块 private 字段必须触发 MAILBOX_WRITE_VIOLATION");
 			Assertions.assertEquals(ModuleFieldAccessGuard.CODE_MAILBOX_WRITE_VIOLATION, nestedErr.getInvariantCode());
+
+			// 6b) 外部非子类非 Nestmate 类直改包私有模块字段也必须被字节码守卫拦截（P0 #3 C 方案）
+			MailboxExecutionScope.runWithEntity(GUARD_TEST_PLAYER_ID, () -> ExternalModuleFieldWriter.writePkgField(nestedModule, 7));
+			Assertions.assertEquals(7, MailboxExecutionScope.callWithEntity(GUARD_TEST_PLAYER_ID, () -> nestedModule.pkgField));
+			ArchitectureInvariantError extErr = Assertions.assertThrows(ArchitectureInvariantError.class,
+					() -> MailboxExecutionScope.runWithEntity(OTHER_PLAYER_ID, () -> ExternalModuleFieldWriter.writePkgField(nestedModule, 8)),
+					"外部类跨玩家直改包私有模块字段必须触发 MAILBOX_WRITE_VIOLATION");
+			Assertions.assertEquals(ModuleFieldAccessGuard.CODE_MAILBOX_WRITE_VIOLATION, extErr.getInvariantCode());
+
+			// 9) P1 #8.2：callWithInheritedSession 透传异步线程写意图
+			IProtocol<?> daoProto = new ProtobufProtocol(
+					PbProtocol.ShopItemListRequest_15000001, PlayerHeartbeatRequest_01000005.getDefaultInstance(), 1);
+			RequestInvariantAuditor.RequestAuditSession inheritedSession =
+					RequestInvariantAuditor.beginRequest(new StaticOnlyExemptHandler(), sandboxPlayer, daoProto);
+			Assertions.assertNotNull(inheritedSession);
+			RequestInvariantAuditor.markInvokerEntered(true);
+			RequestInvariantAuditor.callWithInheritedSession(inheritedSession, () -> {
+				RequestInvariantAuditor.recordDaoOperation(MailMapper.class, "insert");
+				return Boolean.TRUE;
+			});
+			Field writeMappersField = RequestInvariantAuditor.RequestAuditSession.class.getDeclaredField("recordedWriteMappers");
+			writeMappersField.setAccessible(true);
+			@SuppressWarnings("unchecked")
+			Set<Class<?>> recordedMappers = (Set<Class<?>>) writeMappersField.get(inheritedSession);
+			Assertions.assertTrue(recordedMappers.contains(MailMapper.class), "透传审计会话应成功登记写 Mapper");
+			RequestInvariantAuditor.endRequestAndVerify(inheritedSession, null);
+
+			// 10) P2 #1：部分奖励漏填必须触发 CODE_REWARD_OMITTED
+			RequestInvariantAuditor.RequestAuditSession partialOmitSession =
+					RequestInvariantAuditor.beginRequest(new StaticOnlyExemptHandler(), sandboxPlayer, daoProto);
+			Assertions.assertNotNull(partialOmitSession);
+			RequestInvariantAuditor.markInvokerEntered(true);
+			RewardInfo r1 = RewardInfo.newBuilder().setAsset(AssetInfo.newBuilder().setId(1).setCount(10)).build();
+			RewardInfo r2 = RewardInfo.newBuilder().setAsset(AssetInfo.newBuilder().setId(2).setCount(5)).build();
+			RequestInvariantAuditor.recordCreditedRewards(GUARD_TEST_PLAYER_ID, List.of(r1, r2), OpType.Test, false);
+			ItemUseResponse_0b000004 partialResp = ItemUseResponse_0b000004.newBuilder().addReward(r1).build();
+			RequestInvariantAuditor.recordOutboundPacket(GUARD_TEST_PLAYER_ID,
+					PbProtocol.ItemUseResponse_0b000004, 1, partialResp.toByteArray(), 0);
+			ArchitectureInvariantError partialErr = Assertions.assertThrows(ArchitectureInvariantError.class,
+					() -> RequestInvariantAuditor.endRequestAndVerify(partialOmitSession, null),
+					"主响应只填部分未通知奖励时必须触发 REWARD_RESPONSE_OMITTED");
+			Assertions.assertEquals(RequestInvariantAuditor.CODE_REWARD_OMITTED, partialErr.getInvariantCode());
 
 			// 3b) 仅声明静态豁免的 Handler 不得跳过 RequestInvariantAuditor
 			IProtocol<?> dummyProtocol = new ProtobufProtocol(
@@ -2016,6 +2106,7 @@ public class RuntimeArchitectureGuardTest {
 	/** 用于验证匿名内部类（Nestmate）写入外部模块 private 字段受守卫拦截的测试模块 */
 	public static class NestedTargetModule extends BasePlayerModule {
 		private int secret;
+		int pkgField;
 
 		public NestedTargetModule() {
 		}
@@ -2117,6 +2208,8 @@ public class RuntimeArchitectureGuardTest {
 	/** 返回含重复与 null 元素 Mapper 数组的独立表测试模块 */
 	public static class DupNullMapperStandaloneModule extends BasePlayerModule {
 		private transient PackagePrivateDbEntity entity = new PackagePrivateDbEntity();
+		private transient Map<Integer, List<PackagePrivateDbEntity>> nestedEntities = Map.of(1, List.of(new PackagePrivateDbEntity()));
+		private transient PackagePrivateDbEntity[] entityArray = new PackagePrivateDbEntity[] { new PackagePrivateDbEntity() };
 
 		public DupNullMapperStandaloneModule() {
 		}

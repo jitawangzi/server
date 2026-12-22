@@ -145,6 +145,42 @@ public final class RewardLedgerNormalizer {
 	}
 
 	/**
+	 * 递归判断给定 Protobuf 消息定义（含嵌套子消息字段）中是否包含至少一个 {@link RewardInfo} 字段。
+	 *
+	 * @param descriptor 响应消息描述符
+	 * @return true 表示顶层或任意嵌套子消息包含 RewardInfo 字段
+	 */
+	public static boolean hasAnyRewardInfoField(Descriptors.Descriptor descriptor) {
+		if (descriptor == null) {
+			return false;
+		}
+		return hasAnyRewardInfoFieldRecursive(descriptor, new java.util.HashSet<>());
+	}
+
+	private static boolean hasAnyRewardInfoFieldRecursive(Descriptors.Descriptor descriptor, java.util.Set<String> visited) {
+		String fullName = descriptor.getFullName();
+		if (REWARD_INFO_FULL_NAME.equals(fullName)) {
+			return true;
+		}
+		if (!visited.add(fullName)) {
+			return false;
+		}
+		for (Descriptors.FieldDescriptor field : descriptor.getFields()) {
+			if (field.getJavaType() != Descriptors.FieldDescriptor.JavaType.MESSAGE) {
+				continue;
+			}
+			Descriptors.Descriptor child = field.getMessageType();
+			if (REWARD_INFO_FULL_NAME.equals(child.getFullName())) {
+				return true;
+			}
+			if (hasAnyRewardInfoFieldRecursive(child, visited)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
 	 * 从 {@code targetLedger} 中按项抵扣 {@code deduction}，扣至小于等于 0 的条目直接移除。
 	 *
 	 * @param targetLedger 待抵扣账本

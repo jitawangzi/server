@@ -88,13 +88,8 @@ public abstract class GameBaseHandler extends BaseHandler {
                 throw t;
             } finally {
                 try {
-                    while (stack.size() > depth) { stack.pop().close(); }
-                } finally {
-                    if (stack.isEmpty()) { scopes.remove(); }
-                    if (depthPushed && !depthStack.isEmpty()) { depthStack.pop(); }
-                    if (depthStack.isEmpty()) { entryDepths.remove(); }
                     try {
-                        // 在 LogContext 作用域内且 endTrace 之前完成审计，保留结构化日志字段并记录审计异常
+                        // 在 PlayerWriteGuard.Scope 关闭前及 LogContext/Trace 作用域内完成审计，避免脏数据提前放行给保存协调器
                         cn.game.games.core.guard.RequestInvariantAuditor.endRequestAndVerify(auditSession, thrown);
                     } catch (Throwable verifyError) {
                         if (trace != null) {
@@ -108,7 +103,14 @@ public abstract class GameBaseHandler extends BaseHandler {
                             errCode = cn.game.protocol.manual.ErrorMsgEnum.unknown.ID;
                         }
                         throw verifyError;
+                    }
+                } finally {
+                    try {
+                        while (stack.size() > depth) { stack.pop().close(); }
                     } finally {
+                        if (stack.isEmpty()) { scopes.remove(); }
+                        if (depthPushed && !depthStack.isEmpty()) { depthStack.pop(); }
+                        if (depthStack.isEmpty()) { entryDepths.remove(); }
                         if (trace != null) {
                             RequestTraceService.getInstance().endTrace(trace, errCode);
                         }

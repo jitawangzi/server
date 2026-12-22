@@ -3,9 +3,11 @@ package cn.game.games.core.guard;
 import java.lang.reflect.Array;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
+import java.lang.reflect.GenericArrayType;
 import java.lang.reflect.Modifier;
 import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
+import java.lang.reflect.WildcardType;
 import java.time.temporal.TemporalAccessor;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -133,6 +135,7 @@ public final class PersistenceAuditSnapshotter {
 		if (!isMainDomainAuditable(module)) {
 			return null;
 		}
+		Set<Class<?>> declaredStandaloneMappers = collectDeclaredStandaloneMappers(module);
 		Map<String, Object> snapshot = new LinkedHashMap<>();
 		IdentityHashMap<Object, Boolean> activeAncestors = new IdentityHashMap<>();
 		activeAncestors.put(module, Boolean.TRUE);
@@ -145,7 +148,7 @@ public final class PersistenceAuditSnapshotter {
 					if (Modifier.isStatic(modifiers) || field.isSynthetic()) {
 						continue;
 					}
-					if (shouldExcludeFromMainDomain(cursor, field)) {
+					if (shouldExcludeFromMainDomain(cursor, field, declaredStandaloneMappers)) {
 						continue;
 					}
 					String fieldName = field.getName();
@@ -169,6 +172,23 @@ public final class PersistenceAuditSnapshotter {
 		return snapshot;
 	}
 
+	private static Set<Class<?>> collectDeclaredStandaloneMappers(BasePlayerModule module) {
+		if (module == null || !module.alwaysStoreDataInStandaloneTable()) {
+			return Set.of();
+		}
+		Class<?>[] mappers = module.getConfiguredDbMapperClasses();
+		if (mappers == null || mappers.length == 0) {
+			return Set.of();
+		}
+		Set<Class<?>> set = new HashSet<>();
+		for (Class<?> mapper : mappers) {
+			if (mapper != null) {
+				set.add(mapper);
+			}
+		}
+		return set;
+	}
+
 	/**
 	 * 采集独立表/混合模块中归属各 {@code Mapper} 的 {@link DbEntity} 子快照。
 	 *
@@ -177,19 +197,7 @@ public final class PersistenceAuditSnapshotter {
 	 */
 	public static Map<Class<?>, Map<String, Object>> extractStandaloneByMapper(BasePlayerModule module) {
 		Map<Class<?>, Map<String, Object>> result = new LinkedHashMap<>();
-		if (module == null || !module.alwaysStoreDataInStandaloneTable()) {
-			return result;
-		}
-		Class<?>[] mappers = module.getConfiguredDbMapperClasses();
-		if (mappers == null || mappers.length == 0) {
-			return result;
-		}
-		Set<Class<?>> declaredMapperSet = new HashSet<>();
-		for (Class<?> mapper : mappers) {
-			if (mapper != null) {
-				declaredMapperSet.add(mapper);
-			}
-		}
+		Set<Class<?>> declaredMapperSet = collectDeclaredStandaloneMappers(module);
 		if (declaredMapperSet.isEmpty()) {
 			return result;
 		}
@@ -339,18 +347,19 @@ public final class PersistenceAuditSnapshotter {
 
 	private static List<Object> convertSet(Set<?> set, int depth, IdentityHashMap<Object, Boolean> activeAncestors) {
 		List<Object> converted = new ArrayList<>(Math.min(set.size(), MAX_ELEMENTS + 1));
-		// 统一按元素规范快照排序后切片，避免 LinkedHashSet 经 CBOR 反序列化为 HashSet 后顺序不一致引发假阳性
-		List<Object> allItems = new ArrayList<>(set.size());
+		// 统一预计算 (sortKey, snapshot) 避免 Comparator 重复执行 toString()，并消除 LinkedHashSet/HashSet 顺序差异假阳性
+		List<Map.Entry<String, Object>> keyedItems = new ArrayList<>(set.size());
 		for (Object item : set) {
-			allItems.add(toDeterministicSnapshot(item, depth + 1, activeAncestors));
+			Object snap = toDeterministicSnapshot(item, depth + 1, activeAncestors);
+			keyedItems.add(new java.util.AbstractMap.SimpleImmutableEntry<>(String.valueOf(snap), snap));
 		}
-		allItems.sort(Comparator.comparing(String::valueOf));
-		int limit = Math.min(allItems.size(), MAX_ELEMENTS);
+		keyedItems.sort(Comparator.comparing(Map.Entry::getKey));
+		int limit = Math.min(keyedItems.size(), MAX_ELEMENTS);
 		for (int i = 0; i < limit; i++) {
-			converted.add(allItems.get(i));
+			converted.add(keyedItems.get(i).getValue());
 		}
-		if (allItems.size() > MAX_ELEMENTS) {
-			converted.add(Map.of("_truncated", true, "_totalSize", allItems.size()));
+		if (keyedItems.size() > MAX_ELEMENTS) {
+			converted.add(Map.of("_truncated", true, "_totalSize", keyedItems.size()));
 		}
 		return converted;
 	}
@@ -422,9 +431,16 @@ public final class PersistenceAuditSnapshotter {
 		return result;
 	}
 
-	private static boolean shouldExcludeFromMainDomain(Class<?> declaringClass, Field field) {
+	private static boolean shouldExcludeFromMainDomain(
+			Class<?> declaringClass,
+			Field field,
+			Set<Class<?>> declaredStandaloneMappers) {
 		String key = declaringClass.getName() + "#" + field.getName();
 		if (STANDALONE_TABLE_FIELDS.contains(key)) {
+			return true;
+		}
+		if (!declaredStandaloneMappers.isEmpty()
+				&& resolveStandaloneFieldMapper(declaringClass, field, declaredStandaloneMappers) != null) {
 			return true;
 		}
 		if (LEGACY_TRANSIENT_RUNTIME_FIELDS.contains(key)) {
@@ -501,18 +517,56 @@ public final class PersistenceAuditSnapshotter {
 	}
 
 	private static Class<?> extractDbEntityClass(Field field) {
-		Class<?> rawType = field.getType();
-		if (DbEntity.class.isAssignableFrom(rawType) && !Modifier.isAbstract(rawType.getModifiers()) && !rawType.isInterface()) {
-			return rawType;
+		Class<?> fromRaw = extractDbEntityClassFromType(field.getType());
+		if (fromRaw != null) {
+			return fromRaw;
 		}
-		Type genericType = field.getGenericType();
-		if (genericType instanceof ParameterizedType pt) {
+		return extractDbEntityClassFromType(field.getGenericType());
+	}
+
+	/**
+	 * 递归解析原始类型、数组、泛型数组、通配符与多层嵌套泛型参数中的具体 {@link DbEntity} 子类。
+	 */
+	private static Class<?> extractDbEntityClassFromType(Type type) {
+		if (type == null) {
+			return null;
+		}
+		if (type instanceof Class<?> cls) {
+			if (cls.isArray()) {
+				return extractDbEntityClassFromType(cls.getComponentType());
+			}
+			if (DbEntity.class.isAssignableFrom(cls) && !Modifier.isAbstract(cls.getModifiers()) && !cls.isInterface()) {
+				return cls;
+			}
+			return null;
+		}
+		if (type instanceof GenericArrayType genericArray) {
+			return extractDbEntityClassFromType(genericArray.getGenericComponentType());
+		}
+		if (type instanceof WildcardType wildcard) {
+			for (Type upper : wildcard.getUpperBounds()) {
+				Class<?> matched = extractDbEntityClassFromType(upper);
+				if (matched != null) {
+					return matched;
+				}
+			}
+			for (Type lower : wildcard.getLowerBounds()) {
+				Class<?> matched = extractDbEntityClassFromType(lower);
+				if (matched != null) {
+					return matched;
+				}
+			}
+			return null;
+		}
+		if (type instanceof ParameterizedType pt) {
+			Class<?> raw = extractDbEntityClassFromType(pt.getRawType());
+			if (raw != null) {
+				return raw;
+			}
 			for (Type arg : pt.getActualTypeArguments()) {
-				if (arg instanceof Class<?> argClass
-						&& DbEntity.class.isAssignableFrom(argClass)
-						&& !Modifier.isAbstract(argClass.getModifiers())
-						&& !argClass.isInterface()) {
-					return argClass;
+				Class<?> matched = extractDbEntityClassFromType(arg);
+				if (matched != null) {
+					return matched;
 				}
 			}
 		}

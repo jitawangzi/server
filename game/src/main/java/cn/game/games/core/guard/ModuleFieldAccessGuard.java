@@ -125,7 +125,7 @@ public final class ModuleFieldAccessGuard {
 		if (GuardEnforcementMode.resolveWriteMode(runMode) == GuardEnforcementMode.DISABLED) {
 			return;
 		}
-		if (player == null || !player.isOnline()) {
+		if (player == null) {
 			return;
 		}
 		if (MailboxExecutionScope.currentExemption() == ExemptionReason.INIT_AND_LOAD) {

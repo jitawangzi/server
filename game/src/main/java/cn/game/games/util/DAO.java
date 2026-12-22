@@ -146,16 +146,22 @@ public class DAO {
 			return Future.succeededFuture(null);
 		}
 		boolean muted = cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted();
-		if (!muted) {
+		cn.game.games.core.guard.RequestInvariantAuditor.RequestAuditSession auditSession =
+				cn.game.games.core.guard.RequestInvariantAuditor.currentSession();
+		if (!muted && auditSession == null) {
 			return VxHolder.executeBlockingWithTimeout(blockingCode);
 		}
 		return VxHolder.executeBlockingWithTimeout(() -> {
-			boolean prev = cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted();
-			cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.setSandboxThreadMuted(true);
+			boolean prevMuted = cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted();
+			if (muted) {
+				cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.setSandboxThreadMuted(true);
+			}
 			try {
-				return blockingCode.call();
+				return cn.game.games.core.guard.RequestInvariantAuditor.callWithInheritedSession(auditSession, blockingCode);
 			} finally {
-				cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.setSandboxThreadMuted(prev);
+				if (muted) {
+					cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.setSandboxThreadMuted(prevMuted);
+				}
 			}
 		});
 	}

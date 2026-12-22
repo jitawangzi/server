@@ -4,11 +4,12 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.lang.instrument.Instrumentation;
 import java.nio.file.AtomicMoveNotSupportedException;
-import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.Locale;
 import java.util.jar.Attributes;
+import java.util.jar.JarFile;
 import java.util.jar.JarOutputStream;
 import java.util.jar.Manifest;
 
@@ -151,14 +152,17 @@ public final class ModuleMailboxGuardInstaller {
 	 */
 	private static Path getOrCreateSharedAgentJar() throws IOException {
 		Path tempDir = Path.of(System.getProperty("java.io.tmpdir"));
-		Path targetJar = tempDir.resolve("arch-guard-agent-v1.jar");
-		if (Files.isRegularFile(targetJar) && Files.size(targetJar) > 0L) {
+		String rawUser = System.getProperty("user.name", "default");
+		String safeUser = rawUser.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9_-]", "_");
+		Path targetJar = tempDir.resolve("arch-guard-agent-v1-" + safeUser + ".jar");
+		String expectedAgentClass = DynamicGuardAgentBridge.class.getName();
+		if (isValidAgentJar(targetJar, expectedAgentClass)) {
 			return targetJar;
 		}
 		Manifest manifest = new Manifest();
 		Attributes attrs = manifest.getMainAttributes();
 		attrs.put(Attributes.Name.MANIFEST_VERSION, "1.0");
-		attrs.putValue("Agent-Class", DynamicGuardAgentBridge.class.getName());
+		attrs.putValue("Agent-Class", expectedAgentClass);
 		attrs.putValue("Can-Redefine-Classes", "true");
 		attrs.putValue("Can-Retransform-Classes", "true");
 
@@ -169,12 +173,19 @@ public final class ModuleMailboxGuardInstaller {
 				jos.flush();
 			}
 			try {
-				Files.move(stagingJar, targetJar, StandardCopyOption.ATOMIC_MOVE);
-			} catch (AtomicMoveNotSupportedException e) {
-				log.warn("当前文件系统不支持原子移动 Agent JAR，回退普通移动 target={}", targetJar, e);
-				Files.move(stagingJar, targetJar);
-			} catch (FileAlreadyExistsException e) {
-				log.warn("共享 Agent JAR 已被并发进程创建，直接复用 target={}", targetJar, e);
+				try {
+					Files.move(stagingJar, targetJar, StandardCopyOption.ATOMIC_MOVE);
+				} catch (AtomicMoveNotSupportedException e) {
+					log.warn("当前文件系统不支持原子移动 Agent JAR，回退普通移动 target={}", targetJar, e);
+					Files.move(stagingJar, targetJar);
+				}
+			} catch (IOException e) {
+				// 并发进程创建（FileAlreadyExistsException）或 Windows 句柄锁定（AccessDeniedException）时校验并复用已就绪文件
+				if (isValidAgentJar(targetJar, expectedAgentClass)) {
+					log.warn("共享 Agent JAR 已被并发进程创建或占用，校验通过后直接复用 target={}", targetJar, e);
+				} else {
+					throw e;
+				}
 			}
 			return targetJar;
 		} finally {
@@ -186,6 +197,26 @@ public final class ModuleMailboxGuardInstaller {
 		}
 	}
 
+	private static boolean isValidAgentJar(Path jarPath, String expectedAgentClass) {
+		try {
+			if (!Files.isRegularFile(jarPath) || Files.size(jarPath) <= 0L) {
+				return false;
+			}
+			try (JarFile jarFile = new JarFile(jarPath.toFile())) {
+				Manifest manifest = jarFile.getManifest();
+				if (manifest == null) {
+					return false;
+				}
+				Attributes attrs = manifest.getMainAttributes();
+				return expectedAgentClass.equals(attrs.getValue("Agent-Class"))
+						&& "true".equalsIgnoreCase(attrs.getValue("Can-Retransform-Classes"));
+			}
+		} catch (IOException e) {
+			log.warn("校验共享 Agent JAR Manifest 失败，将尝试重建 path={}", jarPath, e);
+			return false;
+		}
+	}
+
 	private static int retransformLoadedModuleSubclasses(Instrumentation inst) {
 		Class<?>[] loadedClasses = inst.getAllLoadedClasses();
 		if (loadedClasses == null || loadedClasses.length == 0) {
@@ -193,7 +224,7 @@ public final class ModuleMailboxGuardInstaller {
 		}
 		int count = 0;
 		for (Class<?> clazz : loadedClasses) {
-			if (clazz == null || clazz == BasePlayerModule.class || clazz.isInterface()) {
+			if (clazz == null || clazz == BasePlayerModule.class || clazz.isInterface() || clazz.isArray() || clazz.isPrimitive()) {
 				continue;
 			}
 			if (!isRetransformTargetClass(clazz)) {
@@ -206,7 +237,7 @@ public final class ModuleMailboxGuardInstaller {
 				inst.retransformClasses(clazz);
 				count++;
 			} catch (Throwable t) {
-				// 隔离单个类的重转换异常，避免影响其余模块子类完成织入
+				// 隔离单个类的重转换异常，避免影响其余类完成织入
 				log.warn("字节码守卫重转换单类失败，已跳过 class={}", clazz.getName(), t);
 			}
 		}
@@ -214,10 +245,14 @@ public final class ModuleMailboxGuardInstaller {
 	}
 
 	private static boolean isRetransformTargetClass(Class<?> clazz) {
+		String name = clazz.getName();
+		// 与 ModuleFieldAccessTransformer 对齐：非生产态覆盖已加载的 cn.game.games. 类以兜底拦截外部读写非 private 模块字段
+		if (name.startsWith("cn.game.games.")) {
+			return true;
+		}
 		if (BasePlayerModule.class.isAssignableFrom(clazz)) {
 			return true;
 		}
-		String name = clazz.getName();
 		if (!name.startsWith("cn.game.") || !name.contains("$")) {
 			return false;
 		}

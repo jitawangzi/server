@@ -98,6 +98,25 @@ public final class ArchitectureBytecodeScanner {
 	private static final List<String> COMPLETABLE_FUTURE_CALLBACK_PREFIXES = List.of(
 			"thenAccept", "thenApply", "thenCompose", "whenComplete", "handle");
 
+	/** 禁止直接调用 now() 的非确定性 java.time 时钟类型 */
+	private static final Set<String> FORBIDDEN_JAVA_TIME_NOW_OWNERS = Set.of(
+			"java/time/Instant",
+			"java/time/LocalDateTime",
+			"java/time/LocalDate",
+			"java/time/LocalTime",
+			"java/time/ZonedDateTime");
+
+	/** 所有已知合法的静态与运行时 @ArchitectureGuardExempt 规则标识集合 */
+	private static final Set<String> KNOWN_EXEMPT_RULES = Set.of(
+			GuardRuleId.ARCH_FORBIDDEN_API.name(),
+			GuardRuleId.ARCH_STATELESS_SINGLETON.name(),
+			GuardRuleId.ARCH_CROSS_BOUNDARY.name(),
+			GuardRuleId.ARCH_PERSISTENCE_WIRING.name(),
+			GuardRuleId.ARCH_PROD_TEST_ISOLATION.name(),
+			cn.game.core.guard.ArchitectureGuardExempt.RULE_RUNTIME_REQUEST_AUDIT,
+			cn.game.core.guard.ArchitectureGuardExempt.RULE_RUNTIME_PERSISTENCE_AUDIT,
+			cn.game.core.guard.ArchitectureGuardExempt.RULE_RUNTIME_REWARD_AUDIT);
+
 	/** 复用无状态 ClassFile 解析器 */
 	private static final ClassFile CLASS_FILE = ClassFile.of();
 
@@ -111,22 +130,22 @@ public final class ArchitectureBytecodeScanner {
 	 * @return 检出的全部违规列表
 	 */
 	public static List<ArchViolation> scanDefaultModules(Path repoRoot) {
-		return scanDefaultModules(repoRoot, Collections.emptySet());
+		return scanDefaultModules(repoRoot, Collections.emptyMap());
 	}
 
 	/**
-	 * 扫描全工程默认的 5 个模块生产类输出目录（支持传入基线中已备案的合法豁免白名单）。
+	 * 扫描全工程默认的 5 个模块生产类输出目录（支持传入基线中已备案且绑定规则集合的合法豁免映射）。
 	 *
 	 * @param repoRoot 仓库根目录
-	 * @param approvedExemptAllowlist 已备案的合法豁免 {@code ownerClass|memberSignature} 集合
+	 * @param approvedExemptRules 已备案的合法豁免映射：{@code ownerClass|memberSignature} -> 已批准规则名集合
 	 * @return 检出的全部违规列表
 	 */
-	public static List<ArchViolation> scanDefaultModules(Path repoRoot, Set<String> approvedExemptAllowlist) {
+	public static List<ArchViolation> scanDefaultModules(Path repoRoot, Map<String, Set<String>> approvedExemptRules) {
 		List<Path> dirs = new ArrayList<>(DEFAULT_MODULES.size());
 		for (String module : DEFAULT_MODULES) {
 			dirs.add(repoRoot.resolve(module).resolve("target").resolve("classes"));
 		}
-		return scanDirectories(dirs, approvedExemptAllowlist);
+		return scanDirectories(dirs, approvedExemptRules);
 	}
 
 	/**
@@ -138,6 +157,17 @@ public final class ArchitectureBytecodeScanner {
 	 * @return 检出的全部违规列表
 	 */
 	public static List<ArchViolation> scanDirectories(List<Path> classDirs, Set<String> approvedExemptAllowlist) {
+		return scanDirectories(classDirs, toUnrestrictedRuleMap(approvedExemptAllowlist));
+	}
+
+	/**
+	 * 扫描指定的 {@code target/classes} 目录集合（强制校验每条豁免规则均在基线 {@code rules} 白名单中）。
+	 *
+	 * @param classDirs 待扫描的类输出目录列表
+	 * @param approvedExemptRules 已备案的合法豁免映射：{@code ownerClass|memberSignature} -> 已批准规则名集合
+	 * @return 检出的全部违规列表
+	 */
+	public static List<ArchViolation> scanDirectories(List<Path> classDirs, Map<String, Set<String>> approvedExemptRules) {
 		if (classDirs == null || classDirs.isEmpty()) {
 			throw new IllegalStateException("静态架构门禁待扫描目录集合不能为空");
 		}
@@ -145,7 +175,7 @@ public final class ArchitectureBytecodeScanner {
 		for (Path dir : classDirs) {
 			loadClassesFromDirectory(dir, index);
 		}
-		return analyzeIndex(index, approvedExemptAllowlist != null ? approvedExemptAllowlist : Collections.emptySet());
+		return analyzeIndex(index, approvedExemptRules != null ? approvedExemptRules : Collections.emptyMap());
 	}
 
 	/**
@@ -158,6 +188,19 @@ public final class ArchitectureBytecodeScanner {
 	public static List<ArchViolation> scanInMemory(
 			Map<String, byte[]> bytecodeByInternalName,
 			Set<String> approvedExemptAllowlist) {
+		return scanInMemory(bytecodeByInternalName, toUnrestrictedRuleMap(approvedExemptAllowlist));
+	}
+
+	/**
+	 * 扫描内存中动态合成的类字节码映射（强制校验每条豁免规则均在基线 {@code rules} 白名单中）。
+	 *
+	 * @param bytecodeByInternalName 内部名 -> class 字节数组
+	 * @param approvedExemptRules 已备案的合法豁免映射：{@code ownerClass|memberSignature} -> 已批准规则名集合
+	 * @return 检出的全部违规列表
+	 */
+	public static List<ArchViolation> scanInMemory(
+			Map<String, byte[]> bytecodeByInternalName,
+			Map<String, Set<String>> approvedExemptRules) {
 		if (bytecodeByInternalName == null || bytecodeByInternalName.isEmpty()) {
 			throw new IllegalStateException("静态架构门禁内存字节码样本不能为空");
 		}
@@ -166,7 +209,20 @@ public final class ArchitectureBytecodeScanner {
 			ClassModel model = CLASS_FILE.parse(entry.getValue());
 			index.put(model.thisClass().asInternalName(), model);
 		}
-		return analyzeIndex(index, approvedExemptAllowlist != null ? approvedExemptAllowlist : Collections.emptySet());
+		return analyzeIndex(index, approvedExemptRules != null ? approvedExemptRules : Collections.emptyMap());
+	}
+
+	private static Map<String, Set<String>> toUnrestrictedRuleMap(Set<String> keys) {
+		if (keys == null || keys.isEmpty()) {
+			return Collections.emptyMap();
+		}
+		Map<String, Set<String>> map = new HashMap<>(keys.size());
+		for (String key : keys) {
+			if (key != null && !key.isBlank()) {
+				map.put(key, Collections.emptySet());
+			}
+		}
+		return map;
 	}
 
 	private static void loadClassesFromDirectory(Path dir, Map<String, ClassModel> index) {
@@ -197,7 +253,9 @@ public final class ArchitectureBytecodeScanner {
 		}
 	}
 
-	private static List<ArchViolation> analyzeIndex(Map<String, ClassModel> index, Set<String> approvedExemptAllowlist) {
+	private static List<ArchViolation> analyzeIndex(
+			Map<String, ClassModel> index,
+			Map<String, Set<String>> approvedExemptRules) {
 		List<ArchViolation> violations = new ArrayList<>();
 		Map<String, String> dbEntityToMapper = buildDbEntityMapperMap(index);
 
@@ -206,7 +264,7 @@ public final class ArchitectureBytecodeScanner {
 			String ownerClass = internalName.replace('/', '.');
 
 			Map<String, Set<String>> effectiveExemptRules = new HashMap<>();
-			checkExemptAnnotations(model, ownerClass, approvedExemptAllowlist, effectiveExemptRules, violations);
+			checkExemptAnnotations(model, ownerClass, approvedExemptRules, effectiveExemptRules, violations);
 			checkForbiddenApis(model, internalName, ownerClass, index, effectiveExemptRules, violations);
 			checkStatelessSingleton(model, internalName, ownerClass, index, effectiveExemptRules, violations);
 			checkCrossBoundary(model, ownerClass, index, effectiveExemptRules, violations);
@@ -235,20 +293,20 @@ public final class ArchitectureBytecodeScanner {
 	private static void checkExemptAnnotations(
 			ClassModel model,
 			String ownerClass,
-			Set<String> approvedExemptAllowlist,
+			Map<String, Set<String>> approvedExemptRules,
 			Map<String, Set<String>> effectiveExemptRules,
 			List<ArchViolation> violations) {
 		validateExemptOn(model.findAttribute(Attributes.runtimeVisibleAnnotations()), ownerClass, "<class>",
-				approvedExemptAllowlist, effectiveExemptRules, violations);
+				approvedExemptRules, effectiveExemptRules, violations);
 		for (FieldModel field : model.fields()) {
 			String memberSig = field.fieldName().stringValue() + ":" + field.fieldType().stringValue();
 			validateExemptOn(field.findAttribute(Attributes.runtimeVisibleAnnotations()), ownerClass, memberSig,
-					approvedExemptAllowlist, effectiveExemptRules, violations);
+					approvedExemptRules, effectiveExemptRules, violations);
 		}
 		for (MethodModel method : model.methods()) {
 			String memberSig = method.methodName().stringValue() + method.methodType().stringValue();
 			validateExemptOn(method.findAttribute(Attributes.runtimeVisibleAnnotations()), ownerClass, memberSig,
-					approvedExemptAllowlist, effectiveExemptRules, violations);
+					approvedExemptRules, effectiveExemptRules, violations);
 		}
 	}
 
@@ -256,7 +314,7 @@ public final class ArchitectureBytecodeScanner {
 			Optional<RuntimeVisibleAnnotationsAttribute> attrOpt,
 			String ownerClass,
 			String memberSig,
-			Set<String> approvedExemptAllowlist,
+			Map<String, Set<String>> approvedExemptRules,
 			Map<String, Set<String>> effectiveExemptRules,
 			List<ArchViolation> violations) {
 		if (attrOpt.isEmpty()) {
@@ -282,17 +340,33 @@ public final class ArchitectureBytecodeScanner {
 			}
 			String trimmedReason = reason != null ? reason.trim() : "";
 			boolean badRules = rules.isEmpty() || rules.stream().anyMatch(r -> r == null || r.trim().isBlank());
+			boolean unknownRule = !badRules && rules.stream().anyMatch(r -> !KNOWN_EXEMPT_RULES.contains(r.trim()));
 			boolean badReason = trimmedReason.length() < 10
 					|| PLACEHOLDER_EXEMPT_REASONS.contains(trimmedReason.toLowerCase(Locale.ROOT));
 			String allowKey = ownerClass + "|" + memberSig;
-			boolean unregistered = !approvedExemptAllowlist.contains(allowKey);
-			if (badRules || badReason || unregistered) {
+			boolean unregistered = !approvedExemptRules.containsKey(allowKey);
+			Set<String> approvedRules = approvedExemptRules.get(allowKey);
+			boolean unapprovedRule = false;
+			if (!badRules && !unknownRule && !unregistered && approvedRules != null && !approvedRules.isEmpty()) {
+				for (String r : rules) {
+					if (!approvedRules.contains(r.trim())) {
+						unapprovedRule = true;
+						break;
+					}
+				}
+			}
+			if (badRules || unknownRule || badReason || unregistered || unapprovedRule) {
+				String errorKind = badRules ? "emptyRules"
+						: unknownRule ? "unknownRule"
+						: badReason ? "weakReason"
+						: unregistered ? "unregistered"
+						: "unapprovedRule";
 				violations.add(new ArchViolation(
 						GuardRuleId.ARCH_FORBIDDEN_API,
 						ownerClass,
 						memberSig,
-						"INVALID_EXEMPT:" + (badRules ? "emptyRules" : badReason ? "weakReason" : "unregistered"),
-						"非法 @ArchitectureGuardExempt：必须声明非空 rules、不少于10字的具体技术 reason 并在基线备案"));
+						"INVALID_EXEMPT:" + errorKind,
+						"非法 @ArchitectureGuardExempt：必须声明已知非空 rules、不少于10字的具体技术 reason 并在基线中逐条备案批准规则"));
 			} else {
 				Set<String> registeredRules = effectiveExemptRules.computeIfAbsent(allowKey, ignored -> new HashSet<>());
 				for (String r : rules) {
@@ -359,10 +433,22 @@ public final class ArchitectureBytecodeScanner {
 						violations.add(new ArchViolation(
 								GuardRuleId.ARCH_FORBIDDEN_API, ownerClass, memberSig, target,
 								"禁止直接 new Date()，请改用 DateUtil.nowDateObj()"));
+					} else if (FORBIDDEN_JAVA_TIME_NOW_OWNERS.contains(targetOwner) && "now".equals(name) && !isDateUtil) {
+						violations.add(new ArchViolation(
+								GuardRuleId.ARCH_FORBIDDEN_API, ownerClass, memberSig, target,
+								"禁止直接调用 java.time.*.now()，业务时间请改用 cn.game.util.DateUtil"));
+					} else if ("java/time/Clock".equals(targetOwner) && "systemDefaultZone".equals(name) && !isDateUtil) {
+						violations.add(new ArchViolation(
+								GuardRuleId.ARCH_FORBIDDEN_API, ownerClass, memberSig, target,
+								"禁止直接调用 Clock.systemDefaultZone()，请改用 cn.game.util.DateUtil"));
 					} else if ("java/util/Random".equals(targetOwner) && "<init>".equals(name) && !isRnd) {
 						violations.add(new ArchViolation(
 								GuardRuleId.ARCH_FORBIDDEN_API, ownerClass, memberSig, target,
 								"禁止直接 new Random()，请改用 cn.game.util.Rnd"));
+					} else if ("java/lang/Math".equals(targetOwner) && "random".equals(name) && !isRnd) {
+						violations.add(new ArchViolation(
+								GuardRuleId.ARCH_FORBIDDEN_API, ownerClass, memberSig, target,
+								"禁止直接调用 Math.random()，请改用 cn.game.util.Rnd"));
 					} else if ("java/util/concurrent/ThreadLocalRandom".equals(targetOwner) && "current".equals(name) && !isRnd) {
 						violations.add(new ArchViolation(
 								GuardRuleId.ARCH_FORBIDDEN_API, ownerClass, memberSig, target,
@@ -375,11 +461,13 @@ public final class ArchitectureBytecodeScanner {
 						violations.add(new ArchViolation(
 								GuardRuleId.ARCH_FORBIDDEN_API, ownerClass, memberSig, target,
 								"禁止业务层私建线程或线程池，请复用统一邮箱执行器"));
-					} else if (isPlayerBusiness && "java/util/concurrent/CompletableFuture".equals(targetOwner)
+					} else if (isPlayerBusiness
+							&& ("java/util/concurrent/CompletableFuture".equals(targetOwner)
+									|| "java/util/concurrent/CompletionStage".equals(targetOwner))
 							&& isForbiddenCompletableFutureMethod(name)) {
 						violations.add(new ArchViolation(
 								GuardRuleId.ARCH_FORBIDDEN_API, ownerClass, memberSig, target,
-								"玩家业务层禁止直接编排 CompletableFuture 异步回调链，请使用 AsyncUtils.await(...)"));
+								"玩家业务层禁止直接编排 CompletableFuture/CompletionStage 异步回调链，请使用 AsyncUtils.await(...)"));
 					}
 				}
 			}
@@ -577,25 +665,28 @@ public final class ArchitectureBytecodeScanner {
 		}
 		int flags = model.flags().flagsMask();
 		boolean isConcrete = (flags & ClassFile.ACC_ABSTRACT) == 0 && (flags & ClassFile.ACC_INTERFACE) == 0;
-		if (isConcrete && !BASE_PLAYER_MODULE.equals(internalName) && isSubclassOf(internalName, BASE_PLAYER_MODULE, index)) {
-			boolean hasAccessibleNoArgCtor = false;
-			for (MethodModel method : model.methods()) {
-				if ("<init>".equals(method.methodName().stringValue())
-						&& "()V".equals(method.methodType().stringValue())
-						&& (method.flags().flagsMask() & ClassFile.ACC_PRIVATE) == 0) {
-					hasAccessibleNoArgCtor = true;
-					break;
+		if (!BASE_PLAYER_MODULE.equals(internalName) && isSubclassOf(internalName, BASE_PLAYER_MODULE, index)) {
+			checkNonPrivateMutableModuleFields(model, ownerClass, effectiveExemptRules, violations);
+			if (isConcrete) {
+				boolean hasAccessibleNoArgCtor = false;
+				for (MethodModel method : model.methods()) {
+					if ("<init>".equals(method.methodName().stringValue())
+							&& "()V".equals(method.methodType().stringValue())
+							&& (method.flags().flagsMask() & ClassFile.ACC_PRIVATE) == 0) {
+						hasAccessibleNoArgCtor = true;
+						break;
+					}
 				}
+				if (!hasAccessibleNoArgCtor && !isExempted(effectiveExemptRules, ownerClass, "<init>()V", GuardRuleId.ARCH_PERSISTENCE_WIRING)) {
+					violations.add(new ArchViolation(
+							GuardRuleId.ARCH_PERSISTENCE_WIRING,
+							ownerClass,
+							"<init>()V",
+							"MISSING_NO_ARG_CTOR",
+							"非抽象 BasePlayerModule 子类必须提供非 private 无参构造器以支持反序列化"));
+				}
+				checkStandaloneFieldIsolation(model, internalName, ownerClass, index, dbEntityToMapper, effectiveExemptRules, violations);
 			}
-			if (!hasAccessibleNoArgCtor && !isExempted(effectiveExemptRules, ownerClass, "<init>()V", GuardRuleId.ARCH_PERSISTENCE_WIRING)) {
-				violations.add(new ArchViolation(
-						GuardRuleId.ARCH_PERSISTENCE_WIRING,
-						ownerClass,
-						"<init>()V",
-						"MISSING_NO_ARG_CTOR",
-						"非抽象 BasePlayerModule 子类必须提供非 private 无参构造器以支持反序列化"));
-			}
-			checkStandaloneFieldIsolation(model, internalName, ownerClass, index, dbEntityToMapper, effectiveExemptRules, violations);
 		}
 		if (isConcrete && !DB_ENTITY_INTERFACE.equals(internalName) && implementsInterface(internalName, DB_ENTITY_INTERFACE, index)) {
 			MethodModel mapperMethod = findMethodInClassHierarchy(internalName, "getMapperClass", "()Ljava/lang/Class;", index);
@@ -608,6 +699,40 @@ public final class ArchitectureBytecodeScanner {
 						mapperMethod == null ? "MISSING_GET_MAPPER_CLASS" : "NULL_GET_MAPPER_CLASS",
 						"DbEntity 实现类必须在类继承链上显式覆写 getMapperClass() 并返回非空 Mapper Class"));
 			}
+		}
+	}
+
+	/**
+	 * 静态门禁收口（P0 #3 C 方案）：禁止 BasePlayerModule 子类新增非 private 可变业务实例字段，防止绕过模块封装与串行域治理。
+	 */
+	private static void checkNonPrivateMutableModuleFields(
+			ClassModel model,
+			String ownerClass,
+			Map<String, Set<String>> effectiveExemptRules,
+			List<ArchViolation> violations) {
+		if ((model.flags().flagsMask() & ClassFile.ACC_INTERFACE) != 0) {
+			return;
+		}
+		for (FieldModel field : model.fields()) {
+			int fFlags = field.flags().flagsMask();
+			if ((fFlags & ClassFile.ACC_STATIC) != 0 || (fFlags & ClassFile.ACC_FINAL) != 0 || (fFlags & ClassFile.ACC_PRIVATE) != 0) {
+				continue;
+			}
+			String fieldName = field.fieldName().stringValue();
+			String fieldDesc = field.fieldType().stringValue();
+			if (STATELESS_FIELD_TYPES.contains(fieldDesc)) {
+				continue;
+			}
+			String memberSig = fieldName + ":" + fieldDesc;
+			if (isExempted(effectiveExemptRules, ownerClass, memberSig, GuardRuleId.ARCH_PERSISTENCE_WIRING)) {
+				continue;
+			}
+			violations.add(new ArchViolation(
+					GuardRuleId.ARCH_PERSISTENCE_WIRING,
+					ownerClass,
+					memberSig,
+					"NON_PRIVATE_MODULE_FIELD:" + memberSig,
+					"BasePlayerModule 子类禁止声明非 private 可变业务字段，请改为 private 并通过方法暴露"));
 		}
 	}
 
@@ -632,38 +757,51 @@ public final class ArchitectureBytecodeScanner {
 		Set<String> targetMappers = defaultMapperMethod != null
 				? extractReferencedClasses(defaultMapperMethod)
 				: Collections.emptySet();
-		boolean matchAllEntities = defaultMapperMethod == null;
+		// Fail-Safe：当 defaultDbMapperClass() 通过静态常量数组间接返回导致无法提取直接 Class 字面量时，回退全量 DbEntity 匹配
+		boolean matchAllEntities = defaultMapperMethod == null || targetMappers.isEmpty();
 
-		for (FieldModel field : model.fields()) {
-			int fFlags = field.flags().flagsMask();
-			if ((fFlags & ClassFile.ACC_STATIC) != 0) {
-				continue;
+		Set<String> visitedClasses = new HashSet<>();
+		String cursor = internalName;
+		while (cursor != null && !"java/lang/Object".equals(cursor) && !BASE_PLAYER_MODULE.equals(cursor)
+				&& visitedClasses.add(cursor)) {
+			ClassModel cursorModel = index.get(cursor);
+			if (cursorModel == null) {
+				break;
 			}
-			boolean isolated = (fFlags & ClassFile.ACC_TRANSIENT) != 0
-					|| hasAnyAnnotation(field.findAttribute(Attributes.runtimeVisibleAnnotations()), JSON_IGNORE_ANNOTATIONS);
-			if (isolated) {
-				continue;
-			}
-			String memberSig = field.fieldName().stringValue() + ":" + field.fieldType().stringValue();
-			if (isExempted(effectiveExemptRules, ownerClass, memberSig, GuardRuleId.ARCH_PERSISTENCE_WIRING)) {
-				continue;
-			}
-			Set<String> referencedTypes = extractFieldReferencedTypes(field);
-			for (String typeInternal : referencedTypes) {
-				String entityMapper = dbEntityToMapper.get(typeInternal);
-				if (entityMapper == null) {
+			for (FieldModel field : cursorModel.fields()) {
+				int fFlags = field.flags().flagsMask();
+				if ((fFlags & ClassFile.ACC_STATIC) != 0) {
 					continue;
 				}
-				if (matchAllEntities || targetMappers.contains(entityMapper)) {
-					violations.add(new ArchViolation(
-							GuardRuleId.ARCH_PERSISTENCE_WIRING,
-							ownerClass,
-							memberSig,
-							typeInternal.replace('/', '.'),
-							"独立分表 DbEntity 字段必须标记 transient 或 @JsonIgnore，防止混入主表 CBOR 序列化"));
-					break;
+				boolean isolated = (fFlags & ClassFile.ACC_TRANSIENT) != 0
+						|| hasAnyAnnotation(field.findAttribute(Attributes.runtimeVisibleAnnotations()), JSON_IGNORE_ANNOTATIONS);
+				if (isolated) {
+					continue;
+				}
+				String memberSig = field.fieldName().stringValue() + ":" + field.fieldType().stringValue();
+				String declaringOwner = cursor.replace('/', '.');
+				if (isExempted(effectiveExemptRules, ownerClass, memberSig, GuardRuleId.ARCH_PERSISTENCE_WIRING)
+						|| isExempted(effectiveExemptRules, declaringOwner, memberSig, GuardRuleId.ARCH_PERSISTENCE_WIRING)) {
+					continue;
+				}
+				Set<String> referencedTypes = extractFieldReferencedTypes(field);
+				for (String typeInternal : referencedTypes) {
+					String entityMapper = dbEntityToMapper.get(typeInternal);
+					if (entityMapper == null) {
+						continue;
+					}
+					if (matchAllEntities || targetMappers.contains(entityMapper)) {
+						violations.add(new ArchViolation(
+								GuardRuleId.ARCH_PERSISTENCE_WIRING,
+								ownerClass,
+								memberSig,
+								typeInternal.replace('/', '.'),
+								"独立分表 DbEntity 字段必须标记 transient 或 @JsonIgnore，防止混入主表 CBOR 序列化"));
+						break;
+					}
 				}
 			}
+			cursor = cursorModel.superclass().map(ClassEntry::asInternalName).orElse(null);
 		}
 	}
 

@@ -169,6 +169,32 @@ public final class RequestInvariantAuditor {
 	}
 
 	/**
+	 * 在异步 Worker 线程临时继承调用方审计会话执行阻塞回调（供 {@code DAO.execute(Callable)} 透传写意图）。
+	 *
+	 * @param inherited 调用方捕获的会话引用，为 null 时直接执行
+	 * @param action 阻塞回调
+	 * @param <T> 返回值类型
+	 * @return 回调结果
+	 * @throws Exception 回调抛出的异常原样透传
+	 */
+	public static <T> T callWithInheritedSession(RequestAuditSession inherited, java.util.concurrent.Callable<T> action) throws Exception {
+		if (inherited == null) {
+			return action.call();
+		}
+		RequestAuditSession previous = ACTIVE_SESSION.get();
+		ACTIVE_SESSION.set(inherited);
+		try {
+			return action.call();
+		} finally {
+			if (previous == null) {
+				ACTIVE_SESSION.remove();
+			} else {
+				ACTIVE_SESSION.set(previous);
+			}
+		}
+	}
+
+	/**
 	 * 记录 {@code DAO} 写库意图（必须在沙盒免落库短路之前回调，兼容沙盒号段验收玩家）。
 	 *
 	 * @param mapperClass 操作的 Mapper 接口类
@@ -177,7 +203,7 @@ public final class RequestInvariantAuditor {
 	 */
 	public static void recordDaoOperation(Class<?> mapperClass, String method, Object... args) {
 		RequestAuditSession session = ACTIVE_SESSION.get();
-		if (session == null || mapperClass == null || method == null) {
+		if (session == null || !session.invokerEntered || mapperClass == null || method == null) {
 			return;
 		}
 		String lower = method.toLowerCase(Locale.ROOT);
@@ -236,7 +262,12 @@ public final class RequestInvariantAuditor {
 			session.responseMsgName = msgName;
 			Message respMsg = parseMessage(msgId, data != null ? data : new byte[0]);
 			if (respMsg != null) {
-				session.responseDescriptor = respMsg.getDescriptorForType();
+				Descriptors.Descriptor descriptor = respMsg.getDescriptorForType();
+				session.responseDescriptor = descriptor;
+				// 任一业务 Response 定义了 RewardInfo（含嵌套子消息）即锁存，避免多回包覆盖
+				if (RewardLedgerNormalizer.hasAnyRewardInfoField(descriptor)) {
+					session.anyResponseHasRewardField = true;
+				}
 				Map<String, Long> respLedger = RewardLedgerNormalizer.extractFromMessage(respMsg);
 				for (Map.Entry<String, Long> entry : respLedger.entrySet()) {
 					session.responseRewardLedger.merge(entry.getKey(), entry.getValue(), Long::sum);
@@ -461,14 +492,25 @@ public final class RequestInvariantAuditor {
 								+ ", creditedCount=" + creditedCount);
 			}
 		}
-		if (!session.unnotifiedDirectLedger.isEmpty()
-				&& session.responseRewardLedger.isEmpty()
-				&& RewardLedgerNormalizer.hasTopLevelRewardInfoField(session.responseDescriptor)) {
-			handleViolation(
-					session,
-					CODE_REWARD_OMITTED,
-					"msg=" + session.responseMsgName + "(" + HexUtil.toHexString(session.responseMsgId) + ")"
-							+ ", unnotifiedDirectLedger=" + session.unnotifiedDirectLedger);
+		if (!session.unnotifiedDirectLedger.isEmpty() && session.anyResponseHasRewardField) {
+			Map<String, Long> omitted = new LinkedHashMap<>();
+			for (Map.Entry<String, Long> entry : session.unnotifiedDirectLedger.entrySet()) {
+				String key = entry.getKey();
+				long expected = entry.getValue() != null ? entry.getValue() : 0L;
+				long actualInResp = session.responseRewardLedger.getOrDefault(key, 0L);
+				if (actualInResp < expected) {
+					omitted.put(key, expected - actualInResp);
+				}
+			}
+			if (!omitted.isEmpty()) {
+				handleViolation(
+						session,
+						CODE_REWARD_OMITTED,
+						"msg=" + session.responseMsgName + "(" + HexUtil.toHexString(session.responseMsgId) + ")"
+								+ ", omittedRewards=" + omitted
+								+ ", unnotifiedDirectLedger=" + session.unnotifiedDirectLedger
+								+ ", responseRewardLedger=" + session.responseRewardLedger);
+			}
 		}
 	}
 
@@ -553,14 +595,16 @@ public final class RequestInvariantAuditor {
 		private String responseMsgName;
 		/** 捕获到的响应消息描述符 */
 		private Descriptors.Descriptor responseDescriptor;
+		/** 本次请求任意业务 Response 定义中是否包含 RewardInfo 字段（含嵌套子消息） */
+		private boolean anyResponseHasRewardField;
 		/** 本次请求全部权威入账奖励总量 */
 		private final Map<String, Long> totalCreditedLedger = new LinkedHashMap<>();
 		/** 主链路未通过推送通知的直接奖励账本 */
 		private final Map<String, Long> unnotifiedDirectLedger = new LinkedHashMap<>();
 		/** 业务回包响应中携带的奖励账本 */
 		private final Map<String, Long> responseRewardLedger = new LinkedHashMap<>();
-		/** 本次请求登记的独立表写意图 Mapper 集合 */
-		private final Set<Class<?>> recordedWriteMappers = new HashSet<>();
+		/** 本次请求登记的独立表写意图 Mapper 集合（支持 Worker 线程继承写入） */
+		private final Set<Class<?>> recordedWriteMappers = ConcurrentHashMap.newKeySet();
 		/** 请求前各模块主表 CBOR 域快照 */
 		private final Map<String, Map<String, Object>> beforeMainByModule = new HashMap<>();
 		/** 请求前各独立/混合模块按 Mapper 分组的 DbEntity 快照 */

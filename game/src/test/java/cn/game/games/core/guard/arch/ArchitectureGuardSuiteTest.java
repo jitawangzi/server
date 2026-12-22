@@ -55,7 +55,7 @@ public class ArchitectureGuardSuiteTest {
 
 		// 执行全工程 5 模块真实 target/classes 静态扫描并校验零新增违规
 		List<ArchViolation> realViolations = ArchitectureBytecodeScanner.scanDefaultModules(
-				repoRoot, baseline.getApprovedExemptAllowlist());
+				repoRoot, baseline.getApprovedExemptRulesByKey());
 		FrozenBaselineStore.ComparisonResult comparison = baseline.compare(realViolations);
 		if (comparison.hasNewViolations()) {
 			StringBuilder detail = new StringBuilder("检出超出冻结基线的新增架构违规:");
@@ -482,9 +482,9 @@ public class ArchitectureGuardSuiteTest {
 					});
 				}));
 
-		// 1) 在白名单备案后：仅跳过 ARCH_STATELESS_SINGLETON，仍必须检出 ARCH_FORBIDDEN_API，且不产生 INVALID_EXEMPT
+		// 1) 在白名单精确绑定 ARCH_STATELESS_SINGLETON 规则后：仅跳过该规则，仍必须检出 ARCH_FORBIDDEN_API，且不产生 INVALID_EXEMPT
 		List<ArchViolation> scopedViolations = ArchitectureBytecodeScanner.scanInMemory(
-				samples, Set.of("cn.game.games.net.game.handler.ScopedExemptHandler|<class>"));
+				samples, Map.of("cn.game.games.net.game.handler.ScopedExemptHandler|<class>", Set.of("ARCH_STATELESS_SINGLETON")));
 		Assertions.assertFalse(hasRuleTarget(scopedViolations, GuardRuleId.ARCH_STATELESS_SINGLETON,
 				"cn.game.games.net.game.handler.ScopedExemptHandler", "MUTABLE_INSTANCE_FIELD", "tempCount"),
 				"已备案 @ArchitectureGuardExempt 必须精确跳过其声明的 ARCH_STATELESS_SINGLETON 规则");
@@ -494,6 +494,39 @@ public class ArchitectureGuardSuiteTest {
 		Assertions.assertFalse(hasRuleTarget(scopedViolations, GuardRuleId.ARCH_FORBIDDEN_API,
 				"cn.game.games.net.game.handler.ScopedExemptHandler", "INVALID_EXEMPT", ""),
 				"合法且已备案的 @ArchitectureGuardExempt 不得报 INVALID_EXEMPT");
+
+		// 1b) 基线仅批准其他规则而注解越权声明未批准规则时：必须报 INVALID_EXEMPT:unapprovedRule 且不跳过任何规则
+		List<ArchViolation> unapprovedRuleViolations = ArchitectureBytecodeScanner.scanInMemory(
+				samples, Map.of("cn.game.games.net.game.handler.ScopedExemptHandler|<class>", Set.of("ARCH_CROSS_BOUNDARY")));
+		Assertions.assertTrue(hasRuleTarget(unapprovedRuleViolations, GuardRuleId.ARCH_FORBIDDEN_API,
+				"cn.game.games.net.game.handler.ScopedExemptHandler", "INVALID_EXEMPT:unapprovedRule", ""),
+				"注解声明了基线未批准的豁免规则时必须报 INVALID_EXEMPT:unapprovedRule");
+		Assertions.assertTrue(hasRuleTarget(unapprovedRuleViolations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+				"cn.game.games.net.game.handler.ScopedExemptHandler", "MUTABLE_INSTANCE_FIELD", "tempCount"),
+				"越权声明未批准规则时不得跳过 ARCH_STATELESS_SINGLETON");
+
+		// 1c) FrozenBaselineStore 加载缺失 rules 的 approvedExempts 条目必须 Fail-Closed
+		Path badExemptBaseline = null;
+		try {
+			badExemptBaseline = Files.createTempFile("bad-exempt-baseline-", ".json");
+			Files.writeString(badExemptBaseline,
+					"{\"schemaVersion\":\"1.0\",\"entries\":[],\"approvedExempts\":[{\"ownerClass\":\"cn.game.Sample\","
+							+ "\"memberSignature\":\"<class>\",\"reason\":\"测试缺少批准规则集合应当失败\"}]}",
+					StandardCharsets.UTF_8);
+			Path finalBadExemptBaseline = badExemptBaseline;
+			Assertions.assertThrows(IllegalStateException.class, () -> FrozenBaselineStore.load(finalBadExemptBaseline),
+					"approvedExempts 条目缺少 rules 数组时必须 Fail-Closed 抛出 IllegalStateException");
+		} catch (java.io.IOException e) {
+			Assertions.fail("创建临时基线测试文件失败: " + e.getMessage());
+		} finally {
+			if (badExemptBaseline != null) {
+				try {
+					Files.deleteIfExists(badExemptBaseline);
+				} catch (java.io.IOException e) {
+					log.warn("清理临时基线测试文件失败 path={}", badExemptBaseline, e);
+				}
+			}
+		}
 
 		// 2) 未备案时：仍报 INVALID_EXEMPT:unregistered 且两条规则均不得被跳过
 		List<ArchViolation> unregisteredViolations = ArchitectureBytecodeScanner.scanInMemory(samples, Set.of());
@@ -521,6 +554,90 @@ public class ArchitectureGuardSuiteTest {
 		Assertions.assertTrue(fieldTypes.contains("cn/game/Outer"), "必须提取外部类 cn/game/Outer: " + fieldTypes);
 		Assertions.assertTrue(fieldTypes.contains("java/lang/String"), "必须提取外部类泛型实参 String: " + fieldTypes);
 		Assertions.assertTrue(fieldTypes.contains("cn/game/Foo"), "必须提取内部类泛型实参 Foo: " + fieldTypes);
+
+		// 4) 未知规则名必须报 INVALID_EXEMPT:unknownRule
+		Map<String, byte[]> unknownRuleSamples = new LinkedHashMap<>(samples);
+		unknownRuleSamples.put("cn/game/games/net/game/handler/UnknownRuleExemptHandler",
+				CF.build(ClassDesc.of("cn.game.games.net.game.handler.UnknownRuleExemptHandler"), cb -> {
+					cb.withFlags(ClassFile.ACC_PUBLIC);
+					cb.withSuperclass(ClassDesc.of("cn.game.games.net.game.handler.GameBaseHandler"));
+					cb.with(RuntimeVisibleAnnotationsAttribute.of(
+							Annotation.of(ClassDesc.of("cn.game.core.guard.ArchitectureGuardExempt"),
+									List.of(
+											AnnotationElement.of("rules", AnnotationValue.ofArray(AnnotationValue.ofString("ARCH_UNKNOWN_TYPO"))),
+											AnnotationElement.of("reason", AnnotationValue.ofString("测试拼写错误规则名应当被静态门禁拦截"))))));
+				}));
+		List<ArchViolation> unknownRuleViolations = ArchitectureBytecodeScanner.scanInMemory(
+				unknownRuleSamples, Map.of("cn.game.games.net.game.handler.UnknownRuleExemptHandler|<class>", Set.of("ARCH_UNKNOWN_TYPO")));
+		Assertions.assertTrue(hasRuleTarget(unknownRuleViolations, GuardRuleId.ARCH_FORBIDDEN_API,
+				"cn.game.games.net.game.handler.UnknownRuleExemptHandler", "INVALID_EXEMPT:unknownRule", ""),
+				"未知或拼写错误的豁免规则名必须报 INVALID_EXEMPT:unknownRule");
+
+		// 5) 第三轮新增静态规则：CompletionStage、java.time.*.now、Math.random、非 private 模块字段、父类 DbEntity 与间接 Mapper 数组
+		Map<String, byte[]> round3Samples = new LinkedHashMap<>();
+		round3Samples.put("cn/game/games/core/BasePlayerModule",
+				CF.build(ClassDesc.of("cn.game.games.core.BasePlayerModule"), cb -> cb.withFlags(ClassFile.ACC_PUBLIC | ClassFile.ACC_ABSTRACT)));
+		round3Samples.put("cn/game/games/cache/base/DbEntity",
+				CF.build(ClassDesc.of("cn.game.games.cache.base.DbEntity"), cb -> cb.withFlags(ClassFile.ACC_PUBLIC | ClassFile.ACC_INTERFACE | ClassFile.ACC_ABSTRACT)));
+		round3Samples.put("cn/game/games/cache/entity/Round3Entity",
+				CF.build(ClassDesc.of("cn.game.games.cache.entity.Round3Entity"), cb -> {
+					cb.withFlags(ClassFile.ACC_PUBLIC);
+					cb.withInterfaceSymbols(ClassDesc.of("cn.game.games.cache.base.DbEntity"));
+					cb.withMethodBody("getMapperClass", MethodTypeDesc.ofDescriptor("()Ljava/lang/Class;"), ClassFile.ACC_PUBLIC, code -> {
+						code.ldc(ClassDesc.of("cn.game.games.net.data.mapper.Round3Mapper"));
+						code.areturn();
+					});
+				}));
+		round3Samples.put("cn/game/games/net/game/module/sample/AbstractRound3BaseModule",
+				CF.build(ClassDesc.of("cn.game.games.net.game.module.sample.AbstractRound3BaseModule"), cb -> {
+					cb.withFlags(ClassFile.ACC_PUBLIC | ClassFile.ACC_ABSTRACT);
+					cb.withSuperclass(ClassDesc.of("cn.game.games.core.BasePlayerModule"));
+					cb.withField("inheritedEntity", ClassDesc.of("cn.game.games.cache.entity.Round3Entity"), ClassFile.ACC_PROTECTED);
+				}));
+		round3Samples.put("cn/game/games/net/game/module/sample/BadRound3Module",
+				CF.build(ClassDesc.of("cn.game.games.net.game.module.sample.BadRound3Module"), cb -> {
+					cb.withFlags(ClassFile.ACC_PUBLIC);
+					cb.withSuperclass(ClassDesc.of("cn.game.games.net.game.module.sample.AbstractRound3BaseModule"));
+					cb.withField("pkgState", ClassDesc.ofDescriptor("I"), 0);
+					cb.withMethodBody("<init>", MethodTypeDesc.ofDescriptor("()V"), ClassFile.ACC_PUBLIC, code -> {
+						code.aload(0);
+						code.invokespecial(ClassDesc.of("cn.game.games.net.game.module.sample.AbstractRound3BaseModule"), "<init>", MethodTypeDesc.ofDescriptor("()V"));
+						code.return_();
+					});
+					// 通过返回 null/间接静态数组模拟无法直接提取 Class 字面量，应 Fail-Safe 回退全量匹配
+					cb.withMethodBody("defaultDbMapperClass", MethodTypeDesc.ofDescriptor("()[Ljava/lang/Class;"), ClassFile.ACC_PROTECTED, code -> {
+						code.aconst_null();
+						code.areturn();
+					});
+					cb.withMethodBody("badCalls", MethodTypeDesc.ofDescriptor("(Ljava/util/concurrent/CompletionStage;)V"), ClassFile.ACC_PUBLIC, code -> {
+						code.invokestatic(ClassDesc.of("java.time.LocalDateTime"), "now", MethodTypeDesc.ofDescriptor("()Ljava/time/LocalDateTime;"));
+						code.pop();
+						code.invokestatic(ClassDesc.of("java.lang.Math"), "random", MethodTypeDesc.ofDescriptor("()D"));
+						code.pop2();
+						code.aload(1);
+						code.aconst_null();
+						code.invokeinterface(ClassDesc.of("java.util.concurrent.CompletionStage"), "thenAccept",
+								MethodTypeDesc.ofDescriptor("(Ljava/util/function/Consumer;)Ljava/util/concurrent/CompletionStage;"));
+						code.pop();
+						code.return_();
+					});
+				}));
+		List<ArchViolation> round3Violations = ArchitectureBytecodeScanner.scanInMemory(round3Samples, Map.of());
+		Assertions.assertTrue(hasRuleTarget(round3Violations, GuardRuleId.ARCH_FORBIDDEN_API,
+				"cn.game.games.net.game.module.sample.BadRound3Module", "LocalDateTime", "now"),
+				"必须检出 java.time.LocalDateTime.now()");
+		Assertions.assertTrue(hasRuleTarget(round3Violations, GuardRuleId.ARCH_FORBIDDEN_API,
+				"cn.game.games.net.game.module.sample.BadRound3Module", "java/lang/Math", "random"),
+				"必须检出 Math.random()");
+		Assertions.assertTrue(hasRuleTarget(round3Violations, GuardRuleId.ARCH_FORBIDDEN_API,
+				"cn.game.games.net.game.module.sample.BadRound3Module", "CompletionStage", "thenAccept"),
+				"必须检出 CompletionStage.thenAccept");
+		Assertions.assertTrue(hasRuleTarget(round3Violations, GuardRuleId.ARCH_PERSISTENCE_WIRING,
+				"cn.game.games.net.game.module.sample.BadRound3Module", "NON_PRIVATE_MODULE_FIELD", "pkgState"),
+				"必须检出 BasePlayerModule 子类非 private 可变字段 pkgState");
+		Assertions.assertTrue(hasRuleTarget(round3Violations, GuardRuleId.ARCH_PERSISTENCE_WIRING,
+				"cn.game.games.net.game.module.sample.BadRound3Module", "Round3Entity", "inheritedEntity"),
+				"必须检出抽象父类中未标 transient/@JsonIgnore 的独立表 DbEntity 字段且间接 Mapper 返回时 Fail-Safe 生效");
 	}
 
 	private static boolean hasRuleTarget(

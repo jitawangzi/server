@@ -18,6 +18,7 @@ import java.lang.classfile.instruction.FieldInstruction;
 import java.lang.constant.ClassDesc;
 import java.lang.constant.MethodTypeDesc;
 import java.lang.instrument.ClassFileTransformer;
+import java.lang.ref.WeakReference;
 import java.security.ProtectionDomain;
 import java.util.Collections;
 import java.util.EnumMap;
@@ -73,8 +74,8 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 	private static final Map<ClassLoader, ConcurrentHashMap<String, Boolean>> SUBCLASS_CACHE_BY_LOADER =
 			Collections.synchronizedMap(new WeakHashMap<>());
 
-	/** 按类加载器隔离的 ClassFile 构建器缓存（挂载对应 ClassLoader 的层次解析器） */
-	private static final Map<ClassLoader, ClassFile> CLASS_FILE_BY_LOADER =
+	/** 按类加载器隔离的 ClassFile 构建器弱引用缓存（避免强引用 ClassLoader 破坏 WeakHashMap 回收） */
+	private static final Map<ClassLoader, WeakReference<ClassFile>> CLASS_FILE_BY_LOADER =
 			Collections.synchronizedMap(new WeakHashMap<>());
 	/** 只读解析专用 ClassFile 实例 */
 	private static final ClassFile PARSER_CLASS_FILE = ClassFile.of();
@@ -96,16 +97,13 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 		if (BASE_MODULE_INTERNAL.equals(className)) {
 			return null;
 		}
-		// 仅关注业务包与测试守卫包下的潜在 BasePlayerModule 子类及其嵌套类，避免对 JDK/第三方框架做多余资源读取
-		if (!className.startsWith("cn/game/")) {
+		// 非生产态扫描 cn/game/games/ 下全部业务类，兜底拦截外部类直接读写非 private 模块字段；无匹配指令时返回 null
+		if (!className.startsWith("cn/game/games/")) {
 			return null;
 		}
 		try {
 			ClassModel model = PARSER_CLASS_FILE.parse(classfileBuffer);
 			cacheParsedMeta(loader, className, model);
-			if (!isWeaveTargetClass(loader, className, model)) {
-				return null;
-			}
 			boolean[] modified = new boolean[] { false };
 			ClassTransform classTransform = ClassTransform.transformingMethods(
 					this::shouldTransformMethod,
@@ -127,9 +125,15 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 
 	/**
 	 * 判定目标类是否需要织入字段访问守卫。
-	 * 除 {@code BasePlayerModule} 子类自身外，同时覆盖其 Nestmate / 内部类 / 匿名类（可经 Nestmates 直接读写外部模块 private 字段）。
+	 * 除 {@code BasePlayerModule} 子类自身及其 Nestmate 外，非生产态同时覆盖 {@code cn/game/games/} 业务类以拦截非 private 字段越界访问。
 	 */
 	boolean isWeaveTargetClass(ClassLoader loader, String internalName, ClassModel model) {
+		if (internalName == null || BASE_MODULE_INTERNAL.equals(internalName)) {
+			return false;
+		}
+		if (internalName.startsWith("cn/game/games/")) {
+			return true;
+		}
 		if (isBasePlayerModuleSubclass(loader, internalName)) {
 			return true;
 		}
@@ -158,12 +162,17 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 	private static ClassFile classFileFor(ClassLoader loader) {
 		ClassLoader key = loader != null ? loader : BOOTSTRAP_SENTINEL;
 		synchronized (CLASS_FILE_BY_LOADER) {
-			return CLASS_FILE_BY_LOADER.computeIfAbsent(key, ignored -> {
-				ClassHierarchyResolver resolver = loader != null
-						? ClassHierarchyResolver.ofResourceParsing(loader).orElse(ClassHierarchyResolver.defaultResolver())
-						: ClassHierarchyResolver.defaultResolver();
-				return ClassFile.of(ClassFile.ClassHierarchyResolverOption.of(resolver));
-			});
+			WeakReference<ClassFile> ref = CLASS_FILE_BY_LOADER.get(key);
+			ClassFile existing = ref != null ? ref.get() : null;
+			if (existing != null) {
+				return existing;
+			}
+			ClassHierarchyResolver resolver = loader != null
+					? ClassHierarchyResolver.ofResourceParsing(loader).orElse(ClassHierarchyResolver.defaultResolver())
+					: ClassHierarchyResolver.defaultResolver();
+			ClassFile created = ClassFile.of(ClassFile.ClassHierarchyResolverOption.of(resolver));
+			CLASS_FILE_BY_LOADER.put(key, new WeakReference<>(created));
+			return created;
 		}
 	}
 

@@ -32,12 +32,16 @@ public final class FrozenBaselineStore {
 
 	/** 按精确指纹键索引的冻结基线条目 */
 	private final Map<String, BaselineEntry> entriesByKey;
-	/** 基线中已备案的合法豁免 {@code ownerClass|memberSignature} 集合 */
-	private final Set<String> approvedExemptAllowlist;
+	/** 基线中已备案的合法豁免映射：{@code ownerClass|memberSignature} -> 已批准的规则名集合 */
+	private final Map<String, Set<String>> approvedExemptRulesByKey;
 
-	private FrozenBaselineStore(Map<String, BaselineEntry> entriesByKey, Set<String> approvedExemptAllowlist) {
+	private FrozenBaselineStore(Map<String, BaselineEntry> entriesByKey, Map<String, Set<String>> approvedExemptRulesByKey) {
 		this.entriesByKey = entriesByKey;
-		this.approvedExemptAllowlist = Collections.unmodifiableSet(new LinkedHashSet<>(approvedExemptAllowlist));
+		Map<String, Set<String>> copy = new LinkedHashMap<>();
+		for (Map.Entry<String, Set<String>> entry : approvedExemptRulesByKey.entrySet()) {
+			copy.put(entry.getKey(), Collections.unmodifiableSet(new LinkedHashSet<>(entry.getValue())));
+		}
+		this.approvedExemptRulesByKey = Collections.unmodifiableMap(copy);
 	}
 
 	/**
@@ -123,7 +127,7 @@ public final class FrozenBaselineStore {
 				throw new IllegalStateException("静态架构冻结基线存在重复指纹键: " + entry.fingerprintKey());
 			}
 		}
-		Set<String> approvedExempts = new LinkedHashSet<>();
+		Map<String, Set<String>> approvedExemptRules = new LinkedHashMap<>();
 		JsonNode exemptsNode = root.get("approvedExempts");
 		if (exemptsNode != null) {
 			if (!exemptsNode.isArray()) {
@@ -140,10 +144,29 @@ public final class FrozenBaselineStore {
 				if (reason.length() < 10) {
 					throw new IllegalStateException("静态架构冻结基线 approvedExempts reason 至少 10 个字符 index=" + i);
 				}
-				approvedExempts.add(ownerClass + "|" + memberSignature);
+				JsonNode rulesNode = item.get("rules");
+				if (rulesNode == null || !rulesNode.isArray() || rulesNode.isEmpty()) {
+					throw new IllegalStateException("静态架构冻结基线 approvedExempts rules 必须为非空数组 index=" + i);
+				}
+				Set<String> allowedRules = new LinkedHashSet<>();
+				for (int j = 0; j < rulesNode.size(); j++) {
+					JsonNode ruleNode = rulesNode.get(j);
+					if (ruleNode == null || !ruleNode.isTextual() || ruleNode.asText().trim().isBlank()) {
+						throw new IllegalStateException("静态架构冻结基线 approvedExempts rules 元素不能为空 index=" + i + ", ruleIndex=" + j);
+					}
+					String ruleName = ruleNode.asText().trim();
+					if (ruleName.contains("*")) {
+						throw new IllegalStateException("静态架构冻结基线 approvedExempts rules 禁止通配符 index=" + i + ", value=" + ruleName);
+					}
+					allowedRules.add(ruleName);
+				}
+				String allowKey = ownerClass + "|" + memberSignature;
+				if (approvedExemptRules.putIfAbsent(allowKey, allowedRules) != null) {
+					throw new IllegalStateException("静态架构冻结基线 approvedExempts 存在重复键: " + allowKey);
+				}
 			}
 		}
-		return new FrozenBaselineStore(map, approvedExempts);
+		return new FrozenBaselineStore(map, approvedExemptRules);
 	}
 
 	private static String requireNonBlankNoWildcard(JsonNode node, String field, int index) {
@@ -174,10 +197,19 @@ public final class FrozenBaselineStore {
 	/**
 	 * 获取基线中已备案的合法豁免 {@code ownerClass|memberSignature} 只读集合。
 	 *
-	 * @return 已备案豁免集合
+	 * @return 已备案豁免键集合
 	 */
 	public Set<String> getApprovedExemptAllowlist() {
-		return approvedExemptAllowlist;
+		return approvedExemptRulesByKey.keySet();
+	}
+
+	/**
+	 * 获取基线中已备案且绑定规则集合的合法豁免只读映射。
+	 *
+	 * @return {@code ownerClass|memberSignature} -> 已批准规则名集合
+	 */
+	public Map<String, Set<String>> getApprovedExemptRulesByKey() {
+		return approvedExemptRulesByKey;
 	}
 
 	/**
