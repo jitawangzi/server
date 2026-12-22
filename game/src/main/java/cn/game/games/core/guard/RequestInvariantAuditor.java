@@ -55,6 +55,20 @@ public final class RequestInvariantAuditor {
 	/** 主链路未通知奖励在含 RewardInfo 字段的回包中漏填不变量码 */
 	public static final String CODE_REWARD_OMITTED = "REWARD_RESPONSE_OMITTED";
 
+	/** 明确属于写库语义的 Mapper 方法名前缀白名单（替代易误判 search/query 的黑名单） */
+	private static final String[] DAO_WRITE_METHOD_PREFIXES = {
+			"insert", "update", "delete", "save", "replace", "merge", "upsert",
+			"batch", "remove", "clear", "del", "addjson", "setjson", "addtojsonarray"
+	};
+
+	/** 已知只读 Mapper 方法名前缀（用于区分只读与未知命名告警） */
+	private static final String[] DAO_READ_METHOD_PREFIXES = {
+			"select", "get", "find", "count", "query", "list", "load", "exists", "has", "check", "search"
+	};
+
+	/** 失败响应却已产生权威入账的半截事务不变量码 */
+	public static final String CODE_FAILED_REQUEST_PARTIAL_CREDIT = "FAILED_REQUEST_PARTIAL_CREDIT";
+
 	/** 豁免审计的 4 个玩家生命周期协议 */
 	private static final Set<Integer> EXEMPT_LIFECYCLE_MSG_IDS = Set.of(
 			PbProtocol.PlayerLoginRequest_01000001,
@@ -117,12 +131,17 @@ public final class RequestInvariantAuditor {
 	 */
 	public static void markInvokerEntered(boolean writeGuardEntered) {
 		RequestAuditSession session = ACTIVE_SESSION.get();
-		if (session == null) {
+		if (session == null || session.closed) {
 			return;
 		}
-		session.invokerEntered = true;
-		// 单调 OR 锁存，防止内层嵌套分发无写保护时覆写外层已确认的写保护标记
-		session.writeGuardEntered = session.writeGuardEntered || writeGuardEntered;
+		synchronized (session) {
+			if (session.closed) {
+				return;
+			}
+			session.invokerEntered = true;
+			// 单调 OR 锁存，防止内层嵌套分发无写保护时覆写外层已确认的写保护标记
+			session.writeGuardEntered = session.writeGuardEntered || writeGuardEntered;
+		}
 	}
 
 	/**
@@ -130,8 +149,13 @@ public final class RequestInvariantAuditor {
 	 */
 	public static void enterEventDispatch() {
 		RequestAuditSession session = ACTIVE_SESSION.get();
-		if (session != null) {
-			session.eventDispatchDepth++;
+		if (session == null || session.closed) {
+			return;
+		}
+		synchronized (session) {
+			if (!session.closed) {
+				session.eventDispatchDepth++;
+			}
 		}
 	}
 
@@ -140,8 +164,13 @@ public final class RequestInvariantAuditor {
 	 */
 	public static void exitEventDispatch() {
 		RequestAuditSession session = ACTIVE_SESSION.get();
-		if (session != null && session.eventDispatchDepth > 0) {
-			session.eventDispatchDepth--;
+		if (session == null || session.closed) {
+			return;
+		}
+		synchronized (session) {
+			if (!session.closed && session.eventDispatchDepth > 0) {
+				session.eventDispatchDepth--;
+			}
 		}
 	}
 
@@ -155,30 +184,35 @@ public final class RequestInvariantAuditor {
 	 */
 	public static void recordCreditedRewards(long playerId, List<RewardInfo> rewards, OpType opType, boolean notify) {
 		RequestAuditSession session = ACTIVE_SESSION.get();
-		if (session == null || !session.invokerEntered || session.player.getPlayerId() != playerId) {
+		if (session == null || session.closed || session.player.getPlayerId() != playerId) {
 			return;
 		}
 		if (rewards == null || rewards.isEmpty()) {
 			return;
 		}
-		RewardLedgerNormalizer.accumulate(rewards, session.totalCreditedLedger);
-		// 仅将主链路未通知的直接奖励计入漏填核对账本，隔离事件级联衍生奖励
-		if (!notify && session.eventDispatchDepth == 0 && opType != OpType.Init) {
-			RewardLedgerNormalizer.accumulate(rewards, session.unnotifiedDirectLedger);
+		synchronized (session) {
+			if (session.closed || !session.invokerEntered) {
+				return;
+			}
+			RewardLedgerNormalizer.accumulate(rewards, session.totalCreditedLedger);
+			// 仅将主链路未通知的直接奖励计入漏填核对账本，隔离事件级联衍生奖励
+			if (!notify && session.eventDispatchDepth == 0 && opType != OpType.Init) {
+				RewardLedgerNormalizer.accumulate(rewards, session.unnotifiedDirectLedger);
+			}
 		}
 	}
 
 	/**
 	 * 在异步 Worker 线程临时继承调用方审计会话执行阻塞回调（供 {@code DAO.execute(Callable)} 透传写意图）。
 	 *
-	 * @param inherited 调用方捕获的会话引用，为 null 时直接执行
+	 * @param inherited 调用方捕获的会话引用，为 null 或已关闭时直接执行
 	 * @param action 阻塞回调
 	 * @param <T> 返回值类型
 	 * @return 回调结果
 	 * @throws Exception 回调抛出的异常原样透传
 	 */
 	public static <T> T callWithInheritedSession(RequestAuditSession inherited, java.util.concurrent.Callable<T> action) throws Exception {
-		if (inherited == null) {
+		if (inherited == null || inherited.closed) {
 			return action.call();
 		}
 		RequestAuditSession previous = ACTIVE_SESSION.get();
@@ -196,6 +230,7 @@ public final class RequestInvariantAuditor {
 
 	/**
 	 * 记录 {@code DAO} 写库意图（必须在沙盒免落库短路之前回调，兼容沙盒号段验收玩家）。
+	 * 采用显式写方法白名单，避免 {@code searchPlayers}/{@code searchSummaryFuzzy} 等只读查询误放行独立表未落库变更。
 	 *
 	 * @param mapperClass 操作的 Mapper 接口类
 	 * @param method 方法名
@@ -203,17 +238,32 @@ public final class RequestInvariantAuditor {
 	 */
 	public static void recordDaoOperation(Class<?> mapperClass, String method, Object... args) {
 		RequestAuditSession session = ACTIVE_SESSION.get();
-		if (session == null || !session.invokerEntered || mapperClass == null || method == null) {
+		if (session == null || session.closed || mapperClass == null || method == null) {
+			return;
+		}
+		boolean entered;
+		synchronized (session) {
+			entered = !session.closed && session.invokerEntered;
+		}
+		if (!entered) {
 			return;
 		}
 		String lower = method.toLowerCase(Locale.ROOT);
-		boolean isWriteMethod = !lower.startsWith("select")
-				&& !lower.startsWith("get")
-				&& !lower.startsWith("find")
-				&& !lower.startsWith("count");
-		if (isWriteMethod) {
+		if (matchesAnyPrefix(lower, DAO_WRITE_METHOD_PREFIXES)) {
 			session.recordedWriteMappers.add(mapperClass);
+		} else if (!matchesAnyPrefix(lower, DAO_READ_METHOD_PREFIXES)) {
+			log.warn("未识别的 DAO Mapper 方法命名，按只读处理避免误放行独立表写校验 mapper={} method={}",
+					mapperClass.getName(), method);
 		}
+	}
+
+	private static boolean matchesAnyPrefix(String lowerMethod, String[] prefixes) {
+		for (String prefix : prefixes) {
+			if (lowerMethod.startsWith(prefix)) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/**
@@ -228,49 +278,54 @@ public final class RequestInvariantAuditor {
 	 */
 	public static void recordOutboundPacket(long playerId, int msgId, int seq, byte[] data, int errorCode) {
 		RequestAuditSession session = ACTIVE_SESSION.get();
-		if (session == null || !session.invokerEntered || session.player.getPlayerId() != playerId) {
+		if (session == null || session.closed || session.player.getPlayerId() != playerId) {
 			return;
 		}
-		// 无论后续是否忽略该包，非零错误码都必须优先落入会话以便终止成功态闭环核验
-		if (errorCode != 0) {
-			session.lastErrorCode = errorCode;
-			return;
-		}
-		if (msgId == PbProtocol.PlayerErrorPush_01000099
-				|| msgId == PbProtocol.SpendPush_55001501
-				|| msgId == PbProtocol.GoodsUpdatePush_55003501) {
-			return;
-		}
-		if (msgId == PbProtocol.RewardPush_55000501 || msgId == PbProtocol.RewardShowPush_55002501) {
-			// 仅在事件传播深度为 0 时允许推送抵扣主链路账本，防止事件衍生推送掩盖主响应漏填
-			if (session.eventDispatchDepth == 0 && data != null && data.length > 0) {
-				Message pushMsg = parseMessage(msgId, data);
-				if (pushMsg != null) {
-					Map<String, Long> pushed = RewardLedgerNormalizer.extractFromMessage(pushMsg);
-					RewardLedgerNormalizer.deduct(session.unnotifiedDirectLedger, pushed);
-				}
+		synchronized (session) {
+			if (session.closed || !session.invokerEntered) {
+				return;
 			}
-			return;
-		}
-		String msgName = PbProtocol.idNameMap != null ? PbProtocol.idNameMap.get(msgId) : null;
-		if (msgName != null && msgName.contains("Push_")) {
-			return;
-		}
-		if (msgName != null && msgName.contains("Response")) {
-			session.responseCaptured = true;
-			session.responseMsgId = msgId;
-			session.responseMsgName = msgName;
-			Message respMsg = parseMessage(msgId, data != null ? data : new byte[0]);
-			if (respMsg != null) {
-				Descriptors.Descriptor descriptor = respMsg.getDescriptorForType();
-				session.responseDescriptor = descriptor;
-				// 任一业务 Response 定义了 RewardInfo（含嵌套子消息）即锁存，避免多回包覆盖
-				if (RewardLedgerNormalizer.hasAnyRewardInfoField(descriptor)) {
-					session.anyResponseHasRewardField = true;
+			// 无论后续是否忽略该包，非零错误码都必须优先落入会话以便终止成功态闭环核验
+			if (errorCode != 0) {
+				session.lastErrorCode = errorCode;
+				return;
+			}
+			if (msgId == PbProtocol.PlayerErrorPush_01000099
+					|| msgId == PbProtocol.SpendPush_55001501
+					|| msgId == PbProtocol.GoodsUpdatePush_55003501) {
+				return;
+			}
+			if (msgId == PbProtocol.RewardPush_55000501 || msgId == PbProtocol.RewardShowPush_55002501) {
+				// 仅在事件传播深度为 0 时允许推送抵扣主链路账本，防止事件衍生推送掩盖主响应漏填
+				if (session.eventDispatchDepth == 0 && data != null && data.length > 0) {
+					Message pushMsg = parseMessage(msgId, data);
+					if (pushMsg != null) {
+						Map<String, Long> pushed = RewardLedgerNormalizer.extractFromMessage(pushMsg);
+						RewardLedgerNormalizer.deduct(session.unnotifiedDirectLedger, pushed);
+					}
 				}
-				Map<String, Long> respLedger = RewardLedgerNormalizer.extractFromMessage(respMsg);
-				for (Map.Entry<String, Long> entry : respLedger.entrySet()) {
-					session.responseRewardLedger.merge(entry.getKey(), entry.getValue(), Long::sum);
+				return;
+			}
+			String msgName = PbProtocol.idNameMap != null ? PbProtocol.idNameMap.get(msgId) : null;
+			if (msgName != null && msgName.contains("Push_")) {
+				return;
+			}
+			if (msgName != null && msgName.contains("Response")) {
+				session.responseCaptured = true;
+				session.responseMsgId = msgId;
+				session.responseMsgName = msgName;
+				Message respMsg = parseMessage(msgId, data != null ? data : new byte[0]);
+				if (respMsg != null) {
+					Descriptors.Descriptor descriptor = respMsg.getDescriptorForType();
+					session.responseDescriptor = descriptor;
+					// 任一业务 Response 定义了 RewardInfo（含嵌套子消息）即锁存，避免多回包覆盖
+					if (RewardLedgerNormalizer.hasAnyRewardInfoField(descriptor)) {
+						session.anyResponseHasRewardField = true;
+					}
+					Map<String, Long> respLedger = RewardLedgerNormalizer.extractFromMessage(respMsg);
+					for (Map.Entry<String, Long> entry : respLedger.entrySet()) {
+						session.responseRewardLedger.merge(entry.getKey(), entry.getValue(), Long::sum);
+					}
 				}
 			}
 		}
@@ -278,7 +333,7 @@ public final class RequestInvariantAuditor {
 
 	/**
 	 * 结束最外层请求审计会话并执行双域持久化闭环与奖励守恒对账。
-	 * 无论是否抛出异常，均无条件清理 {@link #ACTIVE_SESSION}。
+	 * 无论是否抛出异常，均无条件标记 {@code closed = true} 并清理 {@link #ACTIVE_SESSION}。
 	 *
 	 * @param session 由 {@link #beginRequest(BaseHandler, Player, IProtocol)} 返回的会话对象
 	 * @param thrown 请求执行期抛出的异常，正常完成时为 null
@@ -288,14 +343,25 @@ public final class RequestInvariantAuditor {
 			return;
 		}
 		try {
-			if (thrown != null) {
-				return;
+			synchronized (session) {
+				session.closed = true;
+				if (thrown != null || !session.invokerEntered) {
+					return;
+				}
+				if (session.lastErrorCode != 0) {
+					if (!session.totalCreditedLedger.isEmpty()) {
+						handleViolation(
+								session,
+								CODE_FAILED_REQUEST_PARTIAL_CREDIT,
+								"msg=" + HexUtil.toHexString(session.msgId)
+										+ ", errorCode=" + session.lastErrorCode
+										+ ", creditedLedger=" + session.totalCreditedLedger);
+					}
+					return;
+				}
+				verifyRewardConservation(session);
+				verifyDualDomainPersistence(session);
 			}
-			if (!session.invokerEntered || session.lastErrorCode != 0) {
-				return;
-			}
-			verifyRewardConservation(session);
-			verifyDualDomainPersistence(session);
 		} finally {
 			ACTIVE_SESSION.remove();
 		}
@@ -579,6 +645,8 @@ public final class RequestInvariantAuditor {
 		private final GuardEnforcementMode enforcementMode;
 		/** Handler 类是否显式豁免运行时奖励守恒对账 */
 		private final boolean rewardAuditExempt;
+		/** 会话是否已结束（防止异步 Worker 线程在请求结束后继续向已关闭会话写入） */
+		private volatile boolean closed;
 		/** 是否实际进入业务 Invoker（排除重复 seq 重放及前置拦截） */
 		private boolean invokerEntered;
 		/** 是否进入 PlayerWriteGuard 保护作用域 */

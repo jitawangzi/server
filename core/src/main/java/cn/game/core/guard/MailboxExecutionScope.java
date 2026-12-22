@@ -22,7 +22,7 @@ public final class MailboxExecutionScope {
 	/**
 	 * 在指定实体邮箱串行域内执行无返回值动作。
 	 *
-	 * @param entityId 目标实体 ID；小于等于 0 时不绑定并直接执行
+	 * @param entityId 目标实体 ID；小于等于 0 时显式解绑当前作用域，避免嵌套调用误继承外层实体 ID
 	 * @param action 待执行动作
 	 */
 	public static void runWithEntity(long entityId, Runnable action) {
@@ -30,7 +30,7 @@ public final class MailboxExecutionScope {
 			return;
 		}
 		if (entityId <= 0L) {
-			action.run();
+			ScopedValue.where(CURRENT_ENTITY_ID, null).run(action);
 			return;
 		}
 		ScopedValue.where(CURRENT_ENTITY_ID, entityId).run(action);
@@ -39,7 +39,7 @@ public final class MailboxExecutionScope {
 	/**
 	 * 在指定实体邮箱串行域内执行有返回值动作。
 	 *
-	 * @param entityId 目标实体 ID；小于等于 0 时不绑定并直接执行
+	 * @param entityId 目标实体 ID；小于等于 0 时显式解绑当前作用域，避免嵌套调用误继承外层实体 ID
 	 * @param action 待执行回调
 	 * @param <T> 返回值类型
 	 * @return 回调返回值
@@ -50,7 +50,7 @@ public final class MailboxExecutionScope {
 			return null;
 		}
 		if (entityId <= 0L) {
-			return action.call();
+			return ScopedValue.where(CURRENT_ENTITY_ID, null).call(action::call);
 		}
 		return ScopedValue.where(CURRENT_ENTITY_ID, entityId).call(action::call);
 	}

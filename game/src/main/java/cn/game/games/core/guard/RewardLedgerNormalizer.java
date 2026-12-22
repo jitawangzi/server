@@ -126,25 +126,6 @@ public final class RewardLedgerNormalizer {
 	}
 
 	/**
-	 * 判断给定 Protobuf 响应消息的顶层字段中是否明确定义了 {@link RewardInfo} 字段。
-	 *
-	 * @param descriptor 响应消息描述符
-	 * @return true 表示存在至少一个顶层 RewardInfo 字段
-	 */
-	public static boolean hasTopLevelRewardInfoField(Descriptors.Descriptor descriptor) {
-		if (descriptor == null) {
-			return false;
-		}
-		for (Descriptors.FieldDescriptor field : descriptor.getFields()) {
-			if (field.getJavaType() == Descriptors.FieldDescriptor.JavaType.MESSAGE
-					&& REWARD_INFO_FULL_NAME.equals(field.getMessageType().getFullName())) {
-				return true;
-			}
-		}
-		return false;
-	}
-
-	/**
 	 * 递归判断给定 Protobuf 消息定义（含嵌套子消息字段）中是否包含至少一个 {@link RewardInfo} 字段。
 	 *
 	 * @param descriptor 响应消息描述符
@@ -237,8 +218,14 @@ public final class RewardLedgerNormalizer {
 	}
 
 	private static void add(Map<String, Long> ledger, String key, long count) {
-		if (count <= 0L) {
+		if (count == 0L) {
 			return;
+		}
+		if (count < 0L) {
+			throw new cn.game.core.guard.ArchitectureInvariantError(
+					"REWARD_NEGATIVE_COUNT",
+					0L,
+					"奖励数量不得为负数 rewardKey=" + key + ", count=" + count);
 		}
 		ledger.merge(key, count, Long::sum);
 	}

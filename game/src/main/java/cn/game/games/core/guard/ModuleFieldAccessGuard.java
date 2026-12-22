@@ -53,14 +53,16 @@ public final class ModuleFieldAccessGuard {
 		if (!(target instanceof BasePlayerModule module) || !module.isInitializedForGuard()) {
 			return;
 		}
-		if (MailboxExecutionScope.currentExemption() == ExemptionReason.INIT_AND_LOAD) {
-			return;
-		}
 		long ownerPlayerId = module.getOwnerPlayerId();
 		if (ownerPlayerId <= 0L) {
 			return;
 		}
 		Long currentEntityId = MailboxExecutionScope.currentEntityId();
+		// INIT_AND_LOAD 仅放行目标玩家自身模块（若当前作用域未绑定实体则兼容早期冷加载装配路径）
+		if (MailboxExecutionScope.currentExemption() == ExemptionReason.INIT_AND_LOAD
+				&& (currentEntityId == null || currentEntityId.longValue() == ownerPlayerId)) {
+			return;
+		}
 		if (currentEntityId != null && currentEntityId.longValue() == ownerPlayerId) {
 			return;
 		}
@@ -104,14 +106,14 @@ public final class ModuleFieldAccessGuard {
 		if (mode == GuardEnforcementMode.DISABLED) {
 			return;
 		}
-		String summary = "target=" + ownerClass + "#" + fieldName
-				+ ", ownerPlayerId=" + ownerPlayerId
-				+ ", currentEntityId=" + currentEntityId
-				+ ", thread=" + Thread.currentThread().getName();
 		if (mode == GuardEnforcementMode.FAIL_FAST) {
+			String summary = "target=" + ownerClass + "#" + fieldName
+					+ ", ownerPlayerId=" + ownerPlayerId
+					+ ", currentEntityId=" + currentEntityId
+					+ ", thread=" + Thread.currentThread().getName();
 			throw new ArchitectureInvariantError(CODE_MAILBOX_READ_VIOLATION, ownerPlayerId, summary);
 		}
-		logRateLimitedReadViolation(ownerPlayerId, summary);
+		logRateLimitedReadViolation(ownerPlayerId, ownerClass, fieldName, currentEntityId);
 	}
 
 	/**
@@ -128,14 +130,15 @@ public final class ModuleFieldAccessGuard {
 		if (player == null) {
 			return;
 		}
-		if (MailboxExecutionScope.currentExemption() == ExemptionReason.INIT_AND_LOAD) {
-			return;
-		}
 		long ownerPlayerId = player.getPlayerId();
 		if (ownerPlayerId <= 0L) {
 			return;
 		}
 		Long currentEntityId = MailboxExecutionScope.currentEntityId();
+		if (MailboxExecutionScope.currentExemption() == ExemptionReason.INIT_AND_LOAD
+				&& (currentEntityId == null || currentEntityId.longValue() == ownerPlayerId)) {
+			return;
+		}
 		if (currentEntityId != null && currentEntityId.longValue() == ownerPlayerId) {
 			return;
 		}
@@ -146,7 +149,11 @@ public final class ModuleFieldAccessGuard {
 		throw new ArchitectureInvariantError(CODE_MAILBOX_WRITE_VIOLATION, ownerPlayerId, summary);
 	}
 
-	private static void logRateLimitedReadViolation(long ownerPlayerId, String summary) {
+	private static void logRateLimitedReadViolation(
+			long ownerPlayerId,
+			String ownerClass,
+			String fieldName,
+			Long currentEntityId) {
 		long nowNanos = System.nanoTime();
 		long lastNanos = LAST_DEV_READ_LOG_NANOS.get();
 		if (nowNanos - lastNanos < DEV_LOG_INTERVAL_NANOS) {
@@ -158,6 +165,11 @@ public final class ModuleFieldAccessGuard {
 			return;
 		}
 		long suppressed = SUPPRESSED_DEV_READ_COUNT.getAndSet(0L);
+		// 仅在 CAS 胜出后拼接上下文字符串，消除限频抑制期间的无谓分配
+		String summary = "target=" + ownerClass + "#" + fieldName
+				+ ", ownerPlayerId=" + ownerPlayerId
+				+ ", currentEntityId=" + currentEntityId
+				+ ", thread=" + Thread.currentThread().getName();
 		log.error("[ARCHITECTURE_INVARIANT_VIOLATION] code={}, playerId={}, suppressedSinceLast={}, context={}",
 				CODE_MAILBOX_READ_VIOLATION, ownerPlayerId, suppressed, summary);
 	}

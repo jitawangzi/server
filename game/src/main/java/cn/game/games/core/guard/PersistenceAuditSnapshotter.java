@@ -327,22 +327,48 @@ public final class PersistenceAuditSnapshotter {
 	private static Map<String, Object> convertMap(Map<?, ?> map, int depth, IdentityHashMap<Object, Boolean> activeAncestors) {
 		Map<String, Object> result = new LinkedHashMap<>();
 		List<Map.Entry<?, ?>> entries = new ArrayList<>(map.entrySet());
-		// 非保序 Map 或超限需截断时按键字典序排序，防止 HashMap 与 CBOR 反序列化后的 LinkedHashMap 截断子集不一致
+		// 非保序 Map 或超限需截断时按带类型标签的规范键字典序排序，防止 Integer(1)/String("1") 及 null/"null" 碰撞
 		if (entries.size() > MAX_ELEMENTS || (!(map instanceof LinkedHashMap<?, ?>) && !(map instanceof SortedMap<?, ?>))) {
-			entries.sort(Comparator.comparing(e -> e.getKey() == null ? "null" : String.valueOf(e.getKey())));
+			entries.sort(Comparator.comparing(e -> formatTypedMapKey(e.getKey())));
 		}
 		int count = 0;
+		long digest = 1469598103934665603L;
+		boolean truncated = false;
 		for (Map.Entry<?, ?> entry : entries) {
-			if (count >= MAX_ELEMENTS) {
-				result.put("_truncated", true);
-				result.put("_totalSize", map.size());
-				break;
+			String key = formatTypedMapKey(entry.getKey());
+			Object snap = toDeterministicSnapshot(entry.getValue(), depth + 1, activeAncestors);
+			digest = mixDigest(digest, key);
+			digest = mixDigest(digest, String.valueOf(snap));
+			if (count < MAX_ELEMENTS) {
+				result.put(key, snap);
+			} else {
+				truncated = true;
 			}
-			String key = entry.getKey() == null ? "null" : String.valueOf(entry.getKey());
-			result.put(key, toDeterministicSnapshot(entry.getValue(), depth + 1, activeAncestors));
 			count++;
 		}
+		if (truncated) {
+			result.put("_truncated", true);
+			result.put("_totalSize", map.size());
+			result.put("_digest", Long.toUnsignedString(digest, 16));
+		}
 		return result;
+	}
+
+	private static String formatTypedMapKey(Object key) {
+		if (key == null) {
+			return "<null>";
+		}
+		if (key instanceof String s) {
+			return "S:" + s;
+		}
+		if (key instanceof Number n) {
+			// 不附加 Integer/Long 子类型名，防止 CBOR 反序列化数值宽度归一化触发假阳性，同时与 String("1") 隔离
+			return "N:" + n;
+		}
+		if (key instanceof Enum<?> e) {
+			return "E:" + e.getClass().getSimpleName() + ":" + e.name();
+		}
+		return "O:" + key.getClass().getSimpleName() + ":" + key;
 	}
 
 	private static List<Object> convertSet(Set<?> set, int depth, IdentityHashMap<Object, Boolean> activeAncestors) {
@@ -354,12 +380,18 @@ public final class PersistenceAuditSnapshotter {
 			keyedItems.add(new java.util.AbstractMap.SimpleImmutableEntry<>(String.valueOf(snap), snap));
 		}
 		keyedItems.sort(Comparator.comparing(Map.Entry::getKey));
+		long digest = 1469598103934665603L;
 		int limit = Math.min(keyedItems.size(), MAX_ELEMENTS);
-		for (int i = 0; i < limit; i++) {
-			converted.add(keyedItems.get(i).getValue());
+		for (int i = 0; i < keyedItems.size(); i++) {
+			Map.Entry<String, Object> item = keyedItems.get(i);
+			digest = mixDigest(digest, item.getKey());
+			if (i < limit) {
+				converted.add(item.getValue());
+			}
 		}
 		if (keyedItems.size() > MAX_ELEMENTS) {
-			converted.add(Map.of("_truncated", true, "_totalSize", keyedItems.size()));
+			converted.add(Map.of("_truncated", true, "_totalSize", keyedItems.size(),
+					"_digest", Long.toUnsignedString(digest, 16)));
 		}
 		return converted;
 	}
@@ -367,13 +399,21 @@ public final class PersistenceAuditSnapshotter {
 	private static List<Object> convertCollection(Collection<?> collection, int depth, IdentityHashMap<Object, Boolean> activeAncestors) {
 		List<Object> result = new ArrayList<>(Math.min(collection.size(), MAX_ELEMENTS + 1));
 		int count = 0;
+		long digest = 1469598103934665603L;
+		boolean truncated = false;
 		for (Object item : collection) {
-			if (count >= MAX_ELEMENTS) {
-				result.add(Map.of("_truncated", true, "_totalSize", collection.size()));
-				break;
+			Object snap = toDeterministicSnapshot(item, depth + 1, activeAncestors);
+			digest = mixDigest(digest, String.valueOf(snap));
+			if (count < MAX_ELEMENTS) {
+				result.add(snap);
+			} else {
+				truncated = true;
 			}
-			result.add(toDeterministicSnapshot(item, depth + 1, activeAncestors));
 			count++;
+		}
+		if (truncated) {
+			result.add(Map.of("_truncated", true, "_totalSize", collection.size(),
+					"_digest", Long.toUnsignedString(digest, 16)));
 		}
 		return result;
 	}
@@ -382,13 +422,34 @@ public final class PersistenceAuditSnapshotter {
 		int length = Array.getLength(array);
 		int limit = Math.min(length, MAX_ELEMENTS);
 		List<Object> result = new ArrayList<>(limit + (length > MAX_ELEMENTS ? 1 : 0));
-		for (int i = 0; i < limit; i++) {
-			result.add(toDeterministicSnapshot(Array.get(array, i), depth + 1, activeAncestors));
+		long digest = 1469598103934665603L;
+		for (int i = 0; i < length; i++) {
+			Object snap = toDeterministicSnapshot(Array.get(array, i), depth + 1, activeAncestors);
+			digest = mixDigest(digest, String.valueOf(snap));
+			if (i < limit) {
+				result.add(snap);
+			}
 		}
 		if (length > MAX_ELEMENTS) {
-			result.add(Map.of("_truncated", true, "_totalSize", length));
+			result.add(Map.of("_truncated", true, "_totalSize", length,
+					"_digest", Long.toUnsignedString(digest, 16)));
 		}
 		return result;
+	}
+
+	/** FNV-1a 64 位增量摘要，确保超过 MAX_ELEMENTS 截断位之后的元素变更仍可确定性检出 */
+	private static long mixDigest(long hash, String value) {
+		long h = hash;
+		if (value == null) {
+			return (h ^ 0xFFL) * 1099511628211L;
+		}
+		for (int i = 0; i < value.length(); i++) {
+			h ^= value.charAt(i);
+			h *= 1099511628211L;
+		}
+		h ^= '|';
+		h *= 1099511628211L;
+		return h;
 	}
 
 	private static Map<String, Object> convertPojo(Object pojo, int depth, IdentityHashMap<Object, Boolean> activeAncestors) {

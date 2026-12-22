@@ -123,42 +123,6 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 		}
 	}
 
-	/**
-	 * 判定目标类是否需要织入字段访问守卫。
-	 * 除 {@code BasePlayerModule} 子类自身及其 Nestmate 外，非生产态同时覆盖 {@code cn/game/games/} 业务类以拦截非 private 字段越界访问。
-	 */
-	boolean isWeaveTargetClass(ClassLoader loader, String internalName, ClassModel model) {
-		if (internalName == null || BASE_MODULE_INTERNAL.equals(internalName)) {
-			return false;
-		}
-		if (internalName.startsWith("cn/game/games/")) {
-			return true;
-		}
-		if (isBasePlayerModuleSubclass(loader, internalName)) {
-			return true;
-		}
-		if (model != null) {
-			Optional<java.lang.classfile.attribute.NestHostAttribute> nestHostOpt =
-					model.findAttribute(Attributes.nestHost());
-			if (nestHostOpt.isPresent()) {
-				String nestHost = nestHostOpt.get().nestHost().asInternalName();
-				if (!BASE_MODULE_INTERNAL.equals(nestHost) && !internalName.equals(nestHost)
-						&& isBasePlayerModuleSubclass(loader, nestHost)) {
-					return true;
-				}
-			}
-		}
-		int dollar = internalName.lastIndexOf('$');
-		while (dollar > 0) {
-			String outer = internalName.substring(0, dollar);
-			if (!BASE_MODULE_INTERNAL.equals(outer) && isBasePlayerModuleSubclass(loader, outer)) {
-				return true;
-			}
-			dollar = outer.lastIndexOf('$');
-		}
-		return false;
-	}
-
 	private static ClassFile classFileFor(ClassLoader loader) {
 		ClassLoader key = loader != null ? loader : BOOTSTRAP_SENTINEL;
 		synchronized (CLASS_FILE_BY_LOADER) {
@@ -218,9 +182,7 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 		if (cached != null) {
 			return cached;
 		}
-		boolean result = checkSubclassChain(loader, internalName, new HashSet<>());
-		cache.put(internalName, result);
-		return result;
+		return cache.computeIfAbsent(internalName, key -> checkSubclassChain(loader, key, new HashSet<>()));
 	}
 
 	private boolean checkSubclassChain(ClassLoader loader, String internalName, Set<String> visited) {
@@ -273,22 +235,22 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 		if (cached != null) {
 			return cached;
 		}
+		return cache.computeIfAbsent(internalName, key -> readClassMeta(loader, key));
+	}
+
+	private ClassMeta readClassMeta(ClassLoader loader, String internalName) {
 		ClassLoader effectiveLoader = loader != null ? loader : ClassLoader.getSystemClassLoader();
 		String resourcePath = internalName + ".class";
 		try (InputStream is = effectiveLoader != null ? effectiveLoader.getResourceAsStream(resourcePath) : null) {
 			if (is == null) {
-				cache.put(internalName, UNKNOWN_META);
 				return UNKNOWN_META;
 			}
 			byte[] bytes = is.readAllBytes();
 			ClassModel model = PARSER_CLASS_FILE.parse(bytes);
-			ClassMeta meta = extractMeta(model);
-			cache.put(internalName, meta);
-			return meta;
+			return extractMeta(model);
 		} catch (IOException | RuntimeException e) {
 			// 动态类或隐藏类缺少类文件资源时缓存 UNKNOWN，避免重复 IO 与异常干扰
 			log.warn("读取字节码元数据失败，已按 UNKNOWN 缓存 class={}", internalName, e);
-			cache.put(internalName, UNKNOWN_META);
 			return UNKNOWN_META;
 		}
 	}

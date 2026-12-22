@@ -7,6 +7,7 @@
 		<game.assembly.descriptor>package.xml</game.assembly.descriptor>
 		<!-- 打全量包时，使用哪个服务器的配置文件 -->
 		<game.server>test</game.server>
+		<argLine></argLine>
 	</properties>
 
 	<parent>
@@ -94,7 +95,7 @@
 				<artifactId>maven-surefire-plugin</artifactId>
 				<version>3.5.2</version>
 				<configuration>
-					<argLine>-XX:+EnableDynamicAgentLoading -Djdk.attach.allowAttachSelf=true -Dserver.run.mode=TEST</argLine>
+					<argLine>@{argLine} -XX:+EnableDynamicAgentLoading -Djdk.attach.allowAttachSelf=true -Dserver.run.mode=TEST</argLine>
 				</configuration>
 			</plugin>
 

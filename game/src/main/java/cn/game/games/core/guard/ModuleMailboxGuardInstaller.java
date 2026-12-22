@@ -5,8 +5,11 @@ import java.io.OutputStream;
 import java.lang.instrument.Instrumentation;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.jar.Attributes;
 import java.util.jar.JarFile;
@@ -36,7 +39,7 @@ public final class ModuleMailboxGuardInstaller {
 
 	/** 并发安装互斥门闩，避免多个线程在 attach 与 retransform 尚未完成时提前返回未就绪态 */
 	private static final Object INSTALL_LOCK = new Object();
-	/** 是否已完成过一次安装尝试 */
+	/** 是否已完成过一次成功的或不可重试的安装尝试 */
 	private static volatile boolean attempted;
 	/** 字节码转换器是否已成功注册并完成已加载子类重转换 */
 	private static volatile boolean instrumented;
@@ -66,23 +69,38 @@ public final class ModuleMailboxGuardInstaller {
 			if (attempted) {
 				return false;
 			}
-			attempted = true;
 			try {
 				Instrumentation inst = obtainInstrumentation();
 				if (inst == null) {
+					// 暂态失败（如临时目录瞬时不可写）不永久锁死，允许后续请求重试
 					log.info("未获取到 JVM Instrumentation，模块串行域守卫平滑降级为显式写入口校验");
 					return false;
 				}
 				if (!inst.isRetransformClassesSupported()) {
+					attempted = true;
 					log.warn("当前 JVM Instrumentation 不支持 retransformClasses，模块串行域守卫降级为显式写入口校验");
 					return false;
 				}
-				ModuleFieldAccessTransformer transformer = new ModuleFieldAccessTransformer();
-				inst.addTransformer(transformer, true);
-				registeredTransformer = transformer;
-				int retransformedCount = retransformLoadedModuleSubclasses(inst);
+				ModuleFieldAccessTransformer transformer = registeredTransformer;
+				if (transformer == null) {
+					transformer = new ModuleFieldAccessTransformer();
+					inst.addTransformer(transformer, true);
+					registeredTransformer = transformer;
+				}
+				RetransformResult result = retransformLoadedModuleSubclasses(inst);
+				attempted = true;
+				if (result.candidateCount > 0 && result.succeededCount == 0) {
+					log.warn("模块串行域字节码守卫重转换全部失败 candidates={} failed={}",
+							result.candidateCount, result.failedCount);
+					return false;
+				}
 				instrumented = true;
-				log.info("模块串行域字节码守卫安装完成 retransformedSubclasses={}", retransformedCount);
+				if (result.failedCount > 0) {
+					log.warn("模块串行域字节码守卫安装完成（部分类重转换失败） succeeded={} failed={} candidates={}",
+							result.succeededCount, result.failedCount, result.candidateCount);
+				} else {
+					log.info("模块串行域字节码守卫安装完成 retransformedClasses={}", result.succeededCount);
+				}
 				return true;
 			} catch (Throwable t) {
 				log.warn("模块串行域字节码守卫安装失败，已平滑降级为显式写入口校验", t);
@@ -199,7 +217,10 @@ public final class ModuleMailboxGuardInstaller {
 
 	private static boolean isValidAgentJar(Path jarPath, String expectedAgentClass) {
 		try {
-			if (!Files.isRegularFile(jarPath) || Files.size(jarPath) <= 0L) {
+			// 拒绝符号链接，防止共享 /tmp 目录下同名路径被符号链接劫持
+			if (Files.isSymbolicLink(jarPath)
+					|| !Files.isRegularFile(jarPath, LinkOption.NOFOLLOW_LINKS)
+					|| Files.size(jarPath) <= 0L) {
 				return false;
 			}
 			try (JarFile jarFile = new JarFile(jarPath.toFile())) {
@@ -217,31 +238,56 @@ public final class ModuleMailboxGuardInstaller {
 		}
 	}
 
-	private static int retransformLoadedModuleSubclasses(Instrumentation inst) {
+	private static final int RETRANSFORM_BATCH_SIZE = 64;
+
+	private static RetransformResult retransformLoadedModuleSubclasses(Instrumentation inst) {
 		Class<?>[] loadedClasses = inst.getAllLoadedClasses();
 		if (loadedClasses == null || loadedClasses.length == 0) {
-			return 0;
+			return new RetransformResult(0, 0, 0);
 		}
-		int count = 0;
+		List<Class<?>> candidates = new ArrayList<>();
 		for (Class<?> clazz : loadedClasses) {
 			if (clazz == null || clazz == BasePlayerModule.class || clazz.isInterface() || clazz.isArray() || clazz.isPrimitive()) {
 				continue;
 			}
-			if (!isRetransformTargetClass(clazz)) {
+			if (!isRetransformTargetClass(clazz) || !inst.isModifiableClass(clazz)) {
 				continue;
 			}
-			if (!inst.isModifiableClass(clazz)) {
-				continue;
-			}
-			try {
-				inst.retransformClasses(clazz);
-				count++;
-			} catch (Throwable t) {
-				// 隔离单个类的重转换异常，避免影响其余类完成织入
-				log.warn("字节码守卫重转换单类失败，已跳过 class={}", clazz.getName(), t);
-			}
+			candidates.add(clazz);
 		}
-		return count;
+		int succeeded = 0;
+		int failed = 0;
+		for (int i = 0; i < candidates.size(); i += RETRANSFORM_BATCH_SIZE) {
+			int end = Math.min(candidates.size(), i + RETRANSFORM_BATCH_SIZE);
+			List<Class<?>> batch = candidates.subList(i, end);
+			int[] counts = retransformBatchWithBinarySplit(inst, batch);
+			succeeded += counts[0];
+			failed += counts[1];
+		}
+		return new RetransformResult(candidates.size(), succeeded, failed);
+	}
+
+	private static int[] retransformBatchWithBinarySplit(Instrumentation inst, List<Class<?>> batch) {
+		if (batch.isEmpty()) {
+			return new int[] { 0, 0 };
+		}
+		try {
+			inst.retransformClasses(batch.toArray(new Class<?>[0]));
+			return new int[] { batch.size(), 0 };
+		} catch (Throwable t) {
+			if (batch.size() == 1) {
+				// 隔离单个类的重转换异常，避免影响其余类完成织入
+				log.warn("字节码守卫重转换单类失败，已跳过 class={}", batch.get(0).getName(), t);
+				return new int[] { 0, 1 };
+			}
+			int mid = batch.size() >>> 1;
+			int[] left = retransformBatchWithBinarySplit(inst, batch.subList(0, mid));
+			int[] right = retransformBatchWithBinarySplit(inst, batch.subList(mid, batch.size()));
+			return new int[] { left[0] + right[0], left[1] + right[1] };
+		}
+	}
+
+	private record RetransformResult(int candidateCount, int succeededCount, int failedCount) {
 	}
 
 	private static boolean isRetransformTargetClass(Class<?> clazz) {

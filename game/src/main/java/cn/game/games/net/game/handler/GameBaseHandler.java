@@ -102,6 +102,17 @@ public abstract class GameBaseHandler extends BaseHandler {
                         } else {
                             errCode = cn.game.protocol.manual.ErrorMsgEnum.unknown.ID;
                         }
+                        if (thrown != null && thrown != verifyError) {
+                            if (thrown instanceof RuntimeException re) {
+                                re.addSuppressed(verifyError);
+                                throw re;
+                            }
+                            if (thrown instanceof Error err) {
+                                err.addSuppressed(verifyError);
+                                throw err;
+                            }
+                            verifyError.addSuppressed(thrown);
+                        }
                         throw verifyError;
                     }
                 } finally {

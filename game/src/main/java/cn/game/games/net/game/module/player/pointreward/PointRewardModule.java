@@ -130,19 +130,20 @@ public class PointRewardModule extends BasePlayerModule {
 				}
 			}
 		} else {
-
+			// 先校验全部请求索引未重复且已满足领奖条件，避免传入 [0, 0] 时先发第 1 次奖励再报 repeat_request 错误
+			java.util.Set<Integer> seenIndices = new java.util.HashSet<>(index.length);
 			for (int ix : index) {
-
-				if (activeRewardList.contains(ix)) {
+				if (!seenIndices.add(ix) || activeRewardList.contains(ix)) {
 					return ResultObject.fail(ErrorMsgEnum.repeat_request.getId());
 				}
-
 				long point = count > 0 ? count : player.getCurrencyModule().getCount(pointType);
 				int needPoint = conditionStage[ix];
 				if (point < needPoint && isLocalPoint) {
 					return ResultObject.fail(ErrorMsgEnum.illegal_request.getId());
 				}
+			}
 
+			for (int ix : index) {
 				List<RewardInfo> reward = null;
 				if (randomRewardStage != null) {
 					reward = PlayerHelper.addReward(player, randomRewardStage[ix], welfareValue, opType);

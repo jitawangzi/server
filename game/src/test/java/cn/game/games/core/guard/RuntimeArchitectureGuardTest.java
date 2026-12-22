@@ -511,8 +511,11 @@ public class RuntimeArchitectureGuardTest {
 		List<Object> bigSetSnap2 = (List<Object>) PersistenceAuditSnapshotter.toDeterministicSnapshot(
 				bigSetDesc, 1, new IdentityHashMap<>());
 		Assertions.assertEquals(bigSetSnap1, bigSetSnap2, "不同插入顺序的 Set 快照必须确定性一致");
-		Assertions.assertEquals(Map.of("_truncated", true, "_totalSize", 220), bigSetSnap1.get(bigSetSnap1.size() - 1),
-				"超过 200 元素 Set 末项必须包含 _truncated 与 _totalSize=220");
+		@SuppressWarnings("unchecked")
+		Map<String, Object> setTruncTail = (Map<String, Object>) bigSetSnap1.get(bigSetSnap1.size() - 1);
+		Assertions.assertEquals(Boolean.TRUE, setTruncTail.get("_truncated"), "超过 200 元素 Set 末项必须包含 _truncated=true");
+		Assertions.assertEquals(220, setTruncTail.get("_totalSize"), "超过 200 元素 Set 末项必须包含 _totalSize=220");
+		Assertions.assertNotNull(setTruncTail.get("_digest"), "超过 200 元素 Set 末项必须包含确定性全量摘要 _digest");
 
 		// 验证常用 JDK 值类型保真输出且 @JsonIgnore 嵌套字段被跳过
 		ValueTypesHolder holder = new ValueTypesHolder();
@@ -688,11 +691,6 @@ public class RuntimeArchitectureGuardTest {
 		Map<String, Long> ledger20 = new HashMap<>();
 		RewardLedgerNormalizer.accumulateSingle(full20, ledger20);
 		Assertions.assertEquals(20, ledger20.size(), "RewardLedgerNormalizer 必须覆盖全部 20 个 RewardInfo 子字段");
-
-		// 引用待核验协议号确保与覆盖矩阵映射一致
-		Assertions.assertNotEquals(0, PbProtocol.ItemUseRequest_0b000003);
-		Assertions.assertNotEquals(0, PbProtocol.ItemSellRequest_0b000007);
-		Assertions.assertNotEquals(0, PbProtocol.ShopHeishiRefreshRequest_15000005);
 
 		Player player = SandboxExecutionGuard.acquireSandboxPlayer(GUARD_TEST_PLAYER_ID, 0x0b);
 		try {
@@ -1358,13 +1356,8 @@ public class RuntimeArchitectureGuardTest {
 		Assertions.assertEquals(GuardEnforcementMode.FAIL_FAST,
 				GuardEnforcementMode.resolveRequestMode(ServerContext.getInstance().getRunMode()));
 
-		// 字面引用关键组件与代表协议号确保与覆盖矩阵映射一致
+		// 字面引用关键组件确保与覆盖矩阵映射一致
 		Assertions.assertNotNull(ProtocolSimulationService.getInstance());
-		Assertions.assertNotEquals(0, PbProtocol.ShopItemListRequest_15000001);
-		Assertions.assertNotEquals(0, PbProtocol.ShopItemBuyRequest_15000003);
-		Assertions.assertNotEquals(0, PbProtocol.ItemUseRequest_0b000003);
-		Assertions.assertNotEquals(0, PbProtocol.GuildDonateRequest_40000067);
-		Assertions.assertNotEquals(0, PbProtocol.MailListRequest_12000001);
 
 		ModuleAcceptanceEngine engine = ModuleAcceptanceEngine.getInstance();
 		ModuleAcceptanceReport itemContract = engine.runSuite(0x0b, AcceptanceRunMode.CONTRACT, null, 100);
@@ -2029,6 +2022,116 @@ public class RuntimeArchitectureGuardTest {
 				System.setProperty(ServerContext.SERVER_RUN_MODE, RunMode.TEST.name());
 				ServerContext.getInstance().setRunMode();
 			}
+
+			// 8) 第四轮回归：防漂移反射校验 + INIT_AND_LOAD 跨玩家写隔离 + MailboxExecutionScope 解绑 +
+			//    截断 >200 原地修改摘要 + Map Key 类型碰撞 + DAO search* 只读白名单 + 负数奖励拦截 + 失败请求半截入账拦截 + closed 会话防悬垂写入
+			// 8a) BasePlayerModule 7 个非 static 字段与字节码转换器白名单必须 100% 同步
+			java.lang.reflect.Field fwFieldsRef = ModuleFieldAccessTransformer.class.getDeclaredField("BASE_MODULE_FRAMEWORK_FIELDS");
+			fwFieldsRef.setAccessible(true);
+			@SuppressWarnings("unchecked")
+			java.util.Set<String> fwFields = (java.util.Set<String>) fwFieldsRef.get(null);
+			java.util.Set<String> actualBaseFields = new java.util.HashSet<>();
+			for (java.lang.reflect.Field f : BasePlayerModule.class.getDeclaredFields()) {
+				if (!java.lang.reflect.Modifier.isStatic(f.getModifiers()) && !f.isSynthetic()) {
+					actualBaseFields.add(f.getName());
+				}
+			}
+			Assertions.assertEquals(actualBaseFields, fwFields,
+					"BASE_MODULE_FRAMEWORK_FIELDS 必须与 BasePlayerModule 实际声明的非 static 字段 100% 一致");
+
+			// 8b) PersistenceAuditSnapshotter 14 项瞬态白名单 + 6 项独立表白名单反射存在性校验
+			for (String entry : PersistenceAuditSnapshotter.LEGACY_TRANSIENT_RUNTIME_FIELDS) {
+				String[] parts = entry.split("#", 2);
+				Class<?> cls = Class.forName(parts[0]);
+				Assertions.assertNotNull(cls.getDeclaredField(parts[1]), "瞬态白名单字段必须真实存在: " + entry);
+			}
+			for (String entry : PersistenceAuditSnapshotter.STANDALONE_TABLE_FIELDS) {
+				String[] parts = entry.split("#", 2);
+				Class<?> cls = Class.forName(parts[0]);
+				Assertions.assertNotNull(cls.getDeclaredField(parts[1]), "独立表白名单字段必须真实存在: " + entry);
+			}
+
+			// 8c) INIT_AND_LOAD 绑定 playerA 时禁止静默放行写 playerB 模块
+			NestedTargetModule crossPlayerMod = new NestedTargetModule();
+			MailboxExecutionScope.runWithExemption(ExemptionReason.INIT_AND_LOAD,
+					() -> crossPlayerMod.attachForTest(sandboxPlayer, OTHER_PLAYER_ID));
+			ArchitectureInvariantError initCrossErr = Assertions.assertThrows(ArchitectureInvariantError.class,
+					() -> MailboxExecutionScope.runWithEntity(GUARD_TEST_PLAYER_ID,
+							() -> MailboxExecutionScope.runWithExemption(ExemptionReason.INIT_AND_LOAD,
+									() -> crossPlayerMod.writeViaAnonymousRunnable(77))),
+					"INIT_AND_LOAD 作用域绑定 playerA 时不得放行跨玩家写入 playerB 模块");
+			Assertions.assertEquals(ModuleFieldAccessGuard.CODE_MAILBOX_WRITE_VIOLATION, initCrossErr.getInvariantCode());
+
+			// 8d) MailboxExecutionScope.runWithEntity(0) 嵌套时必须解绑外层实体 ID
+			MailboxExecutionScope.runWithEntity(GUARD_TEST_PLAYER_ID, () -> {
+				Assertions.assertEquals(GUARD_TEST_PLAYER_ID, MailboxExecutionScope.currentEntityId());
+				MailboxExecutionScope.runWithEntity(0L, () -> Assertions.assertNull(
+						MailboxExecutionScope.currentEntityId(),
+						"runWithEntity(0L) 嵌套调用必须显式解绑外层实体 ID"));
+				Assertions.assertEquals(GUARD_TEST_PLAYER_ID, MailboxExecutionScope.currentEntityId());
+			});
+
+			// 8e) MAX_ELEMENTS=200 截断后第 201+ 项原地修改必须通过 _digest 检出，且 Integer(1) 与 String("1") 不得碰撞
+			java.util.List<Integer> bigList = new java.util.ArrayList<>(205);
+			for (int i = 0; i < 205; i++) {
+				bigList.add(i);
+			}
+			Object snapBefore = PersistenceAuditSnapshotter.toDeterministicSnapshot(bigList, 0, new java.util.IdentityHashMap<>());
+			bigList.set(204, 9999);
+			Object snapAfter = PersistenceAuditSnapshotter.toDeterministicSnapshot(bigList, 0, new java.util.IdentityHashMap<>());
+			Assertions.assertNotEquals(snapBefore, snapAfter, "超过 MAX_ELEMENTS=200 截断位之后的修改必须被 _digest 检出");
+
+			java.util.Map<Object, String> collisionMap = new java.util.HashMap<>();
+			collisionMap.put(1, "intOne");
+			collisionMap.put("1", "strOne");
+			collisionMap.put(null, "nullKey");
+			collisionMap.put("null", "strNull");
+			@SuppressWarnings("unchecked")
+			Map<String, Object> collisionSnap = (Map<String, Object>) PersistenceAuditSnapshotter.toDeterministicSnapshot(
+					collisionMap, 0, new java.util.IdentityHashMap<>());
+			Assertions.assertEquals(4, collisionSnap.size(), "Map Key 类型标签必须隔离 Integer(1)/String(\"1\") 与 null/\"null\"");
+
+			// 8f) DAO 只读 search* 方法不得误判为写库放行
+			RequestInvariantAuditor.RequestAuditSession daoSession =
+					RequestInvariantAuditor.beginRequest(new StaticOnlyExemptHandler(), sandboxPlayer, dummyProtocol);
+			RequestInvariantAuditor.markInvokerEntered(true);
+			RequestInvariantAuditor.recordDaoOperation(MailMapper.class, "searchPlayers", new java.util.HashMap<>());
+			java.lang.reflect.Field daoWriteMappersField = daoSession.getClass().getDeclaredField("recordedWriteMappers");
+			daoWriteMappersField.setAccessible(true);
+			@SuppressWarnings("unchecked")
+			java.util.Set<Class<?>> daoRecordedMappers = (java.util.Set<Class<?>>) daoWriteMappersField.get(daoSession);
+			Assertions.assertFalse(daoRecordedMappers.contains(MailMapper.class),
+					"DAO searchPlayers 等只读方法不得被误判为写库放行");
+			RequestInvariantAuditor.endRequestAndVerify(daoSession, null);
+			// 会话 closed 后再调用异步继承写不得生效
+			RequestInvariantAuditor.callWithInheritedSession(daoSession, () -> {
+				RequestInvariantAuditor.recordDaoOperation(MailMapper.class, "updateByPrimaryKey", new Object());
+				return null;
+			});
+			Assertions.assertFalse(daoRecordedMappers.contains(MailMapper.class),
+					"已关闭 RequestAuditSession 不得接受异步线程晚到写入");
+
+			// 8g) 负数奖励数量不得静默丢弃
+			RewardInfo negativeReward = RewardInfo.newBuilder()
+					.setAsset(AssetInfo.newBuilder().setId(Asset.gold.ID).setCount(-5).build()).build();
+			ArchitectureInvariantError negErr = Assertions.assertThrows(ArchitectureInvariantError.class,
+					() -> RewardLedgerNormalizer.accumulateSingle(negativeReward, new HashMap<>()),
+					"负数奖励数量必须抛出 ArchitectureInvariantError 而非静默丢弃");
+			Assertions.assertEquals("REWARD_NEGATIVE_COUNT", negErr.getInvariantCode());
+
+			// 8h) 失败请求（errorCode != 0）若前半段已权威入账，必须检出 FAILED_REQUEST_PARTIAL_CREDIT
+			RequestInvariantAuditor.RequestAuditSession partialFailSession =
+					RequestInvariantAuditor.beginRequest(new StaticOnlyExemptHandler(), sandboxPlayer, dummyProtocol);
+			RequestInvariantAuditor.markInvokerEntered(true);
+			RewardInfo gold10 = RewardInfo.newBuilder()
+					.setAsset(AssetInfo.newBuilder().setId(Asset.gold.ID).setCount(10).build()).build();
+			RequestInvariantAuditor.recordCreditedRewards(GUARD_TEST_PLAYER_ID, List.of(gold10), OpType.Test, false);
+			RequestInvariantAuditor.recordOutboundPacket(GUARD_TEST_PLAYER_ID,
+					PbProtocol.PlayerErrorPush_01000099, 1, new byte[0], cn.game.protocol.manual.ErrorMsgEnum.repeat_request.getId());
+			ArchitectureInvariantError partialFailErr = Assertions.assertThrows(ArchitectureInvariantError.class,
+					() -> RequestInvariantAuditor.endRequestAndVerify(partialFailSession, null),
+					"失败响应但已产生权威入账时必须检出 FAILED_REQUEST_PARTIAL_CREDIT");
+			Assertions.assertEquals(RequestInvariantAuditor.CODE_FAILED_REQUEST_PARTIAL_CREDIT, partialFailErr.getInvariantCode());
 		} finally {
 			SandboxExecutionGuard.releaseSandboxPlayer(sandboxPlayer);
 		}

@@ -7,41 +7,58 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 /**
  * 静态架构门禁冻结基线加载与棘轮比对器。
- * 严格校验 JSON Schema、禁止通配符与空理由；运行期只读比对，绝不自动扩容写回基线文件。
+ * 严格校验 JSON Schema、禁止重复键、未知字段、通配符与空理由；运行期只读比对，绝不自动扩容写回基线文件。
  */
 public final class FrozenBaselineStore {
 
 	private static final Logger log = LoggerFactory.getLogger(FrozenBaselineStore.class);
-	private static final ObjectMapper MAPPER = new ObjectMapper();
+	private static final ObjectMapper MAPPER = new ObjectMapper()
+			.enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+			.enable(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY);
 	/** 当前受支持的基线 Schema 版本 */
 	public static final String EXPECTED_SCHEMA_VERSION = "1.0";
+	private static final Set<String> ALLOWED_ROOT_FIELDS = Set.of("schemaVersion", "entries", "approvedExempts");
+	private static final Set<String> ALLOWED_ENTRY_FIELDS = Set.of(
+			"ruleId", "ownerClass", "memberSignature", "targetSymbol", "maxAllowedCount", "reason");
+	private static final Set<String> ALLOWED_EXEMPT_FIELDS = Set.of(
+			"ownerClass", "memberSignature", "reason", "rules");
 
 	/** 按精确指纹键索引的冻结基线条目 */
 	private final Map<String, BaselineEntry> entriesByKey;
 	/** 基线中已备案的合法豁免映射：{@code ownerClass|memberSignature} -> 已批准的规则名集合 */
 	private final Map<String, Set<String>> approvedExemptRulesByKey;
+	/** 基线中已备案的合法豁免完整条目列表（供导出时原样保留） */
+	private final List<ApprovedExemptEntry> approvedExemptEntries;
 
-	private FrozenBaselineStore(Map<String, BaselineEntry> entriesByKey, Map<String, Set<String>> approvedExemptRulesByKey) {
+	private FrozenBaselineStore(
+			Map<String, BaselineEntry> entriesByKey,
+			Map<String, Set<String>> approvedExemptRulesByKey,
+			List<ApprovedExemptEntry> approvedExemptEntries) {
 		this.entriesByKey = entriesByKey;
 		Map<String, Set<String>> copy = new LinkedHashMap<>();
 		for (Map.Entry<String, Set<String>> entry : approvedExemptRulesByKey.entrySet()) {
 			copy.put(entry.getKey(), Collections.unmodifiableSet(new LinkedHashSet<>(entry.getValue())));
 		}
 		this.approvedExemptRulesByKey = Collections.unmodifiableMap(copy);
+		this.approvedExemptEntries = List.copyOf(approvedExemptEntries);
 	}
 
 	/**
@@ -92,6 +109,7 @@ public final class FrozenBaselineStore {
 		if (root == null || !root.isObject()) {
 			throw new IllegalStateException("静态架构冻结基线根节点必须为 JSON 对象: " + source);
 		}
+		rejectUnknownFields(root, ALLOWED_ROOT_FIELDS, "root", -1, source);
 		JsonNode versionNode = root.get("schemaVersion");
 		if (versionNode == null || !versionNode.isTextual() || !EXPECTED_SCHEMA_VERSION.equals(versionNode.asText())) {
 			throw new IllegalStateException("静态架构冻结基线 schemaVersion 非法: " + versionNode + ", source=" + source);
@@ -106,6 +124,7 @@ public final class FrozenBaselineStore {
 			if (item == null || !item.isObject()) {
 				throw new IllegalStateException("静态架构冻结基线条目不是对象 index=" + i);
 			}
+			rejectUnknownFields(item, ALLOWED_ENTRY_FIELDS, "entries", i, source);
 			GuardRuleId ruleId;
 			try {
 				ruleId = GuardRuleId.valueOf(item.path("ruleId").asText(""));
@@ -128,6 +147,7 @@ public final class FrozenBaselineStore {
 			}
 		}
 		Map<String, Set<String>> approvedExemptRules = new LinkedHashMap<>();
+		List<ApprovedExemptEntry> approvedExemptEntries = new ArrayList<>();
 		JsonNode exemptsNode = root.get("approvedExempts");
 		if (exemptsNode != null) {
 			if (!exemptsNode.isArray()) {
@@ -138,11 +158,13 @@ public final class FrozenBaselineStore {
 				if (item == null || !item.isObject()) {
 					throw new IllegalStateException("静态架构冻结基线 approvedExempts 条目不是对象 index=" + i);
 				}
+				rejectUnknownFields(item, ALLOWED_EXEMPT_FIELDS, "approvedExempts", i, source);
 				String ownerClass = requireNonBlankNoWildcard(item, "ownerClass", i);
 				String memberSignature = requireNonBlank(item, "memberSignature", i);
 				String reason = requireNonBlank(item, "reason", i);
-				if (reason.length() < 10) {
-					throw new IllegalStateException("静态架构冻结基线 approvedExempts reason 至少 10 个字符 index=" + i);
+				if (reason.length() < 10
+						|| ArchitectureBytecodeScanner.PLACEHOLDER_EXEMPT_REASONS.contains(reason.toLowerCase(Locale.ROOT))) {
+					throw new IllegalStateException("静态架构冻结基线 approvedExempts reason 至少 10 个有效字符且禁止占位套话 index=" + i);
 				}
 				JsonNode rulesNode = item.get("rules");
 				if (rulesNode == null || !rulesNode.isArray() || rulesNode.isEmpty()) {
@@ -158,15 +180,31 @@ public final class FrozenBaselineStore {
 					if (ruleName.contains("*")) {
 						throw new IllegalStateException("静态架构冻结基线 approvedExempts rules 禁止通配符 index=" + i + ", value=" + ruleName);
 					}
+					if (!ArchitectureBytecodeScanner.KNOWN_EXEMPT_RULES.contains(ruleName)) {
+						throw new IllegalStateException("静态架构冻结基线 approvedExempts rules 包含未知规则 index=" + i + ", value=" + ruleName);
+					}
 					allowedRules.add(ruleName);
 				}
 				String allowKey = ownerClass + "|" + memberSignature;
 				if (approvedExemptRules.putIfAbsent(allowKey, allowedRules) != null) {
 					throw new IllegalStateException("静态架构冻结基线 approvedExempts 存在重复键: " + allowKey);
 				}
+				approvedExemptEntries.add(new ApprovedExemptEntry(ownerClass, memberSignature, List.copyOf(allowedRules), reason));
 			}
 		}
-		return new FrozenBaselineStore(map, approvedExemptRules);
+		return new FrozenBaselineStore(map, approvedExemptRules, approvedExemptEntries);
+	}
+
+	private static void rejectUnknownFields(JsonNode node, Set<String> allowed, String scope, int index, String source) {
+		Iterator<String> fieldNames = node.fieldNames();
+		while (fieldNames.hasNext()) {
+			String fieldName = fieldNames.next();
+			if (!allowed.contains(fieldName)) {
+				throw new IllegalStateException("静态架构冻结基线包含未知字段 scope=" + scope
+						+ (index >= 0 ? ", index=" + index : "")
+						+ ", field=" + fieldName + ", source=" + source);
+			}
+		}
 	}
 
 	private static String requireNonBlankNoWildcard(JsonNode node, String field, int index) {
@@ -210,6 +248,15 @@ public final class FrozenBaselineStore {
 	 */
 	public Map<String, Set<String>> getApprovedExemptRulesByKey() {
 		return approvedExemptRulesByKey;
+	}
+
+	/**
+	 * 获取基线中已备案的合法豁免完整条目只读列表。
+	 *
+	 * @return 合法豁免条目列表
+	 */
+	public List<ApprovedExemptEntry> getApprovedExemptEntries() {
+		return approvedExemptEntries;
 	}
 
 	/**
@@ -280,6 +327,21 @@ public final class FrozenBaselineStore {
 		public String fingerprintKey() {
 			return ruleId.name() + "|" + ownerClass + "|" + memberSignature + "|" + targetSymbol;
 		}
+	}
+
+	/**
+	 * 冻结基线已批准豁免条目。
+	 *
+	 * @param ownerClass 精确类全限定名
+	 * @param memberSignature 成员签名或 {@code <class>}
+	 * @param rules 已批准的规则标识列表
+	 * @param reason 具体技术理由
+	 */
+	public record ApprovedExemptEntry(
+			String ownerClass,
+			String memberSignature,
+			List<String> rules,
+			String reason) {
 	}
 
 	/**

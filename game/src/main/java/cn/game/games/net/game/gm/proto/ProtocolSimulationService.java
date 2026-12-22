@@ -294,6 +294,8 @@ public class ProtocolSimulationService {
 									playerId, finalMsgName, found.getInvariantCode(), found);
 							if (invariantError == null) {
 								invariantError = found;
+							} else if (invariantError != found) {
+								invariantError.addSuppressed(found);
 							}
 						} else {
 							log.warn("模拟发包后置Diff快照比对异常 playerId={}", playerId, t);
@@ -401,9 +403,17 @@ public class ProtocolSimulationService {
 					cloned.setTimeoutMs(baseReq.getTimeoutMs());
 					attemptResults[index] = invoke(cloned);
 				} catch (Throwable t) {
+					if (t instanceof InterruptedException) {
+						Thread.currentThread().interrupt();
+					}
 					cn.game.core.guard.ArchitectureInvariantError found = cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
 					if (found != null) {
-						firstInvariantError.compareAndSet(null, found);
+						if (!firstInvariantError.compareAndSet(null, found)) {
+							cn.game.core.guard.ArchitectureInvariantError first = firstInvariantError.get();
+							if (first != null && first != found) {
+								first.addSuppressed(found);
+							}
+						}
 						log.error("并发协议测试工作线程捕获架构不变量违背 idx={} playerId={} code={}",
 								index, playerId, found.getInvariantCode(), found);
 					} else {
