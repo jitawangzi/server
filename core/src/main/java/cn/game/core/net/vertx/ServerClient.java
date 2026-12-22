@@ -82,7 +82,8 @@ public class ServerClient extends AbstractNetClient {
 				});
 			}
 		} catch (Exception e) {
-			logger.error("回复发送失败: replyAddress={}, traceId={}, error={}", replyAddress, traceId, e.getMessage(), e);
+			logger.error("回复发送失败: replyAddress={}, traceId={}, error={}", replyAddress, traceId,
+					cn.game.util.log.LogContext.maskSensitiveText(e.getMessage()), e);
 		}
 	}
 

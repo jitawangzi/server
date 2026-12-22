@@ -435,22 +435,55 @@ public class LogContextAndJsonLayoutTest {
 		Assertions.assertEquals(
 				"https://" + longUser + ":***@example.com/v1",
 				LogContext.maskSensitiveText("https://" + longUser + ":mysecret@example.com/v1"));
+		// R18：AWS4 SignedHeaders 多头、引号下标、%2527、Authorization 空格等号、Set-Cookie 冒号时区/多布尔属性、三重转义边界
+		Assertions.assertEquals(
+				"Authorization: AWS4-HMAC-SHA256 ***",
+				LogContext.maskSensitiveText("Authorization: AWS4-HMAC-SHA256 Credential=AKIA123/20261222/us-east-1/s3/aws4_request, SignedHeaders=content-type;host;x-amz-date, Signature=fe5f80f77d5fa3"));
+		Assertions.assertEquals(
+				"Authorization: WECHATPAY2-SHA256-RSA2048 ***",
+				LogContext.maskSensitiveText("Authorization: WECHATPAY2-SHA256-RSA2048 mchid = \"123456\", signature = \"sigsecret999\""));
+		Assertions.assertEquals(
+				"token[***]=*** token[***]=\"***\"",
+				LogContext.maskSensitiveText("token['mykey']=SECRET999 token[\"mykey\"]=\"SECRET999\""));
+		Assertions.assertEquals(
+				"%2527token%2527%253D%2527***%2527 %27token%27%3D%27***%27",
+				LogContext.maskSensitiveText("%2527token%2527%253D%2527mysecret123%2527 %27token%27%3D%27mysecret456%27"));
+		Assertions.assertEquals(
+				"Set-Cookie: ***",
+				LogContext.maskSensitiveText("Set-Cookie: sid=topsecret123; Expires=Wed, 21 Oct 2026 07:28:00 +00:00; HttpOnly; token2=leak456"));
+		Assertions.assertEquals(
+				"Set-Cookie: ***",
+				LogContext.maskSensitiveText("Set-Cookie: sid=s1; HttpOnly; Secure; Partitioned; HttpOnly; sid2=LEAK2"));
+		Assertions.assertEquals(
+				"Set-Cookie: ***, ip=1.2.3.4, playerId=10086",
+				LogContext.maskSensitiveText("Set-Cookie: sid=abc; Path=/, ip=1.2.3.4, playerId=10086"));
+		Assertions.assertEquals(
+				"{\\\\\\\"password\\\\\\\":\\\\\\\"***\\\\\\\",\\\\\\\"user\\\\\\\":\\\\\\\"bob\\\\\\\",\\\\\\\"order_id\\\\\\\":999}",
+				LogContext.maskSensitiveText("{\\\\\\\"password\\\\\\\":\\\\\\\"secret123\\\\\\\",\\\\\\\"user\\\\\\\":\\\\\\\"bob\\\\\\\",\\\\\\\"order_id\\\\\\\":999}"));
+		Assertions.assertEquals(
+				"{\\\\\\\'password\\\\\\\':\\\\\\\'***\\\\\\\',\\\\\\\'user\\\\\\\':\\\\\\\'bob\\\\\\\'}",
+				LogContext.maskSensitiveText("{\\\\\\\'password\\\\\\\':\\\\\\\'secret123\\\\\\\',\\\\\\\'user\\\\\\\':\\\\\\\'bob\\\\\\\'}"));
 
 		// ReDoS 线性耗时保护：4000 个反斜杠、4000 个字母带冒号、重复未闭合 BEGIN、长 AWS4 头均须快速返回
 		long redosStart = System.nanoTime();
 		LogContext.maskSensitiveText("\\".repeat(4000) + ":x");
 		LogContext.maskSensitiveText("{\\\"password\\\":\\\"" + "\\".repeat(4000));
 		LogContext.maskSensitiveText("\\\\\"password\\\\\":\\\\\"" + "\\".repeat(4000));
+		LogContext.maskSensitiveText("\\\\\\\"password\\\\\\\":\\\\\\\"" + "\\".repeat(4000));
 		LogContext.maskSensitiveText("Authorization: AWS4-HMAC-SHA256 " + "a=b,".repeat(1000));
+		LogContext.maskSensitiveText("Authorization: AWS4-HMAC-SHA256 " + "SignedHeaders=a;b,".repeat(100));
 		LogContext.maskSensitiveText("INFO: " + "a".repeat(4000));
 		LogContext.maskSensitiveText("-----BEGIN PRIVATE KEY-----".repeat(80));
 		long redosElapsedMs = (System.nanoTime() - redosStart) / 1_000_000L;
 		Assertions.assertTrue(redosElapsedMs < 200, "ReDoS guard failed, elapsed=" + redosElapsedMs + "ms");
 
-		// RedisUtil.maskKey 扩展支持 - 分隔符、大小写不敏感 LOCK 后缀以及 secret/api_key/credential 键族
+		// RedisUtil.maskKey 扩展支持 - 分隔符、大小写不敏感 LOCK 后缀以及无歧义安全键族（保留裸 ticket 避免误伤游戏业务门票 Key）
 		Assertions.assertEquals("session-ab***89", cn.game.util.RedisUtil.maskKey("session-abcdefgh89"));
 		Assertions.assertEquals("api_key:ab***89-LOCK", cn.game.util.RedisUtil.maskKey("api_key:abcdefgh89-LOCK"));
 		Assertions.assertEquals("PASSPORT_SESSION_ab***89_lock", cn.game.util.RedisUtil.maskKey("PASSPORT_SESSION_abcdefgh89_lock"));
+		Assertions.assertEquals("mch_key_ab***89", cn.game.util.RedisUtil.maskKey("mch_key_abcdefgh89"));
+		Assertions.assertEquals("jsapi_ticket:ab***89", cn.game.util.RedisUtil.maskKey("jsapi_ticket:abcdefgh89"));
+		Assertions.assertEquals("TICKET_BOSS_1001", cn.game.util.RedisUtil.maskKey("TICKET_BOSS_1001"));
 		Assertions.assertEquals("SECRETSCRIPT_1001", cn.game.util.RedisUtil.maskKey("SECRETSCRIPT_1001"));
 
 		// emptySnapshot 精确清除工作线程残留 MDC 并在退出时还原

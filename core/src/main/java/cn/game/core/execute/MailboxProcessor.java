@@ -200,7 +200,7 @@ public class MailboxProcessor implements Runnable {
 		case DISCARD:
 		default:
 			LOGGER.warn("Task [{}] (entity [{}]) permanently failed after {} attempts and will be discarded. Error: {}",
-					task.getDescription(), entityId, context.getAttemptCount(), e.getMessage(), e);
+					task.getDescription(), entityId, context.getAttemptCount(), LogContext.maskSensitiveText(e.getMessage()), e);
 			failTask(taskWrapper, e);
 			break;
 		}

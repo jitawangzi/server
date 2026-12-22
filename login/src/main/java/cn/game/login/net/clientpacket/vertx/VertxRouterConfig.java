@@ -139,7 +139,8 @@ public class VertxRouterConfig {
 			String incomingTrace = ctx.request().getHeader("X-Trace-Id");
 			String requestId = sanitizeTraceId(incomingTrace);
 			String serverId = ServerContext.getInstance().getServerId();
-			String msgName = ctx.request().method() + " " + ctx.request().path();
+			String safePath = sanitizeForLog(ctx.request().path());
+			String msgName = ctx.request().method() + " " + safePath;
 
 			// 将requestId存入上下文
 			ctx.put("requestId", requestId);
@@ -147,7 +148,7 @@ public class VertxRouterConfig {
 
 			try (LogContext.Scope logScope = LogContext.push(null, null, serverId, requestId, null, msgName)) {
 				// 记录请求开始
-				logger.info("[{}] {} {} from {}", requestId, ctx.request().method(), ctx.request().path(), ctx.request().remoteAddress());
+				logger.info("[{}] {} {} from {}", requestId, ctx.request().method(), safePath, ctx.request().remoteAddress());
 			}
 
 			// 响应结束回调
@@ -293,39 +294,8 @@ public class VertxRouterConfig {
 
 		logger.info("CORS策略已配置");
 	}
-}
 
-// ==================== 安全处理器增强版 ====================
-class SecurityHandler implements Handler<RoutingContext> {
-	private static final Logger logger = LoggerFactory.getLogger(SecurityHandler.class);
-
-	@Override
-	public void handle(RoutingContext ctx) {
-		try {
-			String path = URLDecoder.decode(ctx.request().path(), StandardCharsets.UTF_8);
-			String requestId = ctx.get("requestId");
-
-			// 路径安全检查
-			if (isInvalidPath(path)) {
-				logger.warn("[{}] 拦截危险路径: {}", requestId, sanitizeForLog(path));
-				sendBlockResponse(ctx, 400, "Invalid path");
-				return;
-			}
-
-			// HTTPS重定向检查（可选）
-			if (!ctx.request().isSSL() && "http".equals(ctx.request().scheme())) {
-				logger.info("[{}] 非安全HTTP请求", requestId);
-				// 这里可以添加重定向逻辑
-			}
-
-			ctx.next();
-		} catch (Exception e) {
-			logger.error("安全检测异常: {}", sanitizeForLog(e.getMessage()), e);
-			sendBlockResponse(ctx, 500, "Security check failed");
-		}
-	}
-
-	private static String sanitizeForLog(String raw) {
+	static String sanitizeForLog(String raw) {
 		if (raw == null || raw.isEmpty()) {
 			return "";
 		}
@@ -343,6 +313,37 @@ class SecurityHandler implements Handler<RoutingContext> {
 			sb.append("...(truncated)");
 		}
 		return sb.toString();
+	}
+}
+
+// ==================== 安全处理器增强版 ====================
+class SecurityHandler implements Handler<RoutingContext> {
+	private static final Logger logger = LoggerFactory.getLogger(SecurityHandler.class);
+
+	@Override
+	public void handle(RoutingContext ctx) {
+		try {
+			String path = URLDecoder.decode(ctx.request().path(), StandardCharsets.UTF_8);
+			String requestId = ctx.get("requestId");
+
+			// 路径安全检查
+			if (isInvalidPath(path)) {
+				logger.warn("[{}] 拦截危险路径: {}", requestId, VertxRouterConfig.sanitizeForLog(path));
+				sendBlockResponse(ctx, 400, "Invalid path");
+				return;
+			}
+
+			// HTTPS重定向检查（可选）
+			if (!ctx.request().isSSL() && "http".equals(ctx.request().scheme())) {
+				logger.info("[{}] 非安全HTTP请求", requestId);
+				// 这里可以添加重定向逻辑
+			}
+
+			ctx.next();
+		} catch (Exception e) {
+			logger.error("安全检测异常: {}", VertxRouterConfig.sanitizeForLog(e.getMessage()), e);
+			sendBlockResponse(ctx, 500, "Security check failed");
+		}
 	}
 
 	private boolean isInvalidPath(String decodedPath) {

@@ -89,7 +89,9 @@ public class HttpHelp {
 			return "";
 		}
 		int qIdx = url.indexOf('?');
-		String base = qIdx >= 0 ? url.substring(0, qIdx) : url;
+		int fIdx = url.indexOf('#');
+		int cut = (qIdx >= 0 && fIdx >= 0) ? Math.min(qIdx, fIdx) : Math.max(qIdx, fIdx);
+		String base = cut >= 0 ? url.substring(0, cut) : url;
 		return LogContext.maskSensitiveText(base);
 	}
 
