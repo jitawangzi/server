@@ -79,11 +79,11 @@ public class IOSPayOrderProcessor extends BasePayOrderProcessor {
 	// 使用自动更新平台证书的RSA配置
 	// 一个商户号只能初始化一个配置，否则会因为重复的下载任务报错
 	/***https://developers.weixin.qq.com/miniprogram/dev/framework/server-ability/message-push.html#%E5%BC%80%E5%8F%91%E8%80%85%E6%9C%8D%E5%8A%A1%E5%99%A8%E6%8E%A5%E6%94%B6%E6%B6%88%E6%81%AF%E6%8E%A8%E9%80%81*/
-	public static String accessToken = "ggsaPOLW05QpMfA1w5SotegFUQgpMb";
-	public static long accessTokenExpiresTimer = 0;
+	public static volatile String accessToken = "ggsaPOLW05QpMfA1w5SotegFUQgpMb";
+	public static volatile long accessTokenExpiresTimer = 0;
 	/** https://developers.weixin.qq.com/doc/offiaccount/OA_Web_Apps/JS-SDK.html#58*/
-	public static String jsapiTicket = "ggsaPOLW05QpMfA1w5SotegFUQgpMb";
-	public static long jsapiTicketExpiresTimer = 0;
+	public static volatile String jsapiTicket = "ggsaPOLW05QpMfA1w5SotegFUQgpMb";
+	public static volatile long jsapiTicketExpiresTimer = 0;
 
 	public IOSPayOrderProcessor() {
 		super(PayOrderPlatformEnum.IOS_WECAHT);
@@ -306,7 +306,7 @@ public class IOSPayOrderProcessor extends BasePayOrderProcessor {
 	}
 
 	public static void updateJsapiTicket(String jsapiTicket, long l) {
-		if (IOSPayOrderProcessor.jsapiTicket.equals(jsapiTicket)) {
+		if (java.util.Objects.equals(IOSPayOrderProcessor.jsapiTicket, jsapiTicket)) {
 			return;
 		}
 		IOSPayOrderProcessor.jsapiTicket = jsapiTicket;
@@ -317,7 +317,7 @@ public class IOSPayOrderProcessor extends BasePayOrderProcessor {
 	}
 
 	public static void updateAccessToken(String accessToken, long accessTokenExpiresTimer) {
-		if (IOSPayOrderProcessor.accessToken.equals(accessToken)) {
+		if (java.util.Objects.equals(IOSPayOrderProcessor.accessToken, accessToken)) {
 			return;
 		}
 		IOSPayOrderProcessor.accessToken = accessToken;

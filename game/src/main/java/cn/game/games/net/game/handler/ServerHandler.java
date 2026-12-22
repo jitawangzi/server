@@ -833,10 +833,12 @@ public class ServerHandler extends GameBaseHandler {
 					}
 				}).onSuccess(r -> {
 					TaskManager.getInstance().scheduleGeneral(() -> {
-						// 重新广播在线信息
-						VxHolder.broadcastRemoteServer(ServerType.Game,
-								GamePlayerOnlinePush_7d000010.newBuilder().setOnline(true)
-										.setServerId(ServerContext.getInstance().getServerId()).build());
+						try (LogContext.Scope logScope = logSnap.attachForEntity(playerId)) {
+							// 重新广播在线信息
+							VxHolder.broadcastRemoteServer(ServerType.Game,
+									GamePlayerOnlinePush_7d000010.newBuilder().setOnline(true)
+											.setServerId(ServerContext.getInstance().getServerId()).build());
+						}
 					}, 5000);
 				});
 			} else {

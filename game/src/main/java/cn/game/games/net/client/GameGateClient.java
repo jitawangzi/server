@@ -71,7 +71,7 @@ public class GameGateClient extends AbstractNetClient {
 
 		if (msgId != PbProtocol.PlayerHeartbeatResponse_01000006) {
 			gamesendLog.info("opType[send]{}errorCode[{}]msgName[{}]msgValue[{}]", this, errorCode, message.getClass().getSimpleName(),
-					TextFormat.shortDebugString((Message) message));
+					cn.game.util.log.LogContext.maskSensitiveText(TextFormat.shortDebugString((Message) message)));
 		}
 
 
@@ -152,7 +152,7 @@ public class GameGateClient extends AbstractNetClient {
 	@Override
 	public String toString() {
 
-		return "GameClient" + "[" + playerId + "]" + "SessionId" + "[" + sessionId + "]" + "name" + "["
+		return "GameClient" + "[" + playerId + "]" + "SessionId" + "[" + cn.game.util.log.LogContext.maskSecret(sessionId) + "]" + "name" + "["
 				+ (player == null ? "" : player.getData().getName() == null ? "" : player.getData().getName()) + "]";
 	}
 

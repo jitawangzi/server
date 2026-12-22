@@ -46,26 +46,32 @@ public final class LogContext {
 			+ "x[-_]?api[-_]?key|api[-_]?key|api[-_]?v3[-_]?key|private[-_]?key|encoding[-_]?aes[-_]?key|"
 			+ "pay[-_]?sig(?:n)?|session[-_]?key|passport[-_]?session[-_]?id|session[-_]?id|"
 			+ "js[-_]?code|jsapi[-_]?ticket|ticket|receipt|credential|authorization|(?:set[-_]?)?cookie";
+	private static final String SECRET_KEY_INDEX = "(?:(?:\\[|%(?:25)?5[bB])[A-Za-z0-9_.-]{0,32}(?:\\]|%(?:25)?5[dD]))?";
 	private static final String SECRET_SEP = "(?:[ \\t]|%(?:25)?20)*(?:[:=]|%(?:25)?3[aAdD])(?:[ \\t]|%(?:25)?20)*";
-	private static final String SECRET_AUTH_SCHEME = "(?:(?:Bearer|Basic|Digest|Token|ApiKey|WECHATPAY2-[A-Z0-9-]+)(?:[ \\t]+|%(?:25)?20))?";
-	private static final String SECRET_UNQUOTED_VAL = "(?:[^&\\s,;\"'\\\\\\}\\)\\]%]|%[^2\\s&]|%2[^256\\s&]|%25[^2\\s&]|%252[^6\\s&])+";
+	private static final String SECRET_AUTH_SCHEME = "(?:(?:Bearer|Basic|Digest|Token|ApiKey|Negotiate|NTLM|OAuth|AWS4-HMAC-SHA256|WECHATPAY2-[A-Z0-9-]+)(?:[ \\t]+|%(?:25)?20))?";
+	private static final String SECRET_UNQUOTED_VAL = "(?:[^&\\s,;\"'\\\\\\}\\)\\]%]|\\\\[^\"'\\\\\\s&,;\\}\\)\\]\\r\\n]|%[^2\\s&]|%2[^256\\s&]|%25[^2\\s&]|%252[^26\\s&])+";
+	private static final String SECRET_COOKIE_VAL = "(?:\"(?:[^\"\\\\\\r\\n]|\\\\[^\\r\\n])*\"|" + SECRET_UNQUOTED_VAL + ")";
 
 	private static final Pattern SECRET_PEM_KEY_PATTERN = Pattern.compile(
-			"(?s)(-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----)[\\s\\S]*?(-----END [A-Z0-9 ]*PRIVATE KEY-----)");
+			"(?s)(-----BEGIN [A-Z0-9 ]{0,32}PRIVATE KEY-----)[\\s\\S]*?(-----END [A-Z0-9 ]{0,32}PRIVATE KEY-----|$)");
 	private static final Pattern SECRET_URL_USERINFO_PATTERN = Pattern.compile(
-			"([a-zA-Z][a-zA-Z0-9+.-]*://[^/\\s:@\"'\\\\]*:)[^@\\s/\"'\\\\]+(@)");
+			"([a-zA-Z][a-zA-Z0-9+.-]{0,15}://[^/\\s:@\"'\\\\]{0,64}:)[^/?#\\s\"'\\\\]+(@)");
 	private static final Pattern SECRET_MULTI_ESCAPED_QUOTED_KV_PATTERN = Pattern.compile(
-			"(?i)((?:\\\\{2,}[\"'])?(?:" + SECRET_KEY_NAMES + ")(?:\\\\{2,}[\"'])?" + SECRET_SEP + "\\\\{2,}\"" + SECRET_AUTH_SCHEME + ")(?:[^\"\\\\\\r\\n]|\\\\[^\"\\\\\\r\\n])+");
+			"(?i)((?:\\\\{2,16}[\"'])?(?:" + SECRET_KEY_NAMES + ")" + SECRET_KEY_INDEX + "(?:\\\\{2,16}[\"'])?" + SECRET_SEP + "\\\\{2,16}\"" + SECRET_AUTH_SCHEME + ")(?:[^\"\\\\\\r\\n]|\\\\[^\"\\\\\\r\\n])+");
 	private static final Pattern SECRET_ESCAPED_QUOTED_KV_PATTERN = Pattern.compile(
-			"(?i)((?:\\\\?[\"'])?(?:" + SECRET_KEY_NAMES + ")(?:\\\\?[\"'])?" + SECRET_SEP + "\\\\\"" + SECRET_AUTH_SCHEME + ")(?:[^\"\\\\\\r\\n]|\\\\\\\\\\\\\"|\\\\[^\"\\r\\n])+");
+			"(?i)((?:\\\\?[\"'])?(?:" + SECRET_KEY_NAMES + ")" + SECRET_KEY_INDEX + "(?:\\\\?[\"'])?" + SECRET_SEP + "\\\\\"" + SECRET_AUTH_SCHEME + ")(?:[^\"\\\\\\r\\n]|\\\\\\\\\\\\\"|\\\\[^\"\\r\\n])+");
 	private static final Pattern SECRET_DOUBLE_QUOTED_KV_PATTERN = Pattern.compile(
-			"(?i)((?:\\\\?[\"'])?(?:" + SECRET_KEY_NAMES + ")(?:\\\\?[\"'])?" + SECRET_SEP + "\"" + SECRET_AUTH_SCHEME + ")(?:[^\"\\\\\\r\\n]|\\\\[^\\r\\n])+");
+			"(?i)((?:\\\\?[\"'])?(?:" + SECRET_KEY_NAMES + ")" + SECRET_KEY_INDEX + "(?:\\\\?[\"'])?" + SECRET_SEP + "\"" + SECRET_AUTH_SCHEME + ")(?:[^\"\\\\\\r\\n]|\\\\[^\\r\\n])+");
+	private static final Pattern SECRET_MULTI_ESCAPED_SINGLE_QUOTED_KV_PATTERN = Pattern.compile(
+			"(?i)((?:\\\\{2,16}[\"'])?(?:" + SECRET_KEY_NAMES + ")" + SECRET_KEY_INDEX + "(?:\\\\{2,16}[\"'])?" + SECRET_SEP + "\\\\{2,16}'" + SECRET_AUTH_SCHEME + ")(?:[^'\\\\\\r\\n]|\\\\[^'\\\\\\r\\n])+");
+	private static final Pattern SECRET_ESCAPED_SINGLE_QUOTED_KV_PATTERN = Pattern.compile(
+			"(?i)((?:\\\\?[\"'])?(?:" + SECRET_KEY_NAMES + ")" + SECRET_KEY_INDEX + "(?:\\\\?[\"'])?" + SECRET_SEP + "\\\\'" + SECRET_AUTH_SCHEME + ")(?:[^'\\\\\\r\\n]|\\\\\\\\\\\\'|\\\\[^'\\r\\n])+");
 	private static final Pattern SECRET_SINGLE_QUOTED_KV_PATTERN = Pattern.compile(
-			"(?i)((?:\\\\?[\"'])?(?:" + SECRET_KEY_NAMES + ")(?:\\\\?[\"'])?" + SECRET_SEP + "'" + SECRET_AUTH_SCHEME + ")(?:[^'\\\\\\r\\n]|\\\\[^\\r\\n])+");
+			"(?i)((?:\\\\?[\"'])?(?:" + SECRET_KEY_NAMES + ")" + SECRET_KEY_INDEX + "(?:\\\\?[\"'])?" + SECRET_SEP + "'" + SECRET_AUTH_SCHEME + ")(?:[^'\\\\\\r\\n]|\\\\[^\\r\\n])+");
 	private static final Pattern SECRET_MULTI_COOKIE_PATTERN = Pattern.compile(
-			"(?i)((?:\\\\?[\"'])?(?:set[-_]?)?cookie(?:\\\\?[\"'])?" + SECRET_SEP + ")" + SECRET_UNQUOTED_VAL + "(?:;[ \\t]*[A-Za-z0-9_.-]+=" + SECRET_UNQUOTED_VAL + ")*");
+			"(?i)((?:\\\\?[\"'])?(?:set[-_]?)?cookie(?:\\\\?[\"'])?" + SECRET_SEP + ")(?:[A-Za-z0-9_.-]+=\"(?:[^\"\\\\\\r\\n]|\\\\[^\\r\\n])*\"|" + SECRET_UNQUOTED_VAL + ")(?:;[ \\t]*(?:(?:HttpOnly|Secure|Partitioned);[ \\t]*){0,3}[A-Za-z0-9_.-]+=" + SECRET_COOKIE_VAL + ")*");
 	private static final Pattern SECRET_UNQUOTED_KV_PATTERN = Pattern.compile(
-			"(?i)((?:\\\\?[\"']|%22)?(?:" + SECRET_KEY_NAMES + ")(?:\\\\?[\"']|%22)?" + SECRET_SEP + "(?:%22)?" + SECRET_AUTH_SCHEME + ")" + SECRET_UNQUOTED_VAL);
+			"(?i)((?:\\\\?[\"']|%(?:25)?22)?(?:" + SECRET_KEY_NAMES + ")" + SECRET_KEY_INDEX + "(?:\\\\?[\"']|%(?:25)?22)?" + SECRET_SEP + "(?:%(?:25)?22)?" + SECRET_AUTH_SCHEME + ")" + SECRET_UNQUOTED_VAL);
 	private static final Pattern SECRET_BRACKET_PATTERN = Pattern.compile(
 			"(?i)((?:" + SECRET_KEY_NAMES + ")\\[)(?:[^\\]\\\\\\r\\n]|\\\\[^\\r\\n])+");
 	private static final Pattern SECRET_JWT_PATTERN = Pattern.compile(
@@ -252,6 +258,8 @@ public final class LogContext {
 		masked = SECRET_MULTI_ESCAPED_QUOTED_KV_PATTERN.matcher(masked).replaceAll("$1***");
 		masked = SECRET_ESCAPED_QUOTED_KV_PATTERN.matcher(masked).replaceAll("$1***");
 		masked = SECRET_DOUBLE_QUOTED_KV_PATTERN.matcher(masked).replaceAll("$1***");
+		masked = SECRET_MULTI_ESCAPED_SINGLE_QUOTED_KV_PATTERN.matcher(masked).replaceAll("$1***");
+		masked = SECRET_ESCAPED_SINGLE_QUOTED_KV_PATTERN.matcher(masked).replaceAll("$1***");
 		masked = SECRET_SINGLE_QUOTED_KV_PATTERN.matcher(masked).replaceAll("$1***");
 		masked = SECRET_MULTI_COOKIE_PATTERN.matcher(masked).replaceAll("$1***");
 		masked = SECRET_UNQUOTED_KV_PATTERN.matcher(masked).replaceAll("$1***");

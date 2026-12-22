@@ -154,8 +154,12 @@ public class GameClient extends AbstractNetClient {
 		if (flag) {
 			if (msgId != PbProtocol.PlayerHeartbeatResponse_01000006) {
 				if (LoggerType.Net.logger.isInfoEnabled()) {
+					String debugValue = TextFormat.shortDebugString((Message) message);
+					if (msgId == PbProtocol.PaymentOrderPush_15010020) {
+						debugValue = cn.game.util.log.LogContext.maskSensitiveText(debugValue);
+					}
 					LoggerType.Net.logger.info("opType[send]{}errorCode[{}]msgId[{}]msgName[{}]msgValue[{}]seq[{}]", this, errorCode,
-							HexUtil.toHexString(msgId), message.getClass().getSimpleName(), TextFormat.shortDebugString((Message) message),
+							HexUtil.toHexString(msgId), message.getClass().getSimpleName(), debugValue,
 							curMessageSeq);
 				}
 			}
@@ -164,7 +168,8 @@ public class GameClient extends AbstractNetClient {
 			}
 			return true;
 		}
-		log.warn("GameClient[{}] write message[{}] err", this, TextFormat.shortDebugString((Message) message));
+		log.warn("GameClient[{}] write message[{}] err", this,
+				cn.game.util.log.LogContext.maskSensitiveText(TextFormat.shortDebugString((Message) message)));
 		return false;
 
 	}

@@ -119,7 +119,7 @@ public class WeChatCustomerServiceReq implements BaseVertxHandler {
             response.end(echostr);
         } else {
             log.warn("customer_service,doGet,signerror,timestamp={},nonce={}", timestamp, nonce);
-            response.write("error");
+            response.end("error");
         }
     }
 

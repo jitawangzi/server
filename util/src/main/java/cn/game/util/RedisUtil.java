@@ -78,12 +78,12 @@ public class RedisUtil {
 	}
 
 	private static final java.util.regex.Pattern SENSITIVE_KEY_PATTERN = java.util.regex.Pattern.compile(
-			"(?i)^(.*?(?:passport[_:]?session|session|token)[_:])(.+)$");
+			"(?i)^((?:.*[_:-])?(?:passport[_:-]?session|session|token|secret|api[_-]?key|credential)[_:-])(.+)$");
 	private static final java.util.regex.Pattern STATIC_LOCK_KEY_SUFFIX = java.util.regex.Pattern.compile(
 			"(?i)^(?:refresh|init|sync|update|load|clean|expire)$");
 
 	/**
-	 * 对包含敏感凭据后缀的 Redis Key（如 PASSPORT_SESSION_xxx 或 PASSPORT_SESSION_xxx_LOCK）
+	 * 对包含敏感凭据后缀的 Redis Key（如 PASSPORT_SESSION_xxx、session-xxx 或 PASSPORT_SESSION_xxx_LOCK）
 	 * 保留前缀与静态锁后缀并脱敏凭据段，豁免不含动态凭据的静态锁名（如 *_REFRESH_LOCK）。
 	 *
 	 * @param key 原始 Redis Key
@@ -95,7 +95,7 @@ public class RedisUtil {
 		}
 		String lockSuffix = "";
 		String baseKey = key;
-		if (key.endsWith("_LOCK") || key.endsWith(":LOCK")) {
+		if (key.endsWith("_LOCK") || key.endsWith(":LOCK") || key.endsWith("-LOCK")) {
 			lockSuffix = key.substring(key.length() - 5);
 			baseKey = key.substring(0, key.length() - 5);
 		}

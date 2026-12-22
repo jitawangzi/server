@@ -80,10 +80,16 @@ public class WebSocketVerticle extends AbstractVerticle {
 
 					if (msgID != PbProtocol.PlayerHeartbeatRequest_01000005) {
 						if (LoggerType.Net.logger.isInfoEnabled()) {
+							Object msgLogValue = message instanceof MessageOrBuilder
+									? TextFormat.shortDebugString((MessageOrBuilder) message)
+									: message;
+							if ((msgID == PbProtocol.PlayerLoginRequest_01000001
+									|| msgID == PbProtocol.PlayerReconnecRequest_01000065)
+									&& msgLogValue != null) {
+								msgLogValue = cn.game.util.log.LogContext.maskSensitiveText(String.valueOf(msgLogValue));
+							}
 							LoggerType.Net.logger.info("opType[recv]{}msgId[{}]msgName[{}]msgValue[{}]seq[{}]", client,
-									HexUtil.toHexString(msgID), message.getClass().getSimpleName(),
-									message instanceof MessageOrBuilder ? TextFormat.shortDebugString((MessageOrBuilder) message) : message,
-									seq);
+									HexUtil.toHexString(msgID), message.getClass().getSimpleName(), msgLogValue, seq);
 						}
 					}
 

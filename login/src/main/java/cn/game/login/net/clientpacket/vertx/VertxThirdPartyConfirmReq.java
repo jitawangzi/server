@@ -140,7 +140,8 @@ public class VertxThirdPartyConfirmReq implements BaseVertxHandler {
 	private class WechatAuthHandler implements ThirdPartyAuthHandler {
 		@Override
 		public void handleAuth(RoutingContext context, String token, BiConsumer<User, AccountError> callback) {
-			String url = String.format(WechatHelper.WX_AUTH_URL_STRING, Config.wechat_appid, Config.wechat_secret, token);
+			String encodedToken = java.net.URLEncoder.encode(token != null ? token : "", java.nio.charset.StandardCharsets.UTF_8);
+			String url = String.format(WechatHelper.WX_AUTH_URL_STRING, Config.wechat_appid, Config.wechat_secret, encodedToken);
 			cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
 
 			VxHolder.get(url, authResult -> {
@@ -323,7 +324,15 @@ public class VertxThirdPartyConfirmReq implements BaseVertxHandler {
 	}
 
 	private void handleChannelCommunicationError(Throwable error, BiConsumer<User, AccountError> callback) {
-		log.error("Channel communication error", error);
+		if (error != null) {
+			java.io.StringWriter sw = new java.io.StringWriter();
+			error.printStackTrace(new java.io.PrintWriter(sw));
+			String safeStack = cn.game.util.log.LogContext.maskSensitiveText(sw.toString());
+			log.error("Channel communication error: {}\n{}",
+					cn.game.util.log.LogContext.maskSensitiveText(error.getMessage()), safeStack);
+		} else {
+			log.error("Channel communication error: unknown");
+		}
 		callback.accept(null, new AccountError("Channel communication error", AccountErrorCode.CHANNEL_CHECK_FAIL));
 	}
 

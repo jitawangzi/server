@@ -367,6 +367,42 @@ public class LogContextAndJsonLayoutTest {
 				"authorization[***] token[***] receipt=\"***\" credential=\"***\"",
 				LogContext.maskSensitiveText("authorization[Bearer secret123] token[abc\\]def] receipt=\"rcpt1\" credential=\"cred1\""));
 
+		// 第15轮新增：截断 PEM、含 @ 的 URL 密码、带引号/HttpOnly 中断 Cookie、转义单引号、双层 %2522、反斜杠密码、数组下标键、Negotiate 方案与 ReDoS 线性耗时断言
+		Assertions.assertEquals(
+				"-----BEGIN PRIVATE KEY-----***",
+				LogContext.maskSensitiveText("-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC"));
+		Assertions.assertEquals(
+				"redis://admin:***@10.0.0.5:6379/0 https://admin:***@host?email=bob@x.com",
+				LogContext.maskSensitiveText("redis://admin:p@ssw0rd@10.0.0.5:6379/0 https://admin:pass@host?email=bob@x.com"));
+		Assertions.assertEquals(
+				"Cookie: ***",
+				LogContext.maskSensitiveText("Cookie: a=\"b;c\"; sid=SECRET999"));
+		Assertions.assertEquals(
+				"Set-Cookie: ***",
+				LogContext.maskSensitiveText("Set-Cookie: sid=abc; HttpOnly; token2=SECRET999"));
+		Assertions.assertEquals(
+				"\\\\'password\\\\':\\\\'***\\\\' \\'password\\':\\'***\\'",
+				LogContext.maskSensitiveText("\\\\'password\\\\':\\\\'MyPass123\\\\' \\'password\\':\\'MyPass456\\'"));
+		Assertions.assertEquals(
+				"token=***%2522next_field %2522token%2522%253A%2522***%2522",
+				LogContext.maskSensitiveText("token=secret%2522next_field %2522token%2522%253A%2522secret123%2522"));
+		Assertions.assertEquals(
+				"password=*** token%5B0%5D=*** Authorization: Negotiate ***",
+				LogContext.maskSensitiveText("password=abc\\def token%5B0%5D=secret123 Authorization: Negotiate YIIsecret123"));
+
+		// ReDoS 线性耗时保护：4000 个反斜杠、4000 个字母带冒号、重复未闭合 BEGIN 均须快速返回
+		long redosStart = System.nanoTime();
+		LogContext.maskSensitiveText("\\".repeat(4000) + ":x");
+		LogContext.maskSensitiveText("INFO: " + "a".repeat(4000));
+		LogContext.maskSensitiveText("-----BEGIN PRIVATE KEY-----".repeat(80));
+		long redosElapsedMs = (System.nanoTime() - redosStart) / 1_000_000L;
+		Assertions.assertTrue(redosElapsedMs < 200, "ReDoS guard failed, elapsed=" + redosElapsedMs + "ms");
+
+		// RedisUtil.maskKey 扩展支持 - 分隔符、-LOCK 后缀以及 secret/api_key/credential 键族
+		Assertions.assertEquals("session-ab***89", cn.game.util.RedisUtil.maskKey("session-abcdefgh89"));
+		Assertions.assertEquals("api_key:ab***89-LOCK", cn.game.util.RedisUtil.maskKey("api_key:abcdefgh89-LOCK"));
+		Assertions.assertEquals("SECRETSCRIPT_1001", cn.game.util.RedisUtil.maskKey("SECRETSCRIPT_1001"));
+
 		// LogContext 控制字符清洗与长度上限、maskSecret 去控制符
 		Assertions.assertEquals("ab***89", LogContext.maskSecret("ab\r\ncdefgh89"));
 		try (LogContext.Scope scope = LogContext.push("1001", "acc\r\n_1", "s1\t", "tr\0_1", "0x01", "A".repeat(300))) {

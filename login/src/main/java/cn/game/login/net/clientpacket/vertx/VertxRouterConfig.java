@@ -187,8 +187,17 @@ public class VertxRouterConfig {
 			String msgName = ctx.request().method() + " " + ctx.request().path();
 
 			try (LogContext.Scope logScope = LogContext.push(playerId, accountId, serverId, requestId, null, msgName)) {
-				// 记录完整错误堆栈
-				logger.error("[{}] Request failed: {} {}", requestId, ctx.statusCode(), error != null ? error.getMessage() : "unknown", error);
+				String safeErrMsg = error != null && error.getMessage() != null
+						? LogContext.maskSensitiveText(error.getMessage())
+						: "unknown";
+				if (error != null) {
+					java.io.StringWriter sw = new java.io.StringWriter();
+					error.printStackTrace(new java.io.PrintWriter(sw));
+					String safeStack = LogContext.maskSensitiveText(sw.toString());
+					logger.error("[{}] Request failed: {} {}\n{}", requestId, ctx.statusCode(), safeErrMsg, safeStack);
+				} else {
+					logger.error("[{}] Request failed: {} {}", requestId, ctx.statusCode(), safeErrMsg);
+				}
 			}
 
 			var runMode = ServerContext.getInstance().getRunMode();

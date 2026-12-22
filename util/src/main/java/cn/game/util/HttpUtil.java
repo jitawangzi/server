@@ -147,7 +147,9 @@ public class HttpUtil {
 		} catch (Exception e) {
 			throw new RuntimeException(e);
 		} finally {
-			http.getConnectionManager().shutdown();
+			if (http != null) {
+				http.getConnectionManager().shutdown();
+			}
 		}
 	}
 
@@ -240,7 +242,9 @@ public class HttpUtil {
 			// throw new UtilException(e);
 			return null;
 		} finally {
-			http.getConnectionManager().shutdown();
+			if (http != null) {
+				http.getConnectionManager().shutdown();
+			}
 		}
 	}
 
@@ -437,7 +441,9 @@ public class HttpUtil {
 		} catch (Exception e) {
 			throw new RuntimeException(e);
 		} finally {
-			http.getConnectionManager().shutdown();
+			if (http != null) {
+				http.getConnectionManager().shutdown();
+			}
 		}
 	}
 	public static String buildUrl(final String baseUrl, final String[][] urlParams) {

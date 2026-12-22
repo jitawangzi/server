@@ -23,8 +23,8 @@ public class WeiXinParamManager {
 
 	// 一个商户号只能初始化一个配置，否则会因为重复的下载任务报错
 	/***https://developers.weixin.qq.com/miniprogram/dev/framework/server-ability/message-push.html#%E5%BC%80%E5%8F%91%E8%80%85%E6%9C%8D%E5%8A%A1%E5%99%A8%E6%8E%A5%E6%94%B6%E6%B6%88%E6%81%AF%E6%8E%A8%E9%80%81*/
-	public String accessToken = "ggsaPOLW05QpMfA1w5SotegFUQgpMb";
-	public long accessTokenExpiresTimer = 0;
+	public volatile String accessToken = "ggsaPOLW05QpMfA1w5SotegFUQgpMb";
+	public volatile long accessTokenExpiresTimer = 0;
 
 	long lastRefreshTimer = 0;
 

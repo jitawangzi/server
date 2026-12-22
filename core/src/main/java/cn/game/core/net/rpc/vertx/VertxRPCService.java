@@ -68,8 +68,7 @@ public class VertxRPCService<T> extends AbstractMessageHandlerService implements
 		AtomicBoolean invocationStarted = new AtomicBoolean();
 		promise.future().onComplete(r -> {
 			try (LogContext.Scope logScope = LogContext.pushFromHeaders(effectiveTraceId, effectivePlayerId, effectiveAccountId, effectiveServerId, null, rpcMsgName)) {
-				if (r.failed() || r.cause() != null|| r.result() instanceof Exception) {
-					String errString = r.result() == null ? "" : LogContext.maskSensitiveText(((Exception) r.result()).getMessage());
+				if (r.failed() || r.cause() != null || r.result() instanceof Exception) {
 					if (r.cause() != null) {
 						LogicException cause = ExceptionHelper.findCause(r.cause(), LogicException.class);
 						if (cause != null) {
@@ -83,8 +82,10 @@ public class VertxRPCService<T> extends AbstractMessageHandlerService implements
 							message.fail(code, LogContext.maskSensitiveText(r.cause().getMessage()));
 						}
 					} else {
-						if (r.result() != null && r.result() instanceof Exception) {
-							log.warn("Error invoking RPC method", r.result());
+						String errString = "";
+						if (r.result() instanceof Exception ex) {
+							log.warn("Error invoking RPC method", ex);
+							errString = ex.getMessage() != null ? LogContext.maskSensitiveText(ex.getMessage()) : "";
 						}
 						message.fail(ReplyFailure.ERROR.toInt(), errString);
 					}
