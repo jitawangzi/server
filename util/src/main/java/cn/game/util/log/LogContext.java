@@ -54,10 +54,10 @@ public final class LogContext {
 	// 三端统一使用显式 ASCII 空白类 [ \t\r\n\f\x0b] 消除 Python/Rust/Java 对 \s 的 Unicode 语义差异；
 	// 普通引号值有意在 \r\n 处终止，防止未闭合引号误吞后续多行堆栈（多行私钥由 SECRET_PEM_KEY_PATTERN 专责兜底）；
 	// 无引号值在 %26 处截断以兼容嵌套二次编码 query 参数分隔，同时在 %22/%27/%2522/%2527 处截断保留编码闭合引号。
-	private static final String SECRET_UNQUOTED_VAL = "(?:[^& \\t\\r\\n\\f\\x0b,;\"'\\\\\\}\\)\\]%]|\\\\[^\"'\\\\ \\t\\r\\n\\f\\x0b&,;\\}\\)\\]]|%[^2 \\t\\r\\n\\f\\x0b&]|%2[^2567 \\t\\r\\n\\f\\x0b&]|%25[^2 \\t\\r\\n\\f\\x0b&]|%252[^267 \\t\\r\\n\\f\\x0b&])+";
+	private static final String SECRET_UNQUOTED_VAL = "(?:[^& \\t\\r\\n\\f\\x0b,;\"'\\\\\\}\\)\\]%]+(?:(?:\\\\[^\"'\\\\ \\t\\r\\n\\f\\x0b&,;\\}\\)\\]]|%[^2 \\t\\r\\n\\f\\x0b&]|%2[^2567 \\t\\r\\n\\f\\x0b&]|%25[^2 \\t\\r\\n\\f\\x0b&]|%252[^267 \\t\\r\\n\\f\\x0b&])[^& \\t\\r\\n\\f\\x0b,;\"'\\\\\\}\\)\\]%]*){0,128}|(?:(?:\\\\[^\"'\\\\ \\t\\r\\n\\f\\x0b&,;\\}\\)\\]]|%[^2 \\t\\r\\n\\f\\x0b&]|%2[^2567 \\t\\r\\n\\f\\x0b&]|%25[^2 \\t\\r\\n\\f\\x0b&]|%252[^267 \\t\\r\\n\\f\\x0b&])[^& \\t\\r\\n\\f\\x0b,;\"'\\\\\\}\\)\\]%]*){1,128})";
 	private static final String SECRET_COOKIE_VAL = "(?:\"(?:[^\"\\\\\\r\\n]|\\\\[^\\r\\n])*\"|" + SECRET_UNQUOTED_VAL + ")";
 	private static final String SECRET_COOKIE_EXPIRES = "Expires=(?:[A-Za-z]{3,9},[ \\t]{0,2})?[0-9]{1,2}[ \\t-][A-Za-z]{3}[ \\t-][0-9]{2,4}[ \\t]{1,2}[0-9]{1,2}:[0-9]{2}:[0-9]{2}[ \\t]{0,2}(?:GMT|UTC|Z|[+-][0-9]{2}:?[0-9]{2})";
-	private static final String SECRET_STRUCTURED_AUTH_PAIR = "(?:SignedHeaders[ \\t]*=[ \\t]*[A-Za-z0-9_;-]+|[A-Za-z0-9_.-]+[ \\t]*=[ \\t]*(?:\"(?:[^\"\\\\\\r\\n]|\\\\[^\\r\\n])*\"|[^, \\t\\r\\n\\f\\x0b;\"'\\\\\\}\\)\\]]+))";
+	private static final String SECRET_STRUCTURED_AUTH_PAIR = "(?:SignedHeaders(?:[ \\t]|%(?:25)?(?:20|09))*(?:=|%(?:25)?3[dD])(?:[ \\t]|%(?:25)?(?:20|09))*(?:[A-Za-z0-9_;-]+(?:%(?:25)?3[bB][A-Za-z0-9_;-]*){0,64}|(?:%(?:25)?3[bB][A-Za-z0-9_;-]*){1,64})|[A-Za-z0-9_.-]+(?:[ \\t]|%(?:25)?(?:20|09))*(?:=|%(?:25)?3[dD])(?:[ \\t]|%(?:25)?(?:20|09))*(?:\"(?:[^\"\\\\\\r\\n]|\\\\[^\\r\\n])*\"|%22[^& \\t\\r\\n\\f\\x0b;\"'\\\\\\}\\)\\]%]*(?:(?:%[^2 \\t\\r\\n\\f\\x0b&]|%2[^2 \\t\\r\\n\\f\\x0b&])[^& \\t\\r\\n\\f\\x0b;\"'\\\\\\}\\)\\]%]*){0,64}%22|%2522[^& \\t\\r\\n\\f\\x0b;\"'\\\\\\}\\)\\]%]*(?:(?:%[^2 \\t\\r\\n\\f\\x0b&]|%2[^5 \\t\\r\\n\\f\\x0b&]|%25[^2 \\t\\r\\n\\f\\x0b&]|%252[^2 \\t\\r\\n\\f\\x0b&])[^& \\t\\r\\n\\f\\x0b;\"'\\\\\\}\\)\\]%]*){0,64}%2522|[^&, \\t\\r\\n\\f\\x0b;\"'\\\\\\}\\)\\]%]+(?:(?:%[^2 \\t\\r\\n\\f\\x0b&]|%2[^0256cC \\t\\r\\n\\f\\x0b&]|%25[^2 \\t\\r\\n\\f\\x0b&]|%252[^026cC \\t\\r\\n\\f\\x0b&])[^&, \\t\\r\\n\\f\\x0b;\"'\\\\\\}\\)\\]%]*){0,64}|(?:(?:%[^2 \\t\\r\\n\\f\\x0b&]|%2[^0256cC \\t\\r\\n\\f\\x0b&]|%25[^2 \\t\\r\\n\\f\\x0b&]|%252[^026cC \\t\\r\\n\\f\\x0b&])[^&, \\t\\r\\n\\f\\x0b;\"'\\\\\\}\\)\\]%]*){1,64}))";
 	private static final String SECRET_SINGLE_ENC_USER_ESC = "(?:%[^234 \\t\\r\\n\\f\\x0b&]|%2[^36f \\t\\r\\n\\f\\x0b&]|%3[^af \\t\\r\\n\\f\\x0b&]|%4[^0 \\t\\r\\n\\f\\x0b&])";
 	private static final String SECRET_SINGLE_ENC_PASS_ESC = "(?:%[^234 \\t\\r\\n\\f\\x0b&]|%2[^36f \\t\\r\\n\\f\\x0b&]|%3[^f \\t\\r\\n\\f\\x0b&]|%4[^0 \\t\\r\\n\\f\\x0b&])";
 	private static final String SECRET_DOUBLE_ENC_USER_ESC = "(?:%25[^234 \\t\\r\\n\\f\\x0b&]|%252[^36f \\t\\r\\n\\f\\x0b&]|%253[^af \\t\\r\\n\\f\\x0b&]|%254[^0 \\t\\r\\n\\f\\x0b&])";
@@ -66,7 +66,7 @@ public final class LogContext {
 	private static final Pattern SECRET_PEM_KEY_PATTERN = Pattern.compile(
 			"(?is)(-----BEGIN [A-Z0-9 _-]{0,32}PRIVATE KEY(?: BLOCK)?-----)[\\s\\S]*?(-----END [A-Z0-9 _-]{0,32}PRIVATE KEY(?: BLOCK)?-----|$)");
 	private static final Pattern SECRET_URL_USERINFO_PATTERN = Pattern.compile(
-			"([a-zA-Z][a-zA-Z0-9+.-]{0,15}:(?://|\\\\{1,2}/\\\\{1,2}/)[^/ \\t\\r\\n\\f\\x0b:@\"'\\\\]{0,256}:)[^/?# \\t\\r\\n\\f\\x0b,\"'\\\\]+(@)");
+			"([a-zA-Z][a-zA-Z0-9+.-]{0,15}:(?://|\\\\{1,7}/\\\\{1,7}/)[^/ \\t\\r\\n\\f\\x0b:@\"'\\\\]{0,256}:)[^/?# \\t\\r\\n\\f\\x0b,\"'\\\\]+(@)");
 	private static final Pattern SECRET_ENCODED_URL_USERINFO_SINGLE_PATTERN = Pattern.compile(
 			"(?i)([a-z][a-z0-9+.-]{0,15}%3a(?:%2f){2}[^/ \\t\\r\\n\\f\\x0b:@\"'\\\\&%]{0,256}(?:" + SECRET_SINGLE_ENC_USER_ESC + "[^/ \\t\\r\\n\\f\\x0b:@\"'\\\\&%]{0,64}){0,16}%3a)"
 					+ "(?:[^/?# \\t\\r\\n\\f\\x0b,\"'\\\\&%]+(?:" + SECRET_SINGLE_ENC_PASS_ESC + "[^/?# \\t\\r\\n\\f\\x0b,\"'\\\\&%]*){0,128}|(?:" + SECRET_SINGLE_ENC_PASS_ESC + "[^/?# \\t\\r\\n\\f\\x0b,\"'\\\\&%]*){1,128})(%40)");
@@ -395,7 +395,7 @@ public final class LogContext {
 				hasAt = true;
 			}
 		}
-		if (hasAt && (text.indexOf("://") >= 0 || text.indexOf(":\\/") >= 0 || text.indexOf(":\\\\/") >= 0)) {
+		if (hasAt && (text.indexOf("://") >= 0 || text.indexOf(":\\") >= 0)) {
 			return true;
 		}
 		if (hasPct && (containsIgnoreCase(text, "%40") || containsIgnoreCase(text, "%2540"))) {

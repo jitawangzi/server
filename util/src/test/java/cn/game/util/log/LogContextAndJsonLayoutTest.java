@@ -574,6 +574,26 @@ public class LogContextAndJsonLayoutTest {
 		Assertions.assertEquals(
 				"https://" + longUser200 + ":***@example.com/api",
 				LogContext.maskSensitiveText("https://" + longUser200 + ":SECRET_PASS@example.com/api"));
+		// Round 23：URL 编码/二次编码结构化 Authorization 头 + 3/7 反斜杠转义 URL userinfo
+		Assertions.assertEquals(
+				"Authorization%3A%20WECHATPAY2-SHA256-RSA2048%20***&other=1",
+				LogContext.maskSensitiveText("Authorization%3A%20WECHATPAY2-SHA256-RSA2048%20mchid%3D%221900%22%2Csignature%3D%22SECRET_SIG%22&other=1"));
+		Assertions.assertEquals(
+				"Authorization%253A%2520WECHATPAY2-SHA256-RSA2048%2520***",
+				LogContext.maskSensitiveText("Authorization%253A%2520WECHATPAY2-SHA256-RSA2048%2520mchid%253D%25221900%2522%252Csignature%253D%2522SECRET_SIG%2522"));
+		Assertions.assertEquals(
+				"Authorization%3A%20Digest%20***",
+				LogContext.maskSensitiveText("Authorization%3A%20Digest%20username%3D%22alice%22%2Cresponse%3D%22SECRETMD5HASH%22"));
+		Assertions.assertEquals(
+				"Authorization%3A%20AWS4-HMAC-SHA256%20***%26next%3D1",
+				LogContext.maskSensitiveText("Authorization%3A%20AWS4-HMAC-SHA256%20Credential%3DAKIA123%2Faws4_request%2CSignedHeaders%3Dcontent-type%3Bhost%2CSignature%3DSECRET_AWS_SIG%26next%3D1"));
+		Assertions.assertEquals(
+				"https:" + bs3 + "/" + bs3 + "/user:***@example.com/path",
+				LogContext.maskSensitiveText("https:" + bs3 + "/" + bs3 + "/user:s3cr3t@example.com/path"));
+		Assertions.assertEquals(
+				"https:" + bs7 + "/" + bs7 + "/user:***@example.com/path",
+				LogContext.maskSensitiveText("https:" + bs7 + "/" + bs7 + "/user:s3cr3t@example.com/path"));
+		Assertions.assertTrue(LogContext.mayContainSensitiveData("https:" + bs3 + "/" + bs3 + "/user:s3cr3t@example.com/path"));
 		Assertions.assertFalse(LogContext.mayContainSensitiveData("playerId=10086, host=10.0.0.1:8080, items=[1,2,3]"));
 		for (String rawKeyword : LogContext.SECRET_KEY_NAMES.split("\\|")) {
 			String sample = rawKeyword
@@ -611,6 +631,11 @@ public class LogContextAndJsonLayoutTest {
 		LogContext.maskSensitiveText("\\\\\\\"password\\\\\\\":\\\\\\\"" + "\\".repeat(4000));
 		LogContext.maskSensitiveText("Authorization: AWS4-HMAC-SHA256 " + "a=b,".repeat(1000));
 		LogContext.maskSensitiveText("Authorization: AWS4-HMAC-SHA256 " + "SignedHeaders=a;b,".repeat(100));
+		LogContext.maskSensitiveText("Authorization%3A%20WECHATPAY2-SHA256-RSA2048%20mchid%3D%22" + "a".repeat(4000));
+		LogContext.maskSensitiveText("Authorization%253A%2520Digest%2520username%253D%2522" + "%20".repeat(2000));
+		LogContext.maskSensitiveText("Authorization%3A%20AWS4-HMAC-SHA256%20" + "SignedHeaders%3Da%3Bb%2C".repeat(200));
+		LogContext.maskSensitiveText("token=" + "a".repeat(4000));
+		LogContext.maskSensitiveText("token=" + "%2B".repeat(4000));
 		LogContext.maskSensitiveText("Bearer " + "a".repeat(4000));
 		LogContext.maskSensitiveText("Bearer " + "%2B".repeat(4000));
 		LogContext.maskSensitiveText("https%3A%2F%2Fadmin%3A" + "a".repeat(4000));

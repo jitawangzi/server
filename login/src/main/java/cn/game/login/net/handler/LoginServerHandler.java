@@ -140,7 +140,8 @@ public class LoginServerHandler extends BaseHandler {
 				});
 			}).exceptionally(e -> {
 				try (LogContext.Scope logScope = logSnap.attach()) {
-					log.error("删除玩家失败 playerId={}, account={}", playerId, account, e);
+					log.error("删除玩家失败 playerId={}, account={}, errClass={}\n{}",
+							playerId, account, e != null ? e.getClass().getName() : "null", LogContext.formatMaskedThrowable(e));
 				}
 				return null;
 			});
@@ -233,8 +234,9 @@ public class LoginServerHandler extends BaseHandler {
 			}
 		}).onFailure(e -> {
 			try (LogContext.Scope logScope = logSnap.attach()) {
-				log.error("paymentCreate fail playerId={}, itemId={}, goodsPrice={}",
-						playerId, request.getItemId(), request.getGoodsPrice(), e);
+				log.error("paymentCreate fail playerId={}, itemId={}, goodsPrice={}, errClass={}\n{}",
+						playerId, request.getItemId(), request.getGoodsPrice(),
+						e != null ? e.getClass().getName() : "null", LogContext.formatMaskedThrowable(e));
 				resp.setOrderId(0);
 				client.sendProtocol(resp.build());
 			}

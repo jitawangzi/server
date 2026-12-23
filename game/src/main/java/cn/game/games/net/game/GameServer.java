@@ -674,8 +674,8 @@ public class GameServer implements GameServerMBean {
 									ServerList.STATUS_RUN);
 				}
 			} catch (Exception e) {
-				LoggerType.Stdout.logger.error("LoadState update to zookeeper failed oldState{} newState{} currentScore{}", oldState,
-						newState);
+				LoggerType.Stdout.logger.error("LoadState update to zookeeper failed oldState={} newState={} currentScore={}", oldState,
+						newState, loadManager.getCurrentScore(), e);
 			}
 
 		});

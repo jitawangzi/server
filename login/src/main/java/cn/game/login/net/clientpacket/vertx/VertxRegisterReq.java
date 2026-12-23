@@ -38,7 +38,8 @@ public class VertxRegisterReq implements BaseVertxHandler {
 		try {
 			from = AccountRegister.parseFrom(bytes);
 		} catch (InvalidProtocolBufferException e) {
-			log.warn("VertxRegisterReq parse AccountRegister failed", e);
+			log.warn("VertxRegisterReq parse AccountRegister failed errClass={}\n{}",
+					e.getClass().getName(), cn.game.util.log.LogContext.formatMaskedThrowable(e));
 			HttpResult httpResult = HttpResult.newBuilder().setErrorMsg("请求参数格式错误").setErrorCode(AccountErrorCode.ACCOUNT_NOT_EXIST).build();
 			response.end(Buffer.buffer(resp.setResult(httpResult).build().toByteArray()));
 			return;
@@ -81,7 +82,10 @@ public class VertxRegisterReq implements BaseVertxHandler {
 					if (ar.succeeded()) {
 						response.end(Buffer.buffer(resp.build().toByteArray()));
 					} else {
-						log.error("createUser error ", ar.cause());
+						Throwable cause = ar.cause();
+						log.error("createUser error errClass={}\n{}",
+								cause != null ? cause.getClass().getName() : "null",
+								cn.game.util.log.LogContext.formatMaskedThrowable(cause));
 						HttpResult httpResult = HttpResult.newBuilder()
 								.setErrorMsg("账号可能已经存在")
 								.setErrorCode(AccountErrorCode.ACCOUNT_EXIST)
