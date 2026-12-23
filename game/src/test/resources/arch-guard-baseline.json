@@ -702,20 +702,6 @@
     "reason" : "历史存量冻结，禁止扩容"
   }, {
     "ruleId" : "ARCH_FORBIDDEN_API",
-    "ownerClass" : "cn.game.games.cache.entity.Player",
-    "memberSignature" : "lambda$initModule$0(Ljava/util/HashMap;)V",
-    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
-    "maxAllowedCount" : 1,
-    "reason" : "历史存量冻结，禁止扩容"
-  }, {
-    "ruleId" : "ARCH_FORBIDDEN_API",
-    "ownerClass" : "cn.game.games.cache.entity.Player",
-    "memberSignature" : "lambda$initModuleCheck$0(Ljava/util/HashMap;)V",
-    "targetSymbol" : "java/lang/Exception.printStackTrace:()V",
-    "maxAllowedCount" : 1,
-    "reason" : "历史存量冻结，禁止扩容"
-  }, {
-    "ruleId" : "ARCH_FORBIDDEN_API",
     "ownerClass" : "cn.game.games.core.GoodsModule",
     "memberSignature" : "setInstance(Lcn/game/games/cache/entity/Item;II)Lcn/game/games/cache/entity/Item;",
     "targetSymbol" : "java/lang/System.currentTimeMillis:()J",

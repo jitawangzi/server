@@ -171,6 +171,10 @@ public final class RewardLedgerNormalizer {
 		return ledger;
 	}
 
+	/** 按 Protobuf 描述符缓存是否包含 RewardInfo 字段（避免非生产高并发/矩阵扫描重复全图 DFS） */
+	private static final java.util.concurrent.ConcurrentHashMap<Descriptors.Descriptor, Boolean> HAS_REWARD_INFO_FIELD_CACHE =
+			new java.util.concurrent.ConcurrentHashMap<>();
+
 	/**
 	 * 递归判断给定 Protobuf 消息定义（含嵌套子消息字段）中是否包含至少一个 {@link RewardInfo} 字段。
 	 *
@@ -181,7 +185,8 @@ public final class RewardLedgerNormalizer {
 		if (descriptor == null) {
 			return false;
 		}
-		return hasAnyRewardInfoFieldRecursive(descriptor, new java.util.HashSet<>());
+		return HAS_REWARD_INFO_FIELD_CACHE.computeIfAbsent(descriptor,
+				d -> hasAnyRewardInfoFieldRecursive(d, new java.util.HashSet<>()));
 	}
 
 	private static boolean hasAnyRewardInfoFieldRecursive(Descriptors.Descriptor descriptor, java.util.Set<String> visited) {

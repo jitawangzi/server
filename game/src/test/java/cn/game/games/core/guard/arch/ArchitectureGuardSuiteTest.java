@@ -1295,8 +1295,159 @@ public class ArchitectureGuardSuiteTest {
 				"cn.game.games.net.game.module.sample.Round9ModuleWithFinalArray", "NON_PRIVATE_MODULE_FIELD", "stages"),
 				"BasePlayerModule 子类非 private final 数组字段必须检出 NON_PRIVATE_MODULE_FIELD");
 
-		// FrozenBaselineStore 严格校验：重复键 / 未知字段 / 非法 maxAllowedCount / 未知规则 / 占位词理由 / INVALID_EXEMPT: 禁冻结
+		// Round 10 回归：
+		// (1) defaultDbMapperClass() 调用 .clone() 不得击穿 Fail-Safe 回退
+		// (2) 多层嵌套 Static Holder（Outer$Inner$Holder）阻断 ARCH_CROSS_BOUNDARY
+		// (3) 链式赋值与单跳字段别名检出、直线死变量槽复用不误报
+		// (4) EnumMap/BitSet/SimpleDateFormat、@Service record、StrictMath.random() 与 parallelStream()
+		Map<String, byte[]> r10Samples = new LinkedHashMap<>();
+		String r10EntityName = "cn/game/games/cache/entity/Round10Entity";
+		String r10ModCloneName = "cn/game/games/net/game/module/sample/Round10CloneMapperModule";
+		String r10OuterName = "cn/game/games/net/cross/sample/Round10Outer";
+		String r10InnerName = "cn/game/games/net/cross/sample/Round10Outer$Inner";
+		String r10HolderName = "cn/game/games/net/cross/sample/Round10Outer$Inner$Holder";
+		String r10CrossCallerName = "cn/game/games/net/game/handler/sample/Round10CrossCaller";
+		String r10ChainSingleton = "cn/game/games/net/game/handler/sample/Round10ChainAndAliasHandler";
+		String r10RecordName = "cn/game/games/net/cross/sample/Round10ServiceRecord";
+		String r10RecordCaller = "cn/game/games/net/game/handler/sample/Round10RecordCaller";
+		String r10ForbiddenName = "cn/game/games/net/game/handler/sample/Round10ForbiddenApiHandler";
+		String r10UnsafeContainerName = "cn/game/games/net/game/handler/sample/Round10UnsafeTypesHandler";
+
+		r10Samples.put(r10EntityName, CF.build(ClassDesc.ofInternalName(r10EntityName), cb -> {
+			cb.withFlags(ClassFile.ACC_PUBLIC);
+			cb.withInterfaceSymbols(List.of(ClassDesc.ofInternalName("cn/game/games/cache/base/DbEntity")));
+			cb.withMethodBody("getMapperClass", MethodTypeDesc.of(ClassDesc.of("java.lang.Class")), ClassFile.ACC_PUBLIC, code -> {
+				code.ldc(ClassDesc.ofInternalName("cn/game/games/net/data/mapper/Round10Mapper"));
+				code.areturn();
+			});
+		}));
+		r10Samples.put(r10ModCloneName, CF.build(ClassDesc.ofInternalName(r10ModCloneName), cb -> {
+			cb.withFlags(ClassFile.ACC_PUBLIC);
+			cb.withSuperclass(ClassDesc.ofInternalName("cn/game/games/core/BasePlayerModule"));
+			cb.withField("MAPPERS", ClassDesc.ofDescriptor("[Ljava/lang/Class;"), ClassFile.ACC_PRIVATE | ClassFile.ACC_STATIC | ClassFile.ACC_FINAL);
+			cb.withField("entity", ClassDesc.ofInternalName(r10EntityName), ClassFile.ACC_PRIVATE);
+			cb.withMethodBody("defaultDbMapperClass", MethodTypeDesc.of(ClassDesc.ofDescriptor("[Ljava/lang/Class;")), ClassFile.ACC_PUBLIC, code -> {
+				code.getstatic(ClassDesc.ofInternalName(r10ModCloneName), "MAPPERS", ClassDesc.ofDescriptor("[Ljava/lang/Class;"));
+				code.invokevirtual(ClassDesc.ofDescriptor("[Ljava/lang/Class;"), "clone", MethodTypeDesc.of(ClassDesc.of("java.lang.Object")));
+				code.checkcast(ClassDesc.ofDescriptor("[Ljava/lang/Class;"));
+				code.areturn();
+			});
+		}));
+		r10Samples.put(r10OuterName, CF.build(ClassDesc.ofInternalName(r10OuterName), cb -> cb.withFlags(ClassFile.ACC_PUBLIC)));
+		r10Samples.put(r10InnerName, CF.build(ClassDesc.ofInternalName(r10InnerName), cb -> cb.withFlags(ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC)));
+		r10Samples.put(r10HolderName, CF.build(ClassDesc.ofInternalName(r10HolderName), cb -> {
+			cb.withFlags(ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC);
+			cb.withField("INSTANCE", ClassDesc.ofInternalName(r10OuterName), ClassFile.ACC_STATIC | ClassFile.ACC_FINAL);
+		}));
+		r10Samples.put(r10CrossCallerName, CF.build(ClassDesc.ofInternalName(r10CrossCallerName), cb -> {
+			cb.withFlags(ClassFile.ACC_PUBLIC);
+			cb.withField("ref", ClassDesc.ofInternalName(r10OuterName), ClassFile.ACC_PRIVATE);
+		}));
+		r10Samples.put(r10ChainSingleton, CF.build(ClassDesc.ofInternalName(r10ChainSingleton), cb -> {
+			cb.withFlags(ClassFile.ACC_PUBLIC);
+			cb.withSuperclass(ClassDesc.ofInternalName("cn/game/core/net/socket/handler/BaseHandler"));
+			cb.withField("a", ClassDesc.ofDescriptor("Ljava/util/Map;"), ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+			cb.withField("b", ClassDesc.ofDescriptor("Ljava/util/Map;"), ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+			cb.withField("aliasCopy", ClassDesc.ofDescriptor("Ljava/util/Map;"), ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+			cb.withField("reusedSafe", ClassDesc.ofDescriptor("Ljava/util/Map;"), ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+			cb.withMethodBody("<init>", MethodTypeDesc.ofDescriptor("()V"), ClassFile.ACC_PUBLIC, code -> {
+				code.aload(0);
+				code.invokespecial(ClassDesc.ofInternalName("cn/game/core/net/socket/handler/BaseHandler"), "<init>", MethodTypeDesc.ofDescriptor("()V"));
+				// this.a = this.b = new HashMap<>()
+				code.aload(0);
+				code.aload(0);
+				code.new_(ClassDesc.of("java.util.HashMap"));
+				code.dup();
+				code.invokespecial(ClassDesc.of("java.util.HashMap"), "<init>", MethodTypeDesc.ofDescriptor("()V"));
+				code.dup_x1();
+				code.putfield(ClassDesc.ofInternalName(r10ChainSingleton), "b", ClassDesc.ofDescriptor("Ljava/util/Map;"));
+				code.putfield(ClassDesc.ofInternalName(r10ChainSingleton), "a", ClassDesc.ofDescriptor("Ljava/util/Map;"));
+				// this.aliasCopy = this.b
+				code.aload(0);
+				code.aload(0);
+				code.getfield(ClassDesc.ofInternalName(r10ChainSingleton), "b", ClassDesc.ofDescriptor("Ljava/util/Map;"));
+				code.putfield(ClassDesc.ofInternalName(r10ChainSingleton), "aliasCopy", ClassDesc.ofDescriptor("Ljava/util/Map;"));
+				// 直线死变量槽复用：slot 1 先存 HashMap，后覆盖为 ConcurrentHashMap，再赋给 reusedSafe（不得误报）
+				code.new_(ClassDesc.of("java.util.HashMap"));
+				code.dup();
+				code.invokespecial(ClassDesc.of("java.util.HashMap"), "<init>", MethodTypeDesc.ofDescriptor("()V"));
+				code.astore(1);
+				code.new_(ClassDesc.of("java.util.concurrent.ConcurrentHashMap"));
+				code.dup();
+				code.invokespecial(ClassDesc.of("java.util.concurrent.ConcurrentHashMap"), "<init>", MethodTypeDesc.ofDescriptor("()V"));
+				code.astore(1);
+				code.aload(0);
+				code.aload(1);
+				code.putfield(ClassDesc.ofInternalName(r10ChainSingleton), "reusedSafe", ClassDesc.ofDescriptor("Ljava/util/Map;"));
+				code.return_();
+			});
+		}));
+		r10Samples.put(r10RecordName, CF.build(ClassDesc.ofInternalName(r10RecordName), cb -> {
+			cb.withFlags(ClassFile.ACC_PUBLIC | ClassFile.ACC_FINAL);
+			cb.withSuperclass(ClassDesc.of("java.lang.Record"));
+			cb.with(java.lang.classfile.attribute.RuntimeVisibleAnnotationsAttribute.of(
+					java.lang.classfile.Annotation.of(ClassDesc.of("org.springframework.stereotype.Service"))));
+		}));
+		r10Samples.put(r10RecordCaller, CF.build(ClassDesc.ofInternalName(r10RecordCaller), cb -> {
+			cb.withFlags(ClassFile.ACC_PUBLIC);
+			cb.withField("svc", ClassDesc.ofInternalName(r10RecordName), ClassFile.ACC_PRIVATE);
+		}));
+		r10Samples.put(r10UnsafeContainerName, CF.build(ClassDesc.ofInternalName(r10UnsafeContainerName), cb -> {
+			cb.withFlags(ClassFile.ACC_PUBLIC);
+			cb.withSuperclass(ClassDesc.ofInternalName("cn/game/core/net/socket/handler/BaseHandler"));
+			cb.withField("enums", ClassDesc.ofDescriptor("Ljava/util/EnumMap;"), ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+			cb.withField("bits", ClassDesc.ofDescriptor("Ljava/util/BitSet;"), ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+			cb.withField("sdf", ClassDesc.ofDescriptor("Ljava/text/SimpleDateFormat;"), ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+		}));
+		r10Samples.put(r10ForbiddenName, CF.build(ClassDesc.ofInternalName(r10ForbiddenName), cb -> {
+			cb.withFlags(ClassFile.ACC_PUBLIC);
+			cb.withMethodBody("badCalls", MethodTypeDesc.ofDescriptor("(Ljava/util/Collection;)V"), ClassFile.ACC_PUBLIC, code -> {
+				code.invokestatic(ClassDesc.of("java.lang.StrictMath"), "random", MethodTypeDesc.ofDescriptor("()D"));
+				code.pop2();
+				code.aload(1);
+				code.invokeinterface(ClassDesc.of("java.util.Collection"), "parallelStream", MethodTypeDesc.ofDescriptor("()Ljava/util/stream/Stream;"));
+				code.pop();
+				code.return_();
+			});
+		}));
+		List<ArchViolation> r10Violations = ArchitectureBytecodeScanner.scanInMemory(r10Samples, Map.of());
+		Assertions.assertTrue(hasRuleTarget(r10Violations, GuardRuleId.ARCH_PERSISTENCE_WIRING,
+				"cn.game.games.net.game.module.sample.Round10CloneMapperModule", "entity", "Round10Entity"),
+				"defaultDbMapperClass().clone() 不得击穿 ARCH_PERSISTENCE_WIRING Fail-Safe 回退");
+		Assertions.assertTrue(hasRuleTarget(r10Violations, GuardRuleId.ARCH_CROSS_BOUNDARY,
+				"cn.game.games.net.game.handler.sample.Round10CrossCaller", "Round10Outer", ""),
+				"多层嵌套 Outer$Inner$Holder 必须被 ARCH_CROSS_BOUNDARY 检出");
+		Assertions.assertTrue(hasRuleTarget(r10Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+				"cn.game.games.net.game.handler.sample.Round10ChainAndAliasHandler", "a:Ljava/util/Map;", ""),
+				"链式赋值 this.a = this.b = new HashMap<>() 必须检出字段 a");
+		Assertions.assertTrue(hasRuleTarget(r10Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+				"cn.game.games.net.game.handler.sample.Round10ChainAndAliasHandler", "aliasCopy:Ljava/util/Map;", ""),
+				"单跳字段别名 this.aliasCopy = this.b 必须检出");
+		Assertions.assertFalse(hasRuleTarget(r10Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+				"cn.game.games.net.game.handler.sample.Round10ChainAndAliasHandler", "reusedSafe:Ljava/util/Map;", ""),
+				"同基本块死变量槽覆盖为 ConcurrentHashMap 后不得误报");
+		Assertions.assertTrue(hasRuleTarget(r10Violations, GuardRuleId.ARCH_CROSS_BOUNDARY,
+				"cn.game.games.net.game.handler.sample.Round10RecordCaller", "Round10ServiceRecord", ""),
+				"携带 @Service 注解的跨服 Record 必须被 ARCH_CROSS_BOUNDARY 检出");
+		Assertions.assertTrue(hasRuleTarget(r10Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+				"cn.game.games.net.game.handler.sample.Round10UnsafeTypesHandler", "enums:Ljava/util/EnumMap;", ""),
+				"单例 final EnumMap 必须被检出");
+		Assertions.assertTrue(hasRuleTarget(r10Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+				"cn.game.games.net.game.handler.sample.Round10UnsafeTypesHandler", "bits:Ljava/util/BitSet;", ""),
+				"单例 final BitSet 必须被检出");
+		Assertions.assertTrue(hasRuleTarget(r10Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+				"cn.game.games.net.game.handler.sample.Round10UnsafeTypesHandler", "sdf:Ljava/text/SimpleDateFormat;", ""),
+				"单例 final SimpleDateFormat 必须被检出");
+		Assertions.assertTrue(hasRuleTarget(r10Violations, GuardRuleId.ARCH_FORBIDDEN_API,
+				"cn.game.games.net.game.handler.sample.Round10ForbiddenApiHandler", "StrictMath.random", ""),
+				"StrictMath.random() 必须被 ARCH_FORBIDDEN_API 检出");
+		Assertions.assertTrue(hasRuleTarget(r10Violations, GuardRuleId.ARCH_FORBIDDEN_API,
+				"cn.game.games.net.game.handler.sample.Round10ForbiddenApiHandler", "parallelStream", ""),
+				"Collection.parallelStream() 必须被 ARCH_FORBIDDEN_API 检出");
+
+		// FrozenBaselineStore 严格校验：重复键 / 未知字段 / 非法 maxAllowedCount / 未知规则 / 占位词理由 / INVALID_EXEMPT: 禁冻结 / memberSignature 禁通配符
 		List<String> invalidBaselines = List.of(
+				"{\"schemaVersion\":\"1.0\",\"entries\":[{\"ruleId\":\"ARCH_FORBIDDEN_API\",\"ownerClass\":\"cn.A\",\"memberSignature\":\"m*()V\",\"targetSymbol\":\"t\",\"maxAllowedCount\":1,\"reason\":\"must reject wildcard member\"}]}",
 				"{\"schemaVersion\":\"1.0\",\"entries\":[{\"ruleId\":\"ARCH_FORBIDDEN_API\",\"ownerClass\":\"cn.A\",\"memberSignature\":\"m()V\",\"targetSymbol\":\"INVALID_EXEMPT:unregistered\",\"maxAllowedCount\":1,\"reason\":\"must reject invalid exempt\"}]}",
 				"{\"schemaVersion\":\"1.0\",\"entries\":[{\"ruleId\":\"ARCH_FORBIDDEN_API\",\"ownerClass\":\"cn.A\",\"memberSignature\":\"m()V\",\"targetSymbol\":\"t\",\"maxAllowedCount\":1,\"maxAllowedCount\":2,\"reason\":\"dup key\"}]}",
 				"{\"schemaVersion\":\"1.0\",\"unknownField\":123,\"entries\":[]}",

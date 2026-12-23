@@ -5,7 +5,9 @@ import java.lang.instrument.ClassFileTransformer;
 import java.lang.instrument.Instrumentation;
 import java.lang.reflect.Method;
 import java.security.ProtectionDomain;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.slf4j.Logger;
@@ -36,8 +38,8 @@ public final class HotUpdateInstrumentationBridge implements ClassRedefiner {
 
 	private static final HotUpdateInstrumentationBridge INSTANCE = new HotUpdateInstrumentationBridge();
 	private static volatile ClassRedefiner testOverride;
-	/** 标记当前线程是否正在执行原始字节码抓取（供非生产态字节码守卫转换器临时绕过，防脏字节码污染热更新基线） */
-	private static final ThreadLocal<Boolean> CAPTURING_RAW_BYTECODE = new ThreadLocal<>();
+	/** 按类粒度引用计数标记当前线程正在执行原始字节码抓取的目标类（防止同线程加载的其他类丢失织入，并支持异类嵌套捕获独立恢复） */
+	private static final ThreadLocal<Map<Class<?>, Integer>> CAPTURING_RAW_BYTECODE = new ThreadLocal<>();
 	/** 原始字节码抓取结束后用于恢复运行时字节码守卫的可选回调（避免 core 依赖 game，生产/压测态保持 null 零开销） */
 	private static volatile java.util.function.Predicate<Class<?>> postCaptureRetransformPredicate;
 
@@ -45,18 +47,38 @@ public final class HotUpdateInstrumentationBridge implements ClassRedefiner {
 	}
 
 	/**
-	 * 判断当前线程是否正在执行热更新原始字节码抓取。
+	 * 判断当前线程是否正在执行热更新原始字节码抓取（任意目标类）。
 	 *
-	 * @return true 表示应临时绕过运行时字节码织入
+	 * @return true 表示当前线程存在正在抓取的目标类
 	 */
 	public static boolean isCapturingRawBytecode() {
-		return Boolean.TRUE.equals(CAPTURING_RAW_BYTECODE.get());
+		Map<Class<?>, Integer> active = CAPTURING_RAW_BYTECODE.get();
+		return active != null && !active.isEmpty();
+	}
+
+	/**
+	 * 判断当前线程是否正在抓取指定目标类的原始字节码。
+	 * 首次类加载时 {@code classBeingRedefined} 为 {@code null}，始终返回 {@code false}，不影响正常织入。
+	 *
+	 * @param targetClass 正在被重转换的类（首次加载为 {@code null}）
+	 * @return true 表示应仅对当前目标类临时绕过运行时字节码织入
+	 */
+	public static boolean isCapturingRawBytecode(Class<?> targetClass) {
+		if (targetClass == null) {
+			return false;
+		}
+		Map<Class<?>, Integer> active = CAPTURING_RAW_BYTECODE.get();
+		if (active == null) {
+			return false;
+		}
+		Integer depth = active.get(targetClass);
+		return depth != null && depth > 0;
 	}
 
 	/**
 	 * 注册或清除原始字节码抓取完成后的守卫重织判定回调。
 	 *
-	 * @param predicate 返回 true 时在退出最外层抓取后重新触发目标类 {@code retransformClasses}
+	 * @param predicate 返回 true 时在退出该目标类最外层抓取后重新触发 {@code retransformClasses}
 	 */
 	public static void setPostCaptureRetransformPredicate(java.util.function.Predicate<Class<?>> predicate) {
 		postCaptureRetransformPredicate = predicate;
@@ -298,21 +320,29 @@ public final class HotUpdateInstrumentationBridge implements ClassRedefiner {
 			}
 		};
 
-		final ThreadLocal<Boolean> prevFlag = CAPTURING_RAW_BYTECODE;
-		Boolean previous = prevFlag.get();
-		prevFlag.set(Boolean.TRUE);
+		Map<Class<?>, Integer> active = CAPTURING_RAW_BYTECODE.get();
+		if (active == null) {
+			active = new IdentityHashMap<>();
+			CAPTURING_RAW_BYTECODE.set(active);
+		}
+		int prevDepth = active.getOrDefault(targetClass, 0);
+		active.put(targetClass, prevDepth + 1);
 		inst.addTransformer(transformer, true);
 		try {
 			inst.retransformClasses(targetClass);
 		} finally {
 			inst.removeTransformer(transformer);
-			if (Boolean.TRUE.equals(previous)) {
-				prevFlag.set(Boolean.TRUE);
+			int remaining = active.getOrDefault(targetClass, 1) - 1;
+			if (remaining <= 0) {
+				active.remove(targetClass);
 			} else {
-				prevFlag.remove();
+				active.put(targetClass, remaining);
 			}
-			// 退出最外层原始字节码抓取后立即触发守卫重织，防止 JVM 用未织入原始字节码覆盖生效字节码
-			if (!Boolean.TRUE.equals(previous)) {
+			if (active.isEmpty()) {
+				CAPTURING_RAW_BYTECODE.remove();
+			}
+			// 退出当前目标类最外层原始字节码抓取后立即触发守卫重织，支持异类嵌套捕获各自独立恢复
+			if (remaining <= 0) {
 				java.util.function.Predicate<Class<?>> predicate = postCaptureRetransformPredicate;
 				if (predicate != null && predicate.test(targetClass)) {
 					try {

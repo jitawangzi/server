@@ -83,7 +83,8 @@ public abstract class GameBaseHandler extends BaseHandler {
                 } else if (hasExistingTrace) {
                     RequestTraceService.recordException(t);
                 }
-                if (t instanceof cn.game.core.exception.LogicException le) {
+                cn.game.core.exception.LogicException le = cn.game.core.util.ExceptionHelper.findCause(t, cn.game.core.exception.LogicException.class);
+                if (le != null) {
                     errCode = le.getErrorCode();
                 } else {
                     errCode = cn.game.protocol.manual.ErrorMsgEnum.unknown.ID;
@@ -100,10 +101,13 @@ public abstract class GameBaseHandler extends BaseHandler {
                         } else if (hasExistingTrace) {
                             RequestTraceService.recordException(verifyError);
                         }
-                        if (verifyError instanceof cn.game.core.exception.LogicException le) {
-                            errCode = le.getErrorCode();
-                        } else {
-                            errCode = cn.game.protocol.manual.ErrorMsgEnum.unknown.ID;
+                        if (thrown == null || thrown == verifyError) {
+                            cn.game.core.exception.LogicException verifyLe = cn.game.core.util.ExceptionHelper.findCause(verifyError, cn.game.core.exception.LogicException.class);
+                            if (verifyLe != null) {
+                                errCode = verifyLe.getErrorCode();
+                            } else {
+                                errCode = cn.game.protocol.manual.ErrorMsgEnum.unknown.ID;
+                            }
                         }
                         if (thrown != null && thrown != verifyError) {
                             if (thrown instanceof RuntimeException re) {

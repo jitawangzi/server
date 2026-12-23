@@ -81,23 +81,26 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 			Collections.synchronizedMap(new WeakHashMap<>());
 	/** 只读解析专用 ClassFile 实例 */
 	private static final ClassFile PARSER_CLASS_FILE = ClassFile.of();
-	/** 是否处于安装期重转换统计窗口 */
-	private volatile boolean trackingInstall;
+	/** 正在执行安装期重转换统计的线程（隔离并发线程的类加载计数污染） */
+	private volatile Thread installTrackingThread;
 	/** 本轮安装周期内真实完成字节码织入的类计数 */
 	private final java.util.concurrent.atomic.AtomicInteger installWovenCount = new java.util.concurrent.atomic.AtomicInteger();
-	/** 本轮安装周期内发生解析或织入异常的类计数 */
-	private final java.util.concurrent.atomic.AtomicInteger installFailureCount = new java.util.concurrent.atomic.AtomicInteger();
+	/** 本轮安装周期内 BasePlayerModule 子类发生解析或织入异常的计数 */
+	private final java.util.concurrent.atomic.AtomicInteger installModuleFailureCount = new java.util.concurrent.atomic.AtomicInteger();
+	/** 本轮安装周期内普通外部类发生解析或织入异常的计数 */
+	private final java.util.concurrent.atomic.AtomicInteger installOtherFailureCount = new java.util.concurrent.atomic.AtomicInteger();
 
 	/** 开启本轮安装期真实织入/失败统计并清零计数器 */
 	void beginInstallTracking() {
 		installWovenCount.set(0);
-		installFailureCount.set(0);
-		trackingInstall = true;
+		installModuleFailureCount.set(0);
+		installOtherFailureCount.set(0);
+		installTrackingThread = Thread.currentThread();
 	}
 
 	/** 关闭本轮安装期统计窗口 */
 	void endInstallTracking() {
-		trackingInstall = false;
+		installTrackingThread = null;
 	}
 
 	/** 获取本轮安装周期内真实织入的类数 */
@@ -105,9 +108,19 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 		return installWovenCount.get();
 	}
 
-	/** 获取本轮安装周期内发生异常的类数 */
+	/** 获取本轮安装周期内 BasePlayerModule 子类发生异常的类数 */
+	int getInstallModuleFailureCount() {
+		return installModuleFailureCount.get();
+	}
+
+	/** 获取本轮安装周期内普通外部类发生异常的类数 */
+	int getInstallOtherFailureCount() {
+		return installOtherFailureCount.get();
+	}
+
+	/** 获取本轮安装周期内发生异常的总类数（模块子类 + 外部类） */
 	int getInstallFailureCount() {
-		return installFailureCount.get();
+		return installModuleFailureCount.get() + installOtherFailureCount.get();
 	}
 
 	@Override
@@ -120,8 +133,8 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 		if (GuardEnforcementMode.resolveWriteMode(ServerContext.getInstance().getRunMode()) == GuardEnforcementMode.DISABLED) {
 			return null;
 		}
-		// 热更新 captureCurrentBytecode 抓取原始字节码期间临时绕过织入，避免脏字节码污染基线比对
-		if (cn.game.core.hotupdate.HotUpdateInstrumentationBridge.isCapturingRawBytecode()) {
+		// 热更新 captureCurrentBytecode 抓取原始字节码期间仅对目标类本身临时绕过织入，避免脏字节码污染基线且不影响同线程其他类
+		if (cn.game.core.hotupdate.HotUpdateInstrumentationBridge.isCapturingRawBytecode(classBeingRedefined)) {
 			return null;
 		}
 		if (className == null || classfileBuffer == null || classfileBuffer.length == 0) {
@@ -135,16 +148,19 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 		if (!className.startsWith(TARGET_PACKAGE_PREFIX_INTERNAL) || isProductionGuardClass(className)) {
 			return null;
 		}
+		boolean isTrackedThread = installTrackingThread == Thread.currentThread();
+		boolean isModuleSubclass = false;
 		try {
 			ClassModel model = PARSER_CLASS_FILE.parse(classfileBuffer);
 			cacheParsedMeta(loader, className, model, classBeingRedefined != null);
-			boolean isModuleSubclass = isBasePlayerModuleSubclass(loader, className);
+			isModuleSubclass = isBasePlayerModuleSubclass(loader, className);
 			if (!hasRelevantFieldAccess(loader, model, isModuleSubclass)) {
 				return null;
 			}
 			boolean[] modified = new boolean[] { false };
+			final boolean moduleFlag = isModuleSubclass;
 			ClassTransform classTransform = ClassTransform.transformingMethods(
-					method -> shouldTransformMethod(method, isModuleSubclass),
+					method -> shouldTransformMethod(method, moduleFlag),
 					(methodBuilder, methodElement) -> {
 						if (methodElement instanceof java.lang.classfile.CodeModel codeModel) {
 							methodBuilder.transformCode(codeModel, new FieldGuardCodeTransform(loader, modified));
@@ -154,15 +170,22 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 					});
 			byte[] transformed = classFileFor(loader).transformClass(model, classTransform);
 			if (modified[0]) {
-				if (trackingInstall) {
+				if (isTrackedThread) {
 					installWovenCount.incrementAndGet();
 				}
 				return transformed;
 			}
 			return null;
 		} catch (Throwable t) {
-			if (trackingInstall) {
-				installFailureCount.incrementAndGet();
+			if (isTrackedThread) {
+				boolean isRelevantModuleFailure = isModuleSubclass
+						|| (classBeingRedefined != null && cn.game.games.core.BasePlayerModule.class.isAssignableFrom(classBeingRedefined))
+						|| Boolean.TRUE.equals(subclassCache(loader).get(className));
+				if (isRelevantModuleFailure) {
+					installModuleFailureCount.incrementAndGet();
+				} else {
+					installOtherFailureCount.incrementAndGet();
+				}
 			}
 			// 单类解析或织入异常仅记录告警并跳过，防止阻塞其他模块或 JVM 类加载
 			log.warn("字节码守卫转换类失败，已跳过 class={}", className, t);

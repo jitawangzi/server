@@ -512,10 +512,11 @@ public final class RequestInvariantAuditor {
 				}
 				Map<Class<?>, Map<String, Object>> afterStandalone = PersistenceAuditSnapshotter.extractStandaloneByMapper(module);
 				Map<Class<?>, Map<String, Object>> beforeStandalone = session.beforeStandaloneByModule.getOrDefault(key, Map.of());
-				for (Map.Entry<Class<?>, Map<String, Object>> mapperEntry : afterStandalone.entrySet()) {
-					Class<?> mapperClass = mapperEntry.getKey();
-					Map<String, Object> afterFields = mapperEntry.getValue();
+				java.util.Set<Class<?>> allStandaloneMappers = new java.util.LinkedHashSet<>(beforeStandalone.keySet());
+				allStandaloneMappers.addAll(afterStandalone.keySet());
+				for (Class<?> mapperClass : allStandaloneMappers) {
 					Map<String, Object> beforeFields = beforeStandalone.get(mapperClass);
+					Map<String, Object> afterFields = afterStandalone.get(mapperClass);
 					if (!Objects.equals(beforeFields, afterFields) && !session.recordedWriteMappers.contains(mapperClass)) {
 						handleViolation(
 								session,

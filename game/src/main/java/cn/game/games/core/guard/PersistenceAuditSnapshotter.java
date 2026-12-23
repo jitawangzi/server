@@ -1,5 +1,6 @@
 package cn.game.games.core.guard;
 
+import java.io.IOException;
 import java.lang.reflect.Array;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
@@ -18,6 +19,7 @@ import java.util.Date;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -28,6 +30,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.atomic.DoubleAdder;
 import java.util.concurrent.atomic.LongAdder;
 
@@ -36,6 +39,7 @@ import org.slf4j.LoggerFactory;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonIgnoreType;
+import com.google.protobuf.CodedOutputStream;
 import com.google.protobuf.Message;
 
 import cn.game.core.guard.ArchitectureGuardExempt;
@@ -97,10 +101,41 @@ public final class PersistenceAuditSnapshotter {
 			"cn.game.games.net.game.module.mail.MailModule#mails",
 			"cn.game.games.net.game.module.mail.MailModule#notice");
 
-	/** 独立表实体类 -> Mapper 类缓存（使用 Void.class 作为无 Mapper 占位哨兵） */
-	private static final ConcurrentHashMap<Class<?>, Class<?>> ENTITY_MAPPER_CACHE = new ConcurrentHashMap<>();
+	/** 独立表实体类 -> Mapper 类惰性缓存（ClassValue 避免动态 ClassLoader 泄漏；仅在解析成功时写入，防止暂态异常永久毒化） */
+	private static final ClassValue<AtomicReference<Class<?>>> ENTITY_MAPPER_CACHE = new ClassValue<>() {
+		@Override
+		protected AtomicReference<Class<?>> computeValue(Class<?> type) {
+			return new AtomicReference<>();
+		}
+	};
 	/** 无对应 Mapper 时的缓存哨兵类 */
 	private static final Class<?> NO_MAPPER = Void.class;
+	/** 已告警过的未声明 Mapper 的存量独立表字段，避免重复刷屏 */
+	private static final Set<String> UNCLAIMED_STANDALONE_WARNED = ConcurrentHashMap.newKeySet();
+
+	/** 快照读取失败哨兵：每次失败均独立实例且仅按引用相等，防止前后两次相同错误文本被误判为无变更而掩盖故障 */
+	private static final class SnapshotFailure {
+		private final String detail;
+
+		private SnapshotFailure(String detail) {
+			this.detail = detail;
+		}
+
+		@Override
+		public boolean equals(Object obj) {
+			return this == obj;
+		}
+
+		@Override
+		public int hashCode() {
+			return System.identityHashCode(this);
+		}
+
+		@Override
+		public String toString() {
+			return "{_snapshotError=" + detail + "}";
+		}
+	}
 	/** 按类缓存已过滤、已排序且已尝试解锁访问权的非 static、非 synthetic 声明字段 */
 	private static final ClassValue<Field[]> DECLARED_FIELDS_CACHE = new ClassValue<>() {
 		@Override
@@ -176,10 +211,10 @@ public final class PersistenceAuditSnapshotter {
 					try {
 						Object value = field.get(module);
 						snapshot.put(snapshotKey, toDeterministicSnapshot(value, 1, activeAncestors));
-					} catch (Throwable t) {
-						rethrowIfInvariant(t);
-						log.warn("主表持久化快照读取字段失败 module={} field={}", module.getClass().getSimpleName(), snapshotKey, t);
-						snapshot.put(snapshotKey, Map.of("_snapshotError", formatError(t)));
+					} catch (IllegalAccessException | RuntimeException e) {
+						rethrowIfInvariant(e);
+						log.warn("主表持久化快照读取字段失败 module={} field={}", module.getClass().getSimpleName(), snapshotKey, e);
+						snapshot.put(snapshotKey, new SnapshotFailure(formatError(e)));
 					}
 				}
 			}
@@ -225,24 +260,30 @@ public final class PersistenceAuditSnapshotter {
 					cursor != null && cursor != BasePlayerModule.class && cursor != Object.class;
 					cursor = cursor.getSuperclass()) {
 				for (Field field : DECLARED_FIELDS_CACHE.get(cursor)) {
-					Class<?> matchedMapper = resolveStandaloneFieldMapper(cursor, field, declaredMapperSet);
-					if (matchedMapper == null) {
+					Set<Class<?>> matchedMappers = resolveStandaloneFieldMappers(cursor, field, declaredMapperSet);
+					if (matchedMappers.isEmpty()) {
 						continue;
 					}
 					try {
 						Object value = field.get(module);
-						Map<String, Object> mapperFields = result.computeIfAbsent(matchedMapper, ignored -> new LinkedHashMap<>());
-						String fieldName = field.getName();
-						String key = mapperFields.containsKey(fieldName)
-								? cursor.getSimpleName() + "#" + fieldName
-								: fieldName;
-						mapperFields.put(key, toDeterministicSnapshot(value, 1, activeAncestors));
-					} catch (Throwable t) {
-						rethrowIfInvariant(t);
-						log.warn("独立表持久化快照读取字段失败 module={} field={} mapper={}",
-								module.getClass().getSimpleName(), field.getName(), matchedMapper.getSimpleName(), t);
-						Map<String, Object> mapperFields = result.computeIfAbsent(matchedMapper, ignored -> new LinkedHashMap<>());
-						mapperFields.putIfAbsent(field.getName(), Map.of("_snapshotError", formatError(t)));
+						Object snap = toDeterministicSnapshot(value, 1, activeAncestors);
+						for (Class<?> matchedMapper : matchedMappers) {
+							Map<String, Object> mapperFields = result.computeIfAbsent(matchedMapper, ignored -> new LinkedHashMap<>());
+							String fieldName = field.getName();
+							String key = mapperFields.containsKey(fieldName)
+									? cursor.getSimpleName() + "#" + fieldName
+									: fieldName;
+							mapperFields.put(key, snap);
+						}
+					} catch (IllegalAccessException | RuntimeException e) {
+						rethrowIfInvariant(e);
+						log.warn("独立表持久化快照读取字段失败 module={} field={} mappers={}",
+								module.getClass().getSimpleName(), field.getName(), matchedMappers, e);
+						SnapshotFailure failure = new SnapshotFailure(formatError(e));
+						for (Class<?> matchedMapper : matchedMappers) {
+							Map<String, Object> mapperFields = result.computeIfAbsent(matchedMapper, ignored -> new LinkedHashMap<>());
+							mapperFields.putIfAbsent(field.getName(), failure);
+						}
 					}
 				}
 			}
@@ -320,7 +361,7 @@ public final class PersistenceAuditSnapshotter {
 			return optional.isPresent() ? toDeterministicSnapshot(optional.get(), depth + 1, activeAncestors) : null;
 		}
 		if (value instanceof Message protoMessage) {
-			return "Proto:" + protoMessage.getClass().getName() + ":" + Base64.getEncoder().encodeToString(protoMessage.toByteArray());
+			return "Proto:" + protoMessage.getClass().getName() + ":" + Base64.getEncoder().encodeToString(toDeterministicProtoBytes(protoMessage));
 		}
 		if (value instanceof Player || value instanceof Logger) {
 			return "<skipped:" + value.getClass().getSimpleName() + ">";
@@ -347,10 +388,10 @@ public final class PersistenceAuditSnapshotter {
 				return "<opaque:" + value.getClass().getSimpleName() + ">";
 			}
 			return convertPojo(value, depth, activeAncestors);
-		} catch (Throwable t) {
-			rethrowIfInvariant(t);
-			log.warn("转换确定性持久化快照异常 valueType={}", value.getClass().getName(), t);
-			return Map.of("_snapshotError", formatError(t));
+		} catch (RuntimeException e) {
+			rethrowIfInvariant(e);
+			log.warn("转换确定性持久化快照异常 valueType={}", value.getClass().getName(), e);
+			return new SnapshotFailure(formatError(e));
 		} finally {
 			activeAncestors.remove(value);
 		}
@@ -589,7 +630,7 @@ public final class PersistenceAuditSnapshotter {
 		}
 		if (value instanceof Message protoMessage) {
 			long h = mixDigest(hash, protoMessage.getClass().getName());
-			return mixBytes(h, protoMessage.toByteArray());
+			return mixBytes(h, toDeterministicProtoBytes(protoMessage));
 		}
 		if (value instanceof Player || value instanceof Logger) {
 			return mixDigest(hash, "<skipped:" + value.getClass().getSimpleName() + ">");
@@ -712,10 +753,10 @@ public final class PersistenceAuditSnapshotter {
 				Object fieldSnap;
 				try {
 					fieldSnap = toDeterministicSnapshot(field.get(pojo), depth + 1, activeAncestors);
-				} catch (Throwable t) {
-					rethrowIfInvariant(t);
-					log.warn("读取嵌套对象快照字段失败 type={} field={}", pojo.getClass().getSimpleName(), snapshotKey, t);
-					fieldSnap = Map.of("_snapshotError", formatError(t));
+				} catch (IllegalAccessException | RuntimeException e) {
+					rethrowIfInvariant(e);
+					log.warn("读取嵌套对象快照字段失败 type={} field={}", pojo.getClass().getSimpleName(), snapshotKey, e);
+					fieldSnap = new SnapshotFailure(formatError(e));
 				}
 				digest = mixDigest(digest, snapshotKey);
 				digest = mixDigest(digest, String.valueOf(fieldSnap));
@@ -735,16 +776,39 @@ public final class PersistenceAuditSnapshotter {
 		return result;
 	}
 
+	private static byte[] toDeterministicProtoBytes(Message message) {
+		try {
+			int size = message.getSerializedSize();
+			byte[] bytes = new byte[size];
+			CodedOutputStream cos = CodedOutputStream.newInstance(bytes);
+			cos.useDeterministicSerialization();
+			message.writeTo(cos);
+			cos.checkNoSpaceLeft();
+			return bytes;
+		} catch (IOException | RuntimeException e) {
+			log.warn("Protobuf 确定性序列化失败，回退默认序列化 type={}", message.getClass().getName(), e);
+			return message.toByteArray();
+		}
+	}
+
 	private static boolean shouldExcludeFromMainDomain(
 			Class<?> declaringClass,
 			Field field,
 			Set<Class<?>> declaredStandaloneMappers) {
 		String key = declaringClass.getName() + "#" + field.getName();
 		if (STANDALONE_TABLE_FIELDS.contains(key)) {
-			return true;
+			if (!declaredStandaloneMappers.isEmpty()
+					&& !resolveStandaloneFieldMappers(declaringClass, field, declaredStandaloneMappers).isEmpty()) {
+				return true;
+			}
+			if (UNCLAIMED_STANDALONE_WARNED.add(key)) {
+				log.warn("存量独立表字段未被当前模块声明的 Mapper 接管 field={} declaredMappers={}", key, declaredStandaloneMappers);
+			}
+			// 若字段未标 transient/@JsonIgnore 则回退交由主表域审计，防止双域盲区；否则保留排除以免触发 CBOR 往返假阳性
+			return Modifier.isTransient(field.getModifiers()) || field.isAnnotationPresent(JsonIgnore.class);
 		}
 		if (!declaredStandaloneMappers.isEmpty()
-				&& resolveStandaloneFieldMapper(declaringClass, field, declaredStandaloneMappers) != null) {
+				&& !resolveStandaloneFieldMappers(declaringClass, field, declaredStandaloneMappers).isEmpty()) {
 			return true;
 		}
 		if (LEGACY_TRANSIENT_RUNTIME_FIELDS.contains(key)) {
@@ -813,91 +877,96 @@ public final class PersistenceAuditSnapshotter {
 				|| PaymentDedupStore.Completion.class.isAssignableFrom(type);
 	}
 
-	private static Class<?> resolveStandaloneFieldMapper(Class<?> declaringClass, Field field, Set<Class<?>> declaredMappers) {
-		Class<?> entityClass = extractDbEntityClass(field);
-		if (entityClass == null) {
-			return null;
+	private static Set<Class<?>> resolveStandaloneFieldMappers(Class<?> declaringClass, Field field, Set<Class<?>> declaredMappers) {
+		Set<Class<?>> entityClasses = extractDbEntityClasses(field);
+		if (entityClasses.isEmpty()) {
+			return Set.of();
 		}
 		String key = declaringClass.getName() + "#" + field.getName();
 		if (!STANDALONE_TABLE_FIELDS.contains(key)
 				&& !Modifier.isTransient(field.getModifiers())
 				&& !field.isAnnotationPresent(JsonIgnore.class)) {
-			return null;
+			return Set.of();
 		}
-		Class<?> mapper = ENTITY_MAPPER_CACHE.computeIfAbsent(entityClass, cls -> {
-			try {
-				Constructor<?> ctor = cls.getDeclaredConstructor();
-				ctor.setAccessible(true);
-				DbEntity sample = (DbEntity) ctor.newInstance();
-				Class<?> resolved = sample.getMapperClass();
-				return resolved != null ? resolved : NO_MAPPER;
-			} catch (Throwable t) {
-				rethrowIfInvariant(t);
-				log.warn("解析独立表实体 Mapper 失败 entity={} field={}", cls.getName(), field.getName(), t);
-				return NO_MAPPER;
+		Set<Class<?>> matched = new LinkedHashSet<>();
+		for (Class<?> entityClass : entityClasses) {
+			AtomicReference<Class<?>> ref = ENTITY_MAPPER_CACHE.get(entityClass);
+			Class<?> mapper = ref.get();
+			if (mapper == null) {
+				mapper = resolveEntityMapperUncached(entityClass, field);
+				if (mapper != null) {
+					ref.compareAndSet(null, mapper);
+				}
 			}
-		});
-		if (mapper != NO_MAPPER && declaredMappers.contains(mapper)) {
-			return mapper;
+			if (mapper != null && mapper != NO_MAPPER && declaredMappers.contains(mapper)) {
+				matched.add(mapper);
+			}
 		}
-		return null;
+		return matched;
 	}
 
-	private static Class<?> extractDbEntityClass(Field field) {
-		Class<?> fromRaw = extractDbEntityClassFromType(field.getType());
-		if (fromRaw != null) {
-			return fromRaw;
+	private static Class<?> resolveEntityMapperUncached(Class<?> entityClass, Field field) {
+		try {
+			Constructor<?> ctor = entityClass.getDeclaredConstructor();
+			if (!ctor.trySetAccessible()) {
+				log.warn("独立表实体无参构造受强封装限制无法解锁访问，跳过缓存 entity={} field={}",
+						entityClass.getName(), field.getName());
+				return null;
+			}
+			DbEntity sample = (DbEntity) ctor.newInstance();
+			Class<?> resolved = sample.getMapperClass();
+			return resolved != null ? resolved : NO_MAPPER;
+		} catch (ReflectiveOperationException | RuntimeException e) {
+			rethrowIfInvariant(e);
+			// 解析异常不写入缓存，防止暂态失败永久毒化后续独立表审计
+			log.warn("解析独立表实体 Mapper 失败 entity={} field={}", entityClass.getName(), field.getName(), e);
+			return null;
 		}
-		return extractDbEntityClassFromType(field.getGenericType());
+	}
+
+	private static Set<Class<?>> extractDbEntityClasses(Field field) {
+		Set<Class<?>> classes = new LinkedHashSet<>();
+		collectDbEntityClassesFromType(field.getType(), classes);
+		collectDbEntityClassesFromType(field.getGenericType(), classes);
+		return classes;
 	}
 
 	/**
-	 * 递归解析原始类型、数组、泛型数组、通配符与多层嵌套泛型参数中的具体 {@link DbEntity} 子类。
+	 * 递归解析原始类型、数组、泛型数组、通配符与多层嵌套泛型参数中的全部具体 {@link DbEntity} 子类。
 	 */
-	private static Class<?> extractDbEntityClassFromType(Type type) {
+	private static void collectDbEntityClassesFromType(Type type, Set<Class<?>> out) {
 		if (type == null) {
-			return null;
+			return;
 		}
 		if (type instanceof Class<?> cls) {
 			if (cls.isArray()) {
-				return extractDbEntityClassFromType(cls.getComponentType());
+				collectDbEntityClassesFromType(cls.getComponentType(), out);
+				return;
 			}
 			if (DbEntity.class.isAssignableFrom(cls) && !Modifier.isAbstract(cls.getModifiers()) && !cls.isInterface()) {
-				return cls;
+				out.add(cls);
 			}
-			return null;
+			return;
 		}
 		if (type instanceof GenericArrayType genericArray) {
-			return extractDbEntityClassFromType(genericArray.getGenericComponentType());
+			collectDbEntityClassesFromType(genericArray.getGenericComponentType(), out);
+			return;
 		}
 		if (type instanceof WildcardType wildcard) {
 			for (Type upper : wildcard.getUpperBounds()) {
-				Class<?> matched = extractDbEntityClassFromType(upper);
-				if (matched != null) {
-					return matched;
-				}
+				collectDbEntityClassesFromType(upper, out);
 			}
 			for (Type lower : wildcard.getLowerBounds()) {
-				Class<?> matched = extractDbEntityClassFromType(lower);
-				if (matched != null) {
-					return matched;
-				}
+				collectDbEntityClassesFromType(lower, out);
 			}
-			return null;
+			return;
 		}
 		if (type instanceof ParameterizedType pt) {
-			Class<?> raw = extractDbEntityClassFromType(pt.getRawType());
-			if (raw != null) {
-				return raw;
-			}
+			collectDbEntityClassesFromType(pt.getRawType(), out);
 			for (Type arg : pt.getActualTypeArguments()) {
-				Class<?> matched = extractDbEntityClassFromType(arg);
-				if (matched != null) {
-					return matched;
-				}
+				collectDbEntityClassesFromType(arg, out);
 			}
 		}
-		return null;
 	}
 
 	private static boolean isOpaquePackageType(Class<?> type) {

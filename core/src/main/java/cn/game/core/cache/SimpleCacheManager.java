@@ -4,7 +4,6 @@ import java.io.Serializable;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.EnumMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -14,6 +13,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.TimeUnit;
@@ -57,16 +57,16 @@ public class SimpleCacheManager {
     private static volatile SimpleCacheManager instance;
     private static final Object INIT_LOCK = new Object();
 
-    // 每个类型一个 Caffeine 异步缓存
-    private final EnumMap<CacheDataType, AsyncCache<String, Object>> asyncCaches = new EnumMap<>(CacheDataType.class);
+    // 每个类型一个 Caffeine 异步缓存（使用 ConcurrentHashMap 满足单例线程安全规范）
+    private final Map<CacheDataType, AsyncCache<String, Object>> asyncCaches = new ConcurrentHashMap<>();
     // 对应的同步视图
-    private final EnumMap<CacheDataType, Cache<String, Object>> syncCaches = new EnumMap<>(CacheDataType.class);
+    private final Map<CacheDataType, Cache<String, Object>> syncCaches = new ConcurrentHashMap<>();
 
-    // 默认单 key 异步 loader
-    private final EnumMap<CacheDataType, Function<String, CompletionStage<Object>>> asyncLoaders = new EnumMap<>(CacheDataType.class);
+    // 默认单 key 异步 loader（registerLoader 可在运行期并发调用，ConcurrentHashMap 修复并发写隐患）
+    private final Map<CacheDataType, Function<String, CompletionStage<Object>>> asyncLoaders = new ConcurrentHashMap<>();
     // 默认批量异步 loader（按 Set keys 返回 Map）
-    private final EnumMap<CacheDataType, Function<Set<String>, CompletionStage<Map<String, Object>>>> bulkAsyncLoaders =
-            new EnumMap<>(CacheDataType.class);
+    private final Map<CacheDataType, Function<Set<String>, CompletionStage<Map<String, Object>>>> bulkAsyncLoaders =
+            new ConcurrentHashMap<>();
 
     // 异步执行器（把同步 loader 包装为异步）
     private final Executor asyncExecutor;

@@ -277,7 +277,18 @@ public class ProtocolSimulationService {
 					try {
 						traceRecord = RequestTraceService.getInstance().endForcedTrace(traceBuilder, finalErrorCode);
 					} catch (Throwable t) {
-						log.warn("结束强制Trace清理异常 playerId={}", playerId, t);
+						cn.game.core.guard.ArchitectureInvariantError found = cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
+						if (found != null) {
+							log.error("结束强制Trace触发架构不变量违背 playerId={} msg={} code={}",
+									playerId, finalMsgName, found.getInvariantCode(), found);
+							if (invariantError == null) {
+								invariantError = found;
+							} else if (invariantError != found) {
+								invariantError.addSuppressed(found);
+							}
+						} else {
+							log.warn("结束强制Trace清理异常 playerId={}", playerId, t);
+						}
 					}
 				}
 
@@ -332,6 +343,9 @@ public class ProtocolSimulationService {
 			return failResult(playerId, msgId, msgName, req.getSeq(),
 					ErrorMsgEnum.unknown.getId(), "协议在玩家邮箱内执行超时 (" + timeoutMs + "ms)", requestMessage, elapsedMs(startNs));
 		} catch (Exception e) {
+			if (e instanceof InterruptedException) {
+				Thread.currentThread().interrupt();
+			}
 			log.warn("协议模拟等待执行中断或异常 playerId={}", playerId, e);
 			return failResult(playerId, msgId, msgName, req.getSeq(),
 					ErrorMsgEnum.unknown.getId(), "执行中断: " + e.getMessage(), requestMessage, elapsedMs(startNs));

@@ -133,7 +133,7 @@ public final class FrozenBaselineStore {
 				throw new IllegalStateException("静态架构冻结基线包含未知 ruleId index=" + i, e);
 			}
 			String ownerClass = requireNonBlankNoWildcard(item, "ownerClass", i);
-			String memberSignature = requireNonBlank(item, "memberSignature", i);
+			String memberSignature = requireNonBlankNoWildcard(item, "memberSignature", i);
 			String targetSymbol = requireNonBlank(item, "targetSymbol", i);
 			if (targetSymbol.startsWith("INVALID_EXEMPT:")) {
 				throw new IllegalStateException("静态架构冻结基线严禁冻结非法豁免注解 INVALID_EXEMPT index=" + i
@@ -164,7 +164,7 @@ public final class FrozenBaselineStore {
 				}
 				rejectUnknownFields(item, ALLOWED_EXEMPT_FIELDS, "approvedExempts", i, source);
 				String ownerClass = requireNonBlankNoWildcard(item, "ownerClass", i);
-				String memberSignature = requireNonBlank(item, "memberSignature", i);
+				String memberSignature = requireNonBlankNoWildcard(item, "memberSignature", i);
 				String reason = requireNonBlank(item, "reason", i);
 				if (reason.length() < 10
 						|| ArchitectureBytecodeScanner.PLACEHOLDER_EXEMPT_REASONS.contains(reason.toLowerCase(Locale.ROOT))) {

@@ -118,25 +118,29 @@ public final class ModuleMailboxGuardInstaller {
 				}
 				RetransformResult result;
 				int wovenCount;
-				int transformFailureCount;
+				int moduleFailureCount;
+				int otherFailureCount;
 				transformer.beginInstallTracking();
 				try {
 					result = retransformLoadedModuleSubclasses(inst);
 				} finally {
 					wovenCount = transformer.getInstallWovenCount();
-					transformFailureCount = transformer.getInstallFailureCount();
+					moduleFailureCount = transformer.getInstallModuleFailureCount();
+					otherFailureCount = transformer.getInstallOtherFailureCount();
 					transformer.endInstallTracking();
 				}
+				int transformFailureCount = moduleFailureCount + otherFailureCount;
 				attempted = true;
 				waitingBackoff = false;
 				boolean allFailedByException = result.candidateCount > 0 && result.succeededCount == 0;
-				boolean allRelevantFailedInTransform = transformFailureCount > 0 && wovenCount == 0;
+				// 仅在 BasePlayerModule 子类自身发生转换异常且真实织入数为 0 时判定熔断，避免早启动期单个无关业务类解析异常误卸载整个守卫
+				boolean allRelevantFailedInTransform = moduleFailureCount > 0 && wovenCount == 0;
 				if (allFailedByException || allRelevantFailedInTransform) {
 					inst.removeTransformer(transformer);
 					registeredTransformer = null;
 					HotUpdateInstrumentationBridge.setPostCaptureRetransformPredicate(null);
-					log.warn("模块串行域字节码守卫重转换全部失败，已移除转换器 candidates={} succeeded={} failed={} woven={} transformFailures={}",
-							result.candidateCount, result.succeededCount, result.failedCount, wovenCount, transformFailureCount);
+					log.warn("模块串行域字节码守卫重转换全部失败，已移除转换器 candidates={} succeeded={} failed={} woven={} moduleFailures={} otherFailures={}",
+							result.candidateCount, result.succeededCount, result.failedCount, wovenCount, moduleFailureCount, otherFailureCount);
 					return false;
 				}
 				instrumented = true;
@@ -144,8 +148,8 @@ public final class ModuleMailboxGuardInstaller {
 				HotUpdateInstrumentationBridge.setPostCaptureRetransformPredicate(
 						clazz -> instrumented && clazz != null && isRetransformTargetClass(clazz));
 				if (result.failedCount > 0 || transformFailureCount > 0) {
-					log.warn("模块串行域字节码守卫安装完成（部分类重转换失败） succeeded={} failed={} candidates={} woven={} transformFailures={}",
-							result.succeededCount, result.failedCount, result.candidateCount, wovenCount, transformFailureCount);
+					log.warn("模块串行域字节码守卫安装完成（部分类重转换失败） succeeded={} failed={} candidates={} woven={} moduleFailures={} otherFailures={}",
+							result.succeededCount, result.failedCount, result.candidateCount, wovenCount, moduleFailureCount, otherFailureCount);
 				} else {
 					log.info("模块串行域字节码守卫安装完成 retransformedClasses={} wovenClasses={}",
 							result.succeededCount, wovenCount);
@@ -303,6 +307,7 @@ public final class ModuleMailboxGuardInstaller {
 				jos.flush();
 			}
 			applyStrictPosixPermissions(stagingJar, false);
+			verifyNoGroupOrWorldWriteIfPosix(stagingJar);
 			try {
 				try {
 					Files.move(stagingJar, targetJar, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
@@ -477,8 +482,11 @@ public final class ModuleMailboxGuardInstaller {
 	}
 
 	private static boolean isRetransformTargetClass(Class<?> clazz) {
+		if (clazz == BasePlayerModule.class) {
+			return false;
+		}
 		String internalName = clazz.getName().replace('.', '/');
-		// 与 ModuleFieldAccessTransformer.transform 保持完全一致的过滤范围，并跳过生产守卫类自身
+		// 与 ModuleFieldAccessTransformer.transform 保持完全一致的过滤范围，并跳过基类与生产守卫类自身
 		return internalName.startsWith(ModuleFieldAccessTransformer.TARGET_PACKAGE_PREFIX_INTERNAL)
 				&& !ModuleFieldAccessTransformer.isProductionGuardClass(internalName);
 	}

@@ -2524,6 +2524,8 @@ public class RuntimeArchitectureGuardTest {
 						"GuardProbeModule 必须命中热更新抓包后的守卫重织判定");
 				Assertions.assertFalse(postCapturePredicate.test(ModuleFieldAccessGuard.class),
 						"生产守卫类本身不应触发热更新抓包后的守卫重织");
+				Assertions.assertFalse(postCapturePredicate.test(BasePlayerModule.class),
+						"BasePlayerModule 基类不应触发热更新抓包后的守卫重织");
 
 				cn.game.core.hotupdate.HotUpdateInstrumentationBridge.ProbeResult hotProbe =
 						cn.game.core.hotupdate.HotUpdateInstrumentationBridge.probeAgent();
@@ -2540,15 +2542,23 @@ public class RuntimeArchitectureGuardTest {
 							}),
 							"热更新 captureCurrentBytecode 完成后必须立即恢复 GuardProbeModule 的串行域守卫");
 				} else if (cn.game.core.guard.DynamicGuardAgentBridge.getInstrumentation() != null) {
-					// 自挂载场景：完整模拟 CAPTURING_RAW_BYTECODE 置位重转换 -> 恢复标志 -> 触发恢复重转换
+					// 自挂载场景：完整模拟按类粒度 CAPTURING_RAW_BYTECODE 置位重转换 -> 同线程其他类不受影响 -> 恢复标志并触发重织
 					java.lang.instrument.Instrumentation dynInst = cn.game.core.guard.DynamicGuardAgentBridge.getInstrumentation();
 					Field flagField = cn.game.core.hotupdate.HotUpdateInstrumentationBridge.class
 							.getDeclaredField("CAPTURING_RAW_BYTECODE");
 					flagField.setAccessible(true);
 					@SuppressWarnings("unchecked")
-					ThreadLocal<Boolean> capturingFlag = (ThreadLocal<Boolean>) flagField.get(null);
-					capturingFlag.set(Boolean.TRUE);
+					ThreadLocal<Map<Class<?>, Integer>> capturingFlag = (ThreadLocal<Map<Class<?>, Integer>>) flagField.get(null);
+					Map<Class<?>, Integer> active = new java.util.IdentityHashMap<>();
+					active.put(GuardProbeModule.class, 1);
+					capturingFlag.set(active);
 					try {
+						Assertions.assertTrue(cn.game.core.hotupdate.HotUpdateInstrumentationBridge.isCapturingRawBytecode(GuardProbeModule.class),
+								"目标类在抓取窗口内必须判定为 bypass");
+						Assertions.assertFalse(cn.game.core.hotupdate.HotUpdateInstrumentationBridge.isCapturingRawBytecode(null),
+								"首次类加载（classBeingRedefined=null）不得受同线程抓包标记影响");
+						Assertions.assertFalse(cn.game.core.hotupdate.HotUpdateInstrumentationBridge.isCapturingRawBytecode(ShopHandler.class),
+								"同线程其他无关类不得受目标类抓包标记影响");
 						dynInst.retransformClasses(GuardProbeModule.class);
 					} finally {
 						capturingFlag.remove();
@@ -2740,8 +2750,133 @@ public class RuntimeArchitectureGuardTest {
 			} finally {
 				RequestInvariantAuditor.endRequestAndVerify(r9Session, null);
 			}
+
+			// 13) 第十轮回归：早启动期无关业务类转换异常不得误卸载守卫、hasAnyRewardInfoField 缓存一致性、
+			//     多实体泛型独立表字段全覆盖
+			Field instFlagR10 = ModuleMailboxGuardInstaller.class.getDeclaredField("instrumented");
+			instFlagR10.setAccessible(true);
+			Field regTransR10 = ModuleMailboxGuardInstaller.class.getDeclaredField("registeredTransformer");
+			regTransR10.setAccessible(true);
+			boolean savedInstR10 = instFlagR10.getBoolean(null);
+			ModuleFieldAccessTransformer savedTransR10 = (ModuleFieldAccessTransformer) regTransR10.get(null);
+			try {
+				instFlagR10.setBoolean(null, false);
+				regTransR10.set(null, null);
+				ModuleMailboxGuardInstaller.resetAttachStateForTest();
+				AtomicInteger removedOnOtherErr = new AtomicInteger(0);
+				java.util.concurrent.atomic.AtomicReference<java.lang.instrument.ClassFileTransformer> capturedR10 =
+						new java.util.concurrent.atomic.AtomicReference<>();
+				java.lang.instrument.Instrumentation fakeInstR10 = (java.lang.instrument.Instrumentation) java.lang.reflect.Proxy.newProxyInstance(
+						java.lang.instrument.Instrumentation.class.getClassLoader(),
+						new Class<?>[] { java.lang.instrument.Instrumentation.class },
+						(proxy, method, args) -> switch (method.getName()) {
+							case "isRetransformClassesSupported", "isModifiableClass" -> true;
+							case "addTransformer" -> {
+								capturedR10.set((java.lang.instrument.ClassFileTransformer) args[0]);
+								yield null;
+							}
+							case "removeTransformer" -> {
+								removedOnOtherErr.incrementAndGet();
+								yield true;
+							}
+							case "getAllLoadedClasses" -> new Class<?>[] { ShopHandler.class };
+							case "retransformClasses" -> {
+								// 模拟早启动期无关外部业务类（非 BasePlayerModule 子类）解析异常且 wovenCount==0
+								capturedR10.get().transform(
+										ShopHandler.class.getClassLoader(),
+										ShopHandler.class.getName().replace('.', '/'),
+										ShopHandler.class,
+										null,
+										new byte[] { 0x01, 0x02, 0x03 });
+								yield null;
+							}
+							default -> null;
+						});
+				boolean installedR10 = ModuleMailboxGuardInstaller.installIfEligibleWithProbe(
+						() -> new ModuleMailboxGuardInstaller.AttachProbeResult(fakeInstR10, false));
+				Assertions.assertTrue(installedR10, "早启动期单个无关业务类解析异常不得误卸载整个字节码守卫");
+				Assertions.assertEquals(0, removedOnOtherErr.get(), "无关类异常不应移除已注册转换器");
+			} finally {
+				instFlagR10.setBoolean(null, savedInstR10);
+				regTransR10.set(null, savedTransR10);
+				ModuleMailboxGuardInstaller.resetAttachStateForTest();
+				if (savedInstR10) {
+					cn.game.core.hotupdate.HotUpdateInstrumentationBridge.setPostCaptureRetransformPredicate(
+							clazz -> ModuleMailboxGuardInstaller.isBytecodeGuardInstrumented()
+									&& clazz != null
+									&& clazz != BasePlayerModule.class
+									&& clazz.getName().startsWith("cn.game.games.")
+									&& !ModuleFieldAccessTransformer.isProductionGuardClass(clazz.getName().replace('.', '/')));
+				}
+			}
+
+			// RewardLedgerNormalizer.hasAnyRewardInfoField 重复查询缓存结果一致
+			com.google.protobuf.Descriptors.Descriptor hbDesc = PlayerHeartbeatRequest_01000005.getDescriptor();
+			Assertions.assertEquals(
+					RewardLedgerNormalizer.hasAnyRewardInfoField(hbDesc),
+					RewardLedgerNormalizer.hasAnyRewardInfoField(hbDesc));
+			com.google.protobuf.Descriptors.Descriptor rewardPushDesc = cn.game.protocol.protobuf.RewardMsg.RewardPush_55000501.getDescriptor();
+			Assertions.assertTrue(RewardLedgerNormalizer.hasAnyRewardInfoField(rewardPushDesc));
+			Assertions.assertTrue(RewardLedgerNormalizer.hasAnyRewardInfoField(rewardPushDesc));
+
+			// 多实体泛型独立表字段（Map<EntityA, EntityB>）必须同时被两个实体对应的 Mapper 接管
+			Round10MultiEntityModule multiMod = new Round10MultiEntityModule();
+			multiMod.initDefault(sandboxPlayer);
+			Map<Class<?>, Map<String, Object>> multiStandalone = PersistenceAuditSnapshotter.extractStandaloneByMapper(multiMod);
+			Assertions.assertTrue(multiStandalone.containsKey(MailMapper.class),
+					"Map<PackagePrivateDbEntity, Round10SecondDbEntity> 必须注册到首个实体 Mapper");
+			Assertions.assertTrue(multiStandalone.containsKey(cn.game.games.net.data.mapper.FriendMapper.class),
+					"Map<PackagePrivateDbEntity, Round10SecondDbEntity> 必须同时注册到第二个实体 Mapper");
 		} finally {
 			SandboxExecutionGuard.releaseSandboxPlayer(sandboxPlayer);
+		}
+	}
+
+	/** 第二种测试独立表实体（映射 FriendMapper，用于多实体泛型测试） */
+	public static class Round10SecondDbEntity implements cn.game.games.cache.base.DbEntity {
+		public Round10SecondDbEntity() {
+		}
+
+		@Override
+		public Object primaryKey() {
+			return 2L;
+		}
+
+		@Override
+		public Class<?> getMapperClass() {
+			return cn.game.games.net.data.mapper.FriendMapper.class;
+		}
+	}
+
+	/** 多实体泛型独立表测试模块 */
+	public static class Round10MultiEntityModule extends BasePlayerModule {
+		private transient Map<PackagePrivateDbEntity, Round10SecondDbEntity> dualEntityMap =
+				Map.of(new PackagePrivateDbEntity(), new Round10SecondDbEntity());
+
+		public Round10MultiEntityModule() {
+		}
+
+		@Override
+		public boolean alwaysStoreDataInStandaloneTable() {
+			return true;
+		}
+
+		@Override
+		protected Class<?>[] defaultDbMapperClass() {
+			return new Class<?>[] { MailMapper.class, cn.game.games.net.data.mapper.FriendMapper.class };
+		}
+
+		@Override
+		public void buildPlayerAllInfo(PlayerAllInfo.Builder builder) {
+		}
+
+		@Override
+		public EventTypeEnum[] getEventTypes() {
+			return null;
+		}
+
+		@Override
+		public void handleEvent(PlayerEvent event) {
 		}
 	}
 

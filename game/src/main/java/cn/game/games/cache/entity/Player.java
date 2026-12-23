@@ -403,7 +403,12 @@ public class Player {
 						goodsModules.put(goodsTypeEnum.getId(), goodsModule);
 					}
 				} catch (Exception e) {
-					e.printStackTrace();
+					cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(e);
+					if (invariant != null) {
+						log.error("初始化玩家模块触发架构不变量违背 module={} code={}", clazz.getName(), invariant.getInvariantCode(), invariant);
+						throw invariant;
+					}
+					log.error("初始化玩家模块失败 module={}", clazz.getName(), e);
 					throw new RuntimeException(e);
 				}
 			}
@@ -421,7 +426,12 @@ public class Player {
 						goodsModules.put(goodsTypeEnum.getId(), goodsModule);
 					}
 				} catch (Exception e) {
-					e.printStackTrace();
+					cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(e);
+					if (invariant != null) {
+						log.error("校验初始化玩家模块触发架构不变量违背 module={} code={}", clazz.getName(), invariant.getInvariantCode(), invariant);
+						throw invariant;
+					}
+					log.error("校验初始化玩家模块失败 module={}", clazz.getName(), e);
 					throw new RuntimeException(e);
 				}
 			}
