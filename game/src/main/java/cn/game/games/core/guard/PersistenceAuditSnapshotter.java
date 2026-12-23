@@ -10,6 +10,7 @@ import java.lang.reflect.Type;
 import java.lang.reflect.WildcardType;
 import java.time.temporal.TemporalAccessor;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collection;
 import java.util.Comparator;
@@ -21,7 +22,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.SortedMap;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Future;
@@ -143,7 +143,9 @@ public final class PersistenceAuditSnapshotter {
 			for (Class<?> cursor = module.getClass();
 					cursor != null && cursor != BasePlayerModule.class && cursor != Object.class;
 					cursor = cursor.getSuperclass()) {
-				for (Field field : cursor.getDeclaredFields()) {
+				Field[] declaredFields = cursor.getDeclaredFields();
+			Arrays.sort(declaredFields, Comparator.comparing(Field::getName));
+			for (Field field : declaredFields) {
 					int modifiers = field.getModifiers();
 					if (Modifier.isStatic(modifiers) || field.isSynthetic()) {
 						continue;
@@ -207,7 +209,9 @@ public final class PersistenceAuditSnapshotter {
 			for (Class<?> cursor = module.getClass();
 					cursor != null && cursor != BasePlayerModule.class && cursor != Object.class;
 					cursor = cursor.getSuperclass()) {
-				for (Field field : cursor.getDeclaredFields()) {
+				Field[] declaredFields = cursor.getDeclaredFields();
+			Arrays.sort(declaredFields, Comparator.comparing(Field::getName));
+			for (Field field : declaredFields) {
 					int modifiers = field.getModifiers();
 					if (Modifier.isStatic(modifiers) || field.isSynthetic()) {
 						continue;
@@ -327,10 +331,8 @@ public final class PersistenceAuditSnapshotter {
 	private static Map<String, Object> convertMap(Map<?, ?> map, int depth, IdentityHashMap<Object, Boolean> activeAncestors) {
 		Map<String, Object> result = new LinkedHashMap<>();
 		List<Map.Entry<?, ?>> entries = new ArrayList<>(map.entrySet());
-		// 非保序 Map 或超限需截断时按带类型标签的规范键字典序排序，防止 Integer(1)/String("1") 及 null/"null" 碰撞
-		if (entries.size() > MAX_ELEMENTS || (!(map instanceof LinkedHashMap<?, ?>) && !(map instanceof SortedMap<?, ?>))) {
-			entries.sort(Comparator.comparing(e -> formatTypedMapKey(e.getKey())));
-		}
+		// 统一按带类型标签的规范键字典序排序，确保嵌套 LinkedHashMap 插入顺序变化不会干扰截断摘要或 Set 排序
+		entries.sort(Comparator.comparing(e -> formatTypedMapKey(e.getKey())));
 		int count = 0;
 		long digest = 1469598103934665603L;
 		boolean truncated = false;
@@ -459,7 +461,9 @@ public final class PersistenceAuditSnapshotter {
 			if (isOpaquePackageType(cursor)) {
 				break;
 			}
-			for (Field field : cursor.getDeclaredFields()) {
+			Field[] declaredFields = cursor.getDeclaredFields();
+			Arrays.sort(declaredFields, Comparator.comparing(Field::getName));
+			for (Field field : declaredFields) {
 				int modifiers = field.getModifiers();
 				if (Modifier.isStatic(modifiers) || Modifier.isTransient(modifiers) || field.isSynthetic()) {
 					continue;

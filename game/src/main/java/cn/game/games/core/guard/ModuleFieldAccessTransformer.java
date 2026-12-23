@@ -46,6 +46,8 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 
 	/** 模块基类内部名 */
 	public static final String BASE_MODULE_INTERNAL = "cn/game/games/core/BasePlayerModule";
+	/** 运行时字节码织入与重转换统一扫描的业务包前缀 */
+	public static final String TARGET_PACKAGE_PREFIX_INTERNAL = "cn/game/games/";
 	/** 守卫钩子类描述符 */
 	private static final ClassDesc GUARD_CLASS_DESC = ClassDesc.of("cn.game.games.core.guard.ModuleFieldAccessGuard");
 	/** 守卫钩子方法签名 (Object, String, String) -> void */
@@ -62,7 +64,7 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 			"initial");
 
 	/** 缺失字节码元数据时的缓存哨兵 */
-	private static final ClassMeta UNKNOWN_META = new ClassMeta(null, Collections.emptySet(), true);
+	private static final ClassMeta UNKNOWN_META = new ClassMeta(null, Collections.emptySet());
 	/** 无类加载器（Bootstrap）时的缓存键 */
 	private static final ClassLoader BOOTSTRAP_SENTINEL = new ClassLoader(null) {
 	};
@@ -97,16 +99,20 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 		if (BASE_MODULE_INTERNAL.equals(className)) {
 			return null;
 		}
-		// 非生产态扫描 cn/game/games/ 下全部业务类，兜底拦截外部类直接读写非 private 模块字段；无匹配指令时返回 null
-		if (!className.startsWith("cn/game/games/")) {
+		// 非生产态扫描 cn/game/games/ 下全部业务类，兜底拦截外部类直接读写非 private 模块字段；预扫描无匹配直接返回 null
+		if (!className.startsWith(TARGET_PACKAGE_PREFIX_INTERNAL)) {
 			return null;
 		}
 		try {
 			ClassModel model = PARSER_CLASS_FILE.parse(classfileBuffer);
 			cacheParsedMeta(loader, className, model);
+			boolean isModuleSubclass = isBasePlayerModuleSubclass(loader, className);
+			if (!hasRelevantFieldAccess(loader, model, isModuleSubclass)) {
+				return null;
+			}
 			boolean[] modified = new boolean[] { false };
 			ClassTransform classTransform = ClassTransform.transformingMethods(
-					this::shouldTransformMethod,
+					method -> shouldTransformMethod(method, isModuleSubclass),
 					(methodBuilder, methodElement) -> {
 						if (methodElement instanceof java.lang.classfile.CodeModel codeModel) {
 							methodBuilder.transformCode(codeModel, new FieldGuardCodeTransform(loader, modified));
@@ -121,6 +127,44 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 			log.warn("字节码守卫转换类失败，已跳过 class={}", className, t);
 			return null;
 		}
+	}
+
+	/**
+	 * 只读预扫描当前类字节码，仅在至少存在一条命中 {@code BasePlayerModule} 子类非框架字段的
+	 * {@code PUTFIELD}/{@code GETFIELD} 指令时才触发完整的 {@code transformClass} 字节码重建。
+	 */
+	private boolean hasRelevantFieldAccess(ClassLoader loader, ClassModel model, boolean isModuleSubclass) {
+		for (MethodModel method : model.methods()) {
+			if (!shouldTransformMethod(method, isModuleSubclass)) {
+				continue;
+			}
+			Optional<java.lang.classfile.CodeModel> codeOpt = method.code();
+			if (codeOpt.isEmpty()) {
+				continue;
+			}
+			for (CodeElement elem : codeOpt.get()) {
+				if (!(elem instanceof FieldInstruction fieldInst)) {
+					continue;
+				}
+				Opcode opcode = fieldInst.opcode();
+				if (opcode != Opcode.PUTFIELD && opcode != Opcode.GETFIELD) {
+					continue;
+				}
+				String fieldOwner = fieldInst.owner().asInternalName();
+				if (!isBasePlayerModuleSubclass(loader, fieldOwner)) {
+					continue;
+				}
+				String fieldName = fieldInst.name().stringValue();
+				String fieldDesc = fieldInst.type().stringValue();
+				String declaringClass = resolveDeclaringClass(loader, fieldOwner, fieldName, fieldDesc);
+				if (BASE_MODULE_INTERNAL.equals(declaringClass)
+						|| (declaringClass == null && BASE_MODULE_FRAMEWORK_FIELDS.contains(fieldName))) {
+					continue;
+				}
+				return true;
+			}
+		}
+		return false;
 	}
 
 	private static ClassFile classFileFor(ClassLoader loader) {
@@ -142,14 +186,18 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 
 	/**
 	 * 判定目标方法是否需要织入字段访问守卫。
-	 * 跳过构造器、静态初始化块及编译器桥接方法，保留包含 {@code ACC_SYNTHETIC} 的 {@code lambda$*} 闭包方法体。
+	 * 跳过静态初始化块、桥接方法及模块子类自身构造器，保留外部类构造器及 {@code lambda$*} 闭包方法体。
 	 *
 	 * @param method 待检查方法模型
+	 * @param isModuleSubclass 当前类是否为 {@code BasePlayerModule} 子类
 	 * @return true 表示需要织入
 	 */
-	private boolean shouldTransformMethod(MethodModel method) {
+	private boolean shouldTransformMethod(MethodModel method, boolean isModuleSubclass) {
 		String methodName = method.methodName().stringValue();
-		if ("<init>".equals(methodName) || "<clinit>".equals(methodName)) {
+		if ("<clinit>".equals(methodName)) {
+			return false;
+		}
+		if ("<init>".equals(methodName) && isModuleSubclass) {
 			return false;
 		}
 		int flags = method.flags().flagsMask();
@@ -258,8 +306,21 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 	private void cacheParsedMeta(ClassLoader loader, String internalName, ClassModel model) {
 		ConcurrentHashMap<String, ClassMeta> cache = metaCache(loader);
 		ClassMeta parsed = extractMeta(model);
-		// 允许后续真实解析到的字节码元数据覆盖此前因资源缺失写入的 UNKNOWN_META 占位
-		cache.compute(internalName, (key, existing) -> (existing == null || existing == UNKNOWN_META) ? parsed : existing);
+		// 允许后续真实解析到的字节码元数据覆盖此前因资源缺失写入的 UNKNOWN_META 占位，并清理可能被毒化的 false 缓存
+		boolean[] replacedUnknown = new boolean[] { false };
+		cache.compute(internalName, (key, existing) -> {
+			if (existing == null) {
+				return parsed;
+			}
+			if (existing == UNKNOWN_META) {
+				replacedUnknown[0] = true;
+				return parsed;
+			}
+			return existing;
+		});
+		if (replacedUnknown[0]) {
+			subclassCache(loader).values().removeIf(Boolean.FALSE::equals);
+		}
 	}
 
 	private static ClassMeta extractMeta(ClassModel model) {
@@ -268,7 +329,7 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 		for (FieldModel field : model.fields()) {
 			fields.add(field.fieldName().stringValue() + ":" + field.fieldType().stringValue());
 		}
-		return new ClassMeta(superName, fields, false);
+		return new ClassMeta(superName, fields);
 	}
 
 	private static ConcurrentHashMap<String, ClassMeta> metaCache(ClassLoader loader) {
@@ -293,13 +354,10 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 		private final String superInternalName;
 		/** 当前类声明字段签名（name:desc）集合 */
 		private final Set<String> declaredFields;
-		/** 是否为未找到字节码资源的未知占位节点 */
-		private final boolean unknown;
 
-		private ClassMeta(String superInternalName, Set<String> declaredFields, boolean unknown) {
+		private ClassMeta(String superInternalName, Set<String> declaredFields) {
 			this.superInternalName = superInternalName;
 			this.declaredFields = declaredFields;
-			this.unknown = unknown;
 		}
 	}
 

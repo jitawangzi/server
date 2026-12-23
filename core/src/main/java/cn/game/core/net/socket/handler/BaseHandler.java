@@ -81,6 +81,11 @@ public abstract class BaseHandler implements Handler {
 						client.afterProcess(protocol);
 					}
 				}catch (Exception e) {
+					cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(e);
+					if (invariant != null) {
+						log.error("协议处理捕获被包装的架构不变量违背，原样重抛 msgId={}", HexUtil.toHexString(protocol.getMsgID()), invariant);
+						throw invariant;
+					}
 					int errorCode = ErrorMsgEnum.unknown.getId() ; 
 					String errorMsg = client + "run msg:" + HexUtil.toHexString(protocol.getMsgID()) + " err" + "data:" + protocol.getData(); 
 			        LogicException le = (e instanceof LogicException)

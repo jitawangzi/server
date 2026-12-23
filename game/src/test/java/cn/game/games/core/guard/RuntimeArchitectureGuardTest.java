@@ -1800,11 +1800,17 @@ public class RuntimeArchitectureGuardTest {
 				&& ModuleMailboxGuardInstaller.isBytecodeGuardInstrumented(),
 				"字节码守卫必须处于激活就绪状态");
 
-		// 1) nanoTime 限频初始值不得为 0L，且在 DEV WARN_ONLY 下独立 invariantCode 首次告警必须立即触发并写入时间戳
-		Field lastDevLogField = ModuleFieldAccessGuard.class.getDeclaredField("LAST_DEV_READ_LOG_NANOS");
-		lastDevLogField.setAccessible(true);
-		AtomicLong lastDevLog = (AtomicLong) lastDevLogField.get(null);
-		Assertions.assertNotEquals(0L, lastDevLog.get(), "DEV 限频时间戳不得硬编码初始化为 0L");
+		// 1) nanoTime 分桶限频初始值不得为 0L，且在 DEV WARN_ONLY 下独立 invariantCode 首次告警必须立即触发并写入时间戳
+		Field bucketsField = ModuleFieldAccessGuard.class.getDeclaredField("DEV_READ_LOG_BUCKETS");
+		bucketsField.setAccessible(true);
+		@SuppressWarnings("unchecked")
+		Map<String, ?> readLogBuckets = (Map<String, ?>) bucketsField.get(null);
+		for (Object bucket : readLogBuckets.values()) {
+			Field lastNanosField = bucket.getClass().getDeclaredField("lastLogNanos");
+			lastNanosField.setAccessible(true);
+			AtomicLong bucketLastNanos = (AtomicLong) lastNanosField.get(bucket);
+			Assertions.assertNotEquals(0L, bucketLastNanos.get(), "DEV 分桶限频时间戳不得硬编码初始化为 0L");
+		}
 		{
 			Field mapField = RequestInvariantAuditor.class.getDeclaredField("LAST_DEV_LOG_BY_CODE");
 			mapField.setAccessible(true);
@@ -2111,13 +2117,169 @@ public class RuntimeArchitectureGuardTest {
 			Assertions.assertFalse(daoRecordedMappers.contains(MailMapper.class),
 					"已关闭 RequestAuditSession 不得接受异步线程晚到写入");
 
-			// 8g) 负数奖励数量不得静默丢弃
+			// 8g) 负数奖励数量必须经 RequestInvariantAuditor.handleViolation 裁决（保留真实 playerId 并兼容 DEV WARN_ONLY）
 			RewardInfo negativeReward = RewardInfo.newBuilder()
 					.setAsset(AssetInfo.newBuilder().setId(Asset.gold.ID).setCount(-5).build()).build();
+			RequestInvariantAuditor.RequestAuditSession negFailSession =
+					RequestInvariantAuditor.beginRequest(new StaticOnlyExemptHandler(), sandboxPlayer, dummyProtocol);
+			RequestInvariantAuditor.markInvokerEntered(true);
 			ArchitectureInvariantError negErr = Assertions.assertThrows(ArchitectureInvariantError.class,
-					() -> RewardLedgerNormalizer.accumulateSingle(negativeReward, new HashMap<>()),
-					"负数奖励数量必须抛出 ArchitectureInvariantError 而非静默丢弃");
-			Assertions.assertEquals("REWARD_NEGATIVE_COUNT", negErr.getInvariantCode());
+					() -> RequestInvariantAuditor.recordCreditedRewards(GUARD_TEST_PLAYER_ID, List.of(negativeReward), OpType.Test, false),
+					"FAIL_FAST 模式下负数奖励数量必须经审计器抛出 ArchitectureInvariantError");
+			Assertions.assertEquals(RequestInvariantAuditor.CODE_REWARD_NEGATIVE_COUNT, negErr.getInvariantCode());
+			Assertions.assertEquals(GUARD_TEST_PLAYER_ID, negErr.getPlayerId(), "负奖励告警必须携带真实 playerId");
+			RequestInvariantAuditor.endRequestAndVerify(negFailSession, negErr);
+
+			// 8g-dev) DEV (WARN_ONLY) 模式下负奖励不得打崩请求
+			RunMode prevRunModeForNeg = ServerContext.getInstance().getRunMode();
+			String prevEnforcementForNeg = System.getProperty("game.guard.enforcement");
+			String prevReqModeForNeg = System.getProperty("game.guard.request.mode");
+			try {
+				System.setProperty(ServerContext.SERVER_RUN_MODE, RunMode.DEV.name());
+				ServerContext.getInstance().setRunMode();
+				System.clearProperty("game.guard.enforcement");
+				System.clearProperty("game.guard.request.mode");
+				RequestInvariantAuditor.RequestAuditSession negDevSession =
+						RequestInvariantAuditor.beginRequest(new StaticOnlyExemptHandler(), sandboxPlayer, dummyProtocol);
+				RequestInvariantAuditor.markInvokerEntered(true);
+				Assertions.assertDoesNotThrow(() -> {
+					RequestInvariantAuditor.recordCreditedRewards(GUARD_TEST_PLAYER_ID, List.of(negativeReward), OpType.Test, false);
+					RequestInvariantAuditor.endRequestAndVerify(negDevSession, null);
+				}, "DEV (WARN_ONLY) 模式下负奖励应仅告警而不中断请求");
+			} finally {
+				System.setProperty(ServerContext.SERVER_RUN_MODE, prevRunModeForNeg.name());
+				ServerContext.getInstance().setRunMode();
+				if (prevEnforcementForNeg == null) {
+					System.clearProperty("game.guard.enforcement");
+				} else {
+					System.setProperty("game.guard.enforcement", prevEnforcementForNeg);
+				}
+				if (prevReqModeForNeg == null) {
+					System.clearProperty("game.guard.request.mode");
+				} else {
+					System.setProperty("game.guard.request.mode", prevReqModeForNeg);
+				}
+			}
+
+			// 8i) BaseHandler#dispatch 必须穿透被 Exception 包装的 ArchitectureInvariantError（DC-10 边界 1）
+			cn.game.core.net.socket.handler.BaseHandler wrappingHandler = new cn.game.core.net.socket.handler.BaseHandler() {
+				@Override
+				protected void inititialize() {
+				}
+
+				@Override
+				protected int getModule() {
+					return 0x7e;
+				}
+			};
+			wrappingHandler.putInvoker(0x7e000001, (client, msg) -> {
+				throw new RuntimeException(new ArchitectureInvariantError("WRAPPED_TEST", GUARD_TEST_PLAYER_ID, "wrapped"));
+			});
+			cn.game.core.net.client.NetClient noopClient = new cn.game.core.net.client.NetClient() {
+				@Override
+				public boolean needProcess(cn.game.core.net.protocol.IProtocol<?> protocol) {
+					return true;
+				}
+
+				@Override
+				public void afterProcess(cn.game.core.net.protocol.IProtocol<?> protocol) {
+				}
+
+				@Override
+				public void sendProtocol(Object message) {
+				}
+
+				@Override
+				public void sendProtocol(Object message, int errorCode) {
+				}
+
+				@Override
+				public long getPlayerId() {
+					return GUARD_TEST_PLAYER_ID;
+				}
+
+				@Override
+				public void setPlayerId(long id) {
+				}
+
+				@Override
+				public String getSessionId() {
+					return "test-session";
+				}
+
+				@Override
+				public void setSessionId(String sessionId) {
+				}
+
+				@Override
+				public void setIp(String ip) {
+				}
+
+				@Override
+				public String getIp() {
+					return "127.0.0.1";
+				}
+
+				@Override
+				public boolean isActive() {
+					return true;
+				}
+
+				@Override
+				public void close() {
+				}
+			};
+			cn.game.core.net.protocol.IProtocol<Object> wrapProto = new cn.game.core.net.protocol.IProtocol<>() {
+				@Override
+				public int getMsgID() {
+					return 0x7e000001;
+				}
+
+				@Override
+				public String getMsgName() {
+					return "WrapProto";
+				}
+
+				@Override
+				public Object getData() {
+					return new Object();
+				}
+
+				@Override
+				public byte[] serializeData() {
+					return new byte[0];
+				}
+
+				@Override
+				public void deserializeData(byte[] data) {
+				}
+
+				@Override
+				public int getErrorCode() {
+					return 0;
+				}
+
+				@Override
+				public int getSeq() {
+					return 1;
+				}
+			};
+			ArchitectureInvariantError unwrapped = Assertions.assertThrows(ArchitectureInvariantError.class,
+					() -> wrappingHandler.dispatch(noopClient, wrapProto),
+					"BaseHandler#dispatch 必须穿透被 RuntimeException 包装的 ArchitectureInvariantError");
+			Assertions.assertEquals("WRAPPED_TEST", unwrapped.getInvariantCode());
+
+			// 8j) 嵌套 LinkedHashMap 插入顺序不同时快照必须完全等价（保证 _digest 与 Set 排序稳定）
+			Map<String, Object> lhmA = new java.util.LinkedHashMap<>();
+			lhmA.put("b", 2);
+			lhmA.put("a", 1);
+			Map<String, Object> lhmB = new java.util.LinkedHashMap<>();
+			lhmB.put("a", 1);
+			lhmB.put("b", 2);
+			Object snapLhmA = PersistenceAuditSnapshotter.toDeterministicSnapshot(lhmA, 0, new java.util.IdentityHashMap<>());
+			Object snapLhmB = PersistenceAuditSnapshotter.toDeterministicSnapshot(lhmB, 0, new java.util.IdentityHashMap<>());
+			Assertions.assertEquals(String.valueOf(snapLhmA), String.valueOf(snapLhmB),
+					"LinkedHashMap 快照字符串表示必须与插入顺序无关");
 
 			// 8h) 失败请求（errorCode != 0）若前半段已权威入账，必须检出 FAILED_REQUEST_PARTIAL_CREDIT
 			RequestInvariantAuditor.RequestAuditSession partialFailSession =

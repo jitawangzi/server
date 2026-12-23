@@ -104,6 +104,34 @@ public final class ArchitectureBytecodeScanner {
 			"Ljava/util/ArrayDeque;",
 			"Ljava/util/PriorityQueue;");
 
+	/** 常见容器接口描述符集合（需结合构造/静态初始化块判断实际赋予的实现类是否线程不安全） */
+	private static final Set<String> INTERFACE_CONTAINER_TYPES = Set.of(
+			"Ljava/util/Map;",
+			"Ljava/util/List;",
+			"Ljava/util/Set;",
+			"Ljava/util/Collection;",
+			"Ljava/util/Queue;",
+			"Ljava/util/Deque;");
+
+	/** 返回已知非线程安全可变容器的常见静态工厂方法 */
+	private static final Set<String> UNSAFE_CONTAINER_STATIC_FACTORIES = Set.of(
+			"com/google/common/collect/Maps.newHashMap",
+			"com/google/common/collect/Maps.newLinkedHashMap",
+			"com/google/common/collect/Maps.newTreeMap",
+			"com/google/common/collect/Maps.newIdentityHashMap",
+			"com/google/common/collect/Lists.newArrayList",
+			"com/google/common/collect/Lists.newLinkedList",
+			"com/google/common/collect/Sets.newHashSet",
+			"com/google/common/collect/Sets.newLinkedHashSet",
+			"com/google/common/collect/Sets.newTreeSet");
+
+	/** 需要额外检查默认/时区/Locale 构造器是否隐式读取系统时钟的 GregorianCalendar 构造器签名 */
+	private static final Set<String> NON_DETERMINISTIC_GREGORIAN_CTORS = Set.of(
+			"()V",
+			"(Ljava/util/TimeZone;)V",
+			"(Ljava/util/Locale;)V",
+			"(Ljava/util/TimeZone;Ljava/util/Locale;)V");
+
 	private static final Set<String> MUTABLE_ANY_CONTAINER_TYPES = Set.of(
 			"Ljava/util/Map;",
 			"Ljava/util/Set;",
@@ -289,6 +317,13 @@ public final class ArchitectureBytecodeScanner {
 		List<ArchViolation> violations = new ArrayList<>();
 		Map<String, String> dbEntityToMapper = buildDbEntityMapperMap(index);
 		Map<String, Set<String>> referencedTypesCache = new HashMap<>(index.size());
+		// 第一遍全局采集 @ArchitectureGuardExempt，修复抽象父类字段级豁免无法在子类扫描中生效的缺陷
+		Map<String, Set<String>> effectiveExemptRules = new HashMap<>();
+		for (ClassModel model : index.values()) {
+			String ownerClass = model.thisClass().asInternalName().replace('/', '.');
+			checkExemptAnnotations(model, ownerClass, approvedExemptRules, effectiveExemptRules, violations);
+		}
+		logStaleApprovedExempts(approvedExemptRules, effectiveExemptRules);
 
 		for (ClassModel model : index.values()) {
 			String internalName = model.thisClass().asInternalName();
@@ -296,8 +331,6 @@ public final class ArchitectureBytecodeScanner {
 			Set<String> allReferencedTypes = referencedTypesCache.computeIfAbsent(
 					internalName, ignored -> collectAllReferencedInternalTypes(model));
 
-			Map<String, Set<String>> effectiveExemptRules = new HashMap<>();
-			checkExemptAnnotations(model, ownerClass, approvedExemptRules, effectiveExemptRules, violations);
 			checkForbiddenApis(model, internalName, ownerClass, index, effectiveExemptRules, violations);
 			checkStatelessSingleton(model, internalName, ownerClass, index, effectiveExemptRules, violations);
 			checkCrossBoundary(model, ownerClass, index, allReferencedTypes, effectiveExemptRules, violations);
@@ -305,6 +338,23 @@ public final class ArchitectureBytecodeScanner {
 			checkProdTestIsolation(model, ownerClass, allReferencedTypes, effectiveExemptRules, violations);
 		}
 		return violations;
+	}
+
+	private static void logStaleApprovedExempts(
+			Map<String, Set<String>> approvedExemptRules,
+			Map<String, Set<String>> effectiveExemptRules) {
+		if (approvedExemptRules == null || approvedExemptRules.isEmpty()) {
+			return;
+		}
+		for (Map.Entry<String, Set<String>> entry : approvedExemptRules.entrySet()) {
+			String allowKey = entry.getKey();
+			Set<String> effective = effectiveExemptRules.get(allowKey);
+			for (String approvedRule : entry.getValue()) {
+				if (effective == null || !effective.contains(approvedRule)) {
+					log.info("[ARCH_EXEMPT_STALE] allowKey={} rule={}", allowKey, approvedRule);
+				}
+			}
+		}
 	}
 
 	private static boolean isExempted(
@@ -493,8 +543,10 @@ public final class ArchitectureBytecodeScanner {
 			violations.add(new ArchViolation(
 					GuardRuleId.ARCH_FORBIDDEN_API, ownerClass, memberSig, target,
 					"禁止直接调用 System.currentTimeMillis()，业务时间请改用 DateUtil.currentTimeMillis()"));
-		} else if (("java/util/Date".equals(targetOwner) || "java/util/GregorianCalendar".equals(targetOwner))
-				&& "<init>".equals(name) && "()V".equals(desc) && !isDateUtil) {
+		} else if (("java/util/Date".equals(targetOwner) && "<init>".equals(name) && "()V".equals(desc)
+				|| "java/util/GregorianCalendar".equals(targetOwner) && "<init>".equals(name)
+						&& NON_DETERMINISTIC_GREGORIAN_CTORS.contains(desc))
+				&& !isDateUtil) {
 			violations.add(new ArchViolation(
 					GuardRuleId.ARCH_FORBIDDEN_API, ownerClass, memberSig, target,
 					"禁止直接 new Date()/GregorianCalendar()，请改用 cn.game.util.DateUtil"));
@@ -512,11 +564,17 @@ public final class ArchitectureBytecodeScanner {
 			violations.add(new ArchViolation(
 					GuardRuleId.ARCH_FORBIDDEN_API, ownerClass, memberSig, target,
 					"禁止直接调用 Clock.system*()，请改用 cn.game.util.DateUtil"));
-		} else if (("java/util/Random".equals(targetOwner) || "java/security/SecureRandom".equals(targetOwner))
+		} else if (("java/util/Random".equals(targetOwner)
+				|| "java/security/SecureRandom".equals(targetOwner)
+				|| "java/util/SplittableRandom".equals(targetOwner))
 				&& "<init>".equals(name) && !isRnd) {
 			violations.add(new ArchViolation(
 					GuardRuleId.ARCH_FORBIDDEN_API, ownerClass, memberSig, target,
-					"禁止直接 new Random()/SecureRandom()，请改用 cn.game.util.Rnd"));
+					"禁止直接 new Random()/SecureRandom()/SplittableRandom()，请改用 cn.game.util.Rnd"));
+		} else if ("java/util/random/RandomGenerator".equals(targetOwner) && "getDefault".equals(name) && !isRnd) {
+			violations.add(new ArchViolation(
+					GuardRuleId.ARCH_FORBIDDEN_API, ownerClass, memberSig, target,
+					"禁止直接调用 RandomGenerator.getDefault()，请改用 cn.game.util.Rnd"));
 		} else if ("java/lang/Math".equals(targetOwner) && "random".equals(name) && !isRnd) {
 			violations.add(new ArchViolation(
 					GuardRuleId.ARCH_FORBIDDEN_API, ownerClass, memberSig, target,
@@ -566,23 +624,65 @@ public final class ArchitectureBytecodeScanner {
 		if (!isHandler && !isSingletonManagerOrService) {
 			return;
 		}
+		String selfDesc = "L" + internalName + ";";
+		Set<String> unsafeInitAssignedFields = findUnsafeInterfaceContainerAssignments(model, internalName, "<init>", false);
+		Set<String> unsafeClinitAssignedFields = findUnsafeInterfaceContainerAssignments(model, internalName, "<clinit>", true);
 		for (FieldModel field : model.fields()) {
 			int fieldFlags = field.flags().flagsMask();
-			if ((fieldFlags & ClassFile.ACC_STATIC) != 0) {
+			if ((fieldFlags & ClassFile.ACC_SYNTHETIC) != 0) {
 				continue;
 			}
+			String fieldName = field.fieldName().stringValue();
 			String fieldDesc = field.fieldType().stringValue();
 			if (STATELESS_FIELD_TYPES.contains(fieldDesc)) {
+				continue;
+			}
+			boolean isStatic = (fieldFlags & ClassFile.ACC_STATIC) != 0;
+			boolean isFinal = (fieldFlags & ClassFile.ACC_FINAL) != 0;
+			if (isStatic) {
+				if (selfDesc.equals(fieldDesc) || "serialVersionUID".equals(fieldName)) {
+					continue;
+				}
+				String memberSig = fieldName + ":" + fieldDesc;
+				if (isFinal) {
+					boolean unsafeContainer = MUTABLE_UNSAFE_CONTAINER_TYPES.contains(fieldDesc)
+							|| (INTERFACE_CONTAINER_TYPES.contains(fieldDesc) && unsafeClinitAssignedFields.contains(memberSig));
+					if (!unsafeContainer) {
+						continue;
+					}
+					if (isExempted(effectiveExemptRules, ownerClass, memberSig, GuardRuleId.ARCH_STATELESS_SINGLETON)) {
+						continue;
+					}
+					violations.add(new ArchViolation(
+							GuardRuleId.ARCH_STATELESS_SINGLETON,
+							ownerClass,
+							memberSig,
+							"FINAL_MUTABLE_UNSAFE_CONTAINER:" + memberSig,
+							"单例禁止持有非线程安全可变 static final 容器字段，请改用 ConcurrentHashMap 或不可变集合"));
+					continue;
+				}
+				if (isExempted(effectiveExemptRules, ownerClass, memberSig, GuardRuleId.ARCH_STATELESS_SINGLETON)) {
+					continue;
+				}
+				violations.add(new ArchViolation(
+						GuardRuleId.ARCH_STATELESS_SINGLETON,
+						ownerClass,
+						memberSig,
+						"MUTABLE_STATIC_FIELD:" + memberSig,
+						"单例 Handler/Manager/Service/Spring Bean 禁止持有可变非 final static 字段"));
 				continue;
 			}
 			if (hasAnyAnnotation(field.findAttribute(Attributes.runtimeVisibleAnnotations()), INJECT_FIELD_ANNOTATIONS)) {
 				continue;
 			}
-			boolean isFinal = (fieldFlags & ClassFile.ACC_FINAL) != 0;
-			if (isFinal && !MUTABLE_UNSAFE_CONTAINER_TYPES.contains(fieldDesc)) {
-				continue;
+			String memberSig = fieldName + ":" + fieldDesc;
+			if (isFinal) {
+				boolean unsafeContainer = MUTABLE_UNSAFE_CONTAINER_TYPES.contains(fieldDesc)
+						|| (INTERFACE_CONTAINER_TYPES.contains(fieldDesc) && unsafeInitAssignedFields.contains(memberSig));
+				if (!unsafeContainer) {
+					continue;
+				}
 			}
-			String memberSig = field.fieldName().stringValue() + ":" + fieldDesc;
 			if (isExempted(effectiveExemptRules, ownerClass, memberSig, GuardRuleId.ARCH_STATELESS_SINGLETON)) {
 				continue;
 			}
@@ -595,6 +695,68 @@ public final class ArchitectureBytecodeScanner {
 					isFinal ? "单例禁止持有非线程安全可变 final 容器字段，请改用 ConcurrentHashMap 等并发安全容器"
 							: "单例 Handler/Manager/Service/Spring Bean 禁止持有可变非 final 实例字段"));
 		}
+	}
+
+	/**
+	 * 扫描指定构造或静态初始化方法（{@code <init>} 或 {@code <clinit>}）中向本类接口型容器字段赋值的
+	 * {@code PUTFIELD}/{@code PUTSTATIC} 指令，识别直接赋予非线程安全可变容器实现或工厂调用的字段签名。
+	 */
+	private static Set<String> findUnsafeInterfaceContainerAssignments(
+			ClassModel model,
+			String internalName,
+			String methodName,
+			boolean staticFields) {
+		Set<String> unsafeFields = new HashSet<>();
+		Opcode storeOpcode = staticFields ? Opcode.PUTSTATIC : Opcode.PUTFIELD;
+		for (MethodModel method : model.methods()) {
+			if (!methodName.equals(method.methodName().stringValue())) {
+				continue;
+			}
+			Optional<CodeModel> codeOpt = method.code();
+			if (codeOpt.isEmpty()) {
+				continue;
+			}
+			List<Instruction> instructions = extractInstructions(codeOpt.get());
+			for (int i = 0; i < instructions.size(); i++) {
+				if (!(instructions.get(i) instanceof FieldInstruction fi) || fi.opcode() != storeOpcode) {
+					continue;
+				}
+				if (!internalName.equals(fi.owner().asInternalName())) {
+					continue;
+				}
+				String fieldDesc = fi.type().stringValue();
+				if (!INTERFACE_CONTAINER_TYPES.contains(fieldDesc)) {
+					continue;
+				}
+				if (isImmediateUnsafeContainerProducer(instructions, i)) {
+					unsafeFields.add(fi.name().stringValue() + ":" + fieldDesc);
+				}
+			}
+		}
+		return unsafeFields;
+	}
+
+	private static boolean isImmediateUnsafeContainerProducer(List<Instruction> instructions, int storeIndex) {
+		for (int j = storeIndex - 1; j >= 0; j--) {
+			Instruction prev = instructions.get(j);
+			if (prev instanceof java.lang.classfile.instruction.TypeCheckInstruction tci
+					&& tci.opcode() == Opcode.CHECKCAST) {
+				continue;
+			}
+			if (prev instanceof InvokeInstruction ii) {
+				String owner = ii.owner().asInternalName();
+				String name = ii.name().stringValue();
+				if (ii.opcode() == Opcode.INVOKESPECIAL && "<init>".equals(name)) {
+					return MUTABLE_UNSAFE_CONTAINER_TYPES.contains("L" + owner + ";");
+				}
+				if (ii.opcode() == Opcode.INVOKESTATIC) {
+					return UNSAFE_CONTAINER_STATIC_FACTORIES.contains(owner + "." + name);
+				}
+				return false;
+			}
+			return false;
+		}
+		return false;
 	}
 
 	private static boolean isSingletonManagerOrService(ClassModel model, String internalName, Map<String, ClassModel> index) {

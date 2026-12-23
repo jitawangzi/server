@@ -4349,6 +4349,13 @@
     "reason" : "历史存量冻结，禁止扩容"
   }, {
     "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.core.base.ActiveServerListManager",
+    "memberSignature" : "serverListeners:Ljava/util/Set;",
+    "targetSymbol" : "FINAL_MUTABLE_UNSAFE_CONTAINER:serverListeners:Ljava/util/Set;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
     "ownerClass" : "cn.game.core.base.ServerListManager",
     "memberSignature" : "serverListMap:Ljava/util/Map;",
     "targetSymbol" : "MUTABLE_INSTANCE_FIELD:serverListMap:Ljava/util/Map;",
@@ -4359,6 +4366,13 @@
     "ownerClass" : "cn.game.core.execute.TaskExecutorService",
     "memberSignature" : "mailboxCleanFuture:Ljava/util/concurrent/ScheduledFuture;",
     "targetSymbol" : "MUTABLE_INSTANCE_FIELD:mailboxCleanFuture:Ljava/util/concurrent/ScheduledFuture;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.core.net.socket.controller.DispatcherImpl",
+    "memberSignature" : "MODULE_HANDLERS:Ljava/util/Map;",
+    "targetSymbol" : "FINAL_MUTABLE_UNSAFE_CONTAINER:MODULE_HANDLERS:Ljava/util/Map;",
     "maxAllowedCount" : 1,
     "reason" : "历史存量冻结，禁止扩容"
   }, {
@@ -4415,6 +4429,41 @@
     "ownerClass" : "cn.game.core.task.TaskManager",
     "memberSignature" : "workerExecutor:Ljava/util/concurrent/ExecutorService;",
     "targetSymbol" : "MUTABLE_INSTANCE_FIELD:workerExecutor:Ljava/util/concurrent/ExecutorService;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.games.core.clazz.ClassManager",
+    "memberSignature" : "activityClass:Ljava/util/Map;",
+    "targetSymbol" : "FINAL_MUTABLE_UNSAFE_CONTAINER:activityClass:Ljava/util/Map;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.games.core.clazz.ClassManager",
+    "memberSignature" : "conditionClass:Ljava/util/Map;",
+    "targetSymbol" : "FINAL_MUTABLE_UNSAFE_CONTAINER:conditionClass:Ljava/util/Map;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.games.core.clazz.ClassManager",
+    "memberSignature" : "conditionClassInstanceCache:Ljava/util/Map;",
+    "targetSymbol" : "FINAL_MUTABLE_UNSAFE_CONTAINER:conditionClassInstanceCache:Ljava/util/Map;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.games.core.clazz.ClassManager",
+    "memberSignature" : "playerActivityClass:Ljava/util/Map;",
+    "targetSymbol" : "FINAL_MUTABLE_UNSAFE_CONTAINER:playerActivityClass:Ljava/util/Map;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.games.core.clazz.ClassManager",
+    "memberSignature" : "serverActivityClass:Ljava/util/Map;",
+    "targetSymbol" : "FINAL_MUTABLE_UNSAFE_CONTAINER:serverActivityClass:Ljava/util/Map;",
     "maxAllowedCount" : 1,
     "reason" : "历史存量冻结，禁止扩容"
   }, {
@@ -4504,8 +4553,22 @@
   }, {
     "ruleId" : "ARCH_STATELESS_SINGLETON",
     "ownerClass" : "cn.game.games.net.game.gm.GmDispatcher",
+    "memberSignature" : "actionsById:Ljava/util/Map;",
+    "targetSymbol" : "FINAL_MUTABLE_UNSAFE_CONTAINER:actionsById:Ljava/util/Map;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.games.net.game.gm.GmDispatcher",
     "memberSignature" : "applicationContext:Lorg/springframework/context/ApplicationContext;",
     "targetSymbol" : "MUTABLE_INSTANCE_FIELD:applicationContext:Lorg/springframework/context/ApplicationContext;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.games.net.game.gm.GmDispatcher",
+    "memberSignature" : "groups:Ljava/util/Set;",
+    "targetSymbol" : "FINAL_MUTABLE_UNSAFE_CONTAINER:groups:Ljava/util/Set;",
     "maxAllowedCount" : 1,
     "reason" : "历史存量冻结，禁止扩容"
   }, {
@@ -4632,6 +4695,13 @@
     "ownerClass" : "cn.game.games.net.gateway.GateClientManager",
     "memberSignature" : "clients:Ljava/util/concurrent/ConcurrentMap;",
     "targetSymbol" : "MUTABLE_INSTANCE_FIELD:clients:Ljava/util/concurrent/ConcurrentMap;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.login.net.clientpacket.vertx.wechat.WeChatCustomerServiceReq",
+    "memberSignature" : "testContentTxt:Ljava/lang/String;",
+    "targetSymbol" : "MUTABLE_STATIC_FIELD:testContentTxt:Ljava/lang/String;",
     "maxAllowedCount" : 1,
     "reason" : "历史存量冻结，禁止扩容"
   }, {

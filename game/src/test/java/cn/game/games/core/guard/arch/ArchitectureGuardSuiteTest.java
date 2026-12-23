@@ -739,6 +739,130 @@ public class ArchitectureGuardSuiteTest {
 				"cn.game.games.cache.entity.RelayNullEntity", "NULL_GET_MAPPER_CLASS", ""),
 				"必须检出经局部变量中转的恒 null getMapperClass()");
 
+		// 第五轮回归：接口型 final 容器（<init> new HashMap）、单例可变/unsafe static 字段、抽象父类字段豁免、GregorianCalendar(TimeZone)/SplittableRandom/RandomGenerator
+		Map<String, byte[]> round5Samples = new LinkedHashMap<>();
+		round5Samples.put("cn/game/games/net/game/module/sample/Round5BadApis",
+				CF.build(ClassDesc.of("cn.game.games.net.game.module.sample.Round5BadApis"), cb -> {
+					cb.withFlags(ClassFile.ACC_PUBLIC);
+					cb.withMethodBody("bad", MethodTypeDesc.ofDescriptor("()V"), ClassFile.ACC_PUBLIC, code -> {
+						code.new_(ClassDesc.of("java.util.GregorianCalendar"));
+						code.dup();
+						code.aconst_null();
+						code.invokespecial(ClassDesc.of("java.util.GregorianCalendar"), "<init>",
+								MethodTypeDesc.ofDescriptor("(Ljava/util/TimeZone;)V"));
+						code.pop();
+						code.new_(ClassDesc.of("java.util.SplittableRandom"));
+						code.dup();
+						code.invokespecial(ClassDesc.of("java.util.SplittableRandom"), "<init>",
+								MethodTypeDesc.ofDescriptor("()V"));
+						code.pop();
+						code.invokestatic(ClassDesc.of("java.util.random.RandomGenerator"), "getDefault",
+								MethodTypeDesc.ofDescriptor("()Ljava/util/random/RandomGenerator;"), true);
+						code.pop();
+						code.return_();
+					});
+				}));
+		round5Samples.put("cn/game/games/net/game/helper/Round5BadSingleton",
+				CF.build(ClassDesc.of("cn.game.games.net.game.helper.Round5BadSingleton"), cb -> {
+					cb.withFlags(ClassFile.ACC_PUBLIC);
+					cb.with(RuntimeVisibleAnnotationsAttribute.of(
+							Annotation.of(ClassDesc.of("org.springframework.stereotype.Service"), List.of())));
+					cb.withField("ifaceCache", ClassDesc.of("java.util.Map"), ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+					cb.withField("staticCounter", ClassDesc.ofDescriptor("I"), ClassFile.ACC_PRIVATE | ClassFile.ACC_STATIC);
+					cb.withField("staticUnsafeMap", ClassDesc.of("java.util.HashMap"),
+							ClassFile.ACC_PRIVATE | ClassFile.ACC_STATIC | ClassFile.ACC_FINAL);
+					cb.withMethodBody("<init>", MethodTypeDesc.ofDescriptor("()V"), ClassFile.ACC_PUBLIC, code -> {
+						code.aload(0);
+						code.invokespecial(ClassDesc.of("java.lang.Object"), "<init>", MethodTypeDesc.ofDescriptor("()V"));
+						code.aload(0);
+						code.new_(ClassDesc.of("java.util.HashMap"));
+						code.dup();
+						code.invokespecial(ClassDesc.of("java.util.HashMap"), "<init>", MethodTypeDesc.ofDescriptor("()V"));
+						code.putfield(ClassDesc.of("cn.game.games.net.game.helper.Round5BadSingleton"),
+								"ifaceCache", ClassDesc.of("java.util.Map"));
+						code.return_();
+					});
+				}));
+		// 抽象父类字段级豁免应能覆盖子类的独立表隔离检查（两遍全局豁免扫描回归）
+		round5Samples.put("cn/game/games/core/BasePlayerModule",
+				CF.build(ClassDesc.of("cn.game.games.core.BasePlayerModule"), cb -> {
+					cb.withFlags(ClassFile.ACC_PUBLIC | ClassFile.ACC_ABSTRACT);
+					cb.withMethodBody("<init>", MethodTypeDesc.ofDescriptor("()V"), ClassFile.ACC_PUBLIC, code -> {
+						code.aload(0);
+						code.invokespecial(ClassDesc.of("java.lang.Object"), "<init>", MethodTypeDesc.ofDescriptor("()V"));
+						code.return_();
+					});
+				}));
+		round5Samples.put("cn/game/games/cache/base/DbEntity",
+				CF.build(ClassDesc.of("cn.game.games.cache.base.DbEntity"), cb -> cb.withFlags(ClassFile.ACC_PUBLIC | ClassFile.ACC_INTERFACE | ClassFile.ACC_ABSTRACT)));
+		round5Samples.put("cn/game/games/cache/entity/Round5Entity",
+				CF.build(ClassDesc.of("cn.game.games.cache.entity.Round5Entity"), cb -> {
+					cb.withFlags(ClassFile.ACC_PUBLIC);
+					cb.withInterfaceSymbols(ClassDesc.of("cn.game.games.cache.base.DbEntity"));
+					cb.withMethodBody("getMapperClass", MethodTypeDesc.ofDescriptor("()Ljava/lang/Class;"), ClassFile.ACC_PUBLIC, code -> {
+						code.ldc(ClassDesc.of("cn.game.games.cache.mapper.Round5Mapper"));
+						code.areturn();
+					});
+				}));
+		round5Samples.put("cn/game/games/net/game/module/sample/Round5ParentModule",
+				CF.build(ClassDesc.of("cn.game.games.net.game.module.sample.Round5ParentModule"), cb -> {
+					cb.withFlags(ClassFile.ACC_PUBLIC | ClassFile.ACC_ABSTRACT);
+					cb.withSuperclass(ClassDesc.of("cn.game.games.core.BasePlayerModule"));
+					cb.withField("inheritedEntity", ClassDesc.of("cn.game.games.cache.entity.Round5Entity"), fb -> {
+						fb.withFlags(ClassFile.ACC_PRIVATE);
+						fb.with(RuntimeVisibleAnnotationsAttribute.of(
+								Annotation.of(ClassDesc.of("cn.game.core.guard.ArchitectureGuardExempt"), List.of(
+										AnnotationElement.of("rules", AnnotationValue.ofArray(
+												List.of(AnnotationValue.ofString("ARCH_PERSISTENCE_WIRING")))),
+										AnnotationElement.of("reason", AnnotationValue.ofString("测试抽象父类字段级豁免生效逻辑"))))));
+					});
+					cb.withMethodBody("<init>", MethodTypeDesc.ofDescriptor("()V"), ClassFile.ACC_PUBLIC, code -> {
+						code.aload(0);
+						code.invokespecial(ClassDesc.of("cn.game.games.core.BasePlayerModule"), "<init>", MethodTypeDesc.ofDescriptor("()V"));
+						code.return_();
+					});
+				}));
+		round5Samples.put("cn/game/games/net/game/module/sample/Round5ChildModule",
+				CF.build(ClassDesc.of("cn.game.games.net.game.module.sample.Round5ChildModule"), cb -> {
+					cb.withFlags(ClassFile.ACC_PUBLIC);
+					cb.withSuperclass(ClassDesc.of("cn.game.games.net.game.module.sample.Round5ParentModule"));
+					cb.withMethodBody("<init>", MethodTypeDesc.ofDescriptor("()V"), ClassFile.ACC_PUBLIC, code -> {
+						code.aload(0);
+						code.invokespecial(ClassDesc.of("cn.game.games.net.game.module.sample.Round5ParentModule"), "<init>",
+								MethodTypeDesc.ofDescriptor("()V"));
+						code.return_();
+					});
+					cb.withMethodBody("alwaysStoreDataInStandaloneTable", MethodTypeDesc.ofDescriptor("()Z"), ClassFile.ACC_PUBLIC, code -> {
+						code.iconst_1();
+						code.ireturn();
+					});
+				}));
+		Map<String, Set<String>> round5Exempts = Map.of(
+				"cn.game.games.net.game.module.sample.Round5ParentModule|inheritedEntity:Lcn/game/games/cache/entity/Round5Entity;",
+				Set.of("ARCH_PERSISTENCE_WIRING"));
+		List<ArchViolation> round5Violations = ArchitectureBytecodeScanner.scanInMemory(round5Samples, round5Exempts);
+		Assertions.assertTrue(hasRuleTarget(round5Violations, GuardRuleId.ARCH_FORBIDDEN_API,
+				"cn.game.games.net.game.module.sample.Round5BadApis", "GregorianCalendar", "<init>"),
+				"必须检出 new GregorianCalendar(TimeZone)");
+		Assertions.assertTrue(hasRuleTarget(round5Violations, GuardRuleId.ARCH_FORBIDDEN_API,
+				"cn.game.games.net.game.module.sample.Round5BadApis", "SplittableRandom", "<init>"),
+				"必须检出 new SplittableRandom()");
+		Assertions.assertTrue(hasRuleTarget(round5Violations, GuardRuleId.ARCH_FORBIDDEN_API,
+				"cn.game.games.net.game.module.sample.Round5BadApis", "RandomGenerator", "getDefault"),
+				"必须检出 RandomGenerator.getDefault()");
+		Assertions.assertTrue(hasRuleTarget(round5Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+				"cn.game.games.net.game.helper.Round5BadSingleton", "FINAL_MUTABLE_UNSAFE_CONTAINER", "ifaceCache"),
+				"必须检出接口型 final Map 字段在 <init> 中赋值为 new HashMap()");
+		Assertions.assertTrue(hasRuleTarget(round5Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+				"cn.game.games.net.game.helper.Round5BadSingleton", "MUTABLE_STATIC_FIELD", "staticCounter"),
+				"必须检出单例非 final static 可变字段");
+		Assertions.assertTrue(hasRuleTarget(round5Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+				"cn.game.games.net.game.helper.Round5BadSingleton", "FINAL_MUTABLE_UNSAFE_CONTAINER", "staticUnsafeMap"),
+				"必须检出单例 static final HashMap 容器");
+		Assertions.assertFalse(hasRuleTarget(round5Violations, GuardRuleId.ARCH_PERSISTENCE_WIRING,
+				"cn.game.games.net.game.module.sample.Round5ChildModule", "inheritedEntity", ""),
+				"抽象父类声明的字段级合法豁免必须在子类独立表隔离检查中生效");
+
 		// FrozenBaselineStore 严格校验：重复键 / 未知字段 / 非法 maxAllowedCount / 未知规则 / 占位词理由
 		List<String> invalidBaselines = List.of(
 				"{\"schemaVersion\":\"1.0\",\"entries\":[{\"ruleId\":\"ARCH_FORBIDDEN_API\",\"ownerClass\":\"cn.A\",\"memberSignature\":\"m()V\",\"targetSymbol\":\"t\",\"maxAllowedCount\":1,\"maxAllowedCount\":2,\"reason\":\"dup key\"}]}",

@@ -90,7 +90,9 @@ public final class ModuleMailboxGuardInstaller {
 				RetransformResult result = retransformLoadedModuleSubclasses(inst);
 				attempted = true;
 				if (result.candidateCount > 0 && result.succeededCount == 0) {
-					log.warn("模块串行域字节码守卫重转换全部失败 candidates={} failed={}",
+					inst.removeTransformer(transformer);
+					registeredTransformer = null;
+					log.warn("模块串行域字节码守卫重转换全部失败，已移除转换器 candidates={} failed={}",
 							result.candidateCount, result.failedCount);
 					return false;
 				}
@@ -192,10 +194,10 @@ public final class ModuleMailboxGuardInstaller {
 			}
 			try {
 				try {
-					Files.move(stagingJar, targetJar, StandardCopyOption.ATOMIC_MOVE);
+					Files.move(stagingJar, targetJar, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
 				} catch (AtomicMoveNotSupportedException e) {
 					log.warn("当前文件系统不支持原子移动 Agent JAR，回退普通移动 target={}", targetJar, e);
-					Files.move(stagingJar, targetJar);
+					Files.move(stagingJar, targetJar, StandardCopyOption.REPLACE_EXISTING);
 				}
 			} catch (IOException e) {
 				// 并发进程创建（FileAlreadyExistsException）或 Windows 句柄锁定（AccessDeniedException）时校验并复用已就绪文件
@@ -291,31 +293,8 @@ public final class ModuleMailboxGuardInstaller {
 	}
 
 	private static boolean isRetransformTargetClass(Class<?> clazz) {
-		String name = clazz.getName();
-		// 与 ModuleFieldAccessTransformer 对齐：非生产态覆盖已加载的 cn.game.games. 类以兜底拦截外部读写非 private 模块字段
-		if (name.startsWith("cn.game.games.")) {
-			return true;
-		}
-		if (BasePlayerModule.class.isAssignableFrom(clazz)) {
-			return true;
-		}
-		if (!name.startsWith("cn.game.") || !name.contains("$")) {
-			return false;
-		}
-		try {
-			Class<?> nestHost = clazz.getNestHost();
-			if (nestHost != null && nestHost != clazz && nestHost != BasePlayerModule.class
-					&& BasePlayerModule.class.isAssignableFrom(nestHost)) {
-				return true;
-			}
-		} catch (LinkageError e) {
-			log.warn("读取类 NestHost 失败，跳过嵌套类重转换判定 class={}", name, e);
-		}
-		for (Class<?> enclosing = clazz.getEnclosingClass(); enclosing != null; enclosing = enclosing.getEnclosingClass()) {
-			if (enclosing != BasePlayerModule.class && BasePlayerModule.class.isAssignableFrom(enclosing)) {
-				return true;
-			}
-		}
-		return false;
+		String targetPrefix = ModuleFieldAccessTransformer.TARGET_PACKAGE_PREFIX_INTERNAL.replace('/', '.');
+		// 与 ModuleFieldAccessTransformer.transform 保持完全一致的业务包过滤范围，避免无效重转换
+		return clazz.getName().startsWith(targetPrefix);
 	}
 }

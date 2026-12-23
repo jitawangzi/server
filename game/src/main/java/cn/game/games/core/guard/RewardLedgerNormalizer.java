@@ -4,6 +4,10 @@ import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BiConsumer;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import com.google.protobuf.Descriptors;
 import com.google.protobuf.Message;
@@ -16,6 +20,8 @@ import cn.game.protocol.protobuf.RewardMsg.RewardInfo;
  * 将权威入账奖励、推送抵扣与业务回包响应统一折算为可精确比对的多重集账本。
  */
 public final class RewardLedgerNormalizer {
+
+	private static final Logger log = LoggerFactory.getLogger(RewardLedgerNormalizer.class);
 
 	/** RewardInfo 的 Protobuf 全限定名 */
 	private static final String REWARD_INFO_FULL_NAME = RewardInfo.getDescriptor().getFullName();
@@ -30,11 +36,25 @@ public final class RewardLedgerNormalizer {
 	 * @param targetLedger 目标账本映射（RewardKey -> 累计数量）
 	 */
 	public static void accumulate(Collection<RewardInfo> rewards, Map<String, Long> targetLedger) {
+		accumulate(rewards, targetLedger, null);
+	}
+
+	/**
+	 * 将一组 {@link RewardInfo} 累加归一化至目标账本 Map，并将负数奖励数量回调给调用方统一裁决。
+	 *
+	 * @param rewards 待归一化奖励列表
+	 * @param targetLedger 目标账本映射（RewardKey -> 累计数量）
+	 * @param negativeHandler 负数奖励回调（rewardKey, negativeCount），可为 null
+	 */
+	public static void accumulate(
+			Collection<RewardInfo> rewards,
+			Map<String, Long> targetLedger,
+			BiConsumer<String, Long> negativeHandler) {
 		if (rewards == null || rewards.isEmpty() || targetLedger == null) {
 			return;
 		}
 		for (RewardInfo info : rewards) {
-			accumulateSingle(info, targetLedger);
+			accumulateSingle(info, targetLedger, negativeHandler);
 		}
 	}
 
@@ -45,68 +65,82 @@ public final class RewardLedgerNormalizer {
 	 * @param targetLedger 目标账本映射
 	 */
 	public static void accumulateSingle(RewardInfo info, Map<String, Long> targetLedger) {
+		accumulateSingle(info, targetLedger, null);
+	}
+
+	/**
+	 * 将单个 {@link RewardInfo} 归一化并累加至目标账本，并将负数奖励数量回调给调用方统一裁决。
+	 *
+	 * @param info 单个奖励对象，为 null 时忽略
+	 * @param targetLedger 目标账本映射
+	 * @param negativeHandler 负数奖励回调（rewardKey, negativeCount），可为 null
+	 */
+	public static void accumulateSingle(
+			RewardInfo info,
+			Map<String, Long> targetLedger,
+			BiConsumer<String, Long> negativeHandler) {
 		if (info == null || targetLedger == null) {
 			return;
 		}
 		if (info.hasAsset()) {
-			add(targetLedger, "ASSET:" + info.getAsset().getId(), info.getAsset().getCount());
+			add(targetLedger, "ASSET:" + info.getAsset().getId(), info.getAsset().getCount(), negativeHandler);
 		}
 		if (info.hasItem()) {
-			add(targetLedger, "ITEM:" + info.getItem().getId(), info.getItem().getCount());
+			add(targetLedger, "ITEM:" + info.getItem().getId(), info.getItem().getCount(), negativeHandler);
 		}
 		if (info.hasRole()) {
-			add(targetLedger, "ROLE:" + info.getRole().getConfigId(), 1L);
+			add(targetLedger, "ROLE:" + info.getRole().getConfigId(), 1L, negativeHandler);
 		}
 		if (info.hasEquip()) {
-			add(targetLedger, "EQUIP:" + info.getEquip().getConfigId(), 1L);
+			add(targetLedger, "EQUIP:" + info.getEquip().getConfigId(), 1L, negativeHandler);
 		}
 		if (info.hasFashion()) {
-			add(targetLedger, "FASHION:" + info.getFashion().getConfigId(), 1L);
+			add(targetLedger, "FASHION:" + info.getFashion().getConfigId(), 1L, negativeHandler);
 		}
 		if (info.hasGem()) {
-			add(targetLedger, "GEM:" + info.getGem().getConfigId(), 1L);
+			add(targetLedger, "GEM:" + info.getGem().getConfigId(), 1L, negativeHandler);
 		}
 		if (info.hasDragon()) {
-			add(targetLedger, "DRAGON:" + info.getDragon().getId(), 1L);
+			add(targetLedger, "DRAGON:" + info.getDragon().getId(), 1L, negativeHandler);
 		}
 		if (info.hasDragonSkill()) {
-			add(targetLedger, "DRAGON_SKILL:" + info.getDragonSkill().getId(), 1L);
+			add(targetLedger, "DRAGON_SKILL:" + info.getDragonSkill().getId(), 1L, negativeHandler);
 		}
 		if (info.hasSword()) {
-			add(targetLedger, "SWORD:" + info.getSword().getConfigId(), 1L);
+			add(targetLedger, "SWORD:" + info.getSword().getConfigId(), 1L, negativeHandler);
 		}
 		if (info.hasMergeEquip()) {
-			add(targetLedger, "MERGE_EQUIP:" + info.getMergeEquip().getId(), 1L);
+			add(targetLedger, "MERGE_EQUIP:" + info.getMergeEquip().getId(), 1L, negativeHandler);
 		}
 		if (info.hasHcHero()) {
-			add(targetLedger, "HC_HERO:" + info.getHcHero().getConfigId(), 1L);
+			add(targetLedger, "HC_HERO:" + info.getHcHero().getConfigId(), 1L, negativeHandler);
 		}
 		if (info.getHead() > 0) {
-			add(targetLedger, "HEAD:" + info.getHead(), 1L);
+			add(targetLedger, "HEAD:" + info.getHead(), 1L, negativeHandler);
 		}
 		if (info.getHeroSkin() > 0) {
-			add(targetLedger, "HERO_SKIN:" + info.getHeroSkin(), 1L);
+			add(targetLedger, "HERO_SKIN:" + info.getHeroSkin(), 1L, negativeHandler);
 		}
 		if (info.hasPet()) {
-			add(targetLedger, "PET:" + info.getPet().getId(), 1L);
+			add(targetLedger, "PET:" + info.getPet().getId(), 1L, negativeHandler);
 		}
 		if (info.hasSecretscript()) {
-			add(targetLedger, "SECRETSCRIPT:" + info.getSecretscript().getId(), 1L);
+			add(targetLedger, "SECRETSCRIPT:" + info.getSecretscript().getId(), 1L, negativeHandler);
 		}
 		if (info.getHeadPortrait() > 0) {
-			add(targetLedger, "HEAD_PORTRAIT:" + info.getHeadPortrait(), 1L);
+			add(targetLedger, "HEAD_PORTRAIT:" + info.getHeadPortrait(), 1L, negativeHandler);
 		}
 		if (info.getFigure() > 0) {
-			add(targetLedger, "FIGURE:" + info.getFigure(), 1L);
+			add(targetLedger, "FIGURE:" + info.getFigure(), 1L, negativeHandler);
 		}
 		if (info.hasDefenceSkin()) {
-			add(targetLedger, "DEFENCE_SKIN:" + info.getDefenceSkin().getConfigId(), 1L);
+			add(targetLedger, "DEFENCE_SKIN:" + info.getDefenceSkin().getConfigId(), 1L, negativeHandler);
 		}
 		if (info.getTitle() > 0) {
-			add(targetLedger, "TITLE:" + info.getTitle(), 1L);
+			add(targetLedger, "TITLE:" + info.getTitle(), 1L, negativeHandler);
 		}
 		if (info.getChatBox() > 0) {
-			add(targetLedger, "CHAT_BOX:" + info.getChatBox(), 1L);
+			add(targetLedger, "CHAT_BOX:" + info.getChatBox(), 1L, negativeHandler);
 		}
 	}
 
@@ -117,11 +151,23 @@ public final class RewardLedgerNormalizer {
 	 * @return 归一化奖励账本映射
 	 */
 	public static Map<String, Long> extractFromMessage(Message message) {
+		return extractFromMessage(message, null);
+	}
+
+	/**
+	 * 递归提取任意 Protobuf 消息中的全部 {@link RewardInfo} 字段并归一化为新账本 Map，
+	 * 并将负数奖励数量回调给调用方统一裁决。
+	 *
+	 * @param message 待解析的 Protobuf 响应或推送消息
+	 * @param negativeHandler 负数奖励回调（rewardKey, negativeCount），可为 null
+	 * @return 归一化奖励账本映射
+	 */
+	public static Map<String, Long> extractFromMessage(Message message, BiConsumer<String, Long> negativeHandler) {
 		Map<String, Long> ledger = new LinkedHashMap<>();
 		if (message == null) {
 			return ledger;
 		}
-		extractRecursive(message, ledger);
+		extractRecursive(message, ledger, negativeHandler);
 		return ledger;
 	}
 
@@ -190,12 +236,15 @@ public final class RewardLedgerNormalizer {
 		}
 	}
 
-	private static void extractRecursive(Message message, Map<String, Long> ledger) {
+	private static void extractRecursive(
+			Message message,
+			Map<String, Long> ledger,
+			BiConsumer<String, Long> negativeHandler) {
 		if (message == null) {
 			return;
 		}
 		if (message instanceof RewardInfo rewardInfo) {
-			accumulateSingle(rewardInfo, ledger);
+			accumulateSingle(rewardInfo, ledger, negativeHandler);
 			return;
 		}
 		Map<Descriptors.FieldDescriptor, Object> allFields = message.getAllFields();
@@ -208,24 +257,30 @@ public final class RewardLedgerNormalizer {
 			if (fd.isRepeated() && value instanceof List<?> list) {
 				for (Object elem : list) {
 					if (elem instanceof Message nested) {
-						extractRecursive(nested, ledger);
+						extractRecursive(nested, ledger, negativeHandler);
 					}
 				}
 			} else if (value instanceof Message nested) {
-				extractRecursive(nested, ledger);
+				extractRecursive(nested, ledger, negativeHandler);
 			}
 		}
 	}
 
-	private static void add(Map<String, Long> ledger, String key, long count) {
+	private static void add(
+			Map<String, Long> ledger,
+			String key,
+			long count,
+			BiConsumer<String, Long> negativeHandler) {
 		if (count == 0L) {
 			return;
 		}
 		if (count < 0L) {
-			throw new cn.game.core.guard.ArchitectureInvariantError(
-					"REWARD_NEGATIVE_COUNT",
-					0L,
-					"奖励数量不得为负数 rewardKey=" + key + ", count=" + count);
+			if (negativeHandler != null) {
+				negativeHandler.accept(key, count);
+			} else {
+				log.warn("奖励数量为负数但未绑定违规回调，已忽略 rewardKey={}, count={}", key, count);
+			}
+			return;
 		}
 		ledger.merge(key, count, Long::sum);
 	}

@@ -1,5 +1,6 @@
 package cn.game.games.core.guard;
 
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
 import org.slf4j.Logger;
@@ -24,15 +25,29 @@ public final class ModuleFieldAccessGuard {
 
 	/** 开发模式读越界错误日志最小输出间隔（纳秒），避免高频路径刷屏 */
 	private static final long DEV_LOG_INTERVAL_NANOS = 1_000_000_000L;
-	/** 上次输出开发模式读越界错误日志的单调时间戳（预减一个间隔，兼容负数原点并保证首次告警必出） */
-	private static final AtomicLong LAST_DEV_READ_LOG_NANOS = new AtomicLong(System.nanoTime() - DEV_LOG_INTERVAL_NANOS);
-	/** 上次输出后被限频抑制的开发模式读越界告警累计次数 */
-	private static final AtomicLong SUPPRESSED_DEV_READ_COUNT = new AtomicLong(0L);
+	/** 开发模式按字段分桶限频的最大桶容量，防止异常动态类导致内存膨胀 */
+	private static final int MAX_DEV_READ_LOG_BUCKETS = 1024;
+	/** 桶数达到上限后使用的兜底汇总桶键 */
+	private static final String OVERFLOW_BUCKET_KEY = "__OVERFLOW__";
+	/** 按 ownerClass#fieldName 分桶的开发模式读越界限频状态 */
+	private static final ConcurrentHashMap<String, ReadLogBucket> DEV_READ_LOG_BUCKETS = new ConcurrentHashMap<>();
 
 	/** 跨串行域越界写入不变量码 */
 	public static final String CODE_MAILBOX_WRITE_VIOLATION = "MAILBOX_WRITE_VIOLATION";
 	/** 跨串行域越界读取不变量码 */
 	public static final String CODE_MAILBOX_READ_VIOLATION = "MAILBOX_READ_VIOLATION";
+
+	/** 单个字段限频桶状态 */
+	private static final class ReadLogBucket {
+		/** 上次输出日志的单调时间戳（预减一个间隔，兼容负数原点并保证首次告警必出） */
+		private final AtomicLong lastLogNanos;
+		/** 上次输出后被限频抑制的累计次数 */
+		private final AtomicLong suppressedCount = new AtomicLong(0L);
+
+		private ReadLogBucket(long initialNowNanos) {
+			this.lastLogNanos = new AtomicLong(initialNowNanos - DEV_LOG_INTERVAL_NANOS);
+		}
+	}
 
 	private ModuleFieldAccessGuard() {
 	}
@@ -155,18 +170,26 @@ public final class ModuleFieldAccessGuard {
 			String fieldName,
 			Long currentEntityId) {
 		long nowNanos = System.nanoTime();
-		long lastNanos = LAST_DEV_READ_LOG_NANOS.get();
+		String bucketKey = ownerClass + "#" + fieldName;
+		ReadLogBucket bucket = DEV_READ_LOG_BUCKETS.get(bucketKey);
+		if (bucket == null) {
+			String effectiveKey = DEV_READ_LOG_BUCKETS.size() >= MAX_DEV_READ_LOG_BUCKETS
+					? OVERFLOW_BUCKET_KEY
+					: bucketKey;
+			bucket = DEV_READ_LOG_BUCKETS.computeIfAbsent(effectiveKey, ignored -> new ReadLogBucket(nowNanos));
+		}
+		long lastNanos = bucket.lastLogNanos.get();
 		if (nowNanos - lastNanos < DEV_LOG_INTERVAL_NANOS) {
-			SUPPRESSED_DEV_READ_COUNT.incrementAndGet();
+			bucket.suppressedCount.incrementAndGet();
 			return;
 		}
-		if (!LAST_DEV_READ_LOG_NANOS.compareAndSet(lastNanos, nowNanos)) {
-			SUPPRESSED_DEV_READ_COUNT.incrementAndGet();
+		if (!bucket.lastLogNanos.compareAndSet(lastNanos, nowNanos)) {
+			bucket.suppressedCount.incrementAndGet();
 			return;
 		}
-		long suppressed = SUPPRESSED_DEV_READ_COUNT.getAndSet(0L);
+		long suppressed = bucket.suppressedCount.getAndSet(0L);
 		// 仅在 CAS 胜出后拼接上下文字符串，消除限频抑制期间的无谓分配
-		String summary = "target=" + ownerClass + "#" + fieldName
+		String summary = "target=" + bucketKey
 				+ ", ownerPlayerId=" + ownerPlayerId
 				+ ", currentEntityId=" + currentEntityId
 				+ ", thread=" + Thread.currentThread().getName();

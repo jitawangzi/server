@@ -54,6 +54,8 @@ public final class RequestInvariantAuditor {
 	public static final String CODE_REWARD_EXCEEDS_LEDGER = "REWARD_RESPONSE_EXCEEDS_LEDGER";
 	/** 主链路未通知奖励在含 RewardInfo 字段的回包中漏填不变量码 */
 	public static final String CODE_REWARD_OMITTED = "REWARD_RESPONSE_OMITTED";
+	/** 奖励数量出现负数的不变量码 */
+	public static final String CODE_REWARD_NEGATIVE_COUNT = "REWARD_NEGATIVE_COUNT";
 
 	/** 明确属于写库语义的 Mapper 方法名前缀白名单（替代易误判 search/query 的黑名单） */
 	private static final String[] DAO_WRITE_METHOD_PREFIXES = {
@@ -194,7 +196,13 @@ public final class RequestInvariantAuditor {
 			if (session.closed || !session.invokerEntered) {
 				return;
 			}
-			RewardLedgerNormalizer.accumulate(rewards, session.totalCreditedLedger);
+			RewardLedgerNormalizer.accumulate(
+					rewards,
+					session.totalCreditedLedger,
+					(key, count) -> handleViolation(
+							session,
+							CODE_REWARD_NEGATIVE_COUNT,
+							"source=CREDITED, rewardKey=" + key + ", count=" + count));
 			// 仅将主链路未通知的直接奖励计入漏填核对账本，隔离事件级联衍生奖励
 			if (!notify && session.eventDispatchDepth == 0 && opType != OpType.Init) {
 				RewardLedgerNormalizer.accumulate(rewards, session.unnotifiedDirectLedger);
@@ -212,7 +220,12 @@ public final class RequestInvariantAuditor {
 	 * @throws Exception 回调抛出的异常原样透传
 	 */
 	public static <T> T callWithInheritedSession(RequestAuditSession inherited, java.util.concurrent.Callable<T> action) throws Exception {
-		if (inherited == null || inherited.closed) {
+		if (inherited == null) {
+			return action.call();
+		}
+		if (inherited.closed) {
+			log.warn("异步 DAO.execute(Callable) 执行时调用方请求审计会话已关闭，请勿在 DAO.execute(Callable) 内包裹同步请求的独立表写入 msgId={}, playerId={}",
+					HexUtil.toHexString(inherited.msgId), inherited.player.getPlayerId());
 			return action.call();
 		}
 		RequestAuditSession previous = ACTIVE_SESSION.get();
@@ -300,7 +313,13 @@ public final class RequestInvariantAuditor {
 				if (session.eventDispatchDepth == 0 && data != null && data.length > 0) {
 					Message pushMsg = parseMessage(msgId, data);
 					if (pushMsg != null) {
-						Map<String, Long> pushed = RewardLedgerNormalizer.extractFromMessage(pushMsg);
+						Map<String, Long> pushed = RewardLedgerNormalizer.extractFromMessage(
+								pushMsg,
+								(key, count) -> handleViolation(
+										session,
+										CODE_REWARD_NEGATIVE_COUNT,
+										"source=REWARD_PUSH, msg=" + HexUtil.toHexString(msgId)
+												+ ", rewardKey=" + key + ", count=" + count));
 						RewardLedgerNormalizer.deduct(session.unnotifiedDirectLedger, pushed);
 					}
 				}
@@ -317,12 +336,17 @@ public final class RequestInvariantAuditor {
 				Message respMsg = parseMessage(msgId, data != null ? data : new byte[0]);
 				if (respMsg != null) {
 					Descriptors.Descriptor descriptor = respMsg.getDescriptorForType();
-					session.responseDescriptor = descriptor;
 					// 任一业务 Response 定义了 RewardInfo（含嵌套子消息）即锁存，避免多回包覆盖
 					if (RewardLedgerNormalizer.hasAnyRewardInfoField(descriptor)) {
 						session.anyResponseHasRewardField = true;
 					}
-					Map<String, Long> respLedger = RewardLedgerNormalizer.extractFromMessage(respMsg);
+					Map<String, Long> respLedger = RewardLedgerNormalizer.extractFromMessage(
+							respMsg,
+							(key, count) -> handleViolation(
+									session,
+									CODE_REWARD_NEGATIVE_COUNT,
+									"source=RESPONSE, msg=" + msgName + "(" + HexUtil.toHexString(msgId) + ")"
+											+ ", rewardKey=" + key + ", count=" + count));
 					for (Map.Entry<String, Long> entry : respLedger.entrySet()) {
 						session.responseRewardLedger.merge(entry.getKey(), entry.getValue(), Long::sum);
 					}
@@ -661,8 +685,6 @@ public final class RequestInvariantAuditor {
 		private int responseMsgId;
 		/** 捕获到的响应协议名 */
 		private String responseMsgName;
-		/** 捕获到的响应消息描述符 */
-		private Descriptors.Descriptor responseDescriptor;
 		/** 本次请求任意业务 Response 定义中是否包含 RewardInfo 字段（含嵌套子消息） */
 		private boolean anyResponseHasRewardField;
 		/** 本次请求全部权威入账奖励总量 */
