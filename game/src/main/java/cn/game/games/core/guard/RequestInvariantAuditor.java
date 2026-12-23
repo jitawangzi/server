@@ -163,6 +163,24 @@ public final class RequestInvariantAuditor {
 	}
 
 	/**
+	 * 在业务方法内部显式开启 {@code PlayerWriteGuard.begin(player)} 时补充锁存写保护标记，
+	 * 避免绕过 {@code super.checkExt} 的 Handler 在业务体内手动加写保护却被误判未受保护。
+	 *
+	 * @param playerId 写保护目标玩家 ID
+	 */
+	public static void markWriteGuardEntered(long playerId) {
+		RequestAuditSession session = ACTIVE_SESSION.get();
+		if (session == null || session.closed || session.player.getPlayerId() != playerId) {
+			return;
+		}
+		synchronized (session) {
+			if (!session.closed && session.player.getPlayerId() == playerId) {
+				session.writeGuardEntered = true;
+			}
+		}
+	}
+
+	/**
 	 * 进入玩家事件传播作用域，隔离事件监听器级联发放或推送的衍生奖励。
 	 */
 	public static void enterEventDispatch() {
@@ -356,8 +374,10 @@ public final class RequestInvariantAuditor {
 			}
 			if (msgName != null && msgName.contains("Response")) {
 				session.responseCaptured = true;
-				session.responseMsgId = msgId;
-				session.responseMsgName = msgName;
+				String label = msgName + "(" + HexUtil.toHexString(msgId) + ")";
+				if (!session.responseMsgLabels.contains(label)) {
+					session.responseMsgLabels.add(label);
+				}
 				Message respMsg = parseMessage(msgId, data != null ? data : new byte[0]);
 				if (respMsg != null) {
 					Descriptors.Descriptor descriptor = respMsg.getDescriptorForType();
@@ -603,7 +623,7 @@ public final class RequestInvariantAuditor {
 			long creditedCount = session.totalCreditedLedger.getOrDefault(key, 0L);
 			if (notifiedCount > creditedCount) {
 				String msgInfo = session.responseCaptured
-						? session.responseMsgName + "(" + HexUtil.toHexString(session.responseMsgId) + ")"
+						? String.join(",", session.responseMsgLabels)
 						: HexUtil.toHexString(session.msgId);
 				handleViolation(
 						session,
@@ -632,7 +652,7 @@ public final class RequestInvariantAuditor {
 				handleViolation(
 						session,
 						CODE_REWARD_OMITTED,
-						"msg=" + session.responseMsgName + "(" + HexUtil.toHexString(session.responseMsgId) + ")"
+						"msg=" + String.join(",", session.responseMsgLabels)
 								+ ", omittedRewards=" + omitted
 								+ ", unnotifiedDirectLedger=" + session.unnotifiedDirectLedger
 								+ ", responseRewardLedger=" + session.responseRewardLedger);
@@ -742,10 +762,8 @@ public final class RequestInvariantAuditor {
 		private int lastErrorCode;
 		/** 是否已捕获同步业务 Response */
 		private boolean responseCaptured;
-		/** 捕获到的响应协议 ID */
-		private int responseMsgId;
-		/** 捕获到的响应协议名 */
-		private String responseMsgName;
+		/** 捕获到的响应协议标签列表（按到达顺序去重保留，避免多回包覆盖误导诊断） */
+		private final List<String> responseMsgLabels = new java.util.ArrayList<>();
 		/** 本次请求任意业务 Response 定义中是否包含 RewardInfo 字段（含嵌套子消息） */
 		private boolean anyResponseHasRewardField;
 		/** 本次请求全部权威入账奖励总量 */

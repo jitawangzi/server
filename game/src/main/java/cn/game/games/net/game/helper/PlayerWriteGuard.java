@@ -16,6 +16,7 @@ public final class PlayerWriteGuard {
     /** 独立表模式沿用原机制，不把主表确认冒充独立表已持久化。 */
     public static Scope begin(Player player) {
         cn.game.games.core.guard.ModuleFieldAccessGuard.verifyExplicitMutationOwnership(player, "PlayerWriteGuard#begin");
+        cn.game.games.core.guard.RequestInvariantAuditor.markWriteGuardEntered(player.getPlayerId());
         return new Scope(ServerContext.getInstance().isSinglePlayerTable()
                 ? PlayerSaveCoordinator.shared().beginMutation(player.getPlayerId(), player) : null);
     }

@@ -137,7 +137,7 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 		}
 		try {
 			ClassModel model = PARSER_CLASS_FILE.parse(classfileBuffer);
-			cacheParsedMeta(loader, className, model);
+			cacheParsedMeta(loader, className, model, classBeingRedefined != null);
 			boolean isModuleSubclass = isBasePlayerModuleSubclass(loader, className);
 			if (!hasRelevantFieldAccess(loader, model, isModuleSubclass)) {
 				return null;
@@ -375,22 +375,32 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 		}
 	}
 
-	private void cacheParsedMeta(ClassLoader loader, String internalName, ClassModel model) {
+	private void cacheParsedMeta(ClassLoader loader, String internalName, ClassModel model, boolean forceRefresh) {
 		ConcurrentHashMap<String, ClassMeta> cache = metaCache(loader);
 		ClassMeta parsed = extractMeta(model);
-		// 允许后续真实解析到的字节码元数据覆盖此前因资源缺失写入的 UNKNOWN_META 占位，并清理可能被毒化的 false 缓存
-		boolean[] replacedUnknown = new boolean[] { false };
+		// 允许后续真实解析到的字节码元数据覆盖此前因资源缺失写入的 UNKNOWN_META 占位，
+		// 或在热更新重定义（classBeingRedefined != null）时强制刷新旧元数据，并按需失效子类缓存
+		boolean[] invalidateSubclassCache = new boolean[] { false };
+		boolean[] clearAllSubclassCache = new boolean[] { false };
 		cache.compute(internalName, (key, existing) -> {
 			if (existing == null) {
 				return parsed;
 			}
 			if (existing == UNKNOWN_META) {
-				replacedUnknown[0] = true;
+				invalidateSubclassCache[0] = true;
+				return parsed;
+			}
+			if (forceRefresh) {
+				if (!java.util.Objects.equals(existing.superInternalName, parsed.superInternalName)) {
+					clearAllSubclassCache[0] = true;
+				}
 				return parsed;
 			}
 			return existing;
 		});
-		if (replacedUnknown[0]) {
+		if (clearAllSubclassCache[0]) {
+			subclassCache(loader).clear();
+		} else if (invalidateSubclassCache[0]) {
 			subclassCache(loader).values().removeIf(Boolean.FALSE::equals);
 		}
 	}

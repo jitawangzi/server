@@ -4,7 +4,21 @@
     "ruleId" : "ARCH_CROSS_BOUNDARY",
     "ownerClass" : "cn.game.games.net.game.gm.command.ActivityGm",
     "memberSignature" : "<class>",
+    "targetSymbol" : "cn.game.games.net.cross.activity.CrossActivityBase",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_CROSS_BOUNDARY",
+    "ownerClass" : "cn.game.games.net.game.gm.command.ActivityGm",
+    "memberSignature" : "<class>",
     "targetSymbol" : "cn.game.games.net.cross.activity.CrossGlobalActivityManager",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_CROSS_BOUNDARY",
+    "ownerClass" : "cn.game.games.net.game.gm.web.CrossClusterDiagnosticsService",
+    "memberSignature" : "<class>",
+    "targetSymbol" : "cn.game.games.net.cross.activity.CrossActivityBase",
     "maxAllowedCount" : 1,
     "reason" : "历史存量冻结，禁止扩容"
   }, {
@@ -33,6 +47,20 @@
     "ownerClass" : "cn.game.games.net.game.helper.ServerHelper",
     "memberSignature" : "<class>",
     "targetSymbol" : "cn.game.games.net.cross.guild.service.GuildService",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_CROSS_BOUNDARY",
+    "ownerClass" : "cn.game.games.net.game.module.activity.ActivityHandler",
+    "memberSignature" : "<class>",
+    "targetSymbol" : "cn.game.games.net.cross.activity.impl.CrossGuildWarActivity",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_CROSS_BOUNDARY",
+    "ownerClass" : "cn.game.games.net.game.module.activity.ActivityHandler",
+    "memberSignature" : "<class>",
+    "targetSymbol" : "cn.game.games.net.cross.activity.impl.CrossMineActivity",
     "maxAllowedCount" : 1,
     "reason" : "历史存量冻结，禁止扩容"
   }, {

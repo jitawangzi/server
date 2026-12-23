@@ -94,9 +94,11 @@ public final class ModuleMailboxGuardInstaller {
 			if (attempted || (waitingBackoff && System.nanoTime() - nextRetryNanos < 0L)) {
 				return false;
 			}
+			Instrumentation probeResultRefForCleanup = null;
 			try {
 				AttachProbeResult probeResult = probe.get();
 				Instrumentation inst = probeResult != null ? probeResult.instrumentation() : null;
+				probeResultRefForCleanup = inst;
 				if (inst == null) {
 					boolean permanent = probeResult != null && probeResult.permanentFailure();
 					recordAttachFailure(permanent);
@@ -150,6 +152,19 @@ public final class ModuleMailboxGuardInstaller {
 				}
 				return true;
 			} catch (Throwable t) {
+				if (!instrumented && registeredTransformer != null) {
+					ModuleFieldAccessTransformer leaked = registeredTransformer;
+					registeredTransformer = null;
+					HotUpdateInstrumentationBridge.setPostCaptureRetransformPredicate(null);
+					try {
+						// best-effort 清理已挂载但尚未激活成功的转换器，防止状态不一致与对象残留
+						if (probeResultRefForCleanup != null) {
+							probeResultRefForCleanup.removeTransformer(leaked);
+						}
+					} catch (Throwable cleanupErr) {
+						log.warn("安装异常后移除残留字节码转换器失败", cleanupErr);
+					}
+				}
 				recordAttachFailure(isPermanentAttachFailure(t));
 				log.warn("模块串行域字节码守卫安装失败，已平滑降级为显式写入口校验", t);
 				return false;

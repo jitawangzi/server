@@ -135,6 +135,10 @@ public final class FrozenBaselineStore {
 			String ownerClass = requireNonBlankNoWildcard(item, "ownerClass", i);
 			String memberSignature = requireNonBlank(item, "memberSignature", i);
 			String targetSymbol = requireNonBlank(item, "targetSymbol", i);
+			if (targetSymbol.startsWith("INVALID_EXEMPT:")) {
+				throw new IllegalStateException("静态架构冻结基线严禁冻结非法豁免注解 INVALID_EXEMPT index=" + i
+						+ ", ownerClass=" + ownerClass + ", targetSymbol=" + targetSymbol);
+			}
 			String reason = requireNonBlank(item, "reason", i);
 			JsonNode countNode = item.get("maxAllowedCount");
 			if (countNode == null || !countNode.isIntegralNumber() || !countNode.canConvertToInt() || countNode.intValue() < 1) {

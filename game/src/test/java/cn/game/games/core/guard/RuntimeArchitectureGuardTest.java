@@ -2625,6 +2625,121 @@ public class RuntimeArchitectureGuardTest {
 									&& !ModuleFieldAccessTransformer.isProductionGuardClass(clazz.getName().replace('.', '/')));
 				}
 			}
+
+			// 12) 第九轮回归：安装异常路径移除残留转换器、热更新重定义刷新 ClassMeta、
+			//     未覆写 toString() 的自定义 POJO Map Key 确定性快照、尾部摘要类型 tag 防碰撞、业务体内 PlayerWriteGuard.begin 锁存
+			Field instFlagR9 = ModuleMailboxGuardInstaller.class.getDeclaredField("instrumented");
+			instFlagR9.setAccessible(true);
+			Field regTransR9 = ModuleMailboxGuardInstaller.class.getDeclaredField("registeredTransformer");
+			regTransR9.setAccessible(true);
+			boolean savedInstR9 = instFlagR9.getBoolean(null);
+			ModuleFieldAccessTransformer savedTransR9 = (ModuleFieldAccessTransformer) regTransR9.get(null);
+			try {
+				instFlagR9.setBoolean(null, false);
+				regTransR9.set(null, null);
+				ModuleMailboxGuardInstaller.resetAttachStateForTest();
+				AtomicInteger removedOnThrow = new AtomicInteger(0);
+				java.lang.instrument.Instrumentation throwingInst = (java.lang.instrument.Instrumentation) java.lang.reflect.Proxy.newProxyInstance(
+						java.lang.instrument.Instrumentation.class.getClassLoader(),
+						new Class<?>[] { java.lang.instrument.Instrumentation.class },
+						(proxy, method, args) -> switch (method.getName()) {
+							case "isRetransformClassesSupported" -> true;
+							case "addTransformer" -> null;
+							case "removeTransformer" -> {
+								removedOnThrow.incrementAndGet();
+								yield true;
+							}
+							case "getAllLoadedClasses" -> throw new IllegalStateException("simulated getAllLoadedClasses failure");
+							default -> null;
+						});
+				Assertions.assertFalse(ModuleMailboxGuardInstaller.installIfEligibleWithProbe(
+						() -> new ModuleMailboxGuardInstaller.AttachProbeResult(throwingInst, false)));
+				Assertions.assertEquals(1, removedOnThrow.get(), "安装异常路径必须移除已注册转换器防泄漏");
+				Assertions.assertNull(ModuleMailboxGuardInstaller.getRegisteredTransformer(),
+						"安装异常路径必须清空 registeredTransformer");
+			} finally {
+				instFlagR9.setBoolean(null, savedInstR9);
+				regTransR9.set(null, savedTransR9);
+				ModuleMailboxGuardInstaller.resetAttachStateForTest();
+				if (savedInstR9) {
+					cn.game.core.hotupdate.HotUpdateInstrumentationBridge.setPostCaptureRetransformPredicate(
+							clazz -> ModuleMailboxGuardInstaller.isBytecodeGuardInstrumented()
+									&& clazz != null
+									&& clazz.getName().startsWith("cn.game.games.")
+									&& !ModuleFieldAccessTransformer.isProductionGuardClass(clazz.getName().replace('.', '/')));
+				}
+			}
+
+			// 模拟 classBeingRedefined != null 热更新新增字段刷新元数据缓存
+			String dynamicModName = "cn/game/games/net/game/module/sample/Round9RedefineModule";
+			java.lang.classfile.ClassFile r9Cf = java.lang.classfile.ClassFile.of();
+			byte[] v1Bytes = r9Cf.build(java.lang.constant.ClassDesc.of(dynamicModName.replace('/', '.')), cb -> {
+				cb.withFlags(java.lang.classfile.ClassFile.ACC_PUBLIC);
+				cb.withSuperclass(java.lang.constant.ClassDesc.of("cn.game.games.core.BasePlayerModule"));
+				cb.withField("oldField", java.lang.constant.ClassDesc.ofDescriptor("I"), java.lang.classfile.ClassFile.ACC_PRIVATE);
+			});
+			byte[] v2Bytes = r9Cf.build(java.lang.constant.ClassDesc.of(dynamicModName.replace('/', '.')), cb -> {
+				cb.withFlags(java.lang.classfile.ClassFile.ACC_PUBLIC);
+				cb.withSuperclass(java.lang.constant.ClassDesc.of("cn.game.games.core.BasePlayerModule"));
+				cb.withField("oldField", java.lang.constant.ClassDesc.ofDescriptor("I"), java.lang.classfile.ClassFile.ACC_PRIVATE);
+				cb.withField("newField", java.lang.constant.ClassDesc.ofDescriptor("I"), java.lang.classfile.ClassFile.ACC_PRIVATE);
+			});
+			ModuleFieldAccessTransformer r9Transformer = new ModuleFieldAccessTransformer();
+			ClassLoader r9Loader = new ClassLoader(RuntimeArchitectureGuardTest.class.getClassLoader()) {
+			};
+			r9Transformer.transform(r9Loader, dynamicModName, null, null, v1Bytes);
+			Assertions.assertNull(r9Transformer.resolveDeclaringClass(r9Loader, dynamicModName, "newField", "I"),
+					"v1 元数据缓存中不应存在 newField");
+			r9Transformer.transform(r9Loader, dynamicModName, GuardProbeModule.class, null, v2Bytes);
+			Assertions.assertEquals(dynamicModName,
+					r9Transformer.resolveDeclaringClass(r9Loader, dynamicModName, "newField", "I"),
+					"classBeingRedefined != null 重定义后必须刷新 ClassMeta 以识别新增字段");
+
+			// 未覆写 toString() 的自定义 POJO Map Key 快照必须确定性（不依赖 identityHashCode）
+			Map<Round9NoToStringKey, String> pojoKeyMapA = Map.of(new Round9NoToStringKey(10, "k"), "v");
+			Map<Round9NoToStringKey, String> pojoKeyMapB = Map.of(new Round9NoToStringKey(10, "k"), "v");
+			Assertions.assertEquals(
+					PersistenceAuditSnapshotter.toDeterministicSnapshot(pojoKeyMapA, 1, new java.util.IdentityHashMap<>()),
+					PersistenceAuditSnapshotter.toDeterministicSnapshot(pojoKeyMapB, 1, new java.util.IdentityHashMap<>()),
+					"未覆写 toString() 的 POJO Map Key 经确定性快照转换后不得受 identityHashCode 影响");
+
+			// 超过 MAX_ELEMENTS 的尾部摘要必须按类型 tag 区分 Boolean.TRUE / Integer(1) / Character('\u0001')
+			List<Object> tailIntList = new ArrayList<>();
+			List<Object> tailBoolList = new ArrayList<>();
+			List<Object> tailCharList = new ArrayList<>();
+			for (int i = 0; i < PersistenceAuditSnapshotter.MAX_ELEMENTS; i++) {
+				tailIntList.add(i);
+				tailBoolList.add(i);
+				tailCharList.add(i);
+			}
+			tailIntList.add(1);
+			tailBoolList.add(Boolean.TRUE);
+			tailCharList.add('\u0001');
+			Object snapTailInt = PersistenceAuditSnapshotter.toDeterministicSnapshot(tailIntList, 1, new java.util.IdentityHashMap<>());
+			Object snapTailBool = PersistenceAuditSnapshotter.toDeterministicSnapshot(tailBoolList, 1, new java.util.IdentityHashMap<>());
+			Object snapTailChar = PersistenceAuditSnapshotter.toDeterministicSnapshot(tailCharList, 1, new java.util.IdentityHashMap<>());
+			Assertions.assertNotEquals(snapTailInt, snapTailBool, "尾部摘要必须区分 Integer(1) 与 Boolean.TRUE");
+			Assertions.assertNotEquals(snapTailInt, snapTailChar, "尾部摘要必须区分 Integer(1) 与 Character('\\u0001')");
+
+			// 绕过 super.checkExt 后在业务体内手动调 PlayerWriteGuard.begin(player) 也必须锁存 writeGuardEntered
+			ShopHandler r9Handler = new ShopHandler();
+			IProtocol<?> r9Proto = new ProtobufProtocol(
+					PbProtocol.ShopItemListRequest_15000001, PlayerHeartbeatRequest_01000005.getDefaultInstance(), 9);
+			RequestInvariantAuditor.RequestAuditSession r9Session = RequestInvariantAuditor.beginRequest(r9Handler, sandboxPlayer, r9Proto);
+			Assertions.assertNotNull(r9Session);
+			try {
+				RequestInvariantAuditor.markInvokerEntered(false);
+				Assertions.assertFalse(r9Session.isWriteGuardEntered());
+				MailboxExecutionScope.runWithEntity(GUARD_TEST_PLAYER_ID, () -> {
+					try (cn.game.games.net.game.helper.PlayerWriteGuard.Scope ignored =
+							cn.game.games.net.game.helper.PlayerWriteGuard.begin(sandboxPlayer)) {
+						Assertions.assertTrue(r9Session.isWriteGuardEntered(),
+								"业务体内调用 PlayerWriteGuard.begin 必须同步锁存 writeGuardEntered");
+					}
+				});
+			} finally {
+				RequestInvariantAuditor.endRequestAndVerify(r9Session, null);
+			}
 		} finally {
 			SandboxExecutionGuard.releaseSandboxPlayer(sandboxPlayer);
 		}
@@ -2648,6 +2763,17 @@ public class RuntimeArchitectureGuardTest {
 
 		@Override
 		public void handleEvent(PlayerEvent event) {
+		}
+	}
+
+	/** 未覆写 toString() 的自定义 POJO Map Key，用于验证确定性快照不受 identityHashCode 影响 */
+	private static class Round9NoToStringKey {
+		private final int id;
+		private final String name;
+
+		private Round9NoToStringKey(int id, String name) {
+			this.id = id;
+			this.name = name;
 		}
 	}
 

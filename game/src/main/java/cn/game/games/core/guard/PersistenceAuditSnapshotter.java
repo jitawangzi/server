@@ -361,7 +361,7 @@ public final class PersistenceAuditSnapshotter {
 		// 预提取规范键与值快照后再排序：冲突键按规范值文本二次排序，彻底消除 HashMap 桶迭代顺序依赖
 		List<MapEntrySnapshot> keyedEntries = new ArrayList<>(map.size());
 		for (Map.Entry<?, ?> entry : map.entrySet()) {
-			String baseKey = formatTypedMapKey(entry.getKey());
+			String baseKey = formatTypedMapKey(entry.getKey(), depth + 1, activeAncestors);
 			Object snap = toDeterministicSnapshot(entry.getValue(), depth + 1, activeAncestors);
 			keyedEntries.add(new MapEntrySnapshot(baseKey, snap, String.valueOf(snap)));
 		}
@@ -401,7 +401,7 @@ public final class PersistenceAuditSnapshotter {
 	private record MapEntrySnapshot(String baseKey, Object snap, String snapText) {
 	}
 
-	private static String formatTypedMapKey(Object key) {
+	private static String formatTypedMapKey(Object key, int depth, IdentityHashMap<Object, Boolean> activeAncestors) {
 		if (key == null) {
 			return "<null>";
 		}
@@ -432,7 +432,9 @@ public final class PersistenceAuditSnapshotter {
 		if (key instanceof Enum<?> e) {
 			return "E:" + e.getClass().getSimpleName() + ":" + e.name();
 		}
-		return "O:" + key.getClass().getSimpleName() + ":" + key;
+		// 对自定义 POJO/复合对象 Key 走确定性字段快照序列化，杜绝未覆写 toString() 时 identityHashCode 触发冷读假阳性
+		Object snap = toDeterministicSnapshot(key, depth, activeAncestors);
+		return "O:" + key.getClass().getSimpleName() + ":" + snap;
 	}
 
 	private static List<Object> convertSet(Set<?> set, int depth, IdentityHashMap<Object, Boolean> activeAncestors) {
@@ -506,58 +508,69 @@ public final class PersistenceAuditSnapshotter {
 		return result;
 	}
 
+	private static final long DIGEST_TAG_NULL = 0x01L;
+	private static final long DIGEST_TAG_INT = 0x02L;
+	private static final long DIGEST_TAG_FLOAT = 0x03L;
+	private static final long DIGEST_TAG_DECIMAL = 0x04L;
+	private static final long DIGEST_TAG_BOOL = 0x05L;
+	private static final long DIGEST_TAG_CHAR = 0x06L;
+	private static final long DIGEST_TAG_STRING = 0x07L;
+	private static final long DIGEST_TAG_NUMBER_OTHER = 0x08L;
+	private static final long DIGEST_TAG_ENUM = 0x09L;
+
 	/**
 	 * 针对超过 {@link #MAX_ELEMENTS} 的有序容器/数组尾部元素执行无分配流式 FNV-1a 摘要，
-	 * 与 {@link #toDeterministicSnapshot} 保持数值归一化、环检测与字段排序语义一致。
+	 * 与 {@link #toDeterministicSnapshot} 保持数值归一化、类型标签隔离、环检测与字段排序语义一致。
 	 */
 	private static long mixObjectDigest(long hash, Object value, int depth, IdentityHashMap<Object, Boolean> activeAncestors) {
 		if (value == null) {
-			return mixDigest(hash, "<null>");
+			return mixLong(hash, DIGEST_TAG_NULL);
 		}
 		if (depth > MAX_DEPTH) {
 			return mixDigest(hash, "<maxDepth>");
 		}
 		if (value instanceof AtomicInteger ai) {
-			return mixLong(hash, ai.get());
+			return mixLong(mixLong(hash, DIGEST_TAG_INT), ai.get());
 		}
 		if (value instanceof AtomicLong al) {
-			return mixLong(hash, al.get());
+			return mixLong(mixLong(hash, DIGEST_TAG_INT), al.get());
 		}
 		if (value instanceof LongAdder la) {
-			return mixLong(hash, la.sum());
+			return mixLong(mixLong(hash, DIGEST_TAG_INT), la.sum());
 		}
 		if (value instanceof DoubleAdder da) {
 			double sum = da.sum();
-			return mixLong(hash, Double.doubleToLongBits(sum == 0.0d ? 0.0d : sum));
+			return mixLong(mixLong(hash, DIGEST_TAG_FLOAT), Double.doubleToLongBits(sum == 0.0d ? 0.0d : sum));
 		}
 		if (value instanceof java.math.BigDecimal decimal) {
 			java.math.BigDecimal normalized = decimal.stripTrailingZeros();
-			return mixDigest(hash, normalized.compareTo(java.math.BigDecimal.ZERO) == 0 ? "0" : normalized.toPlainString());
+			return mixDigest(mixLong(hash, DIGEST_TAG_DECIMAL),
+					normalized.compareTo(java.math.BigDecimal.ZERO) == 0 ? "0" : normalized.toPlainString());
 		}
 		if (value instanceof Byte || value instanceof Short || value instanceof Integer || value instanceof Long) {
-			return mixLong(hash, ((Number) value).longValue());
+			return mixLong(mixLong(hash, DIGEST_TAG_INT), ((Number) value).longValue());
 		}
 		if (value instanceof Float f) {
 			double d = f.doubleValue();
-			return mixLong(hash, Double.doubleToLongBits(d == 0.0d ? 0.0d : d));
+			return mixLong(mixLong(hash, DIGEST_TAG_FLOAT), Double.doubleToLongBits(d == 0.0d ? 0.0d : d));
 		}
 		if (value instanceof Double d) {
-			return mixLong(hash, Double.doubleToLongBits(d == 0.0d ? 0.0d : d));
+			return mixLong(mixLong(hash, DIGEST_TAG_FLOAT), Double.doubleToLongBits(d == 0.0d ? 0.0d : d));
 		}
 		if (value instanceof Boolean b) {
-			return mixLong(hash, b ? 1L : 0L);
+			return mixLong(mixLong(hash, DIGEST_TAG_BOOL), b ? 1L : 0L);
 		}
 		if (value instanceof Character c) {
-			return mixLong(hash, c);
+			return mixLong(mixLong(hash, DIGEST_TAG_CHAR), c);
 		}
 		if (value instanceof String s) {
-			return mixDigest(hash, s);
+			return mixDigest(mixLong(hash, DIGEST_TAG_STRING), s);
 		}
 		if (value instanceof Number n) {
-			return mixDigest(hash, n.toString());
+			return mixDigest(mixLong(hash, DIGEST_TAG_NUMBER_OTHER), n.toString());
 		}
 		if (value instanceof Enum<?> e) {
-			return mixDigest(hash, e.name());
+			return mixDigest(mixLong(hash, DIGEST_TAG_ENUM), e.name());
 		}
 		if (value instanceof Date date) {
 			return mixLong(mixDigest(hash, "D:"), date.getTime());
@@ -569,10 +582,10 @@ public final class PersistenceAuditSnapshotter {
 			return mixDigest(mixDigest(hash, value.getClass().getSimpleName()), temporal.toString());
 		}
 		if (value instanceof AtomicBoolean ab) {
-			return mixLong(hash, ab.get() ? 1L : 0L);
+			return mixLong(mixLong(hash, DIGEST_TAG_BOOL), ab.get() ? 1L : 0L);
 		}
 		if (value instanceof Optional<?> opt) {
-			return opt.isPresent() ? mixObjectDigest(hash, opt.get(), depth + 1, activeAncestors) : mixDigest(hash, "<null>");
+			return opt.isPresent() ? mixObjectDigest(hash, opt.get(), depth + 1, activeAncestors) : mixLong(hash, DIGEST_TAG_NULL);
 		}
 		if (value instanceof Message protoMessage) {
 			long h = mixDigest(hash, protoMessage.getClass().getName());

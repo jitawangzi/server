@@ -1199,8 +1199,105 @@ public class ArchitectureGuardSuiteTest {
 				"cn.game.games.net.game.module.sample.Round8BadApis", "CompletableFuture", "completeOnTimeout"),
 				"必须检出 CompletableFuture.completeOnTimeout()");
 
-		// FrozenBaselineStore 严格校验：重复键 / 未知字段 / 非法 maxAllowedCount / 未知规则 / 占位词理由
+		// 第九轮合成字节码回归：if/else 分支汇合（不漏报 HashMap、不误报 getMapperClass）、
+		// 跨服子类继承带静态可变状态的父类、BasePlayerModule 非 private final 数组/Guava 容器
+		Map<String, byte[]> round9Samples = new LinkedHashMap<>();
+		round9Samples.put("cn/game/games/cache/base/DbEntity",
+				CF.build(ClassDesc.of("cn.game.games.cache.base.DbEntity"), cb -> cb.withFlags(ClassFile.ACC_PUBLIC | ClassFile.ACC_INTERFACE | ClassFile.ACC_ABSTRACT)));
+		round9Samples.put("cn/game/games/core/BasePlayerModule",
+				CF.build(ClassDesc.of("cn.game.games.core.BasePlayerModule"), cb -> cb.withFlags(ClassFile.ACC_PUBLIC | ClassFile.ACC_ABSTRACT)));
+		round9Samples.put("cn/game/games/net/game/helper/Round9BranchMergeSingleton",
+				CF.build(ClassDesc.of("cn.game.games.net.game.helper.Round9BranchMergeSingleton"), cb -> {
+					cb.withFlags(ClassFile.ACC_PUBLIC);
+					cb.with(RuntimeVisibleAnnotationsAttribute.of(
+							Annotation.of(ClassDesc.of("org.springframework.stereotype.Service"), List.of())));
+					cb.withField("cache", ClassDesc.of("java.util.Map"), ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+					cb.withMethodBody("<init>", MethodTypeDesc.ofDescriptor("(Z)V"), ClassFile.ACC_PUBLIC, code -> {
+						code.aload(0);
+						code.invokespecial(ClassDesc.of("java.lang.Object"), "<init>", MethodTypeDesc.ofDescriptor("()V"));
+						java.lang.classfile.Label elseLabel = code.newLabel();
+						java.lang.classfile.Label endLabel = code.newLabel();
+						code.iload(1);
+						code.ifeq(elseLabel);
+						code.new_(ClassDesc.of("java.util.HashMap"));
+						code.dup();
+						code.invokespecial(ClassDesc.of("java.util.HashMap"), "<init>", MethodTypeDesc.ofDescriptor("()V"));
+						code.astore(2);
+						code.goto_(endLabel);
+						code.labelBinding(elseLabel);
+						code.new_(ClassDesc.of("java.util.concurrent.ConcurrentHashMap"));
+						code.dup();
+						code.invokespecial(ClassDesc.of("java.util.concurrent.ConcurrentHashMap"), "<init>", MethodTypeDesc.ofDescriptor("()V"));
+						code.astore(2);
+						code.labelBinding(endLabel);
+						code.aload(0);
+						code.aload(2);
+						code.putfield(ClassDesc.of("cn.game.games.net.game.helper.Round9BranchMergeSingleton"),
+								"cache", ClassDesc.of("java.util.Map"));
+						code.return_();
+					});
+				}));
+		round9Samples.put("cn/game/games/cache/entity/Round9ConditionalNullEntity",
+				CF.build(ClassDesc.of("cn.game.games.cache.entity.Round9ConditionalNullEntity"), cb -> {
+					cb.withFlags(ClassFile.ACC_PUBLIC);
+					cb.withInterfaceSymbols(ClassDesc.of("cn.game.games.cache.base.DbEntity"));
+					cb.withMethodBody("getMapperClass", MethodTypeDesc.ofDescriptor("()Ljava/lang/Class;"), ClassFile.ACC_PUBLIC, code -> {
+						code.ldc(ClassDesc.of("cn.game.games.net.data.mapper.PlayerDataMapper"));
+						code.astore(1);
+						java.lang.classfile.Label skipNull = code.newLabel();
+						code.aload(0);
+						code.ifnonnull(skipNull);
+						code.aconst_null();
+						code.astore(1);
+						code.labelBinding(skipNull);
+						code.aload(1);
+						code.areturn();
+					});
+				}));
+		round9Samples.put("cn/game/games/net/cross/Round9StatefulParent",
+				CF.build(ClassDesc.of("cn.game.games.net.cross.Round9StatefulParent"), cb -> {
+					cb.withFlags(ClassFile.ACC_PUBLIC);
+					cb.withField("CACHE", ClassDesc.of("java.util.Map"),
+							ClassFile.ACC_PRIVATE | ClassFile.ACC_STATIC | ClassFile.ACC_FINAL);
+				}));
+		round9Samples.put("cn/game/games/net/cross/Round9SubDto",
+				CF.build(ClassDesc.of("cn.game.games.net.cross.Round9SubDto"), cb -> {
+					cb.withFlags(ClassFile.ACC_PUBLIC);
+					cb.withSuperclass(ClassDesc.of("cn.game.games.net.cross.Round9StatefulParent"));
+				}));
+		round9Samples.put("cn/game/games/net/game/module/sample/Round9CrossCaller",
+				CF.build(ClassDesc.of("cn.game.games.net.game.module.sample.Round9CrossCaller"), cb -> {
+					cb.withFlags(ClassFile.ACC_PUBLIC);
+					cb.withField("dto", ClassDesc.of("cn.game.games.net.cross.Round9SubDto"), ClassFile.ACC_PRIVATE);
+				}));
+		round9Samples.put("cn/game/games/net/game/module/sample/Round9ModuleWithFinalArray",
+				CF.build(ClassDesc.of("cn.game.games.net.game.module.sample.Round9ModuleWithFinalArray"), cb -> {
+					cb.withFlags(ClassFile.ACC_PUBLIC);
+					cb.withSuperclass(ClassDesc.of("cn.game.games.core.BasePlayerModule"));
+					cb.withField("stages", ClassDesc.ofDescriptor("[I"), ClassFile.ACC_PUBLIC | ClassFile.ACC_FINAL);
+					cb.withMethodBody("<init>", MethodTypeDesc.ofDescriptor("()V"), ClassFile.ACC_PUBLIC, code -> {
+						code.aload(0);
+						code.invokespecial(ClassDesc.of("cn.game.games.core.BasePlayerModule"), "<init>", MethodTypeDesc.ofDescriptor("()V"));
+						code.return_();
+					});
+				}));
+		List<ArchViolation> round9Violations = ArchitectureBytecodeScanner.scanInMemory(round9Samples, Map.of());
+		Assertions.assertTrue(hasRuleTarget(round9Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+				"cn.game.games.net.game.helper.Round9BranchMergeSingleton", "FINAL_MUTABLE_UNSAFE_CONTAINER", "cache"),
+				"if/else 汇合分支中一侧为 HashMap 另一侧为 ConcurrentHashMap 时不得漏报");
+		Assertions.assertFalse(hasRuleTarget(round9Violations, GuardRuleId.ARCH_PERSISTENCE_WIRING,
+				"cn.game.games.cache.entity.Round9ConditionalNullEntity", "NULL_GET_MAPPER_CLASS", ""),
+				"仅条件分支赋 null 的 getMapperClass 不得误报 NULL_GET_MAPPER_CLASS");
+		Assertions.assertTrue(hasRuleTarget(round9Violations, GuardRuleId.ARCH_CROSS_BOUNDARY,
+				"cn.game.games.net.game.module.sample.Round9CrossCaller", "Round9SubDto", ""),
+				"继承自含可变静态状态父类的跨服 DTO 子类不得绕过 ARCH_CROSS_BOUNDARY");
+		Assertions.assertTrue(hasRuleTarget(round9Violations, GuardRuleId.ARCH_PERSISTENCE_WIRING,
+				"cn.game.games.net.game.module.sample.Round9ModuleWithFinalArray", "NON_PRIVATE_MODULE_FIELD", "stages"),
+				"BasePlayerModule 子类非 private final 数组字段必须检出 NON_PRIVATE_MODULE_FIELD");
+
+		// FrozenBaselineStore 严格校验：重复键 / 未知字段 / 非法 maxAllowedCount / 未知规则 / 占位词理由 / INVALID_EXEMPT: 禁冻结
 		List<String> invalidBaselines = List.of(
+				"{\"schemaVersion\":\"1.0\",\"entries\":[{\"ruleId\":\"ARCH_FORBIDDEN_API\",\"ownerClass\":\"cn.A\",\"memberSignature\":\"m()V\",\"targetSymbol\":\"INVALID_EXEMPT:unregistered\",\"maxAllowedCount\":1,\"reason\":\"must reject invalid exempt\"}]}",
 				"{\"schemaVersion\":\"1.0\",\"entries\":[{\"ruleId\":\"ARCH_FORBIDDEN_API\",\"ownerClass\":\"cn.A\",\"memberSignature\":\"m()V\",\"targetSymbol\":\"t\",\"maxAllowedCount\":1,\"maxAllowedCount\":2,\"reason\":\"dup key\"}]}",
 				"{\"schemaVersion\":\"1.0\",\"unknownField\":123,\"entries\":[]}",
 				"{\"schemaVersion\":\"1.0\",\"entries\":[{\"ruleId\":\"ARCH_FORBIDDEN_API\",\"ownerClass\":\"cn.A\",\"memberSignature\":\"m()V\",\"targetSymbol\":\"t\",\"maxAllowedCount\":0,\"reason\":\"zero count\"}]}",

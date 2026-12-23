@@ -827,7 +827,8 @@ public final class ArchitectureBytecodeScanner {
 					&& tci.opcode() == Opcode.CHECKCAST) {
 				continue;
 			}
-			// 兼容局部变量中转写法（如 Map m = new HashMap<>(); this.m = m;），静态方法允许回溯 slot 0
+			// 兼容局部变量中转与 if/else 分支汇合（如 m = new HashMap<>() / m = new ConcurrentHashMap<>()），
+			// 遍历方法内全部写该 slot 的 StoreInstruction 取存在性逻辑 OR；静态方法允许回溯 slot 0
 			if (prev instanceof LoadInstruction ld
 					&& (ld.opcode() == Opcode.ALOAD || ld.opcode() == Opcode.ALOAD_0
 							|| ld.opcode() == Opcode.ALOAD_1 || ld.opcode() == Opcode.ALOAD_2
@@ -836,9 +837,10 @@ public final class ArchitectureBytecodeScanner {
 				if ((!isStaticMethod && slot == 0) || !visitedSlots.add(slot)) {
 					return false;
 				}
-				for (int k = j - 1; k >= 0; k--) {
-					if (instructions.get(k) instanceof StoreInstruction st && st.slot() == slot) {
-						return isUnsafeContainerProducerAt(model, internalName, instructions, k, isStaticMethod, visitedSlots, visitedMethods);
+				for (int k = 0; k < instructions.size(); k++) {
+					if (instructions.get(k) instanceof StoreInstruction st && st.slot() == slot
+							&& isUnsafeContainerProducerAt(model, internalName, instructions, k, isStaticMethod, visitedSlots, visitedMethods)) {
+						return true;
 					}
 				}
 				return false;
@@ -1119,19 +1121,32 @@ public final class ArchitectureBytecodeScanner {
 		if ("java/lang/Record".equals(superInternal)) {
 			return !hasMutableStaticState(target);
 		}
-		if (hasAnyAnnotation(target.findAttribute(Attributes.runtimeVisibleAnnotations()), SPRING_SINGLETON_ANNOTATIONS)) {
-			return false;
-		}
 		if (isHandlerType(targetInternal, index)) {
 			return false;
 		}
-		if (hasSelfTypedStaticFieldOrHolder(target, targetInternal, nestedByOuter)) {
-			return false;
+		// 沿父类继承链向上排查 Spring 单例注解、可变静态状态与自引用 Holder，防止子类套壳 DTO 绕过跨服边界
+		String cursor = targetInternal;
+		Set<String> visited = new HashSet<>();
+		while (cursor != null && !"java/lang/Object".equals(cursor) && visited.add(cursor)) {
+			ClassModel current = index.get(cursor);
+			if (current == null) {
+				break;
+			}
+			if (hasAnyAnnotation(current.findAttribute(Attributes.runtimeVisibleAnnotations()), SPRING_SINGLETON_ANNOTATIONS)) {
+				return false;
+			}
+			if (hasSelfTypedStaticFieldOrHolder(current, cursor, nestedByOuter)) {
+				return false;
+			}
+			if (hasMutableStaticState(current)) {
+				return false;
+			}
+			if (hasZeroArgStaticSingletonGetter(current, cursor)) {
+				return false;
+			}
+			cursor = current.superclass().map(ClassEntry::asInternalName).orElse(null);
 		}
-		if (hasMutableStaticState(target)) {
-			return false;
-		}
-		return !hasZeroArgStaticSingletonGetter(target, targetInternal);
+		return true;
 	}
 
 	private static boolean isMutableContainerOrStateType(String desc) {
@@ -1239,7 +1254,9 @@ public final class ArchitectureBytecodeScanner {
 		}
 		for (FieldModel field : model.fields()) {
 			int fFlags = field.flags().flagsMask();
-			if ((fFlags & ClassFile.ACC_STATIC) != 0 || (fFlags & ClassFile.ACC_PRIVATE) != 0) {
+			if ((fFlags & ClassFile.ACC_STATIC) != 0
+					|| (fFlags & ClassFile.ACC_PRIVATE) != 0
+					|| (fFlags & ClassFile.ACC_SYNTHETIC) != 0) {
 				continue;
 			}
 			String fieldName = field.fieldName().stringValue();
@@ -1247,8 +1264,8 @@ public final class ArchitectureBytecodeScanner {
 			if (STATELESS_FIELD_TYPES.contains(fieldDesc)) {
 				continue;
 			}
-			// 非 private final 可变容器仍可被外部类直接 .put()/.add() 绕过封装与写守卫，仅放行非容器 final 字段
-			if ((fFlags & ClassFile.ACC_FINAL) != 0 && !MUTABLE_ANY_CONTAINER_TYPES.contains(fieldDesc)) {
+			// 非 private final 可变容器、数组或原子/可变状态仍可被外部类直接修改绕过封装与写守卫，仅放行非可变 final 字段
+			if ((fFlags & ClassFile.ACC_FINAL) != 0 && !isMutableContainerOrStateType(fieldDesc)) {
 				continue;
 			}
 			String memberSig = fieldName + ":" + fieldDesc;
@@ -1493,10 +1510,10 @@ public final class ArchitectureBytecodeScanner {
 				if (slot == 0 || !visitedSlots.add(slot)) {
 					return;
 				}
-				for (int k = j - 1; k >= 0; k--) {
+				// 遍历方法内所有写该 slot 的 StoreInstruction 取并集，兼容 if/else 分支汇合
+				for (int k = 0; k < instructions.size(); k++) {
 					if (instructions.get(k) instanceof StoreInstruction st && st.slot() == slot) {
 						collectMapperLiteralsProducing(instructions, k, out, visitedSlots);
-						return;
 					}
 				}
 				return;
@@ -1537,17 +1554,27 @@ public final class ArchitectureBytecodeScanner {
 		return null;
 	}
 
+	private static int countParamLocalSlots(MethodModel method) {
+		int slots = (method.flags().flagsMask() & ClassFile.ACC_STATIC) != 0 ? 0 : 1;
+		for (java.lang.constant.ClassDesc param : method.methodTypeSymbol().parameterList()) {
+			String desc = param.descriptorString();
+			slots += ("J".equals(desc) || "D".equals(desc)) ? 2 : 1;
+		}
+		return slots;
+	}
+
 	private static boolean isConstantNullReturnMethod(MethodModel method) {
 		Optional<CodeModel> codeOpt = method.code();
 		if (codeOpt.isEmpty()) {
 			return false;
 		}
+		int paramSlots = countParamLocalSlots(method);
 		List<Instruction> instructions = extractInstructions(codeOpt.get());
 		int returnCount = 0;
 		for (int i = 0; i < instructions.size(); i++) {
 			if (instructions.get(i).opcode() == Opcode.ARETURN) {
 				returnCount++;
-				if (!isGuaranteedNullProducer(instructions, i, new HashSet<>())) {
+				if (!isGuaranteedNullProducer(instructions, i, paramSlots, new HashSet<>())) {
 					return false;
 				}
 			}
@@ -1558,6 +1585,7 @@ public final class ArchitectureBytecodeScanner {
 	private static boolean isGuaranteedNullProducer(
 			List<Instruction> instructions,
 			int consumerIndex,
+			int paramSlots,
 			Set<Integer> visitedSlots) {
 		for (int j = consumerIndex - 1; j >= 0; j--) {
 			Instruction prev = instructions.get(j);
@@ -1573,15 +1601,23 @@ public final class ArchitectureBytecodeScanner {
 							|| ld.opcode() == Opcode.ALOAD_1 || ld.opcode() == Opcode.ALOAD_2
 							|| ld.opcode() == Opcode.ALOAD_3)) {
 				int slot = ld.slot();
-				if (slot == 0 || !visitedSlots.add(slot)) {
+				if (slot < paramSlots) {
 					return false;
 				}
-				for (int k = j - 1; k >= 0; k--) {
+				if (!visitedSlots.add(slot)) {
+					return true;
+				}
+				int storeCount = 0;
+				for (int k = 0; k < instructions.size(); k++) {
 					if (instructions.get(k) instanceof StoreInstruction st && st.slot() == slot) {
-						return isGuaranteedNullProducer(instructions, k, visitedSlots);
+						storeCount++;
+						// 必然性判定必须要求所有写入点均为 null（逻辑 AND），杜绝 if/else 汇合误报
+						if (!isGuaranteedNullProducer(instructions, k, paramSlots, visitedSlots)) {
+							return false;
+						}
 					}
 				}
-				return false;
+				return storeCount > 0;
 			}
 			return false;
 		}
@@ -1593,12 +1629,13 @@ public final class ArchitectureBytecodeScanner {
 		if (codeOpt.isEmpty()) {
 			return false;
 		}
+		int paramSlots = countParamLocalSlots(method);
 		List<Instruction> instructions = extractInstructions(codeOpt.get());
 		int returnCount = 0;
 		for (int i = 0; i < instructions.size(); i++) {
 			if (instructions.get(i).opcode() == Opcode.IRETURN) {
 				returnCount++;
-				if (!isGuaranteedFalseProducer(instructions, i, new HashSet<>())) {
+				if (!isGuaranteedFalseProducer(instructions, i, paramSlots, new HashSet<>())) {
 					return false;
 				}
 			}
@@ -1609,6 +1646,7 @@ public final class ArchitectureBytecodeScanner {
 	private static boolean isGuaranteedFalseProducer(
 			List<Instruction> instructions,
 			int consumerIndex,
+			int paramSlots,
 			Set<Integer> visitedSlots) {
 		for (int j = consumerIndex - 1; j >= 0; j--) {
 			Instruction prev = instructions.get(j);
@@ -1620,15 +1658,22 @@ public final class ArchitectureBytecodeScanner {
 							|| ld.opcode() == Opcode.ILOAD_1 || ld.opcode() == Opcode.ILOAD_2
 							|| ld.opcode() == Opcode.ILOAD_3)) {
 				int slot = ld.slot();
-				if (slot == 0 || !visitedSlots.add(slot)) {
+				if (slot < paramSlots) {
 					return false;
 				}
-				for (int k = j - 1; k >= 0; k--) {
+				if (!visitedSlots.add(slot)) {
+					return true;
+				}
+				int storeCount = 0;
+				for (int k = 0; k < instructions.size(); k++) {
 					if (instructions.get(k) instanceof StoreInstruction st && st.slot() == slot) {
-						return isGuaranteedFalseProducer(instructions, k, visitedSlots);
+						storeCount++;
+						if (!isGuaranteedFalseProducer(instructions, k, paramSlots, visitedSlots)) {
+							return false;
+						}
 					}
 				}
-				return false;
+				return storeCount > 0;
 			}
 			return false;
 		}
@@ -1842,8 +1887,8 @@ public final class ArchitectureBytecodeScanner {
 				ClassModel model = CLASS_FILE.parse(is.readAllBytes());
 				cursor = model.superclass().map(ClassEntry::asInternalName).orElse(null);
 			} catch (IOException | RuntimeException e) {
-				log.warn("无法通过字节码资源解析异常类型判定 printStackTrace，按命名后缀兜底 class={}", internalName, e);
-				return internalName.endsWith("Exception") || internalName.endsWith("Error");
+				log.warn("无法通过字节码资源解析异常类型判定 printStackTrace，按命名后缀兜底 class={}", cursor, e);
+				return cursor.endsWith("Exception") || cursor.endsWith("Error");
 			}
 		}
 		return false;
@@ -1949,6 +1994,12 @@ public final class ArchitectureBytecodeScanner {
 			existingEntriesByKey = byKey;
 		}
 		List<ArchViolation> violations = scanDefaultModules(repoRoot, existingApprovedRules);
+		for (ArchViolation v : violations) {
+			if (v.targetSymbol() != null && v.targetSymbol().startsWith("INVALID_EXEMPT:")) {
+				throw new IllegalStateException("静态架构冻结基线严禁冻结非法豁免注解 INVALID_EXEMPT: "
+						+ v.ownerClass() + " " + v.memberSignature() + " -> " + v.targetSymbol());
+			}
+		}
 		Map<String, Integer> counts = new TreeMap<>();
 		Map<String, ArchViolation> sampleByKey = new LinkedHashMap<>();
 		for (ArchViolation v : violations) {
