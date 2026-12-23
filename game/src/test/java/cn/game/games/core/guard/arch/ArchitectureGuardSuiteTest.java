@@ -1096,6 +1096,109 @@ public class ArchitectureGuardSuiteTest {
 				"cn.game.games.cache.entity.Round7DoubleRelayNullEntity", "NULL_GET_MAPPER_CLASS", ""),
 				"必须检出多步局部槽中转的恒 null getMapperClass()");
 
+		// 第八轮合成字节码回归：<clinit>/static 工厂 slot 0 局部变量中转、final 数组/StringBuilder/Guava 容器、
+		// InstantSource.system / StructuredTaskScope.open / CompletableFuture.orTimeout & completeOnTimeout
+		Map<String, byte[]> round8Samples = new LinkedHashMap<>();
+		round8Samples.put("cn/game/games/net/game/helper/Round8Slot0AndContainers",
+				CF.build(ClassDesc.of("cn.game.games.net.game.helper.Round8Slot0AndContainers"), cb -> {
+					cb.withFlags(ClassFile.ACC_PUBLIC);
+					cb.with(RuntimeVisibleAnnotationsAttribute.of(
+							Annotation.of(ClassDesc.of("org.springframework.stereotype.Service"), List.of())));
+					cb.withField("STATIC_CACHE", ClassDesc.of("java.util.Map"),
+							ClassFile.ACC_PRIVATE | ClassFile.ACC_STATIC | ClassFile.ACC_FINAL);
+					cb.withField("factoryCache", ClassDesc.of("java.util.Map"),
+							ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+					cb.withField("counters", ClassDesc.ofDescriptor("[I"),
+							ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+					cb.withField("buffer", ClassDesc.of("java.lang.StringBuilder"),
+							ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+					cb.withField("multiMap", ClassDesc.of("com.google.common.collect.HashMultimap"),
+							ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+					cb.withMethodBody("<clinit>", MethodTypeDesc.ofDescriptor("()V"), ClassFile.ACC_STATIC, code -> {
+						code.new_(ClassDesc.of("java.util.HashMap"));
+						code.dup();
+						code.invokespecial(ClassDesc.of("java.util.HashMap"), "<init>", MethodTypeDesc.ofDescriptor("()V"));
+						code.astore(0);
+						code.aload(0);
+						code.putstatic(ClassDesc.of("cn.game.games.net.game.helper.Round8Slot0AndContainers"),
+								"STATIC_CACHE", ClassDesc.of("java.util.Map"));
+						code.return_();
+					});
+					cb.withMethodBody("createCache", MethodTypeDesc.ofDescriptor("()Ljava/util/Map;"),
+							ClassFile.ACC_PRIVATE | ClassFile.ACC_STATIC, code -> {
+								code.new_(ClassDesc.of("java.util.HashMap"));
+								code.dup();
+								code.invokespecial(ClassDesc.of("java.util.HashMap"), "<init>", MethodTypeDesc.ofDescriptor("()V"));
+								code.astore(0);
+								code.aload(0);
+								code.areturn();
+							});
+					cb.withMethodBody("<init>", MethodTypeDesc.ofDescriptor("()V"), ClassFile.ACC_PUBLIC, code -> {
+						code.aload(0);
+						code.invokespecial(ClassDesc.of("java.lang.Object"), "<init>", MethodTypeDesc.ofDescriptor("()V"));
+						code.aload(0);
+						code.invokestatic(ClassDesc.of("cn.game.games.net.game.helper.Round8Slot0AndContainers"),
+								"createCache", MethodTypeDesc.ofDescriptor("()Ljava/util/Map;"));
+						code.putfield(ClassDesc.of("cn.game.games.net.game.helper.Round8Slot0AndContainers"),
+								"factoryCache", ClassDesc.of("java.util.Map"));
+						code.return_();
+					});
+				}));
+		round8Samples.put("cn/game/games/net/game/module/sample/Round8BadApis",
+				CF.build(ClassDesc.of("cn.game.games.net.game.module.sample.Round8BadApis"), cb -> {
+					cb.withFlags(ClassFile.ACC_PUBLIC);
+					cb.withMethodBody("bad", MethodTypeDesc.ofDescriptor("()V"), ClassFile.ACC_PUBLIC, code -> {
+						code.invokestatic(ClassDesc.of("java.time.InstantSource"), "system",
+								MethodTypeDesc.ofDescriptor("()Ljava/time/InstantSource;"));
+						code.pop();
+						code.invokestatic(ClassDesc.of("java.util.concurrent.StructuredTaskScope"), "open",
+								MethodTypeDesc.ofDescriptor("()Ljava/util/concurrent/StructuredTaskScope;"));
+						code.pop();
+						code.aconst_null();
+						code.lconst_1();
+						code.aconst_null();
+						code.invokevirtual(ClassDesc.of("java.util.concurrent.CompletableFuture"), "orTimeout",
+								MethodTypeDesc.ofDescriptor("(JLjava/util/concurrent/TimeUnit;)Ljava/util/concurrent/CompletableFuture;"));
+						code.pop();
+						code.aconst_null();
+						code.aconst_null();
+						code.lconst_1();
+						code.aconst_null();
+						code.invokevirtual(ClassDesc.of("java.util.concurrent.CompletableFuture"), "completeOnTimeout",
+								MethodTypeDesc.ofDescriptor("(Ljava/lang/Object;JLjava/util/concurrent/TimeUnit;)Ljava/util/concurrent/CompletableFuture;"));
+						code.pop();
+						code.return_();
+					});
+				}));
+		List<ArchViolation> round8Violations = ArchitectureBytecodeScanner.scanInMemory(round8Samples, Map.of());
+		Assertions.assertTrue(hasRuleTarget(round8Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+				"cn.game.games.net.game.helper.Round8Slot0AndContainers", "FINAL_MUTABLE_UNSAFE_CONTAINER", "STATIC_CACHE"),
+				"必须检出 <clinit> 通过 slot 0 中转赋值的 static final 非线程安全容器");
+		Assertions.assertTrue(hasRuleTarget(round8Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+				"cn.game.games.net.game.helper.Round8Slot0AndContainers", "FINAL_MUTABLE_UNSAFE_CONTAINER", "factoryCache"),
+				"必须检出 static 工厂方法通过 slot 0 中转返回的非线程安全容器");
+		Assertions.assertTrue(hasRuleTarget(round8Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+				"cn.game.games.net.game.helper.Round8Slot0AndContainers", "FINAL_MUTABLE_UNSAFE_CONTAINER", "counters"),
+				"必须检出单例实例 final 数组字段");
+		Assertions.assertTrue(hasRuleTarget(round8Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+				"cn.game.games.net.game.helper.Round8Slot0AndContainers", "FINAL_MUTABLE_UNSAFE_CONTAINER", "buffer"),
+				"必须检出单例 final StringBuilder 字段");
+		Assertions.assertTrue(hasRuleTarget(round8Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+				"cn.game.games.net.game.helper.Round8Slot0AndContainers", "FINAL_MUTABLE_UNSAFE_CONTAINER", "multiMap"),
+				"必须检出单例 final HashMultimap 字段");
+		Assertions.assertTrue(hasRuleTarget(round8Violations, GuardRuleId.ARCH_FORBIDDEN_API,
+				"cn.game.games.net.game.module.sample.Round8BadApis", "InstantSource", "system"),
+				"必须检出 InstantSource.system()");
+		Assertions.assertTrue(hasRuleTarget(round8Violations, GuardRuleId.ARCH_FORBIDDEN_API,
+				"cn.game.games.net.game.module.sample.Round8BadApis", "StructuredTaskScope", "open"),
+				"必须检出 StructuredTaskScope.open()");
+		Assertions.assertTrue(hasRuleTarget(round8Violations, GuardRuleId.ARCH_FORBIDDEN_API,
+				"cn.game.games.net.game.module.sample.Round8BadApis", "CompletableFuture", "orTimeout"),
+				"必须检出 CompletableFuture.orTimeout()");
+		Assertions.assertTrue(hasRuleTarget(round8Violations, GuardRuleId.ARCH_FORBIDDEN_API,
+				"cn.game.games.net.game.module.sample.Round8BadApis", "CompletableFuture", "completeOnTimeout"),
+				"必须检出 CompletableFuture.completeOnTimeout()");
+
 		// FrozenBaselineStore 严格校验：重复键 / 未知字段 / 非法 maxAllowedCount / 未知规则 / 占位词理由
 		List<String> invalidBaselines = List.of(
 				"{\"schemaVersion\":\"1.0\",\"entries\":[{\"ruleId\":\"ARCH_FORBIDDEN_API\",\"ownerClass\":\"cn.A\",\"memberSignature\":\"m()V\",\"targetSymbol\":\"t\",\"maxAllowedCount\":1,\"maxAllowedCount\":2,\"reason\":\"dup key\"}]}",

@@ -291,7 +291,8 @@ public final class PersistenceAuditSnapshotter {
 			return ((Number) value).longValue();
 		}
 		if (value instanceof Float f) {
-			return f == 0.0f ? 0.0f : f;
+			double d = f.doubleValue();
+			return d == 0.0d ? 0.0d : d;
 		}
 		if (value instanceof Double d) {
 			return d == 0.0d ? 0.0d : d;
@@ -357,17 +358,20 @@ public final class PersistenceAuditSnapshotter {
 
 	private static Map<String, Object> convertMap(Map<?, ?> map, int depth, IdentityHashMap<Object, Boolean> activeAncestors) {
 		Map<String, Object> result = new LinkedHashMap<>();
-		// 预提取规范键后再排序，将 formatTypedMapKey 调用次数从 O(N log N) 降至 O(N)，同时保持截断摘要完整确定性
-		List<Map.Entry<String, Object>> keyedEntries = new ArrayList<>(map.size());
+		// 预提取规范键与值快照后再排序：冲突键按规范值文本二次排序，彻底消除 HashMap 桶迭代顺序依赖
+		List<MapEntrySnapshot> keyedEntries = new ArrayList<>(map.size());
 		for (Map.Entry<?, ?> entry : map.entrySet()) {
-			keyedEntries.add(new java.util.AbstractMap.SimpleImmutableEntry<>(formatTypedMapKey(entry.getKey()), entry.getValue()));
+			String baseKey = formatTypedMapKey(entry.getKey());
+			Object snap = toDeterministicSnapshot(entry.getValue(), depth + 1, activeAncestors);
+			keyedEntries.add(new MapEntrySnapshot(baseKey, snap, String.valueOf(snap)));
 		}
-		keyedEntries.sort(Comparator.comparing(Map.Entry::getKey));
+		keyedEntries.sort(Comparator.comparing(MapEntrySnapshot::baseKey)
+				.thenComparing(MapEntrySnapshot::snapText));
 		int count = 0;
 		long digest = 1469598103934665603L;
 		boolean truncated = false;
-		for (Map.Entry<String, Object> entry : keyedEntries) {
-			String baseKey = entry.getKey();
+		for (MapEntrySnapshot entry : keyedEntries) {
+			String baseKey = entry.baseKey();
 			String key = baseKey;
 			// 若不同原始键格式化后冲突，追加确定性消歧后缀防止静默覆盖漏检
 			if (result.containsKey(key)) {
@@ -377,11 +381,10 @@ public final class PersistenceAuditSnapshotter {
 				}
 				key = baseKey + "#" + suffix;
 			}
-			Object snap = toDeterministicSnapshot(entry.getValue(), depth + 1, activeAncestors);
 			digest = mixDigest(digest, key);
-			digest = mixDigest(digest, String.valueOf(snap));
+			digest = mixDigest(digest, entry.snapText());
 			if (count < MAX_ELEMENTS) {
-				result.put(key, snap);
+				result.put(key, entry.snap());
 			} else {
 				truncated = true;
 			}
@@ -393,6 +396,9 @@ public final class PersistenceAuditSnapshotter {
 			result.put("_digest", Long.toUnsignedString(digest, 16));
 		}
 		return result;
+	}
+
+	private record MapEntrySnapshot(String baseKey, Object snap, String snapText) {
 	}
 
 	private static String formatTypedMapKey(Object key) {
@@ -460,11 +466,13 @@ public final class PersistenceAuditSnapshotter {
 		long digest = 1469598103934665603L;
 		boolean truncated = false;
 		for (Object item : collection) {
-			Object snap = toDeterministicSnapshot(item, depth + 1, activeAncestors);
-			digest = mixDigest(digest, String.valueOf(snap));
 			if (count < MAX_ELEMENTS) {
+				Object snap = toDeterministicSnapshot(item, depth + 1, activeAncestors);
+				digest = mixDigest(digest, String.valueOf(snap));
 				result.add(snap);
 			} else {
+				// 尾部截断区间改走无分配流式 FNV-1a 摘要，避免大容器全量构造临时快照树与 String
+				digest = mixObjectDigest(digest, item, depth + 1, activeAncestors);
 				truncated = true;
 			}
 			count++;
@@ -482,10 +490,13 @@ public final class PersistenceAuditSnapshotter {
 		List<Object> result = new ArrayList<>(limit + (length > MAX_ELEMENTS ? 1 : 0));
 		long digest = 1469598103934665603L;
 		for (int i = 0; i < length; i++) {
-			Object snap = toDeterministicSnapshot(Array.get(array, i), depth + 1, activeAncestors);
-			digest = mixDigest(digest, String.valueOf(snap));
+			Object element = Array.get(array, i);
 			if (i < limit) {
+				Object snap = toDeterministicSnapshot(element, depth + 1, activeAncestors);
+				digest = mixDigest(digest, String.valueOf(snap));
 				result.add(snap);
+			} else {
+				digest = mixObjectDigest(digest, element, depth + 1, activeAncestors);
 			}
 		}
 		if (length > MAX_ELEMENTS) {
@@ -493,6 +504,158 @@ public final class PersistenceAuditSnapshotter {
 					"_digest", Long.toUnsignedString(digest, 16)));
 		}
 		return result;
+	}
+
+	/**
+	 * 针对超过 {@link #MAX_ELEMENTS} 的有序容器/数组尾部元素执行无分配流式 FNV-1a 摘要，
+	 * 与 {@link #toDeterministicSnapshot} 保持数值归一化、环检测与字段排序语义一致。
+	 */
+	private static long mixObjectDigest(long hash, Object value, int depth, IdentityHashMap<Object, Boolean> activeAncestors) {
+		if (value == null) {
+			return mixDigest(hash, "<null>");
+		}
+		if (depth > MAX_DEPTH) {
+			return mixDigest(hash, "<maxDepth>");
+		}
+		if (value instanceof AtomicInteger ai) {
+			return mixLong(hash, ai.get());
+		}
+		if (value instanceof AtomicLong al) {
+			return mixLong(hash, al.get());
+		}
+		if (value instanceof LongAdder la) {
+			return mixLong(hash, la.sum());
+		}
+		if (value instanceof DoubleAdder da) {
+			double sum = da.sum();
+			return mixLong(hash, Double.doubleToLongBits(sum == 0.0d ? 0.0d : sum));
+		}
+		if (value instanceof java.math.BigDecimal decimal) {
+			java.math.BigDecimal normalized = decimal.stripTrailingZeros();
+			return mixDigest(hash, normalized.compareTo(java.math.BigDecimal.ZERO) == 0 ? "0" : normalized.toPlainString());
+		}
+		if (value instanceof Byte || value instanceof Short || value instanceof Integer || value instanceof Long) {
+			return mixLong(hash, ((Number) value).longValue());
+		}
+		if (value instanceof Float f) {
+			double d = f.doubleValue();
+			return mixLong(hash, Double.doubleToLongBits(d == 0.0d ? 0.0d : d));
+		}
+		if (value instanceof Double d) {
+			return mixLong(hash, Double.doubleToLongBits(d == 0.0d ? 0.0d : d));
+		}
+		if (value instanceof Boolean b) {
+			return mixLong(hash, b ? 1L : 0L);
+		}
+		if (value instanceof Character c) {
+			return mixLong(hash, c);
+		}
+		if (value instanceof String s) {
+			return mixDigest(hash, s);
+		}
+		if (value instanceof Number n) {
+			return mixDigest(hash, n.toString());
+		}
+		if (value instanceof Enum<?> e) {
+			return mixDigest(hash, e.name());
+		}
+		if (value instanceof Date date) {
+			return mixLong(mixDigest(hash, "D:"), date.getTime());
+		}
+		if (value instanceof UUID uuid) {
+			return mixLong(mixLong(mixDigest(hash, "U:"), uuid.getMostSignificantBits()), uuid.getLeastSignificantBits());
+		}
+		if (value instanceof TemporalAccessor temporal) {
+			return mixDigest(mixDigest(hash, value.getClass().getSimpleName()), temporal.toString());
+		}
+		if (value instanceof AtomicBoolean ab) {
+			return mixLong(hash, ab.get() ? 1L : 0L);
+		}
+		if (value instanceof Optional<?> opt) {
+			return opt.isPresent() ? mixObjectDigest(hash, opt.get(), depth + 1, activeAncestors) : mixDigest(hash, "<null>");
+		}
+		if (value instanceof Message protoMessage) {
+			long h = mixDigest(hash, protoMessage.getClass().getName());
+			return mixBytes(h, protoMessage.toByteArray());
+		}
+		if (value instanceof Player || value instanceof Logger) {
+			return mixDigest(hash, "<skipped:" + value.getClass().getSimpleName() + ">");
+		}
+		if (activeAncestors.containsKey(value)) {
+			return mixDigest(hash, "<circular:" + value.getClass().getSimpleName() + ">");
+		}
+		// 无序容器（Map/Set）尾部复用规范快照以严格保持跨 CBOR 往返排序确定性
+		if (value instanceof Map<?, ?> || value instanceof Set<?>) {
+			return mixDigest(hash, String.valueOf(toDeterministicSnapshot(value, depth, activeAncestors)));
+		}
+		activeAncestors.put(value, Boolean.TRUE);
+		try {
+			long h = hash;
+			if (value instanceof Collection<?> col) {
+				h = mixLong(h, col.size());
+				for (Object elem : col) {
+					h = mixObjectDigest(h, elem, depth + 1, activeAncestors);
+				}
+				return h;
+			}
+			if (value.getClass().isArray()) {
+				int len = Array.getLength(value);
+				h = mixLong(h, len);
+				for (int i = 0; i < len; i++) {
+					h = mixObjectDigest(h, Array.get(value, i), depth + 1, activeAncestors);
+				}
+				return h;
+			}
+			if (isOpaquePackageType(value.getClass())) {
+				return mixDigest(h, "<opaque:" + value.getClass().getSimpleName() + ">");
+			}
+			for (Class<?> cursor = value.getClass(); cursor != null && cursor != Object.class; cursor = cursor.getSuperclass()) {
+				if (isOpaquePackageType(cursor)) {
+					break;
+				}
+				for (Field field : DECLARED_FIELDS_CACHE.get(cursor)) {
+					if (Modifier.isTransient(field.getModifiers())
+							|| field.isAnnotationPresent(JsonIgnore.class)
+							|| Player.class.isAssignableFrom(field.getType())
+							|| Logger.class.isAssignableFrom(field.getType())) {
+						continue;
+					}
+					h = mixDigest(h, field.getName());
+					try {
+						h = mixObjectDigest(h, field.get(value), depth + 1, activeAncestors);
+					} catch (Throwable t) {
+						rethrowIfInvariant(t);
+						log.warn("尾部流式摘要读取字段失败 type={} field={}", value.getClass().getSimpleName(), field.getName(), t);
+						h = mixDigest(h, formatError(t));
+					}
+				}
+			}
+			return h;
+		} finally {
+			activeAncestors.remove(value);
+		}
+	}
+
+	private static long mixLong(long hash, long value) {
+		long h = hash;
+		for (int i = 0; i < 8; i++) {
+			h ^= (value >>> (i * 8)) & 0xFFL;
+			h *= 1099511628211L;
+		}
+		h ^= '|';
+		h *= 1099511628211L;
+		return h;
+	}
+
+	private static long mixBytes(long hash, byte[] bytes) {
+		long h = hash;
+		for (byte b : bytes) {
+			h ^= (b & 0xFFL);
+			h *= 1099511628211L;
+		}
+		h ^= '|';
+		h *= 1099511628211L;
+		return h;
 	}
 
 	/** FNV-1a 64 位增量摘要，确保超过 MAX_ELEMENTS 截断位之后的元素变更仍可确定性检出 */

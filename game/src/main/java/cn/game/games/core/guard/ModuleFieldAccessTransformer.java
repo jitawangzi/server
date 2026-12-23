@@ -76,11 +76,39 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 	private static final Map<ClassLoader, ConcurrentHashMap<String, Boolean>> SUBCLASS_CACHE_BY_LOADER =
 			Collections.synchronizedMap(new WeakHashMap<>());
 
-	/** 按类加载器隔离的 ClassFile 构建器弱引用缓存（避免强引用 ClassLoader 破坏 WeakHashMap 回收） */
-	private static final Map<ClassLoader, WeakReference<ClassFile>> CLASS_FILE_BY_LOADER =
+	/** 按类加载器隔离的 ClassFile 构建器缓存（内部仅通过 WeakReference 持有 ClassLoader，不阻止动态类加载器回收） */
+	private static final Map<ClassLoader, ClassFile> CLASS_FILE_BY_LOADER =
 			Collections.synchronizedMap(new WeakHashMap<>());
 	/** 只读解析专用 ClassFile 实例 */
 	private static final ClassFile PARSER_CLASS_FILE = ClassFile.of();
+	/** 是否处于安装期重转换统计窗口 */
+	private volatile boolean trackingInstall;
+	/** 本轮安装周期内真实完成字节码织入的类计数 */
+	private final java.util.concurrent.atomic.AtomicInteger installWovenCount = new java.util.concurrent.atomic.AtomicInteger();
+	/** 本轮安装周期内发生解析或织入异常的类计数 */
+	private final java.util.concurrent.atomic.AtomicInteger installFailureCount = new java.util.concurrent.atomic.AtomicInteger();
+
+	/** 开启本轮安装期真实织入/失败统计并清零计数器 */
+	void beginInstallTracking() {
+		installWovenCount.set(0);
+		installFailureCount.set(0);
+		trackingInstall = true;
+	}
+
+	/** 关闭本轮安装期统计窗口 */
+	void endInstallTracking() {
+		trackingInstall = false;
+	}
+
+	/** 获取本轮安装周期内真实织入的类数 */
+	int getInstallWovenCount() {
+		return installWovenCount.get();
+	}
+
+	/** 获取本轮安装周期内发生异常的类数 */
+	int getInstallFailureCount() {
+		return installFailureCount.get();
+	}
 
 	@Override
 	public byte[] transform(
@@ -125,8 +153,17 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 						}
 					});
 			byte[] transformed = classFileFor(loader).transformClass(model, classTransform);
-			return modified[0] ? transformed : null;
+			if (modified[0]) {
+				if (trackingInstall) {
+					installWovenCount.incrementAndGet();
+				}
+				return transformed;
+			}
+			return null;
 		} catch (Throwable t) {
+			if (trackingInstall) {
+				installFailureCount.incrementAndGet();
+			}
 			// 单类解析或织入异常仅记录告警并跳过，防止阻塞其他模块或 JVM 类加载
 			log.warn("字节码守卫转换类失败，已跳过 class={}", className, t);
 			return null;
@@ -141,7 +178,7 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 			"cn/game/games/core/guard/RequestInvariantAuditor",
 			"cn/game/games/core/guard/RewardLedgerNormalizer");
 
-	private static boolean isProductionGuardClass(String className) {
+	static boolean isProductionGuardClass(String className) {
 		if (!className.startsWith("cn/game/games/core/guard/")) {
 			return false;
 		}
@@ -191,16 +228,30 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 	private static ClassFile classFileFor(ClassLoader loader) {
 		ClassLoader key = loader != null ? loader : BOOTSTRAP_SENTINEL;
 		synchronized (CLASS_FILE_BY_LOADER) {
-			WeakReference<ClassFile> ref = CLASS_FILE_BY_LOADER.get(key);
-			ClassFile existing = ref != null ? ref.get() : null;
+			ClassFile existing = CLASS_FILE_BY_LOADER.get(key);
 			if (existing != null) {
 				return existing;
 			}
-			ClassHierarchyResolver resolver = loader != null
-					? ClassHierarchyResolver.ofResourceParsing(loader).orElse(ClassHierarchyResolver.defaultResolver())
-					: ClassHierarchyResolver.defaultResolver();
+			ClassHierarchyResolver resolver;
+			if (loader != null) {
+				// 仅通过 WeakReference 持有目标 ClassLoader，配合 .cached() 既防 Minor GC 失效又避免阻止动态类加载器回收
+				WeakReference<ClassLoader> loaderRef = new WeakReference<>(loader);
+				resolver = ClassHierarchyResolver.ofResourceParsing(classDesc -> {
+					ClassLoader current = loaderRef.get();
+					if (current == null) {
+						return null;
+					}
+					String desc = classDesc.descriptorString();
+					if (!desc.startsWith("L") || !desc.endsWith(";")) {
+						return null;
+					}
+					return current.getResourceAsStream(desc.substring(1, desc.length() - 1) + ".class");
+				}).cached().orElse(ClassHierarchyResolver.defaultResolver());
+			} else {
+				resolver = ClassHierarchyResolver.defaultResolver();
+			}
 			ClassFile created = ClassFile.of(ClassFile.ClassHierarchyResolverOption.of(resolver));
-			CLASS_FILE_BY_LOADER.put(key, new WeakReference<>(created));
+			CLASS_FILE_BY_LOADER.put(key, created);
 			return created;
 		}
 	}

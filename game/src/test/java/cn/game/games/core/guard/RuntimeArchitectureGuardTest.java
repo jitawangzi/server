@@ -2470,6 +2470,161 @@ public class RuntimeArchitectureGuardTest {
 					"PlayerDataMapper#discardPlayer 应命中写前缀白名单");
 			Assertions.assertNull(PersistenceAuditSnapshotter.extractMainDomainSnapshot(new Round7NestedHandleModule())
 					.get("nestedFutures"), "深层嵌套 Future 句柄应被递归识别并排除出主表 CBOR 域");
+
+			// 11) 第八轮回归：Float/Double 归一化一致、碰撞 Map Key 顺序无关消歧、大 List/数组尾部流式摘要、
+			//     热更新 captureCurrentBytecode 后守卫仍生效、以及安装期 transform 异常不得假阳性置位 instrumented=true
+			Object floatSnap = PersistenceAuditSnapshotter.toDeterministicSnapshot(Float.valueOf(1.5f), 1, new java.util.IdentityHashMap<>());
+			Object doubleSnap = PersistenceAuditSnapshotter.toDeterministicSnapshot(Double.valueOf(1.5d), 1, new java.util.IdentityHashMap<>());
+			Assertions.assertEquals(doubleSnap, floatSnap, "Float 与 Double 快照应统一归一化为 Double");
+			Object negZeroFloatSnap = PersistenceAuditSnapshotter.toDeterministicSnapshot(Float.valueOf(-0.0f), 1, new java.util.IdentityHashMap<>());
+			Assertions.assertEquals(0.0d, negZeroFloatSnap, "Float -0.0f 应归一化为 +0.0d");
+
+			// 冲突键不同插入顺序必须产生完全一致的快照映射
+			Map<Object, String> collisionOrderA = new java.util.LinkedHashMap<>();
+			collisionOrderA.put(1, "alpha");
+			collisionOrderA.put(1L, "beta");
+			Map<Object, String> collisionOrderB = new java.util.LinkedHashMap<>();
+			collisionOrderB.put(1L, "beta");
+			collisionOrderB.put(1, "alpha");
+			Assertions.assertEquals(
+					PersistenceAuditSnapshotter.toDeterministicSnapshot(collisionOrderA, 1, new java.util.IdentityHashMap<>()),
+					PersistenceAuditSnapshotter.toDeterministicSnapshot(collisionOrderB, 1, new java.util.IdentityHashMap<>()),
+					"冲突 Map Key 在不同底层迭代序下必须输出一致的消歧快照");
+
+			// 超过 MAX_ELEMENTS 的有序 List/数组尾部元素变更必须被流式 FNV-1a 摘要检出
+			List<Integer> bigListA = new ArrayList<>();
+			List<Integer> bigListB = new ArrayList<>();
+			for (int i = 0; i < PersistenceAuditSnapshotter.MAX_ELEMENTS + 50; i++) {
+				bigListA.add(i);
+				bigListB.add(i);
+			}
+			bigListB.set(PersistenceAuditSnapshotter.MAX_ELEMENTS + 49, 999999);
+			Assertions.assertNotEquals(
+					PersistenceAuditSnapshotter.toDeterministicSnapshot(bigListA, 1, new java.util.IdentityHashMap<>()),
+					PersistenceAuditSnapshotter.toDeterministicSnapshot(bigListB, 1, new java.util.IdentityHashMap<>()),
+					"超过 MAX_ELEMENTS 的 List 尾部变更必须通过流式 _digest 检出");
+
+			Integer[] bigArrA = bigListA.toArray(new Integer[0]);
+			Integer[] bigArrB = bigListB.toArray(new Integer[0]);
+			Assertions.assertNotEquals(
+					PersistenceAuditSnapshotter.toDeterministicSnapshot(bigArrA, 1, new java.util.IdentityHashMap<>()),
+					PersistenceAuditSnapshotter.toDeterministicSnapshot(bigArrB, 1, new java.util.IdentityHashMap<>()),
+					"超过 MAX_ELEMENTS 的数组尾部变更必须通过流式 _digest 检出");
+
+			// 热更新抓取原始字节码后，GuardProbeModule 的跨线程 PUTFIELD 串行域守卫不得被剥离
+			if (ModuleMailboxGuardInstaller.isBytecodeGuardInstrumented()) {
+				Field predicateField = cn.game.core.hotupdate.HotUpdateInstrumentationBridge.class
+						.getDeclaredField("postCaptureRetransformPredicate");
+				predicateField.setAccessible(true);
+				@SuppressWarnings("unchecked")
+				java.util.function.Predicate<Class<?>> postCapturePredicate =
+						(java.util.function.Predicate<Class<?>>) predicateField.get(null);
+				Assertions.assertNotNull(postCapturePredicate, "字节码守卫激活后必须注册热更新原始字节码抓取恢复回调");
+				Assertions.assertTrue(postCapturePredicate.test(GuardProbeModule.class),
+						"GuardProbeModule 必须命中热更新抓包后的守卫重织判定");
+				Assertions.assertFalse(postCapturePredicate.test(ModuleFieldAccessGuard.class),
+						"生产守卫类本身不应触发热更新抓包后的守卫重织");
+
+				cn.game.core.hotupdate.HotUpdateInstrumentationBridge.ProbeResult hotProbe =
+						cn.game.core.hotupdate.HotUpdateInstrumentationBridge.probeAgent();
+				if (hotProbe.isPresent()) {
+					byte[] rawProbeBytes = cn.game.core.hotupdate.HotUpdateInstrumentationBridge.getInstance()
+							.captureCurrentBytecode(GuardProbeModule.class, GuardProbeModule.class.getClassLoader());
+					Assertions.assertTrue(rawProbeBytes.length > 0, "captureCurrentBytecode 必须捕获到有效原始字节码");
+					GuardProbeModule probeAfterCapture = new GuardProbeModule();
+					probeAfterCapture.initDefault(sandboxPlayer);
+					Assertions.assertThrows(ArchitectureInvariantError.class,
+							() -> MailboxExecutionScope.supplyUnbound(() -> {
+								probeAfterCapture.writeInt(777);
+								return null;
+							}),
+							"热更新 captureCurrentBytecode 完成后必须立即恢复 GuardProbeModule 的串行域守卫");
+				} else if (cn.game.core.guard.DynamicGuardAgentBridge.getInstrumentation() != null) {
+					// 自挂载场景：完整模拟 CAPTURING_RAW_BYTECODE 置位重转换 -> 恢复标志 -> 触发恢复重转换
+					java.lang.instrument.Instrumentation dynInst = cn.game.core.guard.DynamicGuardAgentBridge.getInstrumentation();
+					Field flagField = cn.game.core.hotupdate.HotUpdateInstrumentationBridge.class
+							.getDeclaredField("CAPTURING_RAW_BYTECODE");
+					flagField.setAccessible(true);
+					@SuppressWarnings("unchecked")
+					ThreadLocal<Boolean> capturingFlag = (ThreadLocal<Boolean>) flagField.get(null);
+					capturingFlag.set(Boolean.TRUE);
+					try {
+						dynInst.retransformClasses(GuardProbeModule.class);
+					} finally {
+						capturingFlag.remove();
+						if (postCapturePredicate.test(GuardProbeModule.class)) {
+							dynInst.retransformClasses(GuardProbeModule.class);
+						}
+					}
+					GuardProbeModule probeAfterCapture = new GuardProbeModule();
+					probeAfterCapture.initDefault(sandboxPlayer);
+					Assertions.assertThrows(ArchitectureInvariantError.class,
+							() -> MailboxExecutionScope.supplyUnbound(() -> {
+								probeAfterCapture.writeInt(777);
+								return null;
+							}),
+							"模拟热更新抓取原始字节码并执行恢复回调后，GuardProbeModule 串行域守卫必须继续生效");
+				}
+			}
+
+			// 安装期若转换器抛异常且真实织入数为 0，即使 retransformClasses 未抛异常也不得假阳性置位 instrumented=true
+			Field instFlagForFailureTest = ModuleMailboxGuardInstaller.class.getDeclaredField("instrumented");
+			instFlagForFailureTest.setAccessible(true);
+			Field regTransField = ModuleMailboxGuardInstaller.class.getDeclaredField("registeredTransformer");
+			regTransField.setAccessible(true);
+			boolean savedInstFlag = instFlagForFailureTest.getBoolean(null);
+			ModuleFieldAccessTransformer savedTransformer = (ModuleFieldAccessTransformer) regTransField.get(null);
+			try {
+				instFlagForFailureTest.setBoolean(null, false);
+				regTransField.set(null, null);
+				ModuleMailboxGuardInstaller.resetAttachStateForTest();
+				AtomicInteger removedCount = new AtomicInteger(0);
+				java.util.concurrent.atomic.AtomicReference<java.lang.instrument.ClassFileTransformer> capturedTrans =
+						new java.util.concurrent.atomic.AtomicReference<>();
+				java.lang.instrument.Instrumentation fakeInst = (java.lang.instrument.Instrumentation) java.lang.reflect.Proxy.newProxyInstance(
+						java.lang.instrument.Instrumentation.class.getClassLoader(),
+						new Class<?>[] { java.lang.instrument.Instrumentation.class },
+						(proxy, method, args) -> switch (method.getName()) {
+							case "isRetransformClassesSupported", "isModifiableClass" -> true;
+							case "addTransformer" -> {
+								capturedTrans.set((java.lang.instrument.ClassFileTransformer) args[0]);
+								yield null;
+							}
+							case "removeTransformer" -> {
+								removedCount.incrementAndGet();
+								yield true;
+							}
+							case "getAllLoadedClasses" -> new Class<?>[] { GuardProbeModule.class };
+							case "retransformClasses" -> {
+								// 传入损坏字节码触发 ModuleFieldAccessTransformer 内部 catch 吞异常路径（不向 JVM 抛错）
+								capturedTrans.get().transform(
+										GuardProbeModule.class.getClassLoader(),
+										GuardProbeModule.class.getName().replace('.', '/'),
+										GuardProbeModule.class,
+										null,
+										new byte[] { 0x01, 0x02, 0x03 });
+								yield null;
+							}
+							default -> null;
+						});
+				boolean installed = ModuleMailboxGuardInstaller.installIfEligibleWithProbe(
+						() -> new ModuleMailboxGuardInstaller.AttachProbeResult(fakeInst, false));
+				Assertions.assertFalse(installed, "安装期转换器异常且真实织入数为 0 时必须判定安装失败");
+				Assertions.assertFalse(ModuleMailboxGuardInstaller.isBytecodeGuardInstrumented(),
+						"安装失败后 isBytecodeGuardInstrumented() 必须为 false");
+				Assertions.assertEquals(1, removedCount.get(), "安装失败后必须移除已注册转换器");
+			} finally {
+				instFlagForFailureTest.setBoolean(null, savedInstFlag);
+				regTransField.set(null, savedTransformer);
+				ModuleMailboxGuardInstaller.resetAttachStateForTest();
+				if (savedInstFlag) {
+					cn.game.core.hotupdate.HotUpdateInstrumentationBridge.setPostCaptureRetransformPredicate(
+							clazz -> ModuleMailboxGuardInstaller.isBytecodeGuardInstrumented()
+									&& clazz != null
+									&& clazz.getName().startsWith("cn.game.games.")
+									&& !ModuleFieldAccessTransformer.isProductionGuardClass(clazz.getName().replace('.', '/')));
+				}
+			}
 		} finally {
 			SandboxExecutionGuard.releaseSandboxPlayer(sandboxPlayer);
 		}

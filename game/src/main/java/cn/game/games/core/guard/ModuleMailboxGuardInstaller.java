@@ -114,22 +114,39 @@ public final class ModuleMailboxGuardInstaller {
 					inst.addTransformer(transformer, true);
 					registeredTransformer = transformer;
 				}
-				RetransformResult result = retransformLoadedModuleSubclasses(inst);
+				RetransformResult result;
+				int wovenCount;
+				int transformFailureCount;
+				transformer.beginInstallTracking();
+				try {
+					result = retransformLoadedModuleSubclasses(inst);
+				} finally {
+					wovenCount = transformer.getInstallWovenCount();
+					transformFailureCount = transformer.getInstallFailureCount();
+					transformer.endInstallTracking();
+				}
 				attempted = true;
 				waitingBackoff = false;
-				if (result.candidateCount > 0 && result.succeededCount == 0) {
+				boolean allFailedByException = result.candidateCount > 0 && result.succeededCount == 0;
+				boolean allRelevantFailedInTransform = transformFailureCount > 0 && wovenCount == 0;
+				if (allFailedByException || allRelevantFailedInTransform) {
 					inst.removeTransformer(transformer);
 					registeredTransformer = null;
-					log.warn("模块串行域字节码守卫重转换全部失败，已移除转换器 candidates={} failed={}",
-							result.candidateCount, result.failedCount);
+					HotUpdateInstrumentationBridge.setPostCaptureRetransformPredicate(null);
+					log.warn("模块串行域字节码守卫重转换全部失败，已移除转换器 candidates={} succeeded={} failed={} woven={} transformFailures={}",
+							result.candidateCount, result.succeededCount, result.failedCount, wovenCount, transformFailureCount);
 					return false;
 				}
 				instrumented = true;
-				if (result.failedCount > 0) {
-					log.warn("模块串行域字节码守卫安装完成（部分类重转换失败） succeeded={} failed={} candidates={}",
-							result.succeededCount, result.failedCount, result.candidateCount);
+				// 注册热更新抓取原始字节码后的守卫恢复回调，确保 targetClass 不会被永久覆盖为未织入字节码
+				HotUpdateInstrumentationBridge.setPostCaptureRetransformPredicate(
+						clazz -> instrumented && clazz != null && isRetransformTargetClass(clazz));
+				if (result.failedCount > 0 || transformFailureCount > 0) {
+					log.warn("模块串行域字节码守卫安装完成（部分类重转换失败） succeeded={} failed={} candidates={} woven={} transformFailures={}",
+							result.succeededCount, result.failedCount, result.candidateCount, wovenCount, transformFailureCount);
 				} else {
-					log.info("模块串行域字节码守卫安装完成 retransformedClasses={}", result.succeededCount);
+					log.info("模块串行域字节码守卫安装完成 retransformedClasses={} wovenClasses={}",
+							result.succeededCount, wovenCount);
 				}
 				return true;
 			} catch (Throwable t) {
@@ -445,8 +462,9 @@ public final class ModuleMailboxGuardInstaller {
 	}
 
 	private static boolean isRetransformTargetClass(Class<?> clazz) {
-		String targetPrefix = ModuleFieldAccessTransformer.TARGET_PACKAGE_PREFIX_INTERNAL.replace('/', '.');
-		// 与 ModuleFieldAccessTransformer.transform 保持完全一致的业务包过滤范围，避免无效重转换
-		return clazz.getName().startsWith(targetPrefix);
+		String internalName = clazz.getName().replace('.', '/');
+		// 与 ModuleFieldAccessTransformer.transform 保持完全一致的过滤范围，并跳过生产守卫类自身
+		return internalName.startsWith(ModuleFieldAccessTransformer.TARGET_PACKAGE_PREFIX_INTERNAL)
+				&& !ModuleFieldAccessTransformer.isProductionGuardClass(internalName);
 	}
 }

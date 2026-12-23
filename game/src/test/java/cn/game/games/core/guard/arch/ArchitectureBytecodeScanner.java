@@ -102,7 +102,13 @@ public final class ArchitectureBytecodeScanner {
 			"Ljava/util/LinkedHashSet;",
 			"Ljava/util/TreeSet;",
 			"Ljava/util/ArrayDeque;",
-			"Ljava/util/PriorityQueue;");
+			"Ljava/util/PriorityQueue;",
+			"Ljava/lang/StringBuilder;",
+			"Lcom/google/common/collect/ArrayListMultimap;",
+			"Lcom/google/common/collect/HashMultimap;",
+			"Lcom/google/common/collect/LinkedHashMultimap;",
+			"Lcom/google/common/collect/HashBiMap;",
+			"Lcom/google/common/collect/HashBasedTable;");
 
 	/** 常见容器接口描述符集合（需结合构造/静态初始化块判断实际赋予的实现类是否线程不安全） */
 	private static final Set<String> INTERFACE_CONTAINER_TYPES = Set.of(
@@ -600,6 +606,10 @@ public final class ArchitectureBytecodeScanner {
 			violations.add(new ArchViolation(
 					GuardRuleId.ARCH_FORBIDDEN_API, ownerClass, memberSig, target,
 					"禁止直接调用 java.time.*.now()，业务时间请改用 cn.game.util.DateUtil"));
+		} else if ("java/time/InstantSource".equals(targetOwner) && "system".equals(name) && !isDateUtil) {
+			violations.add(new ArchViolation(
+					GuardRuleId.ARCH_FORBIDDEN_API, ownerClass, memberSig, target,
+					"禁止直接调用 InstantSource.system()，业务时间请改用 cn.game.util.DateUtil"));
 		} else if ("java/time/Clock".equals(targetOwner)
 				&& ("systemDefaultZone".equals(name) || "systemUTC".equals(name) || "system".equals(name)
 						|| "tickSeconds".equals(name) || "tickMinutes".equals(name) || "tickMillis".equals(name))
@@ -651,10 +661,10 @@ public final class ArchitectureBytecodeScanner {
 					"禁止业务层私建线程或线程池，请复用统一邮箱执行器"));
 		} else if (!isThreadInfra
 				&& "java/util/concurrent/CompletableFuture".equals(targetOwner)
-				&& "delayedExecutor".equals(name)) {
+				&& ("delayedExecutor".equals(name) || "orTimeout".equals(name) || "completeOnTimeout".equals(name))) {
 			violations.add(new ArchViolation(
 					GuardRuleId.ARCH_FORBIDDEN_API, ownerClass, memberSig, target,
-					"禁止业务层调用 CompletableFuture.delayedExecutor()，请复用统一邮箱定时调度"));
+					"禁止业务层调用 CompletableFuture.delayedExecutor()/orTimeout()/completeOnTimeout()，请复用统一邮箱定时调度"));
 		} else if (isPlayerBusiness
 				&& ("java/util/concurrent/CompletableFuture".equals(targetOwner)
 						|| "java/util/concurrent/CompletionStage".equals(targetOwner))
@@ -742,7 +752,9 @@ public final class ArchitectureBytecodeScanner {
 			}
 			String memberSig = fieldName + ":" + fieldDesc;
 			if (isFinal) {
-				boolean unsafeContainer = MUTABLE_UNSAFE_CONTAINER_TYPES.contains(fieldDesc)
+				boolean unsafeArray = fieldDesc.startsWith("[");
+				boolean unsafeContainer = unsafeArray
+						|| MUTABLE_UNSAFE_CONTAINER_TYPES.contains(fieldDesc)
 						|| (INTERFACE_CONTAINER_TYPES.contains(fieldDesc) && unsafeInitAssignedFields.contains(memberSig));
 				if (!unsafeContainer) {
 					continue;
@@ -757,7 +769,7 @@ public final class ArchitectureBytecodeScanner {
 					ownerClass,
 					memberSig,
 					kind + memberSig,
-					isFinal ? "单例禁止持有非线程安全可变 final 容器字段，请改用 ConcurrentHashMap 等并发安全容器"
+					isFinal ? "单例禁止持有非线程安全可变 final 容器或数组字段，请改用 ConcurrentHashMap 等并发安全或不可变结构"
 							: "单例 Handler/Manager/Service/Spring Bean 禁止持有可变非 final 实例字段"));
 		}
 	}
@@ -793,7 +805,7 @@ public final class ArchitectureBytecodeScanner {
 				if (!INTERFACE_CONTAINER_TYPES.contains(fieldDesc)) {
 					continue;
 				}
-				if (isUnsafeContainerProducerAt(model, internalName, instructions, i, new HashSet<>(), new HashSet<>())) {
+				if (isUnsafeContainerProducerAt(model, internalName, instructions, i, staticFields, new HashSet<>(), new HashSet<>())) {
 					unsafeFields.add(fi.name().stringValue() + ":" + fieldDesc);
 				}
 			}
@@ -806,6 +818,7 @@ public final class ArchitectureBytecodeScanner {
 			String internalName,
 			List<Instruction> instructions,
 			int consumerIndex,
+			boolean isStaticMethod,
 			Set<Integer> visitedSlots,
 			Set<String> visitedMethods) {
 		for (int j = consumerIndex - 1; j >= 0; j--) {
@@ -814,18 +827,18 @@ public final class ArchitectureBytecodeScanner {
 					&& tci.opcode() == Opcode.CHECKCAST) {
 				continue;
 			}
-			// 兼容局部变量中转写法（如 Map m = new HashMap<>(); this.m = m;），沿同一方法内最近 ASTORE 回溯
+			// 兼容局部变量中转写法（如 Map m = new HashMap<>(); this.m = m;），静态方法允许回溯 slot 0
 			if (prev instanceof LoadInstruction ld
 					&& (ld.opcode() == Opcode.ALOAD || ld.opcode() == Opcode.ALOAD_0
 							|| ld.opcode() == Opcode.ALOAD_1 || ld.opcode() == Opcode.ALOAD_2
 							|| ld.opcode() == Opcode.ALOAD_3)) {
 				int slot = ld.slot();
-				if (slot == 0 || !visitedSlots.add(slot)) {
+				if ((!isStaticMethod && slot == 0) || !visitedSlots.add(slot)) {
 					return false;
 				}
 				for (int k = j - 1; k >= 0; k--) {
 					if (instructions.get(k) instanceof StoreInstruction st && st.slot() == slot) {
-						return isUnsafeContainerProducerAt(model, internalName, instructions, k, visitedSlots, visitedMethods);
+						return isUnsafeContainerProducerAt(model, internalName, instructions, k, isStaticMethod, visitedSlots, visitedMethods);
 					}
 				}
 				return false;
@@ -872,10 +885,11 @@ public final class ArchitectureBytecodeScanner {
 			if (codeOpt.isEmpty()) {
 				return false;
 			}
+			boolean helperIsStatic = (helper.flags().flagsMask() & ClassFile.ACC_STATIC) != 0;
 			List<Instruction> helperInsts = extractInstructions(codeOpt.get());
 			for (int i = 0; i < helperInsts.size(); i++) {
 				if (helperInsts.get(i).opcode() == Opcode.ARETURN
-						&& isUnsafeContainerProducerAt(model, internalName, helperInsts, i, new HashSet<>(), visitedMethods)) {
+						&& isUnsafeContainerProducerAt(model, internalName, helperInsts, i, helperIsStatic, new HashSet<>(), visitedMethods)) {
 					return true;
 				}
 			}
@@ -1854,6 +1868,9 @@ public final class ArchitectureBytecodeScanner {
 		}
 		if ("java/util/concurrent/ForkJoinPool".equals(targetOwner)) {
 			return "<init>".equals(methodName) || "commonPool".equals(methodName);
+		}
+		if (targetOwner.startsWith("java/util/concurrent/StructuredTaskScope")) {
+			return "<init>".equals(methodName) || "open".equals(methodName);
 		}
 		return false;
 	}

@@ -38,6 +38,8 @@ public final class HotUpdateInstrumentationBridge implements ClassRedefiner {
 	private static volatile ClassRedefiner testOverride;
 	/** 标记当前线程是否正在执行原始字节码抓取（供非生产态字节码守卫转换器临时绕过，防脏字节码污染热更新基线） */
 	private static final ThreadLocal<Boolean> CAPTURING_RAW_BYTECODE = new ThreadLocal<>();
+	/** 原始字节码抓取结束后用于恢复运行时字节码守卫的可选回调（避免 core 依赖 game，生产/压测态保持 null 零开销） */
+	private static volatile java.util.function.Predicate<Class<?>> postCaptureRetransformPredicate;
 
 	private HotUpdateInstrumentationBridge() {
 	}
@@ -49,6 +51,15 @@ public final class HotUpdateInstrumentationBridge implements ClassRedefiner {
 	 */
 	public static boolean isCapturingRawBytecode() {
 		return Boolean.TRUE.equals(CAPTURING_RAW_BYTECODE.get());
+	}
+
+	/**
+	 * 注册或清除原始字节码抓取完成后的守卫重织判定回调。
+	 *
+	 * @param predicate 返回 true 时在退出最外层抓取后重新触发目标类 {@code retransformClasses}
+	 */
+	public static void setPostCaptureRetransformPredicate(java.util.function.Predicate<Class<?>> predicate) {
+		postCaptureRetransformPredicate = predicate;
 	}
 
 	public static HotUpdateInstrumentationBridge getInstance() {
@@ -299,6 +310,17 @@ public final class HotUpdateInstrumentationBridge implements ClassRedefiner {
 				prevFlag.set(Boolean.TRUE);
 			} else {
 				prevFlag.remove();
+			}
+			// 退出最外层原始字节码抓取后立即触发守卫重织，防止 JVM 用未织入原始字节码覆盖生效字节码
+			if (!Boolean.TRUE.equals(previous)) {
+				java.util.function.Predicate<Class<?>> predicate = postCaptureRetransformPredicate;
+				if (predicate != null && predicate.test(targetClass)) {
+					try {
+						inst.retransformClasses(targetClass);
+					} catch (Throwable t) {
+						log.warn("热更新抓取原始字节码后恢复串行域守卫重转换失败 class={}", targetClass.getName(), t);
+					}
+				}
 			}
 		}
 

@@ -4518,6 +4518,13 @@
   }, {
     "ruleId" : "ARCH_STATELESS_SINGLETON",
     "ownerClass" : "cn.game.games.net.cross.activity.service.CrossActivityService",
+    "memberSignature" : "eventTypes:[Lcn/game/core/event/ServerEventTypeEnum;",
+    "targetSymbol" : "FINAL_MUTABLE_UNSAFE_CONTAINER:eventTypes:[Lcn/game/core/event/ServerEventTypeEnum;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_STATELESS_SINGLETON",
+    "ownerClass" : "cn.game.games.net.cross.activity.service.CrossActivityService",
     "memberSignature" : "initialized:Z",
     "targetSymbol" : "MUTABLE_INSTANCE_FIELD:initialized:Z",
     "maxAllowedCount" : 1,
