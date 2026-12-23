@@ -415,7 +415,10 @@ public class VxHolder {
 				if (failedHandler != null) {
 					failedHandler.handle(err);
 				} else {
-					log.error("HTTP {} request failed: {}", method, sanitizeRequestUri(requestURI), err);
+					log.error("HTTP {} request failed: {} errClass={} err={}\n{}", method, sanitizeRequestUri(requestURI),
+							err != null ? err.getClass().getName() : "",
+							err != null ? LogContext.maskSensitiveText(err.getMessage()) : "",
+							LogContext.formatMaskedThrowable(err));
 				}
 			}
 		});
@@ -445,7 +448,10 @@ public class VxHolder {
 						if (failedHandler != null) {
 							failedHandler.handle(err);
 						} else {
-							log.error("HTTP GET request failed: {}", sanitizeRequestUri(requestURI), err);
+							log.error("HTTP GET request failed: {} errClass={} err={}\n{}", sanitizeRequestUri(requestURI),
+									err != null ? err.getClass().getName() : "",
+									err != null ? LogContext.maskSensitiveText(err.getMessage()) : "",
+									LogContext.formatMaskedThrowable(err));
 						}
 					}
 				});
@@ -459,7 +465,10 @@ public class VxHolder {
 				.expecting(HttpResponseExpectation.JSON)
 				.onFailure(err -> {
 					try (LogContext.Scope logScope = logSnap.attach()) {
-						log.error("HTTP GET request failed: {}", sanitizeRequestUri(requestURI), err);
+						log.error("HTTP GET request failed: {} errClass={} err={}\n{}", sanitizeRequestUri(requestURI),
+								err != null ? err.getClass().getName() : "",
+								err != null ? LogContext.maskSensitiveText(err.getMessage()) : "",
+								LogContext.formatMaskedThrowable(err));
 					}
 				});
 	}
@@ -488,7 +497,10 @@ public class VxHolder {
 						if (failedHandler != null) {
 							failedHandler.handle(err);
 						} else {
-							log.error("HTTP POST request failed: {}", sanitizeRequestUri(requestURI), err);
+							log.error("HTTP POST request failed: {} errClass={} err={}\n{}", sanitizeRequestUri(requestURI),
+									err != null ? err.getClass().getName() : "",
+									err != null ? LogContext.maskSensitiveText(err.getMessage()) : "",
+									LogContext.formatMaskedThrowable(err));
 						}
 					}
 				});

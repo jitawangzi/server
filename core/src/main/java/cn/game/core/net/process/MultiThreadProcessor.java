@@ -27,10 +27,12 @@ public class MultiThreadProcessor extends AbstractProcessor {
 				? headerTraceId.trim()
 				: (LogContext.currentTraceId() != null ? LogContext.currentTraceId() : LogContext.newTraceId());
 		final String headerPlayerId = netClient instanceof ServerClient sc ? sc.getHeader(LogContext.HDR_PLAYER_ID) : null;
-		final String effectivePlayerId = (headerPlayerId != null && !headerPlayerId.isBlank())
-				? headerPlayerId
-				: (netClient != null && netClient.getPlayerId() > 0 ? Long.toString(netClient.getPlayerId()) : null);
+		final String normHeaderPlayerId = (headerPlayerId != null && !headerPlayerId.isBlank()) ? headerPlayerId.trim() : null;
+		final long clientPlayerId = netClient != null ? netClient.getPlayerId() : 0L;
+		final String effectivePlayerId = clientPlayerId > 0 ? Long.toString(clientPlayerId) : normHeaderPlayerId;
 		final String headerAccountId = netClient instanceof ServerClient sc ? sc.getHeader(LogContext.HDR_ACCOUNT_ID) : null;
+		final String effectiveAccountId = (clientPlayerId > 0 && normHeaderPlayerId != null && !normHeaderPlayerId.equals(effectivePlayerId))
+				? null : headerAccountId;
 		final String headerServerId = netClient instanceof ServerClient sc ? sc.getHeader(LogContext.HDR_SERVER_ID) : null;
 		final String effectiveServerId = (headerServerId != null && !headerServerId.isBlank())
 				? headerServerId
@@ -40,9 +42,8 @@ public class MultiThreadProcessor extends AbstractProcessor {
 				? protocol.getData().getClass().getSimpleName()
 				: (protocol != null ? protocol.getClass().getSimpleName() : null);
 		executorService.execute(() -> {
-			try (LogContext.Scope cleanScope = LogContext.emptySnapshot().attach();
-					LogContext.Scope logScope = LogContext.pushFromHeaders(
-							effectiveTraceId, effectivePlayerId, headerAccountId, effectiveServerId, msgIdHex, msgName)) {
+			try (LogContext.Scope logScope = LogContext.replaceFromHeaders(
+					effectiveTraceId, effectivePlayerId, effectiveAccountId, effectiveServerId, msgIdHex, msgName)) {
 				super.process(netClient, protocol);
 			}
 		});

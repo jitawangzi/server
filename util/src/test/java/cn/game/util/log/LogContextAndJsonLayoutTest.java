@@ -501,6 +501,34 @@ public class LogContextAndJsonLayoutTest {
 		Assertions.assertEquals(
 				"https%3A%2F%2Fexample.com%2Ffoo%3Abar%40baz",
 				LogContext.maskSensitiveText("https%3A%2F%2Fexample.com%2Ffoo%3Abar%40baz"));
+		// R21：单/双层编码 URL 拆分（含 %2540/%2523/%20 用户名及带端口+邮箱非密码 URL 豁免）、二次 JSON 转义 URL、7 反斜杠嵌套引号、Set-Cookie 单位数小时与 10 flag、Authorization 编码分隔符、转义方括号键
+		Assertions.assertEquals(
+				"https%3A%2F%2Fadmin%3A***%40example.com%2Fpath",
+				LogContext.maskSensitiveText("https%3A%2F%2Fadmin%3Ap%2540ss%40example.com%2Fpath"));
+		Assertions.assertEquals(
+				"https%3A%2F%2Fmy%20user%3A***%40host https%3A%2F%2Fuser%3A***%40host",
+				LogContext.maskSensitiveText("https%3A%2F%2Fmy%20user%3As3cr3t%40host https%3A%2F%2Fuser%3Ap%2523ss%252F1%253F2%40host"));
+		Assertions.assertEquals(
+				"https%3A%2F%2Fexample.com%3A8080%2Fapi%3Femail%3Dbob%40x.com",
+				LogContext.maskSensitiveText("https%3A%2F%2Fexample.com%3A8080%2Fapi%3Femail%3Dbob%40x.com"));
+		Assertions.assertEquals(
+				"http:\\\\/\\\\/admin:***@example.com\\\\/api",
+				LogContext.maskSensitiveText("http:\\\\/\\\\/admin:SECRET123@example.com\\\\/api"));
+		Assertions.assertEquals(
+				"{\\\\\\\"password\\\\\\\":\\\\\\\"***\\\\\\\",\\\\\\\"user\\\\\\\":\\\\\\\"bob\\\\\\\"}",
+				LogContext.maskSensitiveText("{\\\\\\\"password\\\\\\\":\\\\\\\"part1\\\\\\\\\\\\\\\"part2\\\\\\\",\\\\\\\"user\\\\\\\":\\\\\\\"bob\\\\\\\"}"));
+		Assertions.assertEquals(
+				"Set-Cookie: ***",
+				LogContext.maskSensitiveText("Set-Cookie: sid=abc; Expires=Wed, 21 Oct 2026 7:28:00 GMT; tok2=REAL_SECRET"));
+		Assertions.assertEquals(
+				"Set-Cookie: ***",
+				LogContext.maskSensitiveText("Set-Cookie: sid=abc; f1; f2; f3; f4; f5; f6; f7; f8; f9; f10; tok2=REAL_SECRET"));
+		Assertions.assertEquals(
+				"Authorization: Digest%20***",
+				LogContext.maskSensitiveText("Authorization: Digest%20username=\"alice\",%20response=\"DIGEST_SECRET\""));
+		Assertions.assertEquals(
+				"token[***]=\\\"***\\\"",
+				LogContext.maskSensitiveText("token[\\\"mykey\\\"]=\\\"SECRET999\\\""));
 		Assertions.assertFalse(LogContext.mayContainSensitiveData("playerId=10086, host=10.0.0.1:8080, items=[1,2,3]"));
 		for (String rawKeyword : LogContext.SECRET_KEY_NAMES.split("\\|")) {
 			String sample = rawKeyword

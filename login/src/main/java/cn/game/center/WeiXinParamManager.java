@@ -50,10 +50,12 @@ public class WeiXinParamManager {
 			if (jsonObject == null
 					|| !jsonObject.has("access_token") || jsonObject.get("access_token").isJsonNull()
 					|| !jsonObject.has("expires_in") || jsonObject.get("expires_in").isJsonNull()) {
+				String rawErrMsg = jsonObject != null && jsonObject.has("errmsg") && !jsonObject.get("errmsg").isJsonNull()
+						? jsonObject.get("errmsg").getAsString() : null;
 				log.warn("refreshAccessToken failed appid={}, errcode={}, errmsg={}",
 						cn.game.util.Config.wechat_appid,
 						jsonObject != null && jsonObject.has("errcode") ? jsonObject.get("errcode") : null,
-						jsonObject != null && jsonObject.has("errmsg") ? jsonObject.get("errmsg") : null);
+						rawErrMsg != null ? cn.game.util.log.LogContext.maskSensitiveText(rawErrMsg) : null);
 				return false;
 			}
 			String accessToken = jsonObject.get("access_token").getAsString();
