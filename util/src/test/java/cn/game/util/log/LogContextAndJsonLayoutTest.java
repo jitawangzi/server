@@ -629,6 +629,36 @@ public class LogContextAndJsonLayoutTest {
 		String maskedHugeStack = LogContext.formatMaskedThrowable(new RuntimeException(hugeErrMsg));
 		Assertions.assertTrue(maskedHugeStack.endsWith("... (truncated)"));
 		Assertions.assertTrue(maskedHugeStack.length() <= 16500);
+		// R25：有界堆栈缓冲（超 2MB 异常消息不触发内存/正则尖峰，仍完整脱敏前部密钥并截断）、%09/%2509 空白与混合斜杠 URL userinfo
+		String megaErrMsg = "token=SECRET_HEAD_999&pad=" + "a".repeat(2 * 1024 * 1024);
+		long megaStart = System.nanoTime();
+		String maskedMegaStack = LogContext.formatMaskedThrowable(new RuntimeException(megaErrMsg));
+		long megaElapsedMs = (System.nanoTime() - megaStart) / 1_000_000L;
+		Assertions.assertTrue(maskedMegaStack.contains("token=***"));
+		Assertions.assertFalse(maskedMegaStack.contains("SECRET_HEAD_999"));
+		Assertions.assertTrue(maskedMegaStack.endsWith("... (truncated)"));
+		Assertions.assertTrue(maskedMegaStack.length() <= 16500);
+		Assertions.assertTrue(megaElapsedMs < 500, "Bounded formatMaskedThrowable too slow: " + megaElapsedMs + "ms");
+		Assertions.assertEquals(
+				"Authorization%3A%20WECHATPAY2-SHA256-RSA2048%09***",
+				LogContext.maskSensitiveText("Authorization%3A%20WECHATPAY2-SHA256-RSA2048%09mchid%3D%221900%22%2Csignature%3D%22secret123%22"));
+		Assertions.assertEquals(
+				"Authorization%3A%20Digest%20***",
+				LogContext.maskSensitiveText("Authorization%3A%20Digest%20username%3D%22a%22%2C%09response%3D%22secret123%22"));
+		Assertions.assertEquals(
+				"Authorization%253A%2520Digest%2520***",
+				LogContext.maskSensitiveText("Authorization%253A%2520Digest%2520username%253D%2522a%2522%252C%2509response%253D%2522secret123%2522"));
+		Assertions.assertEquals(
+				"Authorization: Bearer%09***",
+				LogContext.maskSensitiveText("Authorization: Bearer%09topSecretToken1234"));
+		Assertions.assertEquals(
+				"Bearer%09*** Bearer%2509***",
+				LogContext.maskSensitiveText("Bearer%09abcdef123456 Bearer%2509abcdef123456"));
+		Assertions.assertEquals(
+				"http:/\\/user:***@example.com/ http:\\//user:***@example.com/",
+				LogContext.maskSensitiveText("http:/\\/user:s3cr3t@example.com/ http:\\//user:s3cr3t@example.com/"));
+		Assertions.assertTrue(LogContext.mayContainSensitiveData("http:/\\/user:s3cr3t@example.com/"));
+		Assertions.assertTrue(LogContext.mayContainSensitiveData("http:\\//user:s3cr3t@example.com/"));
 		Assertions.assertFalse(LogContext.mayContainSensitiveData("playerId=10086, host=10.0.0.1:8080, items=[1,2,3]"));
 		for (String rawKeyword : LogContext.SECRET_KEY_NAMES.split("\\|")) {
 			String sample = rawKeyword

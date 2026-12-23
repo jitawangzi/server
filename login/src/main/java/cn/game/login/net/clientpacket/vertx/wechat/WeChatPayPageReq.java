@@ -16,6 +16,7 @@ import cn.game.login.mapper.PayOrderMapper;
 import cn.game.login.net.clientpacket.vertx.BaseVertxHandler;
 import cn.game.util.Config;
 import cn.game.util.SpringContextLoader;
+import cn.game.util.log.LogContext;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.ext.web.RoutingContext;
 import io.vertx.ext.web.templ.freemarker.FreeMarkerTemplateEngine;
@@ -36,21 +37,34 @@ public class WeChatPayPageReq implements BaseVertxHandler {
         HttpServerRequest req = ctx.request();
         String orderId = req.getParam("orderId");
         String openId = req.getParam("openId");
+        if (orderId == null || orderId.trim().isEmpty() || openId == null || openId.trim().isEmpty()) {
+            log.warn("微信支付页缺少必要参数 orderId={}, openId={}", orderId, openId);
+            failPage(ctx, "订单参数缺失，请重新下单");
+            return;
+        }
+        long parsedOrderId;
+        try {
+            parsedOrderId = Long.parseLong(orderId.trim());
+        } catch (NumberFormatException e) {
+            log.warn("微信支付页订单号格式非法 orderId={}", orderId);
+            failPage(ctx, "订单号非法，请重新下单");
+            return;
+        }
         PayOrderMapper mapper = SpringContextLoader.getContext().getBean(PayOrderMapper.class);
-        PayOrder payOrder = mapper.selectByPrimaryKey(Long.parseLong(orderId));
+        PayOrder payOrder = mapper.selectByPrimaryKey(parsedOrderId);
         if (payOrder == null) {
-            log.error(String.format("订单不存在 orderId = " + orderId));
+            log.error("订单不存在 orderId={}", orderId);
             failPage(ctx, "订单不存在");
             return;
         }
         if (payOrder.getPayState() == 2){//该订单已经支付
-            log.error(String.format("订单已经支付 orderId = " + orderId));
+            log.error("订单已经支付 orderId={}", orderId);
             failPage(ctx, "该订单已经完成支付");
             return;
         }
         String runOrderId = WeChatCustomerServiceReq.getRunOrderId(openId);
         if (runOrderId == null || !runOrderId.trim().equals(orderId.trim())){
-            log.error(String.format("订单与orderId不匹配 orderId =%s openId =%s, findRunOrderId:%s " , orderId,openId,runOrderId));
+            log.error("订单与orderId不匹配 orderId={}, openId={}, findRunOrderId={}", orderId, openId, runOrderId);
             failPage(ctx, "该订单已经过期，请从新下单");
             return;
         }
@@ -66,11 +80,16 @@ public class WeChatPayPageReq implements BaseVertxHandler {
         data.put("signature",sign.get("signature"));
         data.put("price", (double)payOrder.getPrice()/100);
         data.put("itemName", payOrder.getItemName());
+        LogContext.Snapshot logSnap = LogContext.capture();
 		engine.render(data, "/template/wx_pay.ftl").onComplete(res -> {
-            if (res.succeeded()) {
-                ctx.response().end(res.result());
-            } else {
-                ctx.fail(res.cause());
+            try (LogContext.Scope scope = logSnap.attach()) {
+                if (res.succeeded()) {
+                    if (!ctx.response().ended()) {
+                        ctx.response().end(res.result());
+                    }
+                } else {
+                    ctx.fail(res.cause());
+                }
             }
         });
 
@@ -80,11 +99,16 @@ public class WeChatPayPageReq implements BaseVertxHandler {
         FreeMarkerTemplateEngine engine = FreeMarkerTemplateEngine.create(VxHolder.vertx);
         Map<String,Object> data = new HashMap<>();
         data.put("failMsg", failMsg);
+        LogContext.Snapshot logSnap = LogContext.capture();
 		engine.render(data, "/template/pay_error.ftl").onComplete(res -> {
-            if (res.succeeded()) {
-                ctx.response().end(res.result());
-            } else {
-                ctx.fail(res.cause());
+            try (LogContext.Scope scope = logSnap.attach()) {
+                if (res.succeeded()) {
+                    if (!ctx.response().ended()) {
+                        ctx.response().end(res.result());
+                    }
+                } else {
+                    ctx.fail(res.cause());
+                }
             }
         });
     }
@@ -110,7 +134,6 @@ public class WeChatPayPageReq implements BaseVertxHandler {
                 "&noncestr=" + nonce_str +
                 "&timestamp=" + timestamp +
                 "&url=" + url;
-        System.out.println(string1);
         signature = DigestUtils.sha1Hex(string1);
 
         ret.put("url", url);

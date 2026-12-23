@@ -50,7 +50,7 @@ public final class LogContext {
 	private static final String SECRET_KEY_INDEX = "(?:(?:\\\\?\\[|%(?:25)?5[bB])(?:\\\\?[\"']|%(?:25)?2[27])?[A-Za-z0-9_.-]{0,32}(?:\\\\?[\"']|%(?:25)?2[27])?(?:\\\\?\\]|%(?:25)?5[dD]))?";
 	private static final String SECRET_KEY_WRAP_CLOSE = "(?:\\\\?\\]|%(?:25)?5[dD])?";
 	private static final String SECRET_SEP = "(?:[ \\t]|%(?:25)?(?:20|09))*(?:[:=]|%(?:25)?3[aAdD])(?:[ \\t]|%(?:25)?(?:20|09))*";
-	private static final String SECRET_AUTH_SCHEME = "(?:(?:Bearer|Basic|Digest|Token|ApiKey|Negotiate|NTLM|OAuth|AWS4-HMAC-SHA256|WECHATPAY2-[A-Z0-9-]+)(?:[ \\t]+|%(?:25)?20))?";
+	private static final String SECRET_AUTH_SCHEME = "(?:(?:Bearer|Basic|Digest|Token|ApiKey|Negotiate|NTLM|OAuth|AWS4-HMAC-SHA256|WECHATPAY2-[A-Z0-9-]+)(?:[ \\t]+|%(?:25)?(?:20|09)))?";
 	// 三端统一使用显式 ASCII 空白类 [ \t\r\n\f\x0b] 消除 Python/Rust/Java 对 \s 的 Unicode 语义差异；
 	// 普通引号值有意在 \r\n 处终止，防止未闭合引号误吞后续多行堆栈（多行私钥由 SECRET_PEM_KEY_PATTERN 专责兜底）；
 	// 无引号值在 %26 处截断以兼容嵌套二次编码 query 参数分隔，同时在 %22/%27/%2522/%2527 处截断保留编码闭合引号。
@@ -70,7 +70,7 @@ public final class LogContext {
 	private static final Pattern SECRET_PEM_KEY_PATTERN = Pattern.compile(
 			"(?is)(-----BEGIN [A-Z0-9 _-]{0,32}PRIVATE KEY(?: BLOCK)?-----)[\\s\\S]*?(-----END [A-Z0-9 _-]{0,32}PRIVATE KEY(?: BLOCK)?-----|$)");
 	private static final Pattern SECRET_URL_USERINFO_PATTERN = Pattern.compile(
-			"([a-zA-Z][a-zA-Z0-9+.-]{0,15}:(?://|\\\\{1,7}/\\\\{1,7}/)[^/ \\t\\r\\n\\f\\x0b:@\"'\\\\]{0,256}:)[^/?# \\t\\r\\n\\f\\x0b,\"'\\\\]+(@)");
+			"([a-zA-Z][a-zA-Z0-9+.-]{0,15}:(?:\\\\{0,7}/\\\\{0,7}/)[^/ \\t\\r\\n\\f\\x0b:@\"'\\\\]{0,256}:)[^/?# \\t\\r\\n\\f\\x0b,\"'\\\\]+(@)");
 	private static final Pattern SECRET_ENCODED_URL_USERINFO_SINGLE_PATTERN = Pattern.compile(
 			"(?i)([a-z][a-z0-9+.-]{0,15}%3a(?:%2f){2}[^/ \\t\\r\\n\\f\\x0b:@\"'\\\\&%]{0,256}(?:" + SECRET_SINGLE_ENC_USER_ESC + "[^/ \\t\\r\\n\\f\\x0b:@\"'\\\\&%]{0,64}){0,16}%3a)"
 					+ "(?:[^/?# \\t\\r\\n\\f\\x0b,\"'\\\\&%]+(?:" + SECRET_SINGLE_ENC_PASS_ESC + "[^/?# \\t\\r\\n\\f\\x0b,\"'\\\\&%]*){0,128}|(?:" + SECRET_SINGLE_ENC_PASS_ESC + "[^/?# \\t\\r\\n\\f\\x0b,\"'\\\\&%]*){1,128})(%40)");
@@ -100,7 +100,7 @@ public final class LogContext {
 	private static final Pattern SECRET_MULTI_COOKIE_PATTERN = Pattern.compile(
 			"(?i)((?:\\\\?[\"'])?(?:set[-_]?)?cookie(?:\\\\?[\"'])?" + SECRET_SEP + ")(?:[A-Za-z0-9_.-]+[ \\t]*=[ \\t]*" + SECRET_COOKIE_VAL + "|" + SECRET_UNQUOTED_VAL + ")(?:;[ \\t;]{0,8}(?:(?:[A-Za-z0-9_.-]{1,32}|[A-Za-z0-9_.-]{1,32}[ \\t]*=[ \\t]*[^; \\t,\\r\\n\"'\\}\\)\\]]{1,32}[ \\t]+[^;,\\r\\n\"'\\}\\)\\]]{1,64});[ \\t;]{0,8}){0,16}(?:" + SECRET_COOKIE_EXPIRES + "|[A-Za-z0-9_.-]+[ \\t]*=[ \\t]*(?:" + SECRET_COOKIE_VAL + ")?)){0,64}");
 	private static final Pattern SECRET_STRUCTURED_AUTH_PATTERN = Pattern.compile(
-			"(?i)((?:\\\\?[\"'])?authorization(?:\\\\?[\"'])?" + SECRET_SEP + "(?:AWS4-HMAC-SHA256|WECHATPAY2-[A-Z0-9-]+|Digest)(?:[ \\t]+|%(?:25)?20))" + SECRET_STRUCTURED_AUTH_PAIR + "(?:(?:,|%(?:25)?2[cC])(?:[ \\t]|%(?:25)?20)*" + SECRET_STRUCTURED_AUTH_PAIR + "){0,32}");
+			"(?i)((?:\\\\?[\"'])?authorization(?:\\\\?[\"'])?" + SECRET_SEP + "(?:AWS4-HMAC-SHA256|WECHATPAY2-[A-Z0-9-]+|Digest)(?:[ \\t]+|%(?:25)?(?:20|09)))" + SECRET_STRUCTURED_AUTH_PAIR + "(?:(?:,|%(?:25)?2[cC])(?:[ \\t]|%(?:25)?(?:20|09))*" + SECRET_STRUCTURED_AUTH_PAIR + "){0,32}");
 	private static final Pattern SECRET_DOUBLE_ENC_DOUBLE_QUOTED_KV_PATTERN = Pattern.compile(
 			"(?i)((?:\\\\?[\"']|%(?:25)?2[27])?(?:" + SECRET_KEY_NAMES + ")" + SECRET_KEY_INDEX + "(?:\\\\?[\"']|%(?:25)?2[27])?" + SECRET_KEY_WRAP_CLOSE + SECRET_SEP + "%2522" + SECRET_AUTH_SCHEME + ")" + SECRET_DENC_DQ_VAL + "(%2522)");
 	private static final Pattern SECRET_DOUBLE_ENC_SINGLE_QUOTED_KV_PATTERN = Pattern.compile(
@@ -116,7 +116,7 @@ public final class LogContext {
 	private static final Pattern SECRET_JWT_PATTERN = Pattern.compile(
 			"(^|[^A-Za-z0-9_])eyJ[A-Za-z0-9_-]{10,}\\.eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}");
 	private static final Pattern SECRET_BARE_BEARER_PATTERN = Pattern.compile(
-			"(?i)((?:^|[^A-Za-z0-9_])Bearer(?:[ \\t]+|%(?:25)?(?:20|2[bB])|\\+))(?:[A-Za-z0-9._~+/=-]{12,}(?:%[0-9A-Fa-f]{2}[A-Za-z0-9._~+/=-]*){0,64}|(?:[A-Za-z0-9._~+/=-]|%[0-9A-Fa-f]{2}){12,128}[A-Za-z0-9._~+/=-]*)");
+			"(?i)((?:^|[^A-Za-z0-9_])Bearer(?:[ \\t]+|%(?:25)?(?:20|09|2[bB])|\\+))(?:[A-Za-z0-9._~+/=-]{12,}(?:%[0-9A-Fa-f]{2}[A-Za-z0-9._~+/=-]*){0,64}|(?:[A-Za-z0-9._~+/=-]|%[0-9A-Fa-f]{2}){12,128}[A-Za-z0-9._~+/=-]*)");
 	private static final Pattern SECRET_BARE_SESSION_KEY_PATTERN = Pattern.compile(
 			"(?i)((?:^|[^A-Za-z0-9_])(?:passport[_:-]?session[_:-]|session:))[A-Za-z0-9._:-]{8,}");
 
@@ -374,6 +374,81 @@ public final class LogContext {
 	}
 
 	private static final int MAX_MASKED_STACK_CHARS = 16384;
+	private static final int MAX_MASKED_STACK_BUFFER_CHARS = MAX_MASKED_STACK_CHARS * 2;
+
+	/**
+	 * 有界字符缓冲 {@link java.io.Writer}，在 {@link Throwable#printStackTrace(java.io.PrintWriter)} 展开期间
+	 * 即硬封顶字符数，防止超大异常消息或超深 cause 链在脱敏前触发堆分配与正则 CPU 尖峰。
+	 */
+	private static final class BoundedStringWriter extends java.io.Writer {
+		private final StringBuilder buf;
+		private final int limit;
+		private boolean truncated;
+
+		BoundedStringWriter(int limit) {
+			this.buf = new StringBuilder(Math.min(limit, 2048));
+			this.limit = limit;
+		}
+
+		@Override
+		public void write(char[] cbuf, int off, int len) {
+			if (len <= 0 || truncated) {
+				if (len > 0) {
+					truncated = true;
+				}
+				return;
+			}
+			int remaining = limit - buf.length();
+			if (remaining <= 0) {
+				truncated = true;
+				return;
+			}
+			if (len > remaining) {
+				buf.append(cbuf, off, remaining);
+				truncated = true;
+			} else {
+				buf.append(cbuf, off, len);
+			}
+		}
+
+		@Override
+		public void write(String str, int off, int len) {
+			if (len <= 0 || truncated) {
+				if (len > 0) {
+					truncated = true;
+				}
+				return;
+			}
+			int remaining = limit - buf.length();
+			if (remaining <= 0) {
+				truncated = true;
+				return;
+			}
+			if (len > remaining) {
+				buf.append(str, off, off + remaining);
+				truncated = true;
+			} else {
+				buf.append(str, off, off + len);
+			}
+		}
+
+		@Override
+		public void flush() {
+		}
+
+		@Override
+		public void close() {
+		}
+
+		boolean isTruncated() {
+			return truncated;
+		}
+
+		@Override
+		public String toString() {
+			return buf.toString();
+		}
+	}
 
 	/**
 	 * 将异常堆栈格式化并执行敏感信息脱敏，供含密钥 URL 的 HTTP/令牌刷新异常日志使用，
@@ -386,11 +461,14 @@ public final class LogContext {
 		if (throwable == null) {
 			return "";
 		}
-		java.io.StringWriter sw = new java.io.StringWriter();
+		BoundedStringWriter sw = new BoundedStringWriter(MAX_MASKED_STACK_BUFFER_CHARS);
 		throwable.printStackTrace(new java.io.PrintWriter(sw));
 		String masked = maskSensitiveText(sw.toString());
 		if (masked.length() > MAX_MASKED_STACK_CHARS) {
 			return masked.substring(0, MAX_MASKED_STACK_CHARS) + "\n... (truncated)";
+		}
+		if (sw.isTruncated()) {
+			return masked + "\n... (truncated)";
 		}
 		return masked;
 	}
@@ -417,7 +495,7 @@ public final class LogContext {
 				hasAt = true;
 			}
 		}
-		if (hasAt && (text.indexOf("://") >= 0 || text.indexOf(":\\") >= 0)) {
+		if (hasAt && (text.indexOf(":/") >= 0 || text.indexOf(":\\") >= 0)) {
 			return true;
 		}
 		if (hasPct && (containsIgnoreCase(text, "%40") || containsIgnoreCase(text, "%2540"))) {

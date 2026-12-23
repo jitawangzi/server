@@ -328,7 +328,9 @@ public class WeChatCustomerServiceReq implements BaseVertxHandler {
                             log.error("sendCustomer parse response error: {}", LogContext.maskSensitiveText(e.getMessage()));
                         }
                     },
-                     e -> log.error("TEXT---发送客服消息失败！err={}", e != null ? LogContext.maskSensitiveText(e.getMessage()) : "unknown")
+                     e -> log.error("sendCustomer---发送客服消息失败！errClass={}, err={}",
+                             e != null ? e.getClass().getName() : "unknown",
+                             e != null ? LogContext.maskSensitiveText(e.getMessage()) : "unknown")
                     );
 //            String result = HttpUtil.requestHttpWithPostReturnString(sendUrl, JsonUtil.map2Json(paramMap), CharsetEncoding.ENCODING_UTF_8);
 
@@ -365,7 +367,9 @@ public class WeChatCustomerServiceReq implements BaseVertxHandler {
                                 log.error("TEXT---sendCustomer parse response error: {}", LogContext.maskSensitiveText(e.getMessage()));
                             }
                         },
-                        e -> log.error("TEXT---发送客服消息失败！err={}", e != null ? LogContext.maskSensitiveText(e.getMessage()) : "unknown")
+                        e -> log.error("TEXT---发送客服消息失败！errClass={}, err={}",
+                             e != null ? e.getClass().getName() : "unknown",
+                             e != null ? LogContext.maskSensitiveText(e.getMessage()) : "unknown")
                 );
 
             } catch (Exception e) {

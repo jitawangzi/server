@@ -11,10 +11,13 @@ package cn.game.login.net.clientpacket.vertx.wechat;
 import java.io.StringReader;
 import javax.xml.parsers.DocumentBuilder;
 import javax.xml.parsers.DocumentBuilderFactory;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 import org.w3c.dom.NodeList;
 import org.xml.sax.InputSource;
+import cn.game.util.log.LogContext;
 
 /**
  * XMLParse class
@@ -22,6 +25,7 @@ import org.xml.sax.InputSource;
  * 提供提取消息格式中的密文及生成回复消息格式的接口.
  */
 public class XMLParse {
+    private static final Logger log = LoggerFactory.getLogger(XMLParse.class);
 
     /**
      * 提取出xml数据包中的加密消息
@@ -40,7 +44,7 @@ public class XMLParse {
             result[2] = nodelist2.item(0).getTextContent();
             return result;
         } catch (Exception e) {
-            e.printStackTrace();
+            log.error("XMLParse extract failed, errClass={}\n{}", e.getClass().getName(), LogContext.formatMaskedThrowable(e));
             throw new AesException(AesException.ParseXmlError);
         }
     }
@@ -63,7 +67,7 @@ public class XMLParse {
             Document document = db.parse(is);
             return document.getDocumentElement();
         } catch (Exception e) {
-            e.printStackTrace();
+            log.error("XMLParse loadDocumentElement failed, errClass={}\n{}", e.getClass().getName(), LogContext.formatMaskedThrowable(e));
             throw new AesException(AesException.ParseXmlError);
         }
     }
