@@ -863,6 +863,112 @@ public class ArchitectureGuardSuiteTest {
 				"cn.game.games.net.game.module.sample.Round5ChildModule", "inheritedEntity", ""),
 				"抽象父类声明的字段级合法豁免必须在子类独立表隔离检查中生效");
 
+		// 第六轮回归：自定义异常 printStackTrace、public final 可变容器、SecureRandom/RandomGenerator 工厂、Record 静态可变态、局部变量中转容器
+		Map<String, byte[]> round6Samples = new LinkedHashMap<>();
+		round6Samples.put("cn/game/core/exception/Round6CustomException",
+				CF.build(ClassDesc.of("cn.game.core.exception.Round6CustomException"), cb -> {
+					cb.withFlags(ClassFile.ACC_PUBLIC);
+					cb.withSuperclass(ClassDesc.of("java.lang.RuntimeException"));
+				}));
+		round6Samples.put("cn/game/games/net/game/module/sample/Round6BadApis",
+				CF.build(ClassDesc.of("cn.game.games.net.game.module.sample.Round6BadApis"), cb -> {
+					cb.withFlags(ClassFile.ACC_PUBLIC);
+					cb.withMethodBody("bad", MethodTypeDesc.ofDescriptor("(Lcn/game/core/exception/Round6CustomException;)V"),
+							ClassFile.ACC_PUBLIC, code -> {
+								code.aload(1);
+								code.invokevirtual(ClassDesc.of("cn.game.core.exception.Round6CustomException"),
+										"printStackTrace", MethodTypeDesc.ofDescriptor("()V"));
+								code.ldc("SHA1PRNG");
+								code.invokestatic(ClassDesc.of("java.security.SecureRandom"), "getInstance",
+										MethodTypeDesc.ofDescriptor("(Ljava/lang/String;)Ljava/security/SecureRandom;"));
+								code.pop();
+								code.ldc("L64X128MixRandom");
+								code.invokestatic(ClassDesc.of("java.util.random.RandomGenerator"), "of",
+										MethodTypeDesc.ofDescriptor("(Ljava/lang/String;)Ljava/util/random/RandomGenerator;"), true);
+								code.pop();
+								code.ldc("L64X128MixRandom");
+								code.invokestatic(ClassDesc.of("java.util.random.RandomGeneratorFactory"), "of",
+										MethodTypeDesc.ofDescriptor("(Ljava/lang/String;)Ljava/util/random/RandomGeneratorFactory;"));
+								code.pop();
+								code.return_();
+							});
+				}));
+		round6Samples.put("cn/game/games/core/BasePlayerModule",
+				CF.build(ClassDesc.of("cn.game.games.core.BasePlayerModule"), cb -> {
+					cb.withFlags(ClassFile.ACC_PUBLIC | ClassFile.ACC_ABSTRACT);
+					cb.withMethodBody("<init>", MethodTypeDesc.ofDescriptor("()V"), ClassFile.ACC_PUBLIC, code -> {
+						code.aload(0);
+						code.invokespecial(ClassDesc.of("java.lang.Object"), "<init>", MethodTypeDesc.ofDescriptor("()V"));
+						code.return_();
+					});
+				}));
+		round6Samples.put("cn/game/games/net/game/module/sample/Round6PublicFinalMapModule",
+				CF.build(ClassDesc.of("cn.game.games.net.game.module.sample.Round6PublicFinalMapModule"), cb -> {
+					cb.withFlags(ClassFile.ACC_PUBLIC);
+					cb.withSuperclass(ClassDesc.of("cn.game.games.core.BasePlayerModule"));
+					cb.withField("items", ClassDesc.of("java.util.Map"), ClassFile.ACC_PUBLIC | ClassFile.ACC_FINAL);
+					cb.withMethodBody("<init>", MethodTypeDesc.ofDescriptor("()V"), ClassFile.ACC_PUBLIC, code -> {
+						code.aload(0);
+						code.invokespecial(ClassDesc.of("cn.game.games.core.BasePlayerModule"), "<init>",
+								MethodTypeDesc.ofDescriptor("()V"));
+						code.return_();
+					});
+				}));
+		round6Samples.put("cn/game/games/net/cross/BadCrossRecord",
+				CF.build(ClassDesc.of("cn.game.games.net.cross.BadCrossRecord"), cb -> {
+					cb.withFlags(ClassFile.ACC_PUBLIC | ClassFile.ACC_FINAL);
+					cb.withSuperclass(ClassDesc.of("java.lang.Record"));
+					cb.withField("CACHE", ClassDesc.of("java.util.Map"),
+							ClassFile.ACC_PRIVATE | ClassFile.ACC_STATIC | ClassFile.ACC_FINAL);
+				}));
+		round6Samples.put("cn/game/games/net/game/module/sample/Round6CrossCaller",
+				CF.build(ClassDesc.of("cn.game.games.net.game.module.sample.Round6CrossCaller"), cb -> {
+					cb.withFlags(ClassFile.ACC_PUBLIC);
+					cb.withField("rec", ClassDesc.of("cn.game.games.net.cross.BadCrossRecord"), ClassFile.ACC_PRIVATE);
+				}));
+		round6Samples.put("cn/game/games/net/game/helper/Round6RelaySingleton",
+				CF.build(ClassDesc.of("cn.game.games.net.game.helper.Round6RelaySingleton"), cb -> {
+					cb.withFlags(ClassFile.ACC_PUBLIC);
+					cb.with(RuntimeVisibleAnnotationsAttribute.of(
+							Annotation.of(ClassDesc.of("org.springframework.stereotype.Service"), List.of())));
+					cb.withField("relayMap", ClassDesc.of("java.util.Map"), ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+					cb.withMethodBody("<init>", MethodTypeDesc.ofDescriptor("()V"), ClassFile.ACC_PUBLIC, code -> {
+						code.aload(0);
+						code.invokespecial(ClassDesc.of("java.lang.Object"), "<init>", MethodTypeDesc.ofDescriptor("()V"));
+						code.new_(ClassDesc.of("java.util.HashMap"));
+						code.dup();
+						code.invokespecial(ClassDesc.of("java.util.HashMap"), "<init>", MethodTypeDesc.ofDescriptor("()V"));
+						code.astore(1);
+						code.aload(0);
+						code.aload(1);
+						code.putfield(ClassDesc.of("cn.game.games.net.game.helper.Round6RelaySingleton"),
+								"relayMap", ClassDesc.of("java.util.Map"));
+						code.return_();
+					});
+				}));
+		List<ArchViolation> round6Violations = ArchitectureBytecodeScanner.scanInMemory(round6Samples, Map.of());
+		Assertions.assertTrue(hasRuleTarget(round6Violations, GuardRuleId.ARCH_FORBIDDEN_API,
+				"cn.game.games.net.game.module.sample.Round6BadApis", "Round6CustomException", "printStackTrace"),
+				"必须检出工程内自定义异常调用 printStackTrace()");
+		Assertions.assertTrue(hasRuleTarget(round6Violations, GuardRuleId.ARCH_FORBIDDEN_API,
+				"cn.game.games.net.game.module.sample.Round6BadApis", "SecureRandom", "getInstance"),
+				"必须检出 SecureRandom.getInstance()");
+		Assertions.assertTrue(hasRuleTarget(round6Violations, GuardRuleId.ARCH_FORBIDDEN_API,
+				"cn.game.games.net.game.module.sample.Round6BadApis", "RandomGenerator", "of"),
+				"必须检出 RandomGenerator.of()");
+		Assertions.assertTrue(hasRuleTarget(round6Violations, GuardRuleId.ARCH_FORBIDDEN_API,
+				"cn.game.games.net.game.module.sample.Round6BadApis", "RandomGeneratorFactory", "of"),
+				"必须检出 RandomGeneratorFactory.of()");
+		Assertions.assertTrue(hasRuleTarget(round6Violations, GuardRuleId.ARCH_PERSISTENCE_WIRING,
+				"cn.game.games.net.game.module.sample.Round6PublicFinalMapModule", "NON_PRIVATE_MODULE_FIELD", "items"),
+				"必须检出 BasePlayerModule 子类上的 public final 可变容器字段");
+		Assertions.assertTrue(hasRuleTarget(round6Violations, GuardRuleId.ARCH_CROSS_BOUNDARY,
+				"cn.game.games.net.game.module.sample.Round6CrossCaller", "BadCrossRecord", ""),
+				"必须拦截携带静态可变容器字段的跨服 Record");
+		Assertions.assertTrue(hasRuleTarget(round6Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+				"cn.game.games.net.game.helper.Round6RelaySingleton", "FINAL_MUTABLE_UNSAFE_CONTAINER", "relayMap"),
+				"必须检出经局部变量中转赋值的 final HashMap");
+
 		// FrozenBaselineStore 严格校验：重复键 / 未知字段 / 非法 maxAllowedCount / 未知规则 / 占位词理由
 		List<String> invalidBaselines = List.of(
 				"{\"schemaVersion\":\"1.0\",\"entries\":[{\"ruleId\":\"ARCH_FORBIDDEN_API\",\"ownerClass\":\"cn.A\",\"memberSignature\":\"m()V\",\"targetSymbol\":\"t\",\"maxAllowedCount\":1,\"maxAllowedCount\":2,\"reason\":\"dup key\"}]}",

@@ -86,8 +86,24 @@ public final class RequestInvariantAuditor {
 
 	/** 开发模式限频告警间隔（纳秒） */
 	private static final long DEV_LOG_INTERVAL_NANOS = 1_000_000_000L;
-	/** 按不变量码记录的上次开发模式告警时间 */
-	private static final ConcurrentHashMap<String, AtomicLong> LAST_DEV_LOG_BY_CODE = new ConcurrentHashMap<>();
+	/** 开发模式分桶限频最大桶容量，防止异常动态协议导致内存膨胀 */
+	private static final int MAX_DEV_LOG_BUCKETS = 1024;
+	/** 超出桶容量上限后的汇总兜底桶键 */
+	private static final String DEV_LOG_OVERFLOW_BUCKET = "__OVERFLOW__";
+	/** 按 invariantCode:msgId 分桶记录的开发模式限频状态 */
+	private static final ConcurrentHashMap<String, DevLogBucket> DEV_LOG_BUCKETS = new ConcurrentHashMap<>();
+
+	/** 单个开发模式审计告警限频桶 */
+	private static final class DevLogBucket {
+		/** 上次输出日志的单调时间戳（预减一个间隔，兼容负数 nanoTime 原点并保证首次必出） */
+		private final AtomicLong lastLogNanos;
+		/** 上次输出后被限频抑制的累计次数 */
+		private final AtomicLong suppressedCount = new AtomicLong(0L);
+
+		private DevLogBucket(long initialNowNanos) {
+			this.lastLogNanos = new AtomicLong(initialNowNanos - DEV_LOG_INTERVAL_NANOS);
+		}
+	}
 
 	private RequestInvariantAuditor() {
 	}
@@ -203,8 +219,8 @@ public final class RequestInvariantAuditor {
 							session,
 							CODE_REWARD_NEGATIVE_COUNT,
 							"source=CREDITED, rewardKey=" + key + ", count=" + count));
-			// 仅将主链路未通知的直接奖励计入漏填核对账本，隔离事件级联衍生奖励
-			if (!notify && session.eventDispatchDepth == 0 && opType != OpType.Init) {
+			// 主链路（非事件衍生、非 Init）全部权威发奖统一计入未通知直接账本，由实际发出的 RewardPush/Response 自然抵扣，避免混用 notify=false/true 双重抵扣漏报
+			if (session.eventDispatchDepth == 0 && opType != OpType.Init) {
 				RewardLedgerNormalizer.accumulate(rewards, session.unnotifiedDirectLedger);
 			}
 		}
@@ -309,8 +325,7 @@ public final class RequestInvariantAuditor {
 				return;
 			}
 			if (msgId == PbProtocol.RewardPush_55000501 || msgId == PbProtocol.RewardShowPush_55002501) {
-				// 仅在事件传播深度为 0 时允许推送抵扣主链路账本，防止事件衍生推送掩盖主响应漏填
-				if (session.eventDispatchDepth == 0 && data != null && data.length > 0) {
+				if (data != null && data.length > 0) {
 					Message pushMsg = parseMessage(msgId, data);
 					if (pushMsg != null) {
 						Map<String, Long> pushed = RewardLedgerNormalizer.extractFromMessage(
@@ -320,7 +335,14 @@ public final class RequestInvariantAuditor {
 										CODE_REWARD_NEGATIVE_COUNT,
 										"source=REWARD_PUSH, msg=" + HexUtil.toHexString(msgId)
 												+ ", rewardKey=" + key + ", count=" + count));
-						RewardLedgerNormalizer.deduct(session.unnotifiedDirectLedger, pushed);
+						// 推送奖励一律计入出站通知总额，拦截伪造推送或与 Response 双重发奖
+						for (Map.Entry<String, Long> entry : pushed.entrySet()) {
+							session.totalOutboundNotifiedLedger.merge(entry.getKey(), entry.getValue(), Long::sum);
+						}
+						// 仅在事件传播深度为 0 时允许推送抵扣主链路账本，防止事件衍生推送掩盖主响应漏填
+						if (session.eventDispatchDepth == 0) {
+							RewardLedgerNormalizer.deduct(session.unnotifiedDirectLedger, pushed);
+						}
 					}
 				}
 				return;
@@ -349,6 +371,7 @@ public final class RequestInvariantAuditor {
 											+ ", rewardKey=" + key + ", count=" + count));
 					for (Map.Entry<String, Long> entry : respLedger.entrySet()) {
 						session.responseRewardLedger.merge(entry.getKey(), entry.getValue(), Long::sum);
+						session.totalOutboundNotifiedLedger.merge(entry.getKey(), entry.getValue(), Long::sum);
 					}
 				}
 			}
@@ -565,22 +588,30 @@ public final class RequestInvariantAuditor {
 	}
 
 	private static void verifyRewardConservation(RequestAuditSession session) {
-		if (!session.responseCaptured || session.rewardAuditExempt) {
+		if (session.rewardAuditExempt) {
 			return;
 		}
-		for (Map.Entry<String, Long> entry : session.responseRewardLedger.entrySet()) {
+		// 无论是否捕获到业务 Response，出站总通知量（Response + RewardPush/RewardShowPush）不得超过权威入账总额
+		for (Map.Entry<String, Long> entry : session.totalOutboundNotifiedLedger.entrySet()) {
 			String key = entry.getKey();
-			long respCount = entry.getValue() != null ? entry.getValue() : 0L;
+			long notifiedCount = entry.getValue() != null ? entry.getValue() : 0L;
 			long creditedCount = session.totalCreditedLedger.getOrDefault(key, 0L);
-			if (respCount > creditedCount) {
+			if (notifiedCount > creditedCount) {
+				String msgInfo = session.responseCaptured
+						? session.responseMsgName + "(" + HexUtil.toHexString(session.responseMsgId) + ")"
+						: HexUtil.toHexString(session.msgId);
 				handleViolation(
 						session,
 						CODE_REWARD_EXCEEDS_LEDGER,
-						"msg=" + session.responseMsgName + "(" + HexUtil.toHexString(session.responseMsgId) + ")"
+						"msg=" + msgInfo
 								+ ", rewardKey=" + key
-								+ ", responseCount=" + respCount
+								+ ", outboundNotifiedCount=" + notifiedCount
+								+ ", responseCount=" + session.responseRewardLedger.getOrDefault(key, 0L)
 								+ ", creditedCount=" + creditedCount);
 			}
+		}
+		if (!session.responseCaptured) {
+			return;
 		}
 		if (!session.unnotifiedDirectLedger.isEmpty() && session.anyResponseHasRewardField) {
 			Map<String, Long> omitted = new LinkedHashMap<>();
@@ -610,13 +641,38 @@ public final class RequestInvariantAuditor {
 			throw new ArchitectureInvariantError(invariantCode, playerId, summary);
 		}
 		long nowNanos = System.nanoTime();
-		// 预减一个限频间隔，兼容负数 nanoTime 原点并保证首次违规告警必出
-		AtomicLong last = LAST_DEV_LOG_BY_CODE.computeIfAbsent(
-				invariantCode, ignored -> new AtomicLong(nowNanos - DEV_LOG_INTERVAL_NANOS));
-		long prev = last.get();
-		if (nowNanos - prev >= DEV_LOG_INTERVAL_NANOS && last.compareAndSet(prev, nowNanos)) {
-			log.error("[ARCHITECTURE_INVARIANT_VIOLATION] code={}, playerId={}, context={}", invariantCode, playerId, summary);
+		// 按 invariantCode:msgId 分桶限频（容量上限 1024），避免不同协议互相吞掉 DEV 告警
+		String bucketKey = invariantCode + ":" + HexUtil.toHexString(session.msgId);
+		DevLogBucket bucket = DEV_LOG_BUCKETS.get(bucketKey);
+		if (bucket == null) {
+			String effectiveKey = DEV_LOG_BUCKETS.size() >= MAX_DEV_LOG_BUCKETS
+					? DEV_LOG_OVERFLOW_BUCKET
+					: bucketKey;
+			bucket = DEV_LOG_BUCKETS.computeIfAbsent(effectiveKey, ignored -> new DevLogBucket(nowNanos));
 		}
+		long prev = bucket.lastLogNanos.get();
+		if (nowNanos - prev < DEV_LOG_INTERVAL_NANOS || !bucket.lastLogNanos.compareAndSet(prev, nowNanos)) {
+			bucket.suppressedCount.incrementAndGet();
+			return;
+		}
+		long suppressed = bucket.suppressedCount.getAndSet(0L);
+		log.error("[ARCHITECTURE_INVARIANT_VIOLATION] code={}, playerId={}, suppressedSinceLast={}, context={}",
+				invariantCode, playerId, suppressed, summary);
+	}
+
+	/**
+	 * 检查 Mapper 方法名是否命中已知读写前缀白名单（供静态守卫或单测核对独立表 Mapper 命名规范）。
+	 *
+	 * @param methodName Mapper 接口方法名
+	 * @return true 表示已明确归类为写方法或只读方法
+	 */
+	public static boolean isRecognizedDaoMethodName(String methodName) {
+		if (methodName == null || methodName.isBlank()) {
+			return false;
+		}
+		String lower = methodName.toLowerCase(Locale.ROOT);
+		return matchesAnyPrefix(lower, DAO_WRITE_METHOD_PREFIXES)
+				|| matchesAnyPrefix(lower, DAO_READ_METHOD_PREFIXES);
 	}
 
 	private static Message parseMessage(int msgId, byte[] data) {
@@ -693,6 +749,8 @@ public final class RequestInvariantAuditor {
 		private final Map<String, Long> unnotifiedDirectLedger = new LinkedHashMap<>();
 		/** 业务回包响应中携带的奖励账本 */
 		private final Map<String, Long> responseRewardLedger = new LinkedHashMap<>();
+		/** 本次请求全部出站通知奖励总量（Response + RewardPush/RewardShowPush，用于防伪造推送与双重发奖） */
+		private final Map<String, Long> totalOutboundNotifiedLedger = new LinkedHashMap<>();
 		/** 本次请求登记的独立表写意图 Mapper 集合（支持 Worker 线程继承写入） */
 		private final Set<Class<?>> recordedWriteMappers = ConcurrentHashMap.newKeySet();
 		/** 请求前各模块主表 CBOR 域快照 */

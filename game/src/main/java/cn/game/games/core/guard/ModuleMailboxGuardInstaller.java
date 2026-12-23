@@ -39,12 +39,26 @@ public final class ModuleMailboxGuardInstaller {
 
 	/** 并发安装互斥门闩，避免多个线程在 attach 与 retransform 尚未完成时提前返回未就绪态 */
 	private static final Object INSTALL_LOCK = new Object();
+	/** 暂态 attach 失败指数退避冷却窗口（纳秒）：30s -> 60s -> 300s，超出后永久降级避免全局锁风暴 */
+	private static final long[] RETRY_BACKOFF_NANOS = {
+			30_000_000_000L, 60_000_000_000L, 300_000_000_000L
+	};
 	/** 是否已完成过一次成功的或不可重试的安装尝试 */
 	private static volatile boolean attempted;
+	/** 是否进入过暂态失败退避窗口（配合 nextRetryNanos 在锁外快速短路） */
+	private static volatile boolean waitingBackoff;
+	/** 下次允许重试暂态 attach 的单调时间戳（纳秒） */
+	private static volatile long nextRetryNanos;
+	/** 已累计的暂态失败次数 */
+	private static int transientFailures;
 	/** 字节码转换器是否已成功注册并完成已加载子类重转换 */
 	private static volatile boolean instrumented;
 	/** 已注册的字段访问转换器实例 */
 	private static volatile ModuleFieldAccessTransformer registeredTransformer;
+
+	/** Instrumentation 获取结果（区分永久性失败与可退避重试的暂态失败） */
+	record AttachProbeResult(Instrumentation instrumentation, boolean permanentFailure) {
+	}
 
 	private ModuleMailboxGuardInstaller() {
 	}
@@ -55,6 +69,13 @@ public final class ModuleMailboxGuardInstaller {
 	 * @return true 表示字节码守卫已完成安装并激活
 	 */
 	public static boolean installIfEligible() {
+		return installIfEligibleWithProbe(ModuleMailboxGuardInstaller::obtainInstrumentation);
+	}
+
+	/**
+	 * 使用指定探针执行并发安全、带永久失败熔断与暂态指数退避的安装流程（供单测验证无锁风暴重试行为）。
+	 */
+	static boolean installIfEligibleWithProbe(java.util.function.Supplier<AttachProbeResult> probe) {
 		RunMode runMode = ServerContext.getInstance().getRunMode();
 		if (GuardEnforcementMode.resolveWriteMode(runMode) == GuardEnforcementMode.DISABLED) {
 			return false;
@@ -62,22 +83,28 @@ public final class ModuleMailboxGuardInstaller {
 		if (instrumented) {
 			return true;
 		}
+		// 锁外快速短路：永久失败熔断或处于暂态退避冷却期内时绝不竞争全局 INSTALL_LOCK
+		if (attempted || (waitingBackoff && System.nanoTime() - nextRetryNanos < 0L)) {
+			return false;
+		}
 		synchronized (INSTALL_LOCK) {
 			if (instrumented) {
 				return true;
 			}
-			if (attempted) {
+			if (attempted || (waitingBackoff && System.nanoTime() - nextRetryNanos < 0L)) {
 				return false;
 			}
 			try {
-				Instrumentation inst = obtainInstrumentation();
+				AttachProbeResult probeResult = probe.get();
+				Instrumentation inst = probeResult != null ? probeResult.instrumentation() : null;
 				if (inst == null) {
-					// 暂态失败（如临时目录瞬时不可写）不永久锁死，允许后续请求重试
-					log.info("未获取到 JVM Instrumentation，模块串行域守卫平滑降级为显式写入口校验");
+					boolean permanent = probeResult != null && probeResult.permanentFailure();
+					recordAttachFailure(permanent);
 					return false;
 				}
 				if (!inst.isRetransformClassesSupported()) {
 					attempted = true;
+					waitingBackoff = false;
 					log.warn("当前 JVM Instrumentation 不支持 retransformClasses，模块串行域守卫降级为显式写入口校验");
 					return false;
 				}
@@ -89,6 +116,7 @@ public final class ModuleMailboxGuardInstaller {
 				}
 				RetransformResult result = retransformLoadedModuleSubclasses(inst);
 				attempted = true;
+				waitingBackoff = false;
 				if (result.candidateCount > 0 && result.succeededCount == 0) {
 					inst.removeTransformer(transformer);
 					registeredTransformer = null;
@@ -105,9 +133,53 @@ public final class ModuleMailboxGuardInstaller {
 				}
 				return true;
 			} catch (Throwable t) {
+				recordAttachFailure(isPermanentAttachFailure(t));
 				log.warn("模块串行域字节码守卫安装失败，已平滑降级为显式写入口校验", t);
 				return false;
 			}
+		}
+	}
+
+	private static void recordAttachFailure(boolean permanent) {
+		if (permanent || transientFailures >= RETRY_BACKOFF_NANOS.length) {
+			attempted = true;
+			waitingBackoff = false;
+			log.warn("模块串行域字节码守卫已熔断永久降级为显式写入口校验 permanent={} transientFailures={}",
+					permanent, transientFailures);
+			return;
+		}
+		long backoffNanos = RETRY_BACKOFF_NANOS[transientFailures++];
+		nextRetryNanos = System.nanoTime() + backoffNanos;
+		waitingBackoff = true;
+		log.info("未获取到 JVM Instrumentation，模块串行域守卫平滑降级并进入退避冷却 retryInSec={} attempt={}/{}",
+				backoffNanos / 1_000_000_000L, transientFailures, RETRY_BACKOFF_NANOS.length);
+	}
+
+	private static boolean isPermanentAttachFailure(Throwable t) {
+		for (Throwable cursor = t; cursor != null; cursor = cursor.getCause()) {
+			if (cursor instanceof NoClassDefFoundError
+					|| cursor instanceof ClassNotFoundException
+					|| cursor instanceof UnsupportedOperationException
+					|| cursor instanceof com.sun.tools.attach.AttachNotSupportedException) {
+				return true;
+			}
+			String msg = cursor.getMessage();
+			if (msg != null && (msg.contains("Can not attach to current VM")
+					|| msg.contains("allowAttachSelf")
+					|| msg.contains("Operation not permitted"))) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/** 供单测隔离验证失败熔断与退避状态机 */
+	static void resetAttachStateForTest() {
+		synchronized (INSTALL_LOCK) {
+			attempted = false;
+			waitingBackoff = false;
+			nextRetryNanos = 0L;
+			transientFailures = 0;
 		}
 	}
 
@@ -129,30 +201,31 @@ public final class ModuleMailboxGuardInstaller {
 		return registeredTransformer;
 	}
 
-	private static Instrumentation obtainInstrumentation() {
+	private static AttachProbeResult obtainInstrumentation() {
 		HotUpdateInstrumentationBridge.ProbeResult probe = HotUpdateInstrumentationBridge.probeAgent();
 		if (probe.isPresent()) {
 			log.info("模块串行域守卫复用已挂载代理 agent={} mode={}", probe.agentClassName(), probe.attachMode());
-			return probe.instrumentation();
+			return new AttachProbeResult(probe.instrumentation(), false);
 		}
 		Instrumentation dynamicExisting = DynamicGuardAgentBridge.getInstrumentation();
 		if (dynamicExisting != null) {
-			return dynamicExisting;
+			return new AttachProbeResult(dynamicExisting, false);
 		}
 		return selfAttachDynamicAgent();
 	}
 
-	private static Instrumentation selfAttachDynamicAgent() {
+	private static AttachProbeResult selfAttachDynamicAgent() {
 		VirtualMachine vm = null;
 		try {
 			Path agentJar = getOrCreateSharedAgentJar();
 			String pid = Long.toString(ProcessHandle.current().pid());
 			vm = VirtualMachine.attach(pid);
 			vm.loadAgent(agentJar.toAbsolutePath().toString());
-			return DynamicGuardAgentBridge.getInstrumentation();
+			return new AttachProbeResult(DynamicGuardAgentBridge.getInstrumentation(), false);
 		} catch (Throwable t) {
-			log.warn("动态自挂载架构守卫 Agent 失败，可能受 -Djdk.attach.allowAttachSelf 限制", t);
-			return null;
+			boolean permanent = isPermanentAttachFailure(t);
+			log.warn("动态自挂载架构守卫 Agent 失败 permanent={}，可能受 -Djdk.attach.allowAttachSelf 限制", permanent, t);
+			return new AttachProbeResult(null, permanent);
 		} finally {
 			if (vm != null) {
 				try {

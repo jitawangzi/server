@@ -99,8 +99,8 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 		if (BASE_MODULE_INTERNAL.equals(className)) {
 			return null;
 		}
-		// 非生产态扫描 cn/game/games/ 下全部业务类，兜底拦截外部类直接读写非 private 模块字段；预扫描无匹配直接返回 null
-		if (!className.startsWith(TARGET_PACKAGE_PREFIX_INTERNAL)) {
+		// 非生产态扫描 cn/game/games/ 下全部业务类（精确跳过 6 个生产守卫类及其嵌套类，保留同包单测探针与外部写测试夹具），兜底拦截外部类直接读写非 private 模块字段
+		if (!className.startsWith(TARGET_PACKAGE_PREFIX_INTERNAL) || isProductionGuardClass(className)) {
 			return null;
 		}
 		try {
@@ -127,6 +127,23 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 			log.warn("字节码守卫转换类失败，已跳过 class={}", className, t);
 			return null;
 		}
+	}
+
+	private static final Set<String> PRODUCTION_GUARD_CLASS_PREFIXES = Set.of(
+			"cn/game/games/core/guard/ModuleFieldAccessGuard",
+			"cn/game/games/core/guard/ModuleFieldAccessTransformer",
+			"cn/game/games/core/guard/ModuleMailboxGuardInstaller",
+			"cn/game/games/core/guard/PersistenceAuditSnapshotter",
+			"cn/game/games/core/guard/RequestInvariantAuditor",
+			"cn/game/games/core/guard/RewardLedgerNormalizer");
+
+	private static boolean isProductionGuardClass(String className) {
+		if (!className.startsWith("cn/game/games/core/guard/")) {
+			return false;
+		}
+		int dollar = className.indexOf('$');
+		String topLevel = dollar >= 0 ? className.substring(0, dollar) : className;
+		return PRODUCTION_GUARD_CLASS_PREFIXES.contains(topLevel);
 	}
 
 	/**

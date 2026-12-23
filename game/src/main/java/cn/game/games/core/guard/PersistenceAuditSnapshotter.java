@@ -101,6 +101,24 @@ public final class PersistenceAuditSnapshotter {
 	private static final ConcurrentHashMap<Class<?>, Class<?>> ENTITY_MAPPER_CACHE = new ConcurrentHashMap<>();
 	/** 无对应 Mapper 时的缓存哨兵类 */
 	private static final Class<?> NO_MAPPER = Void.class;
+	/** 按类缓存已过滤、已排序且已 setAccessible(true) 的非 static、非 synthetic 声明字段 */
+	private static final ClassValue<Field[]> DECLARED_FIELDS_CACHE = new ClassValue<>() {
+		@Override
+		protected Field[] computeValue(Class<?> type) {
+			Field[] raw = type.getDeclaredFields();
+			List<Field> filtered = new ArrayList<>(raw.length);
+			for (Field field : raw) {
+				int modifiers = field.getModifiers();
+				if (Modifier.isStatic(modifiers) || field.isSynthetic()) {
+					continue;
+				}
+				field.setAccessible(true);
+				filtered.add(field);
+			}
+			filtered.sort(Comparator.comparing(Field::getName));
+			return filtered.toArray(new Field[0]);
+		}
+	};
 
 	private PersistenceAuditSnapshotter() {
 	}
@@ -143,28 +161,21 @@ public final class PersistenceAuditSnapshotter {
 			for (Class<?> cursor = module.getClass();
 					cursor != null && cursor != BasePlayerModule.class && cursor != Object.class;
 					cursor = cursor.getSuperclass()) {
-				Field[] declaredFields = cursor.getDeclaredFields();
-			Arrays.sort(declaredFields, Comparator.comparing(Field::getName));
-			for (Field field : declaredFields) {
-					int modifiers = field.getModifiers();
-					if (Modifier.isStatic(modifiers) || field.isSynthetic()) {
-						continue;
-					}
+				for (Field field : DECLARED_FIELDS_CACHE.get(cursor)) {
 					if (shouldExcludeFromMainDomain(cursor, field, declaredStandaloneMappers)) {
 						continue;
 					}
 					String fieldName = field.getName();
-					if (snapshot.containsKey(fieldName)) {
-						continue;
-					}
+					String snapshotKey = snapshot.containsKey(fieldName)
+							? cursor.getSimpleName() + "#" + fieldName
+							: fieldName;
 					try {
-						field.setAccessible(true);
 						Object value = field.get(module);
-						snapshot.put(fieldName, toDeterministicSnapshot(value, 1, activeAncestors));
+						snapshot.put(snapshotKey, toDeterministicSnapshot(value, 1, activeAncestors));
 					} catch (Throwable t) {
 						rethrowIfInvariant(t);
-						log.warn("主表持久化快照读取字段失败 module={} field={}", module.getClass().getSimpleName(), fieldName, t);
-						snapshot.put(fieldName, Map.of("_snapshotError", formatError(t)));
+						log.warn("主表持久化快照读取字段失败 module={} field={}", module.getClass().getSimpleName(), snapshotKey, t);
+						snapshot.put(snapshotKey, Map.of("_snapshotError", formatError(t)));
 					}
 				}
 			}
@@ -209,22 +220,19 @@ public final class PersistenceAuditSnapshotter {
 			for (Class<?> cursor = module.getClass();
 					cursor != null && cursor != BasePlayerModule.class && cursor != Object.class;
 					cursor = cursor.getSuperclass()) {
-				Field[] declaredFields = cursor.getDeclaredFields();
-			Arrays.sort(declaredFields, Comparator.comparing(Field::getName));
-			for (Field field : declaredFields) {
-					int modifiers = field.getModifiers();
-					if (Modifier.isStatic(modifiers) || field.isSynthetic()) {
-						continue;
-					}
+				for (Field field : DECLARED_FIELDS_CACHE.get(cursor)) {
 					Class<?> matchedMapper = resolveStandaloneFieldMapper(cursor, field, declaredMapperSet);
 					if (matchedMapper == null) {
 						continue;
 					}
 					try {
-						field.setAccessible(true);
 						Object value = field.get(module);
 						Map<String, Object> mapperFields = result.computeIfAbsent(matchedMapper, ignored -> new LinkedHashMap<>());
-						mapperFields.putIfAbsent(field.getName(), toDeterministicSnapshot(value, 1, activeAncestors));
+						String fieldName = field.getName();
+						String key = mapperFields.containsKey(fieldName)
+								? cursor.getSimpleName() + "#" + fieldName
+								: fieldName;
+						mapperFields.put(key, toDeterministicSnapshot(value, 1, activeAncestors));
 					} catch (Throwable t) {
 						rethrowIfInvariant(t);
 						log.warn("独立表持久化快照读取字段失败 module={} field={} mapper={}",
@@ -268,6 +276,16 @@ public final class PersistenceAuditSnapshotter {
 		}
 		if (value instanceof DoubleAdder doubleAdder) {
 			return doubleAdder.sum();
+		}
+		// 归一化整型数值宽度与浮点 -0.0，避免 Object/Map<String, Object> 经 CBOR 反序列化出现 Long/Integer 窄化假阳性
+		if (value instanceof Byte || value instanceof Short || value instanceof Integer || value instanceof Long) {
+			return ((Number) value).longValue();
+		}
+		if (value instanceof Float f) {
+			return f == 0.0f ? 0.0f : f;
+		}
+		if (value instanceof Double d) {
+			return d == 0.0d ? 0.0d : d;
 		}
 		if (value instanceof Boolean || value instanceof Number || value instanceof Character || value instanceof String) {
 			return value;
@@ -330,14 +348,17 @@ public final class PersistenceAuditSnapshotter {
 
 	private static Map<String, Object> convertMap(Map<?, ?> map, int depth, IdentityHashMap<Object, Boolean> activeAncestors) {
 		Map<String, Object> result = new LinkedHashMap<>();
-		List<Map.Entry<?, ?>> entries = new ArrayList<>(map.entrySet());
-		// 统一按带类型标签的规范键字典序排序，确保嵌套 LinkedHashMap 插入顺序变化不会干扰截断摘要或 Set 排序
-		entries.sort(Comparator.comparing(e -> formatTypedMapKey(e.getKey())));
+		// 预提取规范键后再排序，将 formatTypedMapKey 调用次数从 O(N log N) 降至 O(N)，同时保持截断摘要完整确定性
+		List<Map.Entry<String, Object>> keyedEntries = new ArrayList<>(map.size());
+		for (Map.Entry<?, ?> entry : map.entrySet()) {
+			keyedEntries.add(new java.util.AbstractMap.SimpleImmutableEntry<>(formatTypedMapKey(entry.getKey()), entry.getValue()));
+		}
+		keyedEntries.sort(Comparator.comparing(Map.Entry::getKey));
 		int count = 0;
 		long digest = 1469598103934665603L;
 		boolean truncated = false;
-		for (Map.Entry<?, ?> entry : entries) {
-			String key = formatTypedMapKey(entry.getKey());
+		for (Map.Entry<String, Object> entry : keyedEntries) {
+			String key = entry.getKey();
 			Object snap = toDeterministicSnapshot(entry.getValue(), depth + 1, activeAncestors);
 			digest = mixDigest(digest, key);
 			digest = mixDigest(digest, String.valueOf(snap));
@@ -461,11 +482,8 @@ public final class PersistenceAuditSnapshotter {
 			if (isOpaquePackageType(cursor)) {
 				break;
 			}
-			Field[] declaredFields = cursor.getDeclaredFields();
-			Arrays.sort(declaredFields, Comparator.comparing(Field::getName));
-			for (Field field : declaredFields) {
-				int modifiers = field.getModifiers();
-				if (Modifier.isStatic(modifiers) || Modifier.isTransient(modifiers) || field.isSynthetic()) {
+			for (Field field : DECLARED_FIELDS_CACHE.get(cursor)) {
+				if (Modifier.isTransient(field.getModifiers())) {
 					continue;
 				}
 				if (field.isAnnotationPresent(JsonIgnore.class)) {
@@ -475,21 +493,20 @@ public final class PersistenceAuditSnapshotter {
 					continue;
 				}
 				String name = field.getName();
-				if (result.containsKey(name)) {
-					continue;
-				}
+				String snapshotKey = result.containsKey(name)
+						? cursor.getSimpleName() + "#" + name
+						: name;
 				if (fieldCount >= MAX_ELEMENTS) {
 					result.put("_truncated", true);
 					return result;
 				}
 				fieldCount++;
 				try {
-					field.setAccessible(true);
-					result.put(name, toDeterministicSnapshot(field.get(pojo), depth + 1, activeAncestors));
+					result.put(snapshotKey, toDeterministicSnapshot(field.get(pojo), depth + 1, activeAncestors));
 				} catch (Throwable t) {
 					rethrowIfInvariant(t);
-					log.warn("读取嵌套对象快照字段失败 type={} field={}", pojo.getClass().getSimpleName(), name, t);
-					result.put(name, Map.of("_snapshotError", formatError(t)));
+					log.warn("读取嵌套对象快照字段失败 type={} field={}", pojo.getClass().getSimpleName(), snapshotKey, t);
+					result.put(snapshotKey, Map.of("_snapshotError", formatError(t)));
 				}
 			}
 		}

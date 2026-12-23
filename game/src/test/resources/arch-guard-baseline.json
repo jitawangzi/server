@@ -4244,6 +4244,13 @@
     "reason" : "历史存量冻结，禁止扩容"
   }, {
     "ruleId" : "ARCH_PERSISTENCE_WIRING",
+    "ownerClass" : "cn.game.games.net.game.module.pvp.OfflineBattleModule",
+    "memberSignature" : "usedPidList:Ljava/util/List;",
+    "targetSymbol" : "NON_PRIVATE_MODULE_FIELD:usedPidList:Ljava/util/List;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_PERSISTENCE_WIRING",
     "ownerClass" : "cn.game.games.net.game.module.shop.xianshilibao.XianShiLiBaoModule",
     "memberSignature" : "buyIds:Ljava/util/List;",
     "targetSymbol" : "NON_PRIVATE_MODULE_FIELD:buyIds:Ljava/util/List;",

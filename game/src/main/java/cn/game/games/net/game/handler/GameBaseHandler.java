@@ -53,9 +53,9 @@ public abstract class GameBaseHandler extends BaseHandler {
             int seq = protocol != null ? protocol.getSeq() : 0;
             trace = RequestTraceService.getInstance().beginTrace(playerId, msgId, msgName, seq);
         }
-        ArrayDeque<PlayerWriteGuard.Scope> stack = scopes.get();
-        int depth = stack.size();
-        ArrayDeque<Integer> depthStack = entryDepths.get();
+        ArrayDeque<PlayerWriteGuard.Scope> stack = null;
+        int depth = 0;
+        ArrayDeque<Integer> depthStack = null;
         boolean depthPushed = false;
         cn.game.games.core.guard.RequestInvariantAuditor.RequestAuditSession auditSession = null;
         int errCode = 0;
@@ -67,6 +67,9 @@ public abstract class GameBaseHandler extends BaseHandler {
                 traceId,
                 msgId != 0 ? HexUtil.toHexString(msgId) : null,
                 msgName)) {
+            stack = scopes.get();
+            depth = stack.size();
+            depthStack = entryDepths.get();
             try {
                 depthStack.push(depth);
                 depthPushed = true;
@@ -117,11 +120,13 @@ public abstract class GameBaseHandler extends BaseHandler {
                     }
                 } finally {
                     try {
-                        while (stack.size() > depth) { stack.pop().close(); }
+                        if (stack != null) {
+                            while (stack.size() > depth) { stack.pop().close(); }
+                        }
                     } finally {
-                        if (stack.isEmpty()) { scopes.remove(); }
-                        if (depthPushed && !depthStack.isEmpty()) { depthStack.pop(); }
-                        if (depthStack.isEmpty()) { entryDepths.remove(); }
+                        if (stack != null && stack.isEmpty()) { scopes.remove(); }
+                        if (depthPushed && depthStack != null && !depthStack.isEmpty()) { depthStack.pop(); }
+                        if (depthStack != null && depthStack.isEmpty()) { entryDepths.remove(); }
                         if (trace != null) {
                             RequestTraceService.getInstance().endTrace(trace, errCode);
                         }

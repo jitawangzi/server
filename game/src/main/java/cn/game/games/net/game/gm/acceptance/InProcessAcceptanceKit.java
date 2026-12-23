@@ -142,9 +142,13 @@ public class InProcessAcceptanceKit {
         @Override
         public <T, R> Future<T> process(long objectId, Callable<R> supplier, Function<R, Future<T>> mapper) {
             try {
-                R result = objectId > 0L
-                        ? cn.game.core.guard.MailboxExecutionScope.callWithEntity(objectId, () -> supplier != null ? supplier.call() : null)
-                        : (supplier != null ? supplier.call() : null);
+                if (objectId > 0L) {
+                    return cn.game.core.guard.MailboxExecutionScope.callWithEntity(objectId, () -> {
+                        R result = supplier != null ? supplier.call() : null;
+                        return mapper != null ? mapper.apply(result) : Future.succeededFuture(null);
+                    });
+                }
+                R result = supplier != null ? supplier.call() : null;
                 return mapper != null ? mapper.apply(result) : Future.succeededFuture(null);
             } catch (Throwable e) {
                 cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(e);

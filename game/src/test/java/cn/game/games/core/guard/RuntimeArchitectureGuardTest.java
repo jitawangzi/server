@@ -1812,14 +1812,15 @@ public class RuntimeArchitectureGuardTest {
 			Assertions.assertNotEquals(0L, bucketLastNanos.get(), "DEV 分桶限频时间戳不得硬编码初始化为 0L");
 		}
 		{
-			Field mapField = RequestInvariantAuditor.class.getDeclaredField("LAST_DEV_LOG_BY_CODE");
+			Field mapField = RequestInvariantAuditor.class.getDeclaredField("DEV_LOG_BUCKETS");
 			mapField.setAccessible(true);
 			@SuppressWarnings("unchecked")
-			Map<String, AtomicLong> lastByCode = (Map<String, AtomicLong>) mapField.get(null);
+			Map<String, ?> bucketsByCode = (Map<String, ?>) mapField.get(null);
 			java.lang.reflect.Method handleViolationMethod = RequestInvariantAuditor.class.getDeclaredMethod(
 					"handleViolation", RequestInvariantAuditor.RequestAuditSession.class, String.class, String.class);
 			handleViolationMethod.setAccessible(true);
 			String uniqueCode = "AUDIT_TEST_FIRST_DEV_LOG_" + System.nanoTime();
+			String bucketKey = uniqueCode + ":" + cn.game.util.HexUtil.toHexString(PbProtocol.ShopItemListRequest_15000001);
 			Player tempPlayer = SandboxExecutionGuard.acquireSandboxPlayer(GUARD_TEST_PLAYER_ID, 0x15);
 			try {
 				System.setProperty(ServerContext.SERVER_RUN_MODE, RunMode.DEV.name());
@@ -1831,12 +1832,15 @@ public class RuntimeArchitectureGuardTest {
 				Assertions.assertNotNull(devLogSession);
 				long beforeNanos = System.nanoTime();
 				handleViolationMethod.invoke(null, devLogSession, uniqueCode, "verify first DEV WARN_ONLY log not swallowed");
-				AtomicLong recorded = lastByCode.get(uniqueCode);
-				Assertions.assertNotNull(recorded, "DEV 首次告警必须立即登记 LAST_DEV_LOG_BY_CODE");
+				Object bucket = bucketsByCode.get(bucketKey);
+				Assertions.assertNotNull(bucket, "DEV 首次告警必须立即登记 DEV_LOG_BUCKETS 分桶");
+				Field bucketLastField = bucket.getClass().getDeclaredField("lastLogNanos");
+				bucketLastField.setAccessible(true);
+				AtomicLong recorded = (AtomicLong) bucketLastField.get(bucket);
 				Assertions.assertTrue(recorded.get() >= beforeNanos, "DEV 首次告警必须立即更新时间戳而非被限频吞掉");
 				RequestInvariantAuditor.endRequestAndVerify(devLogSession, null);
 			} finally {
-				lastByCode.remove(uniqueCode);
+				bucketsByCode.remove(bucketKey);
 				System.setProperty(ServerContext.SERVER_RUN_MODE, RunMode.TEST.name());
 				ServerContext.getInstance().setRunMode();
 				SandboxExecutionGuard.releaseSandboxPlayer(tempPlayer);
@@ -2294,9 +2298,150 @@ public class RuntimeArchitectureGuardTest {
 					() -> RequestInvariantAuditor.endRequestAndVerify(partialFailSession, null),
 					"失败响应但已产生权威入账时必须检出 FAILED_REQUEST_PARTIAL_CREDIT");
 			Assertions.assertEquals(RequestInvariantAuditor.CODE_FAILED_REQUEST_PARTIAL_CREDIT, partialFailErr.getInvariantCode());
+
+			// 9) 第六轮回归：notify=false/true 混用防双重抵扣、伪造/双重 RewardPush 超发拦截、Installer 熔断退避、
+			//    InlineSandboxProcessor mapper 作用域、Number 宽度归一化与父类同名 private 字段保留、ServerContext 重置及独立表 Mapper 前缀校验
+			RewardInfo gold100 = RewardInfo.newBuilder()
+					.setAsset(AssetInfo.newBuilder().setId(Asset.gold.ID).setCount(100).build()).build();
+
+			// 9a) 同请求混用 notify=false 与 notify=true 且 Response 漏填前者，必须抛 REWARD_RESPONSE_OMITTED
+			RequestInvariantAuditor.RequestAuditSession mixedNotifySession =
+					RequestInvariantAuditor.beginRequest(new StaticOnlyExemptHandler(), sandboxPlayer, dummyProtocol);
+			RequestInvariantAuditor.markInvokerEntered(true);
+			RequestInvariantAuditor.recordCreditedRewards(GUARD_TEST_PLAYER_ID, List.of(gold100), OpType.Test, false);
+			RequestInvariantAuditor.recordCreditedRewards(GUARD_TEST_PLAYER_ID, List.of(gold100), OpType.Test, true);
+			RequestInvariantAuditor.recordOutboundPacket(GUARD_TEST_PLAYER_ID,
+					PbProtocol.RewardPush_55000501, 1,
+					RewardPush_55000501.newBuilder().addRewards(gold100).build().toByteArray(), 0);
+			RequestInvariantAuditor.recordOutboundPacket(GUARD_TEST_PLAYER_ID,
+					PbProtocol.ItemUseResponse_0b000004, 1,
+					ItemUseResponse_0b000004.getDefaultInstance().toByteArray(), 0);
+			ArchitectureInvariantError mixedOmitErr = Assertions.assertThrows(ArchitectureInvariantError.class,
+					() -> RequestInvariantAuditor.endRequestAndVerify(mixedNotifySession, null),
+					"混用 notify=false/true 时后者推送不得双重抵扣前者漏填奖励");
+			Assertions.assertEquals(RequestInvariantAuditor.CODE_REWARD_OMITTED, mixedOmitErr.getInvariantCode());
+
+			// 9b) 未调 addResources 直接发送 RewardPush_55000501（即使无同步 Response）也必须抛 REWARD_RESPONSE_EXCEEDS_LEDGER
+			RequestInvariantAuditor.RequestAuditSession forgedPushSession =
+					RequestInvariantAuditor.beginRequest(new StaticOnlyExemptHandler(), sandboxPlayer, dummyProtocol);
+			RequestInvariantAuditor.markInvokerEntered(true);
+			RequestInvariantAuditor.recordOutboundPacket(GUARD_TEST_PLAYER_ID,
+					PbProtocol.RewardPush_55000501, 1,
+					RewardPush_55000501.newBuilder().addRewards(gold100).build().toByteArray(), 0);
+			ArchitectureInvariantError forgedPushErr = Assertions.assertThrows(ArchitectureInvariantError.class,
+					() -> RequestInvariantAuditor.endRequestAndVerify(forgedPushSession, null),
+					"未入账直接发伪造 RewardPush 必须抛 REWARD_RESPONSE_EXCEEDS_LEDGER");
+			Assertions.assertEquals(RequestInvariantAuditor.CODE_REWARD_EXCEEDS_LEDGER, forgedPushErr.getInvariantCode());
+
+			// 9c) notify=true 发 RewardPush 同时把同一奖励填入 Response（双重通知）必须抛 REWARD_RESPONSE_EXCEEDS_LEDGER
+			RequestInvariantAuditor.RequestAuditSession doubleNotifySession =
+					RequestInvariantAuditor.beginRequest(new StaticOnlyExemptHandler(), sandboxPlayer, dummyProtocol);
+			RequestInvariantAuditor.markInvokerEntered(true);
+			RequestInvariantAuditor.recordCreditedRewards(GUARD_TEST_PLAYER_ID, List.of(gold100), OpType.Test, true);
+			RequestInvariantAuditor.recordOutboundPacket(GUARD_TEST_PLAYER_ID,
+					PbProtocol.RewardPush_55000501, 1,
+					RewardPush_55000501.newBuilder().addRewards(gold100).build().toByteArray(), 0);
+			RequestInvariantAuditor.recordOutboundPacket(GUARD_TEST_PLAYER_ID,
+					PbProtocol.ItemUseResponse_0b000004, 1,
+					ItemUseResponse_0b000004.newBuilder().addReward(gold100).build().toByteArray(), 0);
+			ArchitectureInvariantError doubleNotifyErr = Assertions.assertThrows(ArchitectureInvariantError.class,
+					() -> RequestInvariantAuditor.endRequestAndVerify(doubleNotifySession, null),
+					"RewardPush 与 Response 双重通知同一份奖励必须抛 REWARD_RESPONSE_EXCEEDS_LEDGER");
+			Assertions.assertEquals(RequestInvariantAuditor.CODE_REWARD_EXCEEDS_LEDGER, doubleNotifyErr.getInvariantCode());
+
+			// 9d) Installer 永久失败熔断与暂态退避绝不重复调用 probe（避免每次请求抢占全局锁风暴）
+			Field instFlagField = ModuleMailboxGuardInstaller.class.getDeclaredField("instrumented");
+			instFlagField.setAccessible(true);
+			boolean prevInstrumented = instFlagField.getBoolean(null);
+			try {
+				instFlagField.setBoolean(null, false);
+				ModuleMailboxGuardInstaller.resetAttachStateForTest();
+				AtomicInteger permanentProbeCalls = new AtomicInteger(0);
+				for (int i = 0; i < 5; i++) {
+					Assertions.assertFalse(ModuleMailboxGuardInstaller.installIfEligibleWithProbe(() -> {
+						permanentProbeCalls.incrementAndGet();
+						return new ModuleMailboxGuardInstaller.AttachProbeResult(null, true);
+					}));
+				}
+				Assertions.assertEquals(1, permanentProbeCalls.get(), "永久性 attach 失败必须立即熔断不再重试");
+
+				ModuleMailboxGuardInstaller.resetAttachStateForTest();
+				AtomicInteger transientProbeCalls = new AtomicInteger(0);
+				for (int i = 0; i < 5; i++) {
+					Assertions.assertFalse(ModuleMailboxGuardInstaller.installIfEligibleWithProbe(() -> {
+						transientProbeCalls.incrementAndGet();
+						return new ModuleMailboxGuardInstaller.AttachProbeResult(null, false);
+					}));
+				}
+				Assertions.assertEquals(1, transientProbeCalls.get(), "暂态 attach 失败在退避冷却期内不得重复抢锁重试");
+			} finally {
+				ModuleMailboxGuardInstaller.resetAttachStateForTest();
+				instFlagField.setBoolean(null, prevInstrumented);
+			}
+
+			// 9e) InlineSandboxProcessor#process(objectId, supplier, mapper) 的 mapper 回调必须处于实体作用域内
+			cn.game.games.net.game.gm.acceptance.InProcessAcceptanceKit.InlineSandboxProcessor inlineProcessor =
+					new cn.game.games.net.game.gm.acceptance.InProcessAcceptanceKit.InlineSandboxProcessor();
+			MailboxExecutionScope.supplyUnbound(() -> {
+				io.vertx.core.Future<Long> f = inlineProcessor.process(
+						GUARD_TEST_PLAYER_ID,
+						() -> MailboxExecutionScope.currentEntityId(),
+						supplierEntityId -> {
+							Assertions.assertEquals(GUARD_TEST_PLAYER_ID, supplierEntityId);
+							return io.vertx.core.Future.succeededFuture(MailboxExecutionScope.currentEntityId());
+						});
+				Assertions.assertTrue(f.succeeded());
+				Assertions.assertEquals(GUARD_TEST_PLAYER_ID, f.result(),
+						"InlineSandboxProcessor 的 mapper 回调必须保留 MailboxExecutionScope 实体绑定");
+				return null;
+			});
+
+			// 9f) Number 宽度归一化（Integer vs Long、-0.0 vs 0.0）与父类同名 private 字段保留
+			Object intSnap = PersistenceAuditSnapshotter.toDeterministicSnapshot(Integer.valueOf(100), 1, new java.util.IdentityHashMap<>());
+			Object longSnap = PersistenceAuditSnapshotter.toDeterministicSnapshot(Long.valueOf(100L), 1, new java.util.IdentityHashMap<>());
+			Assertions.assertEquals(intSnap, longSnap, "整型值经快照归一化后 Integer(100) 与 Long(100L) 必须等价");
+			Object negZeroSnap = PersistenceAuditSnapshotter.toDeterministicSnapshot(-0.0d, 1, new java.util.IdentityHashMap<>());
+			Object posZeroSnap = PersistenceAuditSnapshotter.toDeterministicSnapshot(0.0d, 1, new java.util.IdentityHashMap<>());
+			Assertions.assertEquals(negZeroSnap, posZeroSnap, "浮点 -0.0 与 +0.0 归一化后必须等价");
+
+			Round6ShadowChild shadowChild = new Round6ShadowChild();
+			@SuppressWarnings("unchecked")
+			Map<String, Object> shadowSnap = (Map<String, Object>) PersistenceAuditSnapshotter.toDeterministicSnapshot(
+					shadowChild, 1, new java.util.IdentityHashMap<>());
+			Assertions.assertEquals(2L, shadowSnap.get("sameName"), "子类字段应保留原字段名");
+			Assertions.assertEquals(1L, shadowSnap.get("Round6ShadowParent#sameName"),
+					"被子类遮蔽的父类 private 字段必须以 SimpleClassName#fieldName 保留");
+
+			// 9g) 独立分表关联 Mapper 接口的方法命名必须命中读写前缀白名单
+			Class<?>[] standaloneMappers = {
+					MailMapper.class,
+					cn.game.games.net.data.mapper.FriendMapper.class,
+					cn.game.games.net.data.mapper.FriendApplicationMapper.class,
+					cn.game.games.net.data.mapper.GuildJoinMapper.class,
+					cn.game.games.net.data.mapper.BattleLevelMapper.class
+			};
+			for (Class<?> mapper : standaloneMappers) {
+				for (java.lang.reflect.Method method : mapper.getDeclaredMethods()) {
+					if (method.isSynthetic() || method.isDefault()) {
+						continue;
+					}
+					Assertions.assertTrue(RequestInvariantAuditor.isRecognizedDaoMethodName(method.getName()),
+							"独立表 Mapper 方法名未命中读写前缀白名单: " + mapper.getSimpleName() + "#" + method.getName());
+				}
+			}
 		} finally {
 			SandboxExecutionGuard.releaseSandboxPlayer(sandboxPlayer);
 		}
+	}
+
+	/** 测试被子类遮蔽的父类 private 字段 */
+	private static class Round6ShadowParent {
+		private int sameName = 1;
+	}
+
+	/** 测试遮蔽父类同名 private 字段的子类 */
+	private static class Round6ShadowChild extends Round6ShadowParent {
+		private int sameName = 2;
 	}
 
 	/** 仅豁免静态单例规则的模块（仍必须接受运行时主表持久化审计） */

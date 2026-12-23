@@ -571,10 +571,21 @@ public final class ArchitectureBytecodeScanner {
 			violations.add(new ArchViolation(
 					GuardRuleId.ARCH_FORBIDDEN_API, ownerClass, memberSig, target,
 					"禁止直接 new Random()/SecureRandom()/SplittableRandom()，请改用 cn.game.util.Rnd"));
-		} else if ("java/util/random/RandomGenerator".equals(targetOwner) && "getDefault".equals(name) && !isRnd) {
+		} else if ("java/security/SecureRandom".equals(targetOwner)
+				&& ("getInstance".equals(name) || "getInstanceStrong".equals(name)) && !isRnd) {
 			violations.add(new ArchViolation(
 					GuardRuleId.ARCH_FORBIDDEN_API, ownerClass, memberSig, target,
-					"禁止直接调用 RandomGenerator.getDefault()，请改用 cn.game.util.Rnd"));
+					"禁止直接调用 SecureRandom.getInstance*()，请改用 cn.game.util.Rnd"));
+		} else if ("java/util/random/RandomGenerator".equals(targetOwner)
+				&& ("getDefault".equals(name) || "of".equals(name)) && !isRnd) {
+			violations.add(new ArchViolation(
+					GuardRuleId.ARCH_FORBIDDEN_API, ownerClass, memberSig, target,
+					"禁止直接调用 RandomGenerator.getDefault()/of()，请改用 cn.game.util.Rnd"));
+		} else if ("java/util/random/RandomGeneratorFactory".equals(targetOwner)
+				&& ("of".equals(name) || "getDefault".equals(name)) && !isRnd) {
+			violations.add(new ArchViolation(
+					GuardRuleId.ARCH_FORBIDDEN_API, ownerClass, memberSig, target,
+					"禁止直接调用 RandomGeneratorFactory.of()/getDefault()，请改用 cn.game.util.Rnd"));
 		} else if ("java/lang/Math".equals(targetOwner) && "random".equals(name) && !isRnd) {
 			violations.add(new ArchViolation(
 					GuardRuleId.ARCH_FORBIDDEN_API, ownerClass, memberSig, target,
@@ -737,11 +748,34 @@ public final class ArchitectureBytecodeScanner {
 	}
 
 	private static boolean isImmediateUnsafeContainerProducer(List<Instruction> instructions, int storeIndex) {
-		for (int j = storeIndex - 1; j >= 0; j--) {
+		return isUnsafeContainerProducerAt(instructions, storeIndex, new HashSet<>());
+	}
+
+	private static boolean isUnsafeContainerProducerAt(
+			List<Instruction> instructions,
+			int consumerIndex,
+			Set<Integer> visitedSlots) {
+		for (int j = consumerIndex - 1; j >= 0; j--) {
 			Instruction prev = instructions.get(j);
 			if (prev instanceof java.lang.classfile.instruction.TypeCheckInstruction tci
 					&& tci.opcode() == Opcode.CHECKCAST) {
 				continue;
+			}
+			// 兼容局部变量中转写法（如 Map m = new HashMap<>(); this.m = m;），沿同一方法内最近 ASTORE 回溯
+			if (prev instanceof LoadInstruction ld
+					&& (ld.opcode() == Opcode.ALOAD || ld.opcode() == Opcode.ALOAD_0
+							|| ld.opcode() == Opcode.ALOAD_1 || ld.opcode() == Opcode.ALOAD_2
+							|| ld.opcode() == Opcode.ALOAD_3)) {
+				int slot = ld.slot();
+				if (slot == 0 || !visitedSlots.add(slot)) {
+					return false;
+				}
+				for (int k = j - 1; k >= 0; k--) {
+					if (instructions.get(k) instanceof StoreInstruction st && st.slot() == slot) {
+						return isUnsafeContainerProducerAt(instructions, k, visitedSlots);
+					}
+				}
+				return false;
 			}
 			if (prev instanceof InvokeInstruction ii) {
 				String owner = ii.owner().asInternalName();
@@ -918,7 +952,7 @@ public final class ArchitectureBytecodeScanner {
 		}
 		String superInternal = target.superclass().map(ClassEntry::asInternalName).orElse(null);
 		if ("java/lang/Record".equals(superInternal)) {
-			return true;
+			return !hasMutableStaticState(target);
 		}
 		if (hasAnyAnnotation(target.findAttribute(Attributes.runtimeVisibleAnnotations()), SPRING_SINGLETON_ANNOTATIONS)) {
 			return false;
@@ -1034,12 +1068,16 @@ public final class ArchitectureBytecodeScanner {
 		}
 		for (FieldModel field : model.fields()) {
 			int fFlags = field.flags().flagsMask();
-			if ((fFlags & ClassFile.ACC_STATIC) != 0 || (fFlags & ClassFile.ACC_FINAL) != 0 || (fFlags & ClassFile.ACC_PRIVATE) != 0) {
+			if ((fFlags & ClassFile.ACC_STATIC) != 0 || (fFlags & ClassFile.ACC_PRIVATE) != 0) {
 				continue;
 			}
 			String fieldName = field.fieldName().stringValue();
 			String fieldDesc = field.fieldType().stringValue();
 			if (STATELESS_FIELD_TYPES.contains(fieldDesc)) {
+				continue;
+			}
+			// 非 private final 可变容器仍可被外部类直接 .put()/.add() 绕过封装与写守卫，仅放行非容器 final 字段
+			if ((fFlags & ClassFile.ACC_FINAL) != 0 && !MUTABLE_ANY_CONTAINER_TYPES.contains(fieldDesc)) {
 				continue;
 			}
 			String memberSig = fieldName + ":" + fieldDesc;
@@ -1051,7 +1089,7 @@ public final class ArchitectureBytecodeScanner {
 					ownerClass,
 					memberSig,
 					"NON_PRIVATE_MODULE_FIELD:" + memberSig,
-					"BasePlayerModule 子类禁止声明非 private 可变业务字段，请改为 private 并通过方法暴露"));
+					"BasePlayerModule 子类禁止声明非 private 可变业务字段或容器字段，请改为 private 并通过方法暴露"));
 		}
 	}
 
@@ -1446,17 +1484,21 @@ public final class ArchitectureBytecodeScanner {
 	}
 
 	private static boolean isThrowableType(String internalName, Map<String, ClassModel> index) {
-		if ("java/lang/Throwable".equals(internalName)
-				|| "java/lang/Exception".equals(internalName)
-				|| "java/lang/Error".equals(internalName)
-				|| "java/lang/RuntimeException".equals(internalName)) {
-			return true;
-		}
-		if (isSubclassOf(internalName, "java/lang/Throwable", index)) {
-			return true;
-		}
-		if (index.get(internalName) == null) {
-			return isThrowableByBytecodeResource(internalName);
+		String cursor = internalName;
+		Set<String> visited = new HashSet<>();
+		while (cursor != null && !"java/lang/Object".equals(cursor) && visited.add(cursor)) {
+			if ("java/lang/Throwable".equals(cursor)
+					|| "java/lang/Exception".equals(cursor)
+					|| "java/lang/Error".equals(cursor)
+					|| "java/lang/RuntimeException".equals(cursor)) {
+				return true;
+			}
+			ClassModel model = index.get(cursor);
+			if (model == null) {
+				// 工程内自定义异常沿 index 走到 JDK/三方边界父类时继续走字节码资源溯源，防止 LogicException 等绕过
+				return isThrowableByBytecodeResource(cursor);
+			}
+			cursor = model.superclass().map(ClassEntry::asInternalName).orElse(null);
 		}
 		return false;
 	}
