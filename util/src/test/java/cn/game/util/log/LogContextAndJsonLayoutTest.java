@@ -529,6 +529,51 @@ public class LogContextAndJsonLayoutTest {
 		Assertions.assertEquals(
 				"token[***]=\\\"***\\\"",
 				LogContext.maskSensitiveText("token[\\\"mykey\\\"]=\\\"SECRET999\\\""));
+		// R22：7/15 反斜杠闭合保留、3 反斜杠内嵌 5 反斜杠引号、Set-Cookie 扩展、Bearer %2B、转义方括号键、PEM 连字符、200 字符用户名
+		String bs7 = "\\".repeat(7);
+		String bs15 = "\\".repeat(15);
+		String bs3 = "\\".repeat(3);
+		String bs5 = "\\".repeat(5);
+		Assertions.assertEquals(
+				"{" + bs7 + "\"password" + bs7 + "\":" + bs7 + "\"***" + bs7 + "\"," + bs7 + "\"userId" + bs7 + "\":12345," + bs7 + "\"status" + bs7 + "\":" + bs7 + "\"ok" + bs7 + "\"}",
+				LogContext.maskSensitiveText("{" + bs7 + "\"password" + bs7 + "\":" + bs7 + "\"topsecret" + bs7 + "\"," + bs7 + "\"userId" + bs7 + "\":12345," + bs7 + "\"status" + bs7 + "\":" + bs7 + "\"ok" + bs7 + "\"}"));
+		Assertions.assertEquals(
+				"{" + bs15 + "\"password" + bs15 + "\":" + bs15 + "\"***" + bs15 + "\"," + bs15 + "\"ok" + bs15 + "\":1}",
+				LogContext.maskSensitiveText("{" + bs15 + "\"password" + bs15 + "\":" + bs15 + "\"supersecret" + bs15 + "\"," + bs15 + "\"ok" + bs15 + "\":1}"));
+		Assertions.assertEquals(
+				"{" + bs7 + "'token" + bs7 + "':" + bs7 + "'***" + bs7 + "'," + bs7 + "'ok" + bs7 + "':1}",
+				LogContext.maskSensitiveText("{" + bs7 + "'token" + bs7 + "':" + bs7 + "'topsecret" + bs7 + "'," + bs7 + "'ok" + bs7 + "':1}"));
+		Assertions.assertEquals(
+				bs3 + "\"token" + bs3 + "\": " + bs3 + "\"***" + bs3 + "\"",
+				LogContext.maskSensitiveText(bs3 + "\"token" + bs3 + "\": " + bs3 + "\"abc" + bs5 + "\"defSecret99" + bs3 + "\""));
+		Assertions.assertEquals(
+				bs3 + "'token" + bs3 + "': " + bs3 + "'***" + bs3 + "'",
+				LogContext.maskSensitiveText(bs3 + "'token" + bs3 + "': " + bs3 + "'abc" + bs5 + "'defSecret99" + bs3 + "'"));
+		Assertions.assertEquals(
+				"Set-Cookie: ***",
+				LogContext.maskSensitiveText("Set-Cookie: sid=abc; Expires=Wed,21 Oct 2026 07:28:00 GMT; sid2=REAL_SECRET"));
+		Assertions.assertEquals(
+				"Set-Cookie: ***",
+				LogContext.maskSensitiveText("Set-Cookie: sid=abc; Expires=Wed, 21 Oct 2026 07:28:00 Z; sid2=REAL_SECRET"));
+		Assertions.assertEquals(
+				"Set-Cookie: ***",
+				LogContext.maskSensitiveText("Set-Cookie: sid=mySidVal123; CustomAttr=foo bar; sid2=secondSecret456"));
+		Assertions.assertEquals(
+				"Set-Cookie: *** user=alice status=ok",
+				LogContext.maskSensitiveText("Set-Cookie: sid=mySidVal123; Path=/ user=alice status=ok"));
+		Assertions.assertEquals(
+				"Bearer%2B*** Bearer%252B***",
+				LogContext.maskSensitiveText("Bearer%2BREAL_TOKEN_12345 Bearer%252BREAL_TOKEN_67890"));
+		Assertions.assertEquals(
+				"headers\\[token\\]=*** token\\[mykey\\]=***",
+				LogContext.maskSensitiveText("headers\\[token\\]=SECRET123 token\\[mykey\\]=SECRET456"));
+		Assertions.assertEquals(
+				"-----BEGIN ED25519-SK PRIVATE KEY-----***-----END ED25519-SK PRIVATE KEY-----",
+				LogContext.maskSensitiveText("-----BEGIN ED25519-SK PRIVATE KEY-----\nSECRET_KEY_DATA\n-----END ED25519-SK PRIVATE KEY-----"));
+		String longUser200 = "u".repeat(200);
+		Assertions.assertEquals(
+				"https://" + longUser200 + ":***@example.com/api",
+				LogContext.maskSensitiveText("https://" + longUser200 + ":SECRET_PASS@example.com/api"));
 		Assertions.assertFalse(LogContext.mayContainSensitiveData("playerId=10086, host=10.0.0.1:8080, items=[1,2,3]"));
 		for (String rawKeyword : LogContext.SECRET_KEY_NAMES.split("\\|")) {
 			String sample = rawKeyword
@@ -572,12 +617,19 @@ public class LogContextAndJsonLayoutTest {
 		LogContext.maskSensitiveText("https%3A%2F%2Fadmin%3A" + "%2B".repeat(4000));
 		LogContext.maskSensitiveText("Set-Cookie: a=1" + ";;;;".repeat(500));
 		LogContext.maskSensitiveText("Set-Cookie: a=1" + ";foo".repeat(500));
+		LogContext.maskSensitiveText("Set-Cookie: a=1" + "; k=v w".repeat(500));
 		LogContext.maskSensitiveText("INFO: " + "a".repeat(4000));
 		LogContext.maskSensitiveText("-----BEGIN PRIVATE KEY-----".repeat(80));
 		long redosElapsedMs = (System.nanoTime() - redosStart) / 1_000_000L;
 		Assertions.assertTrue(redosElapsedMs < 200, "ReDoS guard failed, elapsed=" + redosElapsedMs + "ms");
 
-		// RedisUtil.maskKey 扩展支持 - 分隔符、大小写不敏感 LOCK 后缀、(?is) 多行以及无歧义安全键族（保留裸 ticket/sign）
+		// RedisUtil.maskKey 扩展支持 - 分隔符、大小写不敏感 LOCK 后缀、(?is) 多行、复合前缀优先以及无歧义安全键族（保留裸 ticket/sign）
+		Assertions.assertEquals("SECRET_KEY_***", cn.game.util.RedisUtil.maskKey("SECRET_KEY_12345"));
+		Assertions.assertEquals("SECRET_KEY_ab***89", cn.game.util.RedisUtil.maskKey("SECRET_KEY_abcdefgh89"));
+		Assertions.assertEquals("SECRET_KEY_REFRESH_LOCK", cn.game.util.RedisUtil.maskKey("SECRET_KEY_REFRESH_LOCK"));
+		Assertions.assertEquals("SESSION_ID_***", cn.game.util.RedisUtil.maskKey("SESSION_ID_12345"));
+		Assertions.assertEquals("SESSION_ID_ab***89", cn.game.util.RedisUtil.maskKey("SESSION_ID_abcdefgh89"));
+		Assertions.assertEquals("SESSION_ID_REFRESH_LOCK", cn.game.util.RedisUtil.maskKey("SESSION_ID_REFRESH_LOCK"));
 		Assertions.assertEquals("session-ab***89", cn.game.util.RedisUtil.maskKey("session-abcdefgh89"));
 		Assertions.assertEquals("api_key:ab***89-LOCK", cn.game.util.RedisUtil.maskKey("api_key:abcdefgh89-LOCK"));
 		Assertions.assertEquals("PASSPORT_SESSION_ab***89_lock", cn.game.util.RedisUtil.maskKey("PASSPORT_SESSION_abcdefgh89_lock"));

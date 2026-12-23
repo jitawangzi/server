@@ -1208,9 +1208,12 @@ public class PlayerHandler extends GameBaseHandler {
 //		PlayerMsg.PlayerLogoutRequest_01000003 req = (PlayerLogoutRequest_01000003) message;
 //		Player player = PlayerManager.getInstance().getPlayer(client.getPlayerId());
 		// 保存数据
+		final cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
 		Future<?> logout = GameClientManager.getInstance().logout((GameClient) client, LogoutType.ClientRequest);
 		logout.onComplete(r -> {
-			client.sendProtocol(PlayerLogoutResponse_01000004.getDefaultInstance());
+			try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
+				client.sendProtocol(PlayerLogoutResponse_01000004.getDefaultInstance());
+			}
 		});
 		if (ServerContext.getInstance().getRunMode().isPressure()) {
 			log.warn(" client PlayerLogoutRequest_01000003 : " + client.getPlayerId());

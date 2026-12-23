@@ -53,12 +53,20 @@ public class ChangYouShipPush implements BaseVertxHandler {
             cn.game.util.log.LogContext.Snapshot reqSnap = cn.game.util.log.LogContext.capture();
             future.onComplete(result -> {
                 try (cn.game.util.log.LogContext.Scope s = reqSnap.attach()) {
-                    if (result.failed()) { log.warn("畅游回执未完成，返回失败等待平台核对或重试", result.cause()); }
+                    if (result.failed()) {
+                        Throwable cause = result.cause();
+                        log.warn("畅游回执未完成，返回失败等待平台核对或重试 errClass={} err={}\n{}",
+                                cause != null ? cause.getClass().getName() : "",
+                                cause != null ? cn.game.util.log.LogContext.maskSensitiveText(cause.getMessage()) : "",
+                                cn.game.util.log.LogContext.formatMaskedThrowable(cause));
+                    }
                     response.end(new JSONObject().fluentPut("status", result.succeeded() ? 1 : 0).toJSONString());
                 }
             });
         } catch (Exception failure) {
-            log.warn("畅游回执解析失败", failure);
+            log.warn("畅游回执解析失败 errClass={} err={}\n{}", failure.getClass().getName(),
+                    cn.game.util.log.LogContext.maskSensitiveText(failure.getMessage()),
+                    cn.game.util.log.LogContext.formatMaskedThrowable(failure));
             response.end("{\"status\":0}");
         }
     }
@@ -113,7 +121,9 @@ public class ChangYouShipPush implements BaseVertxHandler {
                 });
             }
         } catch (Exception failure) {
-            log.warn("畅游回执受理失败", failure);
+            log.warn("畅游回执受理失败 errClass={} err={}\n{}", failure.getClass().getName(),
+                    cn.game.util.log.LogContext.maskSensitiveText(failure.getMessage()),
+                    cn.game.util.log.LogContext.formatMaskedThrowable(failure));
             return Future.failedFuture(failure);
         }
     }

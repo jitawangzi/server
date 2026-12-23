@@ -101,7 +101,9 @@ public class GmPayOrderSuccessReq implements BaseVertxHandler {
                      } else {
                          result.put("result", "fail");
                          // 人工补单失败没有新的支付凭据，不修改支付事实或交付状态。
-                         log.error(String.format("补单失败 payOrder：%s",payOrder.toString()));
+                         log.error("补单失败 orderId={} playerId={} userId={} price={} payState={} channelCode={}",
+                                 payOrder.getId(), payOrder.getPlayerId(), payOrder.getUserId(),
+                                 payOrder.getPrice(), payOrder.getPayState(), payOrder.getChannelCode());
                          audit(id, false);
                      }
                      return result.toString();
@@ -112,14 +114,19 @@ public class GmPayOrderSuccessReq implements BaseVertxHandler {
                  }
              }).onFailure(err -> {
                  try (cn.game.util.log.LogContext.Scope s = logSnap.attach()) {
-                     log.warn("人工补单发货或订单合并未确认 orderId={}", id, err);
+                     log.warn("人工补单发货或订单合并未确认 orderId={} errClass={} err={}\n{}", id,
+                             err != null ? err.getClass().getName() : "",
+                             err != null ? cn.game.util.log.LogContext.maskSensitiveText(err.getMessage()) : "",
+                             cn.game.util.log.LogContext.formatMaskedThrowable(err));
                      result.put("result", "fail");
                      response.end(result.toString());
                  }
              });
          }
         } catch (Exception failure) {
-            log.warn("人工补单受理失败", failure);
+            log.warn("人工补单受理失败 errClass={} err={}\n{}", failure.getClass().getName(),
+                    cn.game.util.log.LogContext.maskSensitiveText(failure.getMessage()),
+                    cn.game.util.log.LogContext.formatMaskedThrowable(failure));
             result.put("result", "fail");
             response.end(result.toString());
         }

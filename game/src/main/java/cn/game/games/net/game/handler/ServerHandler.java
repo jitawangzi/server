@@ -692,8 +692,13 @@ public class ServerHandler extends GameBaseHandler {
 	protected void playerLogout(NetClient client, Object message) {
 		GamePlayerLogoutRequest_7d000101 request = (GamePlayerLogoutRequest_7d000101) message;
 		long playerId = request.getPlayerId();
+		final cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
         PlayerHelper.submitRecovery(playerId, () -> GameClientManager.getInstance().logout(playerId, LogoutType.ClientRequest))
-                .onComplete(result -> client.sendProtocol(result.failed() ? result.cause() : GamePlayerLogoutResponse_7d000102.getDefaultInstance()));
+                .onComplete(result -> {
+                    try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
+                        client.sendProtocol(result.failed() ? result.cause() : GamePlayerLogoutResponse_7d000102.getDefaultInstance());
+                    }
+                });
 
 	}
 
@@ -787,10 +792,13 @@ public class ServerHandler extends GameBaseHandler {
 		GameTestRequest_7d000500 req = (GameTestRequest_7d000500) message;
 		int id = req.getId();
 		long arg = 333;
+		final cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
 		VxHolder.vertx.runOnContext(v -> {
-			// xxx logic
-			// 返回结果
-			client.sendProtocol(GameTestResponse_7d000501.newBuilder().setId(id + 100));
+			try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
+				// xxx logic
+				// 返回结果
+				client.sendProtocol(GameTestResponse_7d000501.newBuilder().setId(id + 100));
+			}
 		});
 	}
 

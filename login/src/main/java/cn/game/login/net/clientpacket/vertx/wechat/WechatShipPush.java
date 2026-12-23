@@ -87,13 +87,18 @@ public class WechatShipPush implements BaseVertxHandler {
                     }
                 }).onFailure(failure -> {
                     try (cn.game.util.log.LogContext.Scope s = logSnap.attach()) {
-                        log.warn("微信发货或订单保存未确认 orderId={}", order.getId(), failure);
+                        log.warn("微信发货或订单保存未确认 orderId={} errClass={} err={}\n{}", order.getId(),
+                                failure != null ? failure.getClass().getName() : "",
+                                failure != null ? cn.game.util.log.LogContext.maskSensitiveText(failure.getMessage()) : "",
+                                cn.game.util.log.LogContext.formatMaskedThrowable(failure));
                         reply(response, 99999);
                     }
                 });
             }
         } catch (Exception failure) {
-            log.warn("微信回执解析或受理失败", failure);
+            log.warn("微信回执解析或受理失败 errClass={} err={}\n{}", failure.getClass().getName(),
+                    cn.game.util.log.LogContext.maskSensitiveText(failure.getMessage()),
+                    cn.game.util.log.LogContext.formatMaskedThrowable(failure));
             reply(response, 99999);
         }
     }
