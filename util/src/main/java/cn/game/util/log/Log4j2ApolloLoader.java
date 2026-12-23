@@ -99,9 +99,20 @@ public class Log4j2ApolloLoader extends ApolloLoader {
 		if (configContent == null || configContent.trim().isEmpty()) {
 			return null;
 		}
-		DocumentBuilderFactory dbf = DocumentBuilderFactory.newInstance();
+		DocumentBuilderFactory dbf = DocumentBuilderFactory.newDefaultInstance();
 		dbf.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
 		dbf.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+		try {
+			dbf.setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false);
+		} catch (Exception ignored) {
+			// 非 Xerces 实现可能不支持该特性
+		}
+		try {
+			dbf.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "");
+			dbf.setAttribute(XMLConstants.ACCESS_EXTERNAL_SCHEMA, "");
+		} catch (IllegalArgumentException ignored) {
+			// 非 JDK 默认 XML 解析器可能不支持外部访问属性
+		}
 		dbf.setXIncludeAware(false);
 		dbf.setExpandEntityReferences(false);
 		DocumentBuilder builder = dbf.newDocumentBuilder();

@@ -81,7 +81,7 @@ public class IdVirtualThreadProcessor extends AbstractProcessor {
 		final String msgIdHex = protocol.getMsgID() != 0 ? HexUtil.toHexString(protocol.getMsgID()) : null;
 		final String msgName = protocol.getData() != null ? protocol.getData().getClass().getSimpleName() : protocol.getClass().getSimpleName();
 		Future<Void> execution;
-		try (LogContext.Scope submitScope = LogContext.pushFromHeaders(effectiveTraceId, effectivePlayerId, effectiveAccountId, effectiveServerId, msgIdHex, msgName)) {
+		try (LogContext.Scope submitScope = LogContext.replaceFromHeaders(effectiveTraceId, effectivePlayerId, effectiveAccountId, effectiveServerId, msgIdHex, msgName)) {
 			try {
 				execution = processAsync(objectId, () -> {
 					try {
@@ -96,7 +96,7 @@ public class IdVirtualThreadProcessor extends AbstractProcessor {
 			}
 		}
 		execution.onComplete(result -> {
-			try (LogContext.Scope logScope = LogContext.pushFromHeaders(effectiveTraceId, effectivePlayerId, effectiveAccountId, effectiveServerId, msgIdHex, msgName)) {
+			try (LogContext.Scope logScope = LogContext.replaceFromHeaders(effectiveTraceId, effectivePlayerId, effectiveAccountId, effectiveServerId, msgIdHex, msgName)) {
 				try {
 					if (result.failed()) {
 						Throwable failure = result.cause();

@@ -81,7 +81,10 @@ public class HttpUtil {
 
 			connection.disconnect();
 		} catch (Exception ex) {
-			log.error("HTTP get failed", ex);
+			log.error("HTTP get failed errClass={} err={}\n{}",
+					ex.getClass().getName(),
+					cn.game.util.log.LogContext.maskSensitiveText(ex.getMessage()),
+					cn.game.util.log.LogContext.formatMaskedThrowable(ex));
 		}
 		return builder.toString();
 	}
@@ -238,7 +241,10 @@ public class HttpUtil {
 			}
 			return html.toString();
 		} catch (Exception e) {
-			log.error("HTTP request failed", e);
+			log.error("HTTP request failed errClass={} err={}\n{}",
+					e.getClass().getName(),
+					cn.game.util.log.LogContext.maskSensitiveText(e.getMessage()),
+					cn.game.util.log.LogContext.formatMaskedThrowable(e));
 			// throw new UtilException(e);
 			return null;
 		} finally {

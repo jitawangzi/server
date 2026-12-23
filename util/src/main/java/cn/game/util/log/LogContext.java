@@ -41,7 +41,7 @@ public final class LogContext {
 
 	private static final char[] HEX_CHARS = "0123456789abcdef".toCharArray();
 	private static final int MAX_MDC_TEXT_LENGTH = 256;
-	private static final String SECRET_KEY_NAMES =
+	static final String SECRET_KEY_NAMES =
 			"password|passwd|pwd|passphrase|token|access[-_]?token|refresh[-_]?token|secret|secret[-_]?access[-_]?key|"
 			+ "secret[-_]?key|app[-_]?secret|mch[-_]?key|partner[-_]?key|"
 			+ "x[-_]?api[-_]?key|api[-_]?key|api[-_]?v3[-_]?key|private[-_]?key|encoding[-_]?aes[-_]?key|"
@@ -58,11 +58,15 @@ public final class LogContext {
 	private static final String SECRET_COOKIE_VAL = "(?:\"(?:[^\"\\\\\\r\\n]|\\\\[^\\r\\n])*\"|" + SECRET_UNQUOTED_VAL + ")";
 	private static final String SECRET_COOKIE_EXPIRES = "Expires=(?:[A-Za-z]{3,9},[ \\t]{1,2})?[0-9]{1,2}[ \\t-][A-Za-z]{3}[ \\t-][0-9]{2,4}[ \\t]{1,2}[0-9]{2}:[0-9]{2}:[0-9]{2}[ \\t]{0,2}(?:GMT|UTC|[+-][0-9]{2}:?[0-9]{2})";
 	private static final String SECRET_STRUCTURED_AUTH_PAIR = "(?:SignedHeaders[ \\t]*=[ \\t]*[A-Za-z0-9_;-]+|[A-Za-z0-9_.-]+[ \\t]*=[ \\t]*(?:\"(?:[^\"\\\\\\r\\n]|\\\\[^\\r\\n])*\"|[^, \\t\\r\\n\\f\\x0b;\"'\\\\\\}\\)\\]]+))";
+	private static final String SECRET_ENCODED_URL_PASS_ESC = "(?:%[^234 \\t\\r\\n\\f\\x0b&]|%2[^356f \\t\\r\\n\\f\\x0b&]|%3[^f \\t\\r\\n\\f\\x0b&]|%4[^0 \\t\\r\\n\\f\\x0b&]|%25[^234 \\t\\r\\n\\f\\x0b&]|%252[^36f \\t\\r\\n\\f\\x0b&]|%253[^f \\t\\r\\n\\f\\x0b&]|%254[^0 \\t\\r\\n\\f\\x0b&])";
 
 	private static final Pattern SECRET_PEM_KEY_PATTERN = Pattern.compile(
 			"(?is)(-----BEGIN [A-Z0-9 ]{0,32}PRIVATE KEY(?: BLOCK)?-----)[\\s\\S]*?(-----END [A-Z0-9 ]{0,32}PRIVATE KEY(?: BLOCK)?-----|$)");
 	private static final Pattern SECRET_URL_USERINFO_PATTERN = Pattern.compile(
 			"([a-zA-Z][a-zA-Z0-9+.-]{0,15}:(?://|\\\\/\\\\/)[^/ \\t\\r\\n\\f\\x0b:@\"'\\\\]{0,128}:)[^/?# \\t\\r\\n\\f\\x0b,\"'\\\\]+(@)");
+	private static final Pattern SECRET_ENCODED_URL_USERINFO_PATTERN = Pattern.compile(
+			"(?i)([a-z][a-z0-9+.-]{0,15}%(?:25)?3a(?:%(?:25)?2f){2}[^/ \\t\\r\\n\\f\\x0b:@\"'\\\\&%]{0,128}%(?:25)?3a)"
+					+ "(?:[^/?# \\t\\r\\n\\f\\x0b,\"'\\\\&%]+(?:" + SECRET_ENCODED_URL_PASS_ESC + "[^/?# \\t\\r\\n\\f\\x0b,\"'\\\\&%]*){0,128}|(?:" + SECRET_ENCODED_URL_PASS_ESC + "[^/?# \\t\\r\\n\\f\\x0b,\"'\\\\&%]*){1,128})(%(?:25)?40)");
 	private static final Pattern SECRET_DEEP_ESCAPED_QUOTED_KV_PATTERN = Pattern.compile(
 			"(?i)((?:\\\\{3,16}[\"'])?(?:" + SECRET_KEY_NAMES + ")" + SECRET_KEY_INDEX + "(?:\\\\{3,16}[\"'])?" + SECRET_KEY_WRAP_CLOSE + SECRET_SEP + "\\\\{3,16}\"" + SECRET_AUTH_SCHEME + ")(?:[^\"\\\\\\r\\n]|\\\\\\\\\\\\\\\\|\\\\\\\\[^\"\\\\\\r\\n]|\\\\[^\"\\\\\\r\\n])+");
 	private static final Pattern SECRET_MULTI_ESCAPED_QUOTED_KV_PATTERN = Pattern.compile(
@@ -80,7 +84,7 @@ public final class LogContext {
 	private static final Pattern SECRET_SINGLE_QUOTED_KV_PATTERN = Pattern.compile(
 			"(?i)((?:\\\\?[\"'])?(?:" + SECRET_KEY_NAMES + ")" + SECRET_KEY_INDEX + "(?:\\\\?[\"'])?" + SECRET_KEY_WRAP_CLOSE + SECRET_SEP + "'" + SECRET_AUTH_SCHEME + ")(?:[^'\\\\\\r\\n]|\\\\[^\\r\\n])+");
 	private static final Pattern SECRET_MULTI_COOKIE_PATTERN = Pattern.compile(
-			"(?i)((?:\\\\?[\"'])?(?:set[-_]?)?cookie(?:\\\\?[\"'])?" + SECRET_SEP + ")(?:[A-Za-z0-9_.-]+[ \\t]*=[ \\t]*" + SECRET_COOKIE_VAL + "|" + SECRET_UNQUOTED_VAL + ")(?:;[ \\t;]{0,8}(?:(?:HttpOnly|Secure|Partitioned);[ \\t;]{0,8}){0,8}(?:" + SECRET_COOKIE_EXPIRES + "|[A-Za-z0-9_.-]+[ \\t]*=[ \\t]*(?:" + SECRET_COOKIE_VAL + ")?)){0,64}");
+			"(?i)((?:\\\\?[\"'])?(?:set[-_]?)?cookie(?:\\\\?[\"'])?" + SECRET_SEP + ")(?:[A-Za-z0-9_.-]+[ \\t]*=[ \\t]*" + SECRET_COOKIE_VAL + "|" + SECRET_UNQUOTED_VAL + ")(?:;[ \\t;]{0,8}(?:[A-Za-z0-9_.-]{1,32};[ \\t;]{0,8}){0,8}(?:" + SECRET_COOKIE_EXPIRES + "|[A-Za-z0-9_.-]+[ \\t]*=[ \\t]*(?:" + SECRET_COOKIE_VAL + ")?)){0,64}");
 	private static final Pattern SECRET_STRUCTURED_AUTH_PATTERN = Pattern.compile(
 			"(?i)((?:\\\\?[\"'])?authorization(?:\\\\?[\"'])?" + SECRET_SEP + "(?:AWS4-HMAC-SHA256|WECHATPAY2-[A-Z0-9-]+|Digest)(?:[ \\t]+|%(?:25)?20))" + SECRET_STRUCTURED_AUTH_PAIR + "(?:,[ \\t]*" + SECRET_STRUCTURED_AUTH_PAIR + "){0,32}");
 	private static final Pattern SECRET_UNQUOTED_KV_PATTERN = Pattern.compile(
@@ -172,6 +176,49 @@ public final class LogContext {
 			effectiveTraceId = newTraceId();
 		}
 		return push(playerId, accountId, serverId, effectiveTraceId, msgId, msgName);
+	}
+
+	/**
+	 * 以全量覆盖语义进入顶层请求日志上下文：对全部 6 个追踪键执行 {@code setOrRemove}，
+	 * 清除复用线程（如 Vert.x EventLoop / Netty IO）上可能残留的旧键值，退出时精确恢复。
+	 *
+	 * @param playerId  玩家 ID，为空或非正数时清除
+	 * @param accountId 账号 ID，为空时清除
+	 * @param serverId  逻辑区服 ID，为空时清除
+	 * @param traceId   追踪 ID，为空时清除
+	 * @param msgId     协议号，为空时清除
+	 * @param msgName   协议名/方法名，为空时清除
+	 * @return 可自动恢复原上下文的作用域对象
+	 */
+	public static Scope replace(String playerId, String accountId, String serverId, String traceId, String msgId, String msgName) {
+		Scope scope = Scope.captureCurrent();
+		setOrRemove(KEY_PLAYER_ID, normalizePositiveOrText(playerId));
+		setOrRemove(KEY_ACCOUNT_ID, normalizeText(accountId));
+		setOrRemove(KEY_SERVER_ID, normalizeText(serverId));
+		setOrRemove(KEY_TRACE_ID, normalizeText(traceId));
+		setOrRemove(KEY_MSG_ID, normalizeText(msgId));
+		setOrRemove(KEY_MSG_NAME, normalizeText(msgName));
+		return scope;
+	}
+
+	/**
+	 * 以全量覆盖语义从跨进程 Header 恢复顶层日志上下文，缺失 {@code traceId} 时生成新值并清除其余空键，
+	 * 防止复用工作线程的残留 MDC 污染新请求。
+	 *
+	 * @param traceId   上游透传的 trace-id
+	 * @param playerId  上游透传的 x-player-id
+	 * @param accountId 上游透传的 x-account-id
+	 * @param serverId  上游透传的 x-server-id
+	 * @param msgId     当前协议号或方法标识
+	 * @param msgName   当前协议名或 RPC 方法名
+	 * @return 可自动恢复原上下文的作用域对象
+	 */
+	public static Scope replaceFromHeaders(String traceId, String playerId, String accountId, String serverId, String msgId, String msgName) {
+		String effectiveTraceId = normalizeText(traceId);
+		if (effectiveTraceId == null) {
+			effectiveTraceId = newTraceId();
+		}
+		return replace(playerId, accountId, serverId, effectiveTraceId, msgId, msgName);
 	}
 
 	/**
@@ -279,6 +326,7 @@ public final class LogContext {
 		}
 		String masked = SECRET_PEM_KEY_PATTERN.matcher(text).replaceAll("$1***$2");
 		masked = SECRET_URL_USERINFO_PATTERN.matcher(masked).replaceAll("$1***$2");
+		masked = SECRET_ENCODED_URL_USERINFO_PATTERN.matcher(masked).replaceAll("$1***$2");
 		masked = SECRET_DEEP_ESCAPED_QUOTED_KV_PATTERN.matcher(masked).replaceAll("$1***");
 		masked = SECRET_MULTI_ESCAPED_QUOTED_KV_PATTERN.matcher(masked).replaceAll("$1***");
 		masked = SECRET_ESCAPED_QUOTED_KV_PATTERN.matcher(masked).replaceAll("$1***");
@@ -312,18 +360,49 @@ public final class LogContext {
 		return maskSensitiveText(sw.toString());
 	}
 
-	private static boolean mayContainSensitiveData(String text) {
+	static boolean mayContainSensitiveData(String text) {
+		if (text.indexOf("eyJ") >= 0
+				|| containsIgnoreCase(text, "-----begin")
+				|| containsIgnoreCase(text, "bearer")
+				|| containsIgnoreCase(text, "sess")) {
+			return true;
+		}
+		boolean hasKvDelim = false;
+		boolean hasAt = false;
+		boolean hasPct = false;
 		int len = text.length();
 		for (int i = 0; i < len; i++) {
 			char c = text.charAt(i);
-			if (c == ':' || c == '=' || c == '[' || c == '%' || c == '@') {
-				return true;
+			if (c == ':' || c == '=' || c == '[') {
+				hasKvDelim = true;
+			} else if (c == '%') {
+				hasKvDelim = true;
+				hasPct = true;
+			} else if (c == '@') {
+				hasAt = true;
 			}
 		}
-		if (text.indexOf("eyJ") >= 0 || containsIgnoreCase(text, "-----begin")) {
+		if (hasAt && (text.indexOf("://") >= 0 || text.indexOf(":\\/\\/") >= 0)) {
 			return true;
 		}
-		return containsIgnoreCase(text, "bearer") || containsIgnoreCase(text, "passport");
+		if (hasPct && (containsIgnoreCase(text, "%40") || containsIgnoreCase(text, "%2540"))) {
+			return true;
+		}
+		if (!hasKvDelim) {
+			return false;
+		}
+		return containsIgnoreCase(text, "pass")
+				|| containsIgnoreCase(text, "pwd")
+				|| containsIgnoreCase(text, "tok")
+				|| containsIgnoreCase(text, "sec")
+				|| containsIgnoreCase(text, "key")
+				|| containsIgnoreCase(text, "sig")
+				|| containsIgnoreCase(text, "code")
+				|| containsIgnoreCase(text, "tick")
+				|| containsIgnoreCase(text, "rece")
+				|| containsIgnoreCase(text, "cred")
+				|| containsIgnoreCase(text, "auth")
+				|| containsIgnoreCase(text, "cook");
 	}
 
 	private static boolean containsIgnoreCase(String text, String needle) {

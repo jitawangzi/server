@@ -74,10 +74,14 @@ public class HttpHelp {
 						success.accept(result.body());
 					}
 				} else {
+					Throwable err = ar.cause();
 					if (fail != null) {
-						fail.accept(ar.cause());
+						fail.accept(err);
 					}
-					log.error("HTTP postAsync failed host={}:{}", host, port, ar.cause());
+					log.error("HTTP postAsync failed host={}:{} errClass={} err={}\n{}", host, port,
+							err != null ? err.getClass().getName() : "",
+							err != null ? LogContext.maskSensitiveText(err.getMessage()) : "",
+							LogContext.formatMaskedThrowable(err));
 				}
 			}
 		});
@@ -140,7 +144,11 @@ public class HttpHelp {
 				io.vertx.ext.web.client.HttpResponse<Buffer> response = ar.result();
 				log.debug("sendForm response received len={}", response.body() != null ? response.body().length() : 0);
 			} else {
-				log.error("Failed to send form", ar.cause());
+				Throwable err = ar.cause();
+				log.error("Failed to send form errClass={} err={}\n{}",
+						err != null ? err.getClass().getName() : "",
+						err != null ? LogContext.maskSensitiveText(err.getMessage()) : "",
+						LogContext.formatMaskedThrowable(err));
 			}
 		});
 	}

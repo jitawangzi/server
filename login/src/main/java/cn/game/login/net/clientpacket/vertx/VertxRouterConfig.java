@@ -147,7 +147,7 @@ public class VertxRouterConfig {
 			ctx.put("safePath", safePath);
 			ctx.response().putHeader("X-Trace-Id", requestId);
 
-			try (LogContext.Scope logScope = LogContext.push(null, null, serverId, requestId, null, msgName)) {
+			try (LogContext.Scope logScope = LogContext.replace(null, null, serverId, requestId, null, msgName)) {
 				// 记录请求开始
 				logger.info("[{}] {} {} from {}", requestId, ctx.request().method(), safePath, ctx.request().remoteAddress());
 			}
@@ -157,7 +157,7 @@ public class VertxRouterConfig {
 				long duration = System.currentTimeMillis() - startTime;
 				String playerId = ctx.get(CTX_PLAYER_ID);
 				String accountId = ctx.get(CTX_ACCOUNT_ID);
-				try (LogContext.Scope logScope = LogContext.push(playerId, accountId, serverId, requestId, null, msgName)) {
+				try (LogContext.Scope logScope = LogContext.replace(playerId, accountId, serverId, requestId, null, msgName)) {
 					logger.info("[{}] Response {} ({} ms) [Size: {}b]", requestId, ctx.response().getStatusCode(), duration,
 							ctx.response().bytesWritten());
 				}
@@ -190,7 +190,7 @@ public class VertxRouterConfig {
 			String safePath = cachedSafePath != null ? cachedSafePath : sanitizeForLog(ctx.request().path());
 			String msgName = ctx.request().method() + " " + safePath;
 
-			try (LogContext.Scope logScope = LogContext.push(playerId, accountId, serverId, requestId, null, msgName)) {
+			try (LogContext.Scope logScope = LogContext.replace(playerId, accountId, serverId, requestId, null, msgName)) {
 				String safeErrMsg = error != null && error.getMessage() != null
 						? LogContext.maskSensitiveText(error.getMessage())
 						: "unknown";
@@ -243,7 +243,7 @@ public class VertxRouterConfig {
 			String cachedSafePath = ctx.get("safePath");
 			String safePath = cachedSafePath != null ? cachedSafePath : sanitizeForLog(ctx.request().path());
 			String msgName = ctx.request().method() + " " + safePath;
-			try (LogContext.Scope logScope = LogContext.push(playerId, accountId, serverId, requestId, null, msgName)) {
+			try (LogContext.Scope logScope = LogContext.replace(playerId, accountId, serverId, requestId, null, msgName)) {
 				handler.handle(ctx);
 			}
 		};
@@ -346,7 +346,9 @@ class SecurityHandler implements Handler<RoutingContext> {
 
 			ctx.next();
 		} catch (Exception e) {
-			logger.error("安全检测异常: {}", VertxRouterConfig.sanitizeForLog(e.getMessage()), e);
+			logger.error("安全检测异常: errClass={} err={}\n{}", e.getClass().getName(),
+					VertxRouterConfig.sanitizeForLog(e.getMessage()),
+					LogContext.formatMaskedThrowable(e));
 			sendBlockResponse(ctx, 500, "Security check failed");
 		}
 	}

@@ -301,7 +301,7 @@ public class LogContextAndJsonLayoutTest {
 	}
 
 	@Test
-	public void testMaskSensitiveTextCoversProtobufJsonEscapedJsonAndKv() {
+	public void testMaskSensitiveTextCoversProtobufJsonEscapedJsonAndKv() throws Exception {
 		Assertions.assertNull(LogContext.maskSensitiveText(null));
 		Assertions.assertEquals("", LogContext.maskSensitiveText(""));
 		String protoDump = "sessionId: \"sid secret 123\"\npassportSessionId: \"ps_999\"\naccessToken: \"at_888\"\nitemId: 42\nuserId: 1001";
@@ -490,7 +490,47 @@ public class LogContextAndJsonLayoutTest {
 		Assertions.assertFalse(maskedStack.contains("REAL_WX_SECRET_999"));
 		Assertions.assertTrue(maskedStack.contains("secret=***"));
 
-		// ReDoS 线性耗时保护：4000 个反斜杠、长 Bearer、多编码 Bearer、重复分号 Cookie、长 AWS4 头均须快速返回且无 StackOverflowError
+		// R20：Cookie 未知无值属性、百分号编码 URL userinfo（单/双重编码及非 userinfo 豁免）、热路径预筛与 replace 清残留
+		Assertions.assertEquals("Set-Cookie: ***", LogContext.maskSensitiveText("Set-Cookie: sid=abc; foo; sid2=REAL_SECRET"));
+		Assertions.assertEquals(
+				"url=https%3A%2F%2Fadmin%3A***%40db.internal%3A5432%2Fgame",
+				LogContext.maskSensitiveText("url=https%3A%2F%2Fadmin%3Asuperpass%40db.internal%3A5432%2Fgame"));
+		Assertions.assertEquals(
+				"https%253A%252F%252Fadmin%253A***%2540db.internal redis%3A%2F%2F%3A***%4010.0.0.1",
+				LogContext.maskSensitiveText("https%253A%252F%252Fadmin%253Ap%252Bss%2540db.internal redis%3A%2F%2F%3Asuperpass%4010.0.0.1"));
+		Assertions.assertEquals(
+				"https%3A%2F%2Fexample.com%2Ffoo%3Abar%40baz",
+				LogContext.maskSensitiveText("https%3A%2F%2Fexample.com%2Ffoo%3Abar%40baz"));
+		Assertions.assertFalse(LogContext.mayContainSensitiveData("playerId=10086, host=10.0.0.1:8080, items=[1,2,3]"));
+		for (String rawKeyword : LogContext.SECRET_KEY_NAMES.split("\\|")) {
+			String sample = rawKeyword
+					.replace("[-_]?", "_")
+					.replace("(?:n)?", "")
+					.replace("(?:set[-_]?)?", "set_");
+			Assertions.assertTrue(LogContext.mayContainSensitiveData(sample + "=secret123"),
+					"mayContainSensitiveData 漏放行敏感词: " + sample);
+		}
+		try (LogContext.Scope outer = LogContext.push("1001", "acc_stale", "s1", "tr_stale", "0x01", "StaleMsg")) {
+			try (LogContext.Scope replaced = LogContext.replace(null, null, "login_1", "tr_new", null, "GET /health")) {
+				Assertions.assertNull(LogContext.currentPlayerId());
+				Assertions.assertNull(LogContext.currentAccountId());
+				Assertions.assertNull(LogContext.currentMsgId());
+				Assertions.assertEquals("login_1", LogContext.currentServerId());
+				Assertions.assertEquals("tr_new", LogContext.currentTraceId());
+				Assertions.assertEquals("GET /health", LogContext.currentMsgName());
+			}
+			Assertions.assertEquals("1001", LogContext.currentPlayerId());
+			Assertions.assertEquals("acc_stale", LogContext.currentAccountId());
+			Assertions.assertEquals("0x01", LogContext.currentMsgId());
+			try (LogContext.Scope replacedHdr = LogContext.replaceFromHeaders(null, "2002", null, "game_1", "0x02", "Ping")) {
+				Assertions.assertEquals("2002", LogContext.currentPlayerId());
+				Assertions.assertNull(LogContext.currentAccountId());
+				Assertions.assertNotEquals("tr_stale", LogContext.currentTraceId());
+			}
+			Assertions.assertEquals("tr_stale", LogContext.currentTraceId());
+		}
+
+		// ReDoS 线性耗时保护：4000 个反斜杠、长 Bearer、多编码 Bearer、编码 URL userinfo、重复分号/无值属性 Cookie、长 AWS4 头均须快速返回且无 StackOverflowError
 		long redosStart = System.nanoTime();
 		LogContext.maskSensitiveText("\\".repeat(4000) + ":x");
 		LogContext.maskSensitiveText("{\\\"password\\\":\\\"" + "\\".repeat(4000));
@@ -500,7 +540,10 @@ public class LogContextAndJsonLayoutTest {
 		LogContext.maskSensitiveText("Authorization: AWS4-HMAC-SHA256 " + "SignedHeaders=a;b,".repeat(100));
 		LogContext.maskSensitiveText("Bearer " + "a".repeat(4000));
 		LogContext.maskSensitiveText("Bearer " + "%2B".repeat(4000));
+		LogContext.maskSensitiveText("https%3A%2F%2Fadmin%3A" + "a".repeat(4000));
+		LogContext.maskSensitiveText("https%3A%2F%2Fadmin%3A" + "%2B".repeat(4000));
 		LogContext.maskSensitiveText("Set-Cookie: a=1" + ";;;;".repeat(500));
+		LogContext.maskSensitiveText("Set-Cookie: a=1" + ";foo".repeat(500));
 		LogContext.maskSensitiveText("INFO: " + "a".repeat(4000));
 		LogContext.maskSensitiveText("-----BEGIN PRIVATE KEY-----".repeat(80));
 		long redosElapsedMs = (System.nanoTime() - redosStart) / 1_000_000L;
@@ -519,9 +562,13 @@ public class LogContextAndJsonLayoutTest {
 		Assertions.assertEquals("TICKET_BOSS_1001", cn.game.util.RedisUtil.maskKey("TICKET_BOSS_1001"));
 		Assertions.assertEquals("SECRETSCRIPT_1001", cn.game.util.RedisUtil.maskKey("SECRETSCRIPT_1001"));
 
-		// XmlUtils XXE 防护：拒绝包含 DOCTYPE 的恶意 XML
+		// XmlUtils XXE 防护：拒绝包含 DOCTYPE 的恶意 XML，同时 blankDocument + document2String 正常工作
 		Assertions.assertThrows(Exception.class, () -> cn.game.util.XmlUtils.loadString(
 				"<?xml version=\"1.0\"?><!DOCTYPE foo [<!ENTITY xxe SYSTEM \"file:///etc/passwd\">]><root>&xxe;</root>"));
+		org.w3c.dom.Document blankDoc = cn.game.util.XmlUtils.blankDocument("ping");
+		String blankXml = cn.game.util.XmlUtils.document2String(blankDoc);
+		Assertions.assertNotNull(blankXml);
+		Assertions.assertTrue(blankXml.contains("<ping/>") || blankXml.contains("<ping></ping>"));
 
 		// emptySnapshot 精确清除工作线程残留 MDC 并在退出时还原
 		try (LogContext.Scope outer = LogContext.push("1001", "acc_1", "s1", "tr_outer", "0x01", "OuterReq")) {

@@ -204,21 +204,28 @@ public final class PerfTelemetry {
 			return;
 		}
 		Window w = CURRENT.get();
-		RedisOpEvent jfr = beginRedisJfr();
-		if (!w.enabled && jfr == null) {
+		RedisOpEvent candidateJfr = new RedisOpEvent();
+		boolean jfrEnabled = candidateJfr.isEnabled();
+		if (!w.enabled && !jfrEnabled) {
 			return;
 		}
 		if (isAlreadyObservedFuture(stage)) {
 			return;
 		}
+		RedisOpEvent jfr = null;
+		if (jfrEnabled) {
+			candidateJfr.begin();
+			jfr = candidateJfr;
+		}
 		markObservedFuture(stage);
 		final long startNs = System.nanoTime();
+		final RedisOpEvent activeJfr = jfr;
 		stage.whenComplete((res, err) -> {
 			boolean ok = (err == null);
 			if (w.enabled) {
 				w.redis.record("DIRECT_RFUTURE", Math.max(0L, System.nanoTime() - startNs), ok, false);
 			}
-			commitRedisJfr(jfr, "DIRECT_RFUTURE", "*", ok);
+			commitRedisJfr(activeJfr, "DIRECT_RFUTURE", "*", ok);
 		});
 	}
 

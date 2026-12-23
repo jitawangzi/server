@@ -306,6 +306,18 @@ public class XmlUtils {
 		return Byte.valueOf(getText(e));
 	}
 
+	private static TransformerFactory newSecureTransformerFactory() throws Exception {
+		TransformerFactory tf = TransformerFactory.newDefaultInstance();
+		tf.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
+		try {
+			tf.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "");
+			tf.setAttribute(XMLConstants.ACCESS_EXTERNAL_STYLESHEET, "");
+		} catch (IllegalArgumentException ignored) {
+			// 非 JDK 默认实现可能不支持外部访问属性
+		}
+		return tf;
+	}
+
 	/**
 	 * 
 	 * @param xmlfile
@@ -321,14 +333,7 @@ public class XmlUtils {
 		StreamResult sr = new StreamResult(f);
 
 		try {
-			TransformerFactory tf = TransformerFactory.newDefaultInstance();
-			tf.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
-			try {
-				tf.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "");
-				tf.setAttribute(XMLConstants.ACCESS_EXTERNAL_STYLESHEET, "");
-			} catch (IllegalArgumentException ignored) {
-				// 非 JDK 默认实现可能不支持外部访问属性
-			}
+			TransformerFactory tf = newSecureTransformerFactory();
 			Transformer t = tf.newTransformer();
 			Properties properties = t.getOutputProperties();
 			properties.setProperty(OutputKeys.ENCODING, "UTF-8");
@@ -353,7 +358,7 @@ public class XmlUtils {
 	 * @throws Exception
 	 */
 	public static Document blankDocument(String rootElementName) throws Exception {
-		javax.xml.parsers.DocumentBuilderFactory factory = javax.xml.parsers.DocumentBuilderFactory.newInstance();
+		DocumentBuilderFactory factory = newSecureDocumentBuilderFactory();
 		factory.setIgnoringComments(false);
 		factory.setIgnoringElementContentWhitespace(false);
 		factory.setValidating(false);
@@ -433,13 +438,13 @@ public class XmlUtils {
 			DOMSource domSource = new DOMSource(doc);
 			StringWriter writer = new StringWriter();
 			StreamResult result = new StreamResult(writer);
-			TransformerFactory tf = TransformerFactory.newInstance();
+			TransformerFactory tf = newSecureTransformerFactory();
 			Transformer transformer = tf.newTransformer();
 			// transformer.setOutputProperty(OutputKeys.ENCODING, "utf-8");
 			transformer.transform(domSource, result);
 			return writer.toString();
 		} catch (Exception ex) {
-			ex.printStackTrace();
+			log.error("XmlUtils document2String error", ex);
 		}
 		return null;
 	}

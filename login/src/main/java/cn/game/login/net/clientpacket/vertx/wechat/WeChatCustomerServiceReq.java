@@ -95,7 +95,9 @@ public class WeChatCustomerServiceReq implements BaseVertxHandler {
                 response.end("error");
             }
         }catch (Exception e){
-            log.error("customer_service handle error", e);
+            log.error("customer_service handle error errClass={} err={}\n{}", e.getClass().getName(),
+                    cn.game.util.log.LogContext.maskSensitiveText(e.getMessage()),
+                    cn.game.util.log.LogContext.formatMaskedThrowable(e));
             response.end("error");
         }
     }
@@ -190,7 +192,9 @@ public class WeChatCustomerServiceReq implements BaseVertxHandler {
                     }
                 }
         }catch (Exception e){
-            log.error("customer_service,doPost error", e);
+            log.error("customer_service,doPost error errClass={} err={}\n{}", e.getClass().getName(),
+                    cn.game.util.log.LogContext.maskSensitiveText(e.getMessage()),
+                    cn.game.util.log.LogContext.formatMaskedThrowable(e));
         } finally{
             if (lock != null) lock.unlock();
             log.info("customer_service,doPost,response: {}", rst);
@@ -232,7 +236,9 @@ public class WeChatCustomerServiceReq implements BaseVertxHandler {
             }
         } catch (Exception e)
         {
-            log.error("getRunOrderId error, openId={}", openId, e);
+            log.error("getRunOrderId error, openId={} errClass={} err={}\n{}", openId, e.getClass().getName(),
+                    cn.game.util.log.LogContext.maskSensitiveText(e.getMessage()),
+                    cn.game.util.log.LogContext.formatMaskedThrowable(e));
         }
         finally{
             lock.unlock();
@@ -271,7 +277,9 @@ public class WeChatCustomerServiceReq implements BaseVertxHandler {
             RedisUtil.delete(key);
         } catch (Exception e)
         {
-            log.error("delRunOrderData error, openId={}, orderId={}", openId, orderId, e);
+            log.error("delRunOrderData error, openId={}, orderId={} errClass={} err={}\n{}", openId, orderId, e.getClass().getName(),
+                    cn.game.util.log.LogContext.maskSensitiveText(e.getMessage()),
+                    cn.game.util.log.LogContext.formatMaskedThrowable(e));
         }
         finally{
             lock.unlock();

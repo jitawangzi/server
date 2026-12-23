@@ -134,7 +134,9 @@ public class IOSPayOrderProcessor extends BasePayOrderProcessor {
             Transaction transaction;
             try { transaction = parser.apply(parameter); }
             catch (Exception failure) {
-                log.warn("微信支付验签失败", failure);
+                log.warn("微信支付验签失败 errClass={} err={}\n{}", failure.getClass().getName(),
+                        cn.game.util.log.LogContext.maskSensitiveText(failure.getMessage()),
+                        cn.game.util.log.LogContext.formatMaskedThrowable(failure));
                 onFail(response, 401, "sign verification failed"); return;
             }
             if (transaction == null || transaction.getPayer() == null || transaction.getAmount() == null
@@ -172,13 +174,18 @@ public class IOSPayOrderProcessor extends BasePayOrderProcessor {
                     }
                 }).onFailure(failure -> {
                     try (cn.game.util.log.LogContext.Scope s = logSnap.attach()) {
-                        log.warn("微信支付发货或订单保存未确认 orderId={}", order.getId(), failure);
+                        log.warn("微信支付发货或订单保存未确认 orderId={} errClass={} err={}\n{}", order.getId(),
+                                failure != null ? failure.getClass().getName() : "",
+                                failure != null ? cn.game.util.log.LogContext.maskSensitiveText(failure.getMessage()) : "",
+                                cn.game.util.log.LogContext.formatMaskedThrowable(failure));
                         onFail(response, 500, "发货未确认");
                     }
                 });
             }
         } catch (Exception failure) {
-            log.warn("微信支付回执受理失败", failure);
+            log.warn("微信支付回执受理失败 errClass={} err={}\n{}", failure.getClass().getName(),
+                    cn.game.util.log.LogContext.maskSensitiveText(failure.getMessage()),
+                    cn.game.util.log.LogContext.formatMaskedThrowable(failure));
             onFail(response, 500, "invalid payment notification");
         }
     }
@@ -226,7 +233,9 @@ public class IOSPayOrderProcessor extends BasePayOrderProcessor {
 		try {
 			refreshOnceAccessToken(System.currentTimeMillis());
 		} catch (Exception e) {
-			log.error("", e);
+			log.error("wx-access-token initial refresh error errClass={} err={}\n{}", e.getClass().getName(),
+					cn.game.util.log.LogContext.maskSensitiveText(e.getMessage()),
+					cn.game.util.log.LogContext.formatMaskedThrowable(e));
 		}
 		Thread refreshThread = new Thread(() -> {
 			long lastRefreshTimer = 0;
@@ -379,7 +388,10 @@ public class IOSPayOrderProcessor extends BasePayOrderProcessor {
 			}
 		}).onFailure(e -> {
 			try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
-				log.error("createPayOrder failed playerId={}, outTradeNo={}", playerId, outTradeNo, e);
+				log.error("createPayOrder failed playerId={}, outTradeNo={} errClass={} err={}\n{}", playerId, outTradeNo,
+						e != null ? e.getClass().getName() : "",
+						e != null ? cn.game.util.log.LogContext.maskSensitiveText(e.getMessage()) : "",
+						cn.game.util.log.LogContext.formatMaskedThrowable(e));
 			}
 		});
 		// 使用微信扫描 code_url 对应的二维码，即可体验Native支付

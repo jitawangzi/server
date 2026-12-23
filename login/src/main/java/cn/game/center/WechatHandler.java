@@ -1,5 +1,6 @@
 package cn.game.center;
 
+import com.alibaba.fastjson2.JSON;
 import cn.game.util.log.LogContext;
 import io.vertx.core.Handler;
 import io.vertx.core.http.HttpServerRequest;
@@ -20,7 +21,7 @@ public class WechatHandler implements Handler<RoutingContext> {
 
     @Override
     public void handle(RoutingContext context) {
-        HttpServerResponse response = context.response().putHeader("content-type", "text/json");
+        HttpServerResponse response = context.response().putHeader("content-type", "application/json; charset=utf-8");
         Map<String,String> result = new HashMap<>();
         String accessToken = WeiXinParamManager.getInstance().getAccessToken();
         long expiresAt = WeiXinParamManager.getInstance().getAccessTokenExpiresTimer();
@@ -28,6 +29,6 @@ public class WechatHandler implements Handler<RoutingContext> {
         result.put("expires_in", expiresAt + "");
         WeiXinParamManager.log.info("WechatHandler accessToken={}, expiresIn={}",
                 LogContext.maskSecret(accessToken), expiresAt);
-        response.end(result.toString());
+        response.end(JSON.toJSONString(result));
     }
 }
