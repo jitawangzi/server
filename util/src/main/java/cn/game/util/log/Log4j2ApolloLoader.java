@@ -57,6 +57,10 @@ public class Log4j2ApolloLoader extends ApolloLoader {
 		synchronized (reloadLock) {
 			// 从Apollo直接读取内存中的 log4j2.xml，不再依赖父类写入本地 /opt/data 缓存文件
 			ConfigFile configFile = ConfigService.getConfigFile(NAMESPACE, ConfigFileFormat.XML);
+			if (configFile == null) {
+				logger().warn("Null log4j2 ConfigFile from Apollo, keeping base configuration");
+				return;
+			}
 			String configContent = configFile.getContent();
 
 			if (configContent == null || configContent.trim().isEmpty()) {

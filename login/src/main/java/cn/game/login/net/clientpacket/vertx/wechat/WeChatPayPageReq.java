@@ -39,8 +39,9 @@ public class WeChatPayPageReq implements BaseVertxHandler {
         String orderId = req.getParam("orderId");
         String openId = req.getParam("openId");
         String safeOrderId = VertxRouterConfig.sanitizeForLog(orderId);
+        String safeOpenId = VertxRouterConfig.sanitizeForLog(openId);
         if (orderId == null || orderId.trim().isEmpty() || openId == null || openId.trim().isEmpty()) {
-            log.warn("微信支付页缺少必要参数 orderId={}, openId={}", safeOrderId, openId);
+            log.warn("微信支付页缺少必要参数 orderId={}, openId={}", safeOrderId, safeOpenId);
             failPage(ctx, "订单参数缺失，请重新下单");
             return;
         }
@@ -66,7 +67,7 @@ public class WeChatPayPageReq implements BaseVertxHandler {
         }
         String runOrderId = WeChatCustomerServiceReq.getRunOrderId(openId);
         if (runOrderId == null || !runOrderId.trim().equals(orderId.trim())){
-            log.error("订单与orderId不匹配 orderId={}, openId={}, findRunOrderId={}", safeOrderId, openId, runOrderId);
+            log.error("订单与orderId不匹配 orderId={}, openId={}, findRunOrderId={}", safeOrderId, safeOpenId, runOrderId);
             failPage(ctx, "该订单已经过期，请从新下单");
             return;
         }

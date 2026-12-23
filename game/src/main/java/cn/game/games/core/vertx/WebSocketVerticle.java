@@ -109,27 +109,33 @@ public class WebSocketVerticle extends AbstractVerticle {
 //				handlerState.addTotalPacketReceived();
 
 			}).textMessageHandler(r -> {
-				String preview;
-				if (r == null) {
-					preview = "null";
-				} else {
-					String bounded = r.length() > 2048 ? r.substring(0, 2048) : r;
-					preview = cn.game.util.log.LogContext.maskSensitiveText(bounded);
-					if (preview.length() > 256) {
-						preview = preview.substring(0, 256) + "...";
-					} else if (r.length() > 2048) {
-						preview = preview + "...";
+				try (cn.game.util.log.LogContext.Scope logScope = cn.game.util.log.LogContext.replace(
+						null, null, ServerContext.getInstance().getServerId(), cn.game.util.log.LogContext.newTraceId(), null, null)) {
+					String preview;
+					if (r == null) {
+						preview = "null";
+					} else {
+						String bounded = r.length() > 2048 ? r.substring(0, 2048) : r;
+						preview = cn.game.util.log.LogContext.maskSensitiveText(bounded);
+						if (preview.length() > 256) {
+							preview = preview.substring(0, 256) + "...";
+						} else if (r.length() > 2048) {
+							preview = preview + "...";
+						}
 					}
+					log.error("not support ws text message len={} preview={}", r != null ? r.length() : 0, preview);
 				}
-				log.error("not support ws text message len={} preview={}", r != null ? r.length() : 0, preview);
 			}).closeHandler(v -> GameClientManager.getInstance().removeGameClientConnection(ws.binaryHandlerID())).exceptionHandler(r -> {
-				if (ws != null) {
-					ws.close();
+				try (cn.game.util.log.LogContext.Scope logScope = cn.game.util.log.LogContext.replace(
+						null, null, ServerContext.getInstance().getServerId(), cn.game.util.log.LogContext.newTraceId(), null, null)) {
+					if (ws != null) {
+						ws.close();
+					}
+					if (r instanceof java.net.SocketException && r.getMessage() != null && r.getMessage().contains("Connection reset")) {
+						return;
+					}
+					log.info("ws error", r);
 				}
-				if (r instanceof java.net.SocketException && r.getMessage() != null && r.getMessage().contains("Connection reset")) {
-					return;
-				}
-				log.info("ws error", r);
 			});
 		}).connectionHandler(r -> {
 			if (log.isDebugEnabled()) {

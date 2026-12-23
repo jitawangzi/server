@@ -88,7 +88,7 @@ public class WechatHelper {
 		} catch (NoSuchAlgorithmException e) {
 			log.error("WechatHelper checkRequest SHA-1 failed, errClass={}\n{}", e.getClass().getName(), LogContext.formatMaskedThrowable(e));
 		}
-		return signature.equals(signature2);
+		return signature != null && signature.equals(signature2);
 	}
 
 	// 将字节数组转换为十六进制字符串

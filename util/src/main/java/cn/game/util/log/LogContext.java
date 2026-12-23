@@ -50,12 +50,12 @@ public final class LogContext {
 	private static final String SECRET_KEY_INDEX = "(?:(?:\\\\?\\[|%(?:25)?5[bB])(?:\\\\?[\"']|%(?:25)?2[27])?[A-Za-z0-9_.-]{0,32}(?:\\\\?[\"']|%(?:25)?2[27])?(?:\\\\?\\]|%(?:25)?5[dD]))?";
 	private static final String SECRET_KEY_WRAP_CLOSE = "(?:\\\\?\\]|%(?:25)?5[dD])?";
 	private static final String SECRET_SEP = "(?:[ \\t]|%(?:25)?(?:20|09))*(?:[:=]|%(?:25)?3[aAdD])(?:[ \\t]|%(?:25)?(?:20|09))*";
-	private static final String SECRET_LIST_OPEN = "(?:\\\\?\\[[ \\t]*)?";
+	private static final String SECRET_LIST_OPEN = "(?:(?:\\\\?\\[|%(?:25)?5[bB])(?:[ \\t]|%(?:25)?(?:20|09))*)?";
 	private static final String SECRET_AUTH_SCHEME = "(?:(?:Bearer|Basic|Digest|Token|ApiKey|Negotiate|NTLM|OAuth|AWS4-HMAC-SHA256|WECHATPAY2-[A-Z0-9-]+)(?:[ \\t]+|%(?:25)?(?:20|09)))?";
 	// 三端统一使用显式 ASCII 空白类 [ \t\r\n\f\x0b] 消除 Python/Rust/Java 对 \s 的 Unicode 语义差异；
 	// 普通引号值有意在 \r\n 处终止，防止未闭合引号误吞后续多行堆栈（多行私钥由 SECRET_PEM_KEY_PATTERN 专责兜底）；
-	// 无引号值在 %26 处截断以兼容嵌套二次编码 query 参数分隔，同时在 %22/%27/%2522/%2527 处截断保留编码闭合引号，并排除 [ 以保留列表/JSON数组起始结构。
-	private static final String SECRET_UNQUOTED_VAL = "(?:[^& \\t\\r\\n\\f\\x0b,;\"'\\\\\\[\\}\\)\\]%]+(?:(?:\\\\[^\"'\\\\ \\t\\r\\n\\f\\x0b&,;\\}\\)\\]]|%[^2 \\t\\r\\n\\f\\x0b&]|%2[^2567 \\t\\r\\n\\f\\x0b&]|%25[^2 \\t\\r\\n\\f\\x0b&]|%252[^267 \\t\\r\\n\\f\\x0b&])[^& \\t\\r\\n\\f\\x0b,;\"'\\\\\\[\\}\\)\\]%]*){0,128}|(?:(?:\\\\[^\"'\\\\ \\t\\r\\n\\f\\x0b&,;\\}\\)\\]]|%[^2 \\t\\r\\n\\f\\x0b&]|%2[^2567 \\t\\r\\n\\f\\x0b&]|%25[^2 \\t\\r\\n\\f\\x0b&]|%252[^267 \\t\\r\\n\\f\\x0b&])[^& \\t\\r\\n\\f\\x0b,;\"'\\\\\\[\\}\\)\\]%]*){1,128})";
+	// 无引号值在 %26 处截断以兼容嵌套二次编码 query 参数分隔，同时在 %22/%27/%2522/%2527 处截断保留编码闭合引号，仅首字符排除 [ 以保留未闭合数组结构而不截断正文内 [。
+	private static final String SECRET_UNQUOTED_VAL = "(?:[^& \\t\\r\\n\\f\\x0b,;\"'\\\\\\[\\}\\)\\]%][^& \\t\\r\\n\\f\\x0b,;\"'\\\\\\}\\)\\]%]*(?:(?:\\\\[^\"'\\\\ \\t\\r\\n\\f\\x0b&,;\\}\\)\\]]|%[^25 \\t\\r\\n\\f\\x0b&]|%2[^2567 \\t\\r\\n\\f\\x0b&]|%5[^dD \\t\\r\\n\\f\\x0b&]|%25[^25 \\t\\r\\n\\f\\x0b&]|%252[^267 \\t\\r\\n\\f\\x0b&]|%255[^dD \\t\\r\\n\\f\\x0b&])[^& \\t\\r\\n\\f\\x0b,;\"'\\\\\\}\\)\\]%]*){0,128}|(?:\\\\[^\"'\\\\ \\t\\r\\n\\f\\x0b&,;\\}\\)\\]]|%[^25 \\t\\r\\n\\f\\x0b&]|%2[^2567 \\t\\r\\n\\f\\x0b&]|%5[^bBdD \\t\\r\\n\\f\\x0b&]|%25[^25 \\t\\r\\n\\f\\x0b&]|%252[^267 \\t\\r\\n\\f\\x0b&]|%255[^bBdD \\t\\r\\n\\f\\x0b&])[^& \\t\\r\\n\\f\\x0b,;\"'\\\\\\}\\)\\]%]*(?:(?:\\\\[^\"'\\\\ \\t\\r\\n\\f\\x0b&,;\\}\\)\\]]|%[^25 \\t\\r\\n\\f\\x0b&]|%2[^2567 \\t\\r\\n\\f\\x0b&]|%5[^dD \\t\\r\\n\\f\\x0b&]|%25[^25 \\t\\r\\n\\f\\x0b&]|%252[^267 \\t\\r\\n\\f\\x0b&]|%255[^dD \\t\\r\\n\\f\\x0b&])[^& \\t\\r\\n\\f\\x0b,;\"'\\\\\\}\\)\\]%]*){0,127})";
 	private static final String SECRET_ENC_DQ_VAL = "(?:[^&\\r\\n\\f\\x0b;\"'\\\\\\}\\)\\]%]+(?:(?:%[^2\\r\\n\\f\\x0b&]|%2[^26\\r\\n\\f\\x0b&])[^&\\r\\n\\f\\x0b;\"'\\\\\\}\\)\\]%]*){0,64}|(?:(?:%[^2\\r\\n\\f\\x0b&]|%2[^26\\r\\n\\f\\x0b&])[^&\\r\\n\\f\\x0b;\"'\\\\\\}\\)\\]%]*){1,64})";
 	private static final String SECRET_ENC_SQ_VAL = "(?:[^&\\r\\n\\f\\x0b;\"'\\\\\\}\\)\\]%]+(?:(?:%[^2\\r\\n\\f\\x0b&]|%2[^67\\r\\n\\f\\x0b&])[^&\\r\\n\\f\\x0b;\"'\\\\\\}\\)\\]%]*){0,64}|(?:(?:%[^2\\r\\n\\f\\x0b&]|%2[^67\\r\\n\\f\\x0b&])[^&\\r\\n\\f\\x0b;\"'\\\\\\}\\)\\]%]*){1,64})";
 	private static final String SECRET_DENC_DQ_VAL = "(?:[^&\\r\\n\\f\\x0b;\"'\\\\\\}\\)\\]%]+(?:(?:%[^2\\r\\n\\f\\x0b&]|%2[^56\\r\\n\\f\\x0b&]|%25[^2\\r\\n\\f\\x0b&]|%252[^26\\r\\n\\f\\x0b&])[^&\\r\\n\\f\\x0b;\"'\\\\\\}\\)\\]%]*){0,64}|(?:(?:%[^2\\r\\n\\f\\x0b&]|%2[^56\\r\\n\\f\\x0b&]|%25[^2\\r\\n\\f\\x0b&]|%252[^26\\r\\n\\f\\x0b&])[^&\\r\\n\\f\\x0b;\"'\\\\\\}\\)\\]%]*){1,64})";
@@ -67,17 +67,26 @@ public final class LogContext {
 	private static final String SECRET_SINGLE_ENC_PASS_ESC = "(?:%[^234 \\t\\r\\n\\f\\x0b&]|%2[^36f \\t\\r\\n\\f\\x0b&]|%3[^f \\t\\r\\n\\f\\x0b&]|%4[^0 \\t\\r\\n\\f\\x0b&])";
 	private static final String SECRET_DOUBLE_ENC_USER_ESC = "(?:%[^234 \\t\\r\\n\\f\\x0b&]|%2[^356f \\t\\r\\n\\f\\x0b&]|%3[^af \\t\\r\\n\\f\\x0b&]|%4[^0 \\t\\r\\n\\f\\x0b&]|%25[^234 \\t\\r\\n\\f\\x0b&]|%252[^36f \\t\\r\\n\\f\\x0b&]|%253[^af \\t\\r\\n\\f\\x0b&]|%254[^0 \\t\\r\\n\\f\\x0b&])";
 	private static final String SECRET_DOUBLE_ENC_PASS_ESC = "(?:%[^2 \\t\\r\\n\\f\\x0b&]|%2[^5 \\t\\r\\n\\f\\x0b&]|%25[^234 \\t\\r\\n\\f\\x0b&]|%252[^36f \\t\\r\\n\\f\\x0b&]|%253[^f \\t\\r\\n\\f\\x0b&]|%254[^0 \\t\\r\\n\\f\\x0b&])";
+	private static final String SECRET_LIST_QUOTED_ITEM = "(?:\"[^\"\\\\\\r\\n]*(?:\\\\[^\\r\\n][^\"\\\\\\r\\n]*){0,64}\"|'[^'\\\\\\r\\n]*(?:\\\\[^\\r\\n][^'\\\\\\r\\n]*){0,64}')";
 
 	private static final Pattern SECRET_PEM_KEY_PATTERN = Pattern.compile(
 			"(?is)(-----BEGIN [A-Z0-9 _-]{0,32}PRIVATE KEY(?: BLOCK)?-----)[\\s\\S]*?(-----END [A-Z0-9 _-]{0,32}PRIVATE KEY(?: BLOCK)?-----|$)");
 	private static final Pattern SECRET_URL_USERINFO_PATTERN = Pattern.compile(
 			"([a-zA-Z][a-zA-Z0-9+.-]{0,15}:(?:\\\\{0,7}/\\\\{0,7}/)[^/ \\t\\r\\n\\f\\x0b:@\"'\\\\]{0,256}:)[^/?# \\t\\r\\n\\f\\x0b,\"'\\\\]+(@)");
 	private static final Pattern SECRET_ENCODED_URL_USERINFO_SINGLE_PATTERN = Pattern.compile(
-			"(?i)([a-z][a-z0-9+.-]{0,15}%3a(?:%2f){2}[^/ \\t\\r\\n\\f\\x0b:@\"'\\\\&%]{0,256}(?:" + SECRET_SINGLE_ENC_USER_ESC + "[^/ \\t\\r\\n\\f\\x0b:@\"'\\\\&%]{0,64}){0,16}%3a)"
-					+ "(?:[^/?# \\t\\r\\n\\f\\x0b,\"'\\\\&%]+(?:" + SECRET_SINGLE_ENC_PASS_ESC + "[^/?# \\t\\r\\n\\f\\x0b,\"'\\\\&%]*){0,128}|(?:" + SECRET_SINGLE_ENC_PASS_ESC + "[^/?# \\t\\r\\n\\f\\x0b,\"'\\\\&%]*){1,128})(%40)");
+			"(?i)([a-z][a-z0-9+.-]{0,15}(?::|%3a)(?:\\\\{0,7}(?:/|%2f)){2}[^/ \\t\\r\\n\\f\\x0b:@\"'\\\\&%]{0,256}(?:" + SECRET_SINGLE_ENC_USER_ESC + "[^/ \\t\\r\\n\\f\\x0b:@\"'\\\\&%]{0,64}){0,16}(?::|%3a))"
+					+ "(?:[^/?# \\t\\r\\n\\f\\x0b,\"'\\\\&%@]+(?:" + SECRET_SINGLE_ENC_PASS_ESC + "[^/?# \\t\\r\\n\\f\\x0b,\"'\\\\&%@]*){0,128}|(?:" + SECRET_SINGLE_ENC_PASS_ESC + "[^/?# \\t\\r\\n\\f\\x0b,\"'\\\\&%@]*){1,128})(@|%40)");
 	private static final Pattern SECRET_ENCODED_URL_USERINFO_DOUBLE_PATTERN = Pattern.compile(
 			"(?i)([a-z][a-z0-9+.-]{0,15}%253a(?:%252f){2}[^/ \\t\\r\\n\\f\\x0b:@\"'\\\\&%]{0,256}(?:" + SECRET_DOUBLE_ENC_USER_ESC + "[^/ \\t\\r\\n\\f\\x0b:@\"'\\\\&%]{0,64}){0,16}%253a)"
 					+ "(?:[^/?# \\t\\r\\n\\f\\x0b,\"'\\\\&%]+(?:" + SECRET_DOUBLE_ENC_PASS_ESC + "[^/?# \\t\\r\\n\\f\\x0b,\"'\\\\&%]*){0,128}|(?:" + SECRET_DOUBLE_ENC_PASS_ESC + "[^/?# \\t\\r\\n\\f\\x0b,\"'\\\\&%]*){1,128})(%2540)");
+	private static final Pattern SECRET_QUOTED_LIST_VALUE_PATTERN = Pattern.compile(
+			"(?i)((?:\\\\?[\"'])?(?:" + SECRET_KEY_NAMES + ")" + SECRET_KEY_INDEX + "(?:\\\\?[\"'])?" + SECRET_KEY_WRAP_CLOSE + SECRET_SEP + "\\[[ \\t\\r\\n]*\")[^\"\\\\\\r\\n]*(?:\\\\[^\\r\\n][^\"\\\\\\r\\n]*){0,64}(?:\"[ \\t\\r\\n]*,[ \\t\\r\\n]*\"[^\"\\\\\\r\\n]*(?:\\\\[^\\r\\n][^\"\\\\\\r\\n]*){0,64}){0,32}(\"[ \\t\\r\\n]*\\])");
+	private static final Pattern SECRET_PLAIN_LIST_VALUE_PATTERN = Pattern.compile(
+			"(?i)((?:\\\\?[\"'])?(?:" + SECRET_KEY_NAMES + ")" + SECRET_KEY_INDEX + "(?:\\\\?[\"'])?" + SECRET_KEY_WRAP_CLOSE + SECRET_SEP + "\\\\?\\[)[ \\t\\r\\n]*(?:[^\\[\\] \\t\\r\\n\"'][^\\[\\]\\r\\n\"']*(?:(?:" + SECRET_LIST_QUOTED_ITEM + "|\\r?\\n)[^\\[\\]\\r\\n\"']*){0,64}|'[^'\\\\\\r\\n]*(?:\\\\[^\\r\\n][^'\\\\\\r\\n]*){0,64}'[^\\[\\]\\r\\n\"']*(?:(?:" + SECRET_LIST_QUOTED_ITEM + "|\\r?\\n)[^\\[\\]\\r\\n\"']*){0,64})(\\\\?\\])");
+	private static final Pattern SECRET_DOUBLE_ENC_LIST_VALUE_PATTERN = Pattern.compile(
+			"(?i)((?:\\\\?[\"']|%(?:25)?2[27])?(?:" + SECRET_KEY_NAMES + ")" + SECRET_KEY_INDEX + "(?:\\\\?[\"']|%(?:25)?2[27])?" + SECRET_KEY_WRAP_CLOSE + SECRET_SEP + "%255[bB])(?:[^&\\r\\n\\f\\x0b%]+(?:(?:%[^2\\r\\n\\f\\x0b&]|%2[^5\\r\\n\\f\\x0b&]|%25[^5\\r\\n\\f\\x0b&]|%255[^dD\\r\\n\\f\\x0b&])[^&\\r\\n\\f\\x0b%]*){0,64}|(?:(?:%[^2\\r\\n\\f\\x0b&]|%2[^5\\r\\n\\f\\x0b&]|%25[^5\\r\\n\\f\\x0b&]|%255[^dD\\r\\n\\f\\x0b&])[^&\\r\\n\\f\\x0b%]*){1,64})(%255[dD])");
+	private static final Pattern SECRET_SINGLE_ENC_LIST_VALUE_PATTERN = Pattern.compile(
+			"(?i)((?:\\\\?[\"']|%(?:25)?2[27])?(?:" + SECRET_KEY_NAMES + ")" + SECRET_KEY_INDEX + "(?:\\\\?[\"']|%(?:25)?2[27])?" + SECRET_KEY_WRAP_CLOSE + SECRET_SEP + "%5[bB])(?:[^&\\r\\n\\f\\x0b%]+(?:(?:%[^5\\r\\n\\f\\x0b&]|%5[^dD\\r\\n\\f\\x0b&])[^&\\r\\n\\f\\x0b%]*){0,64}|(?:(?:%[^5\\r\\n\\f\\x0b&]|%5[^dD\\r\\n\\f\\x0b&])[^&\\r\\n\\f\\x0b%]*){1,64})(%5[dD])");
 	private static final Pattern SECRET_DEEP_ESCAPED_QUOTED_KV_PATTERN = Pattern.compile(
 			"(?i)((?:\\\\{4,16}[\"'])?(?:" + SECRET_KEY_NAMES + ")" + SECRET_KEY_INDEX + "(?:\\\\{4,16}[\"'])?" + SECRET_KEY_WRAP_CLOSE + SECRET_SEP + SECRET_LIST_OPEN + "\\\\{4,16}\"" + SECRET_AUTH_SCHEME + ")(?:[^\"\\\\\\r\\n]|\\\\[^\"\\\\\\r\\n])+");
 	private static final Pattern SECRET_TRIPLE_ESCAPED_QUOTED_KV_PATTERN = Pattern.compile(
@@ -103,23 +112,23 @@ public final class LogContext {
 	private static final Pattern SECRET_STRUCTURED_AUTH_PATTERN = Pattern.compile(
 			"(?i)((?:\\\\?[\"'])?authorization(?:\\\\?[\"'])?" + SECRET_SEP + SECRET_LIST_OPEN + "(?:AWS4-HMAC-SHA256|WECHATPAY2-[A-Z0-9-]+|Digest)(?:[ \\t]+|%(?:25)?(?:20|09)))" + SECRET_STRUCTURED_AUTH_PAIR + "(?:(?:,|%(?:25)?2[cC])(?:[ \\t]|%(?:25)?(?:20|09))*" + SECRET_STRUCTURED_AUTH_PAIR + "){0,32}");
 	private static final Pattern SECRET_DOUBLE_ENC_DOUBLE_QUOTED_KV_PATTERN = Pattern.compile(
-			"(?i)((?:\\\\?[\"']|%(?:25)?2[27])?(?:" + SECRET_KEY_NAMES + ")" + SECRET_KEY_INDEX + "(?:\\\\?[\"']|%(?:25)?2[27])?" + SECRET_KEY_WRAP_CLOSE + SECRET_SEP + "%2522" + SECRET_AUTH_SCHEME + ")" + SECRET_DENC_DQ_VAL + "(%2522)");
+			"(?i)((?:\\\\?[\"']|%(?:25)?2[27])?(?:" + SECRET_KEY_NAMES + ")" + SECRET_KEY_INDEX + "(?:\\\\?[\"']|%(?:25)?2[27])?" + SECRET_KEY_WRAP_CLOSE + SECRET_SEP + SECRET_LIST_OPEN + "%2522" + SECRET_AUTH_SCHEME + ")" + SECRET_DENC_DQ_VAL + "(%2522)");
 	private static final Pattern SECRET_DOUBLE_ENC_SINGLE_QUOTED_KV_PATTERN = Pattern.compile(
-			"(?i)((?:\\\\?[\"']|%(?:25)?2[27])?(?:" + SECRET_KEY_NAMES + ")" + SECRET_KEY_INDEX + "(?:\\\\?[\"']|%(?:25)?2[27])?" + SECRET_KEY_WRAP_CLOSE + SECRET_SEP + "%2527" + SECRET_AUTH_SCHEME + ")" + SECRET_DENC_SQ_VAL + "(%2527)");
+			"(?i)((?:\\\\?[\"']|%(?:25)?2[27])?(?:" + SECRET_KEY_NAMES + ")" + SECRET_KEY_INDEX + "(?:\\\\?[\"']|%(?:25)?2[27])?" + SECRET_KEY_WRAP_CLOSE + SECRET_SEP + SECRET_LIST_OPEN + "%2527" + SECRET_AUTH_SCHEME + ")" + SECRET_DENC_SQ_VAL + "(%2527)");
 	private static final Pattern SECRET_SINGLE_ENC_DOUBLE_QUOTED_KV_PATTERN = Pattern.compile(
-			"(?i)((?:\\\\?[\"']|%(?:25)?2[27])?(?:" + SECRET_KEY_NAMES + ")" + SECRET_KEY_INDEX + "(?:\\\\?[\"']|%(?:25)?2[27])?" + SECRET_KEY_WRAP_CLOSE + SECRET_SEP + "%22" + SECRET_AUTH_SCHEME + ")" + SECRET_ENC_DQ_VAL + "(%22)");
+			"(?i)((?:\\\\?[\"']|%(?:25)?2[27])?(?:" + SECRET_KEY_NAMES + ")" + SECRET_KEY_INDEX + "(?:\\\\?[\"']|%(?:25)?2[27])?" + SECRET_KEY_WRAP_CLOSE + SECRET_SEP + SECRET_LIST_OPEN + "%22" + SECRET_AUTH_SCHEME + ")" + SECRET_ENC_DQ_VAL + "(%22)");
 	private static final Pattern SECRET_SINGLE_ENC_SINGLE_QUOTED_KV_PATTERN = Pattern.compile(
-			"(?i)((?:\\\\?[\"']|%(?:25)?2[27])?(?:" + SECRET_KEY_NAMES + ")" + SECRET_KEY_INDEX + "(?:\\\\?[\"']|%(?:25)?2[27])?" + SECRET_KEY_WRAP_CLOSE + SECRET_SEP + "%27" + SECRET_AUTH_SCHEME + ")" + SECRET_ENC_SQ_VAL + "(%27)");
+			"(?i)((?:\\\\?[\"']|%(?:25)?2[27])?(?:" + SECRET_KEY_NAMES + ")" + SECRET_KEY_INDEX + "(?:\\\\?[\"']|%(?:25)?2[27])?" + SECRET_KEY_WRAP_CLOSE + SECRET_SEP + SECRET_LIST_OPEN + "%27" + SECRET_AUTH_SCHEME + ")" + SECRET_ENC_SQ_VAL + "(%27)");
 	private static final Pattern SECRET_UNQUOTED_KV_PATTERN = Pattern.compile(
 			"(?i)((?:\\\\?[\"']|%(?:25)?2[27])?(?:" + SECRET_KEY_NAMES + ")" + SECRET_KEY_INDEX + "(?:\\\\?[\"']|%(?:25)?2[27])?" + SECRET_KEY_WRAP_CLOSE + SECRET_SEP + SECRET_LIST_OPEN + "(?:%(?:25)?2[27])?" + SECRET_AUTH_SCHEME + ")" + SECRET_UNQUOTED_VAL);
 	private static final Pattern SECRET_BRACKET_PATTERN = Pattern.compile(
 			"(?i)((?:" + SECRET_KEY_NAMES + ")\\[)(?:[^\\]\\\\\\r\\n]|\\\\[^\\r\\n])+");
 	private static final Pattern SECRET_JWT_PATTERN = Pattern.compile(
-			"(^|[^A-Za-z0-9_])eyJ[A-Za-z0-9_-]{10,}(?:\\.|%(?:25)?2[eE])eyJ[A-Za-z0-9_-]{4,}(?:\\.|%(?:25)?2[eE])[A-Za-z0-9_-]{10,}");
+			"(^|\\\\[nrt]|[^A-Za-z0-9_])eyJ[A-Za-z0-9_-]{10,}(?:\\.|%(?:25)?2[eE])e[yw][A-Za-z0-9_-]{5,}(?:\\.|%(?:25)?2[eE])[A-Za-z0-9_-]{10,}");
 	private static final Pattern SECRET_BARE_BEARER_PATTERN = Pattern.compile(
-			"(?i)((?:^|[^A-Za-z0-9_])Bearer(?:[ \\t]+|%(?:25)?(?:20|09|2[bB])|\\+))(?:[A-Za-z0-9._~+/=-]{12,}(?:%[0-9A-Fa-f]{2}[A-Za-z0-9._~+/=-]*){0,64}|(?:[A-Za-z0-9._~+/=-]|%[0-9A-Fa-f]{2}){12,128}[A-Za-z0-9._~+/=-]*)");
+			"(?i)((?:^|\\\\[nrt]|[^A-Za-z0-9_])Bearer(?:[ \\t]+|%(?:25)?(?:20|09|2[bB])|\\+))(?:[A-Za-z0-9._~+/=-]{12,}(?:%[0-9A-Fa-f]{2}[A-Za-z0-9._~+/=-]*){0,64}|(?:[A-Za-z0-9._~+/=-]|%[0-9A-Fa-f]{2}){12,128}[A-Za-z0-9._~+/=-]*)");
 	private static final Pattern SECRET_BARE_SESSION_KEY_PATTERN = Pattern.compile(
-			"(?i)((?:^|[^A-Za-z0-9_])(?:passport[_:-]?session[_:-]|session:))[A-Za-z0-9._:-]{8,}");
+			"(?i)((?:^|\\\\[nrt]|[^A-Za-z0-9_])(?:passport[_:-]?session[_:-]|session:))[A-Za-z0-9._:-]{8,}");
 
 	private static final Snapshot EMPTY_SNAPSHOT = new Snapshot(null, null, null, null, null, null);
 
@@ -351,6 +360,10 @@ public final class LogContext {
 		masked = SECRET_URL_USERINFO_PATTERN.matcher(masked).replaceAll("$1***$2");
 		masked = SECRET_ENCODED_URL_USERINFO_SINGLE_PATTERN.matcher(masked).replaceAll("$1***$2");
 		masked = SECRET_ENCODED_URL_USERINFO_DOUBLE_PATTERN.matcher(masked).replaceAll("$1***$2");
+		masked = SECRET_QUOTED_LIST_VALUE_PATTERN.matcher(masked).replaceAll("$1***$2");
+		masked = SECRET_PLAIN_LIST_VALUE_PATTERN.matcher(masked).replaceAll("$1***$2");
+		masked = SECRET_DOUBLE_ENC_LIST_VALUE_PATTERN.matcher(masked).replaceAll("$1***$2");
+		masked = SECRET_SINGLE_ENC_LIST_VALUE_PATTERN.matcher(masked).replaceAll("$1***$2");
 		masked = SECRET_DEEP_ESCAPED_QUOTED_KV_PATTERN.matcher(masked).replaceAll("$1***");
 		masked = SECRET_TRIPLE_ESCAPED_QUOTED_KV_PATTERN.matcher(masked).replaceAll("$1***");
 		masked = SECRET_MULTI_ESCAPED_QUOTED_KV_PATTERN.matcher(masked).replaceAll("$1***");
@@ -496,7 +509,8 @@ public final class LogContext {
 				hasAt = true;
 			}
 		}
-		if (hasAt && (text.indexOf(":/") >= 0 || text.indexOf(":\\") >= 0)) {
+		if (hasAt && (text.indexOf(":/") >= 0 || text.indexOf(":\\") >= 0
+				|| (hasPct && (containsIgnoreCase(text, ":%2f") || containsIgnoreCase(text, "%3a/") || containsIgnoreCase(text, "%3a\\"))))) {
 			return true;
 		}
 		if (hasPct && (containsIgnoreCase(text, "%40") || containsIgnoreCase(text, "%2540"))) {

@@ -39,9 +39,13 @@ public class DataServer {
 			try {
 				MailUtil.reportException("Data服务器启动失败", ExceptionUtils.getFullStackTrace(e));
 			} catch (Exception e1) {
-				e1.printStackTrace();
+				log.error("发送Data服务器启动失败邮件异常", e1);
 			}
-			e.printStackTrace();
+			log.error("Data服务器启动失败", e);
+			try {
+				org.apache.logging.log4j.LogManager.shutdown();
+			} catch (Throwable ignored) {
+			}
 			System.exit(1);
 		}
 

@@ -211,12 +211,13 @@ public class ServerContext {
 	 * @param e
 	 */
 	public void handleStartFail(Throwable e) {
+		String typeName = serverType != null ? serverType.name() : "UNKNOWN";
 		try {
-			MailUtil.reportException(serverType.name() + "服务器【 " + serverId + " 】启动失败", ExceptionUtils.getFullStackTrace(e));
+			MailUtil.reportException(typeName + "服务器【 " + serverId + " 】启动失败", ExceptionUtils.getFullStackTrace(e));
 		} catch (Exception e1) {
 			log.error("发送邮件失败", e1);
 		}
-		log.error("服务器启动失败 serverType={} serverId={}", serverType, serverId, e);
+		log.error("服务器启动失败 serverType={} serverId={}", typeName, serverId, e);
 		try {
 			org.apache.logging.log4j.LogManager.shutdown();
 		} catch (Throwable ignored) {

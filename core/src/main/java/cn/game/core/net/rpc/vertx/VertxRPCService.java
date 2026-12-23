@@ -87,8 +87,7 @@ public class VertxRPCService<T> extends AbstractMessageHandlerService implements
 		// 业务 Future 的失败也进入同一出口，须以本次调用的开始事实判定拒绝归属。
 		AtomicBoolean invocationStarted = new AtomicBoolean();
 		promise.future().onComplete(r -> {
-			try (LogContext.Scope cleanScope = LogContext.emptySnapshot().attach();
-					LogContext.Scope logScope = LogContext.pushFromHeaders(effectiveTraceId, effectivePlayerId, effectiveAccountId, effectiveServerId, null, rpcMsgName)) {
+			try (LogContext.Scope logScope = LogContext.replaceFromHeaders(effectiveTraceId, effectivePlayerId, effectiveAccountId, effectiveServerId, null, rpcMsgName)) {
 				if (r.failed() || r.cause() != null || r.result() instanceof Exception) {
 					if (r.cause() != null) {
 						LogicException cause = ExceptionHelper.findCause(r.cause(), LogicException.class);
@@ -130,8 +129,7 @@ public class VertxRPCService<T> extends AbstractMessageHandlerService implements
 		processor.processAsync(objectId, () -> {
 			invocationStarted.set(true);
 			Object result;
-			try (LogContext.Scope cleanScope = LogContext.emptySnapshot().attach();
-					LogContext.Scope logScope = LogContext.pushFromHeaders(effectiveTraceId, effectivePlayerId, effectiveAccountId, effectiveServerId, null, rpcMsgName)) {
+			try (LogContext.Scope logScope = LogContext.replaceFromHeaders(effectiveTraceId, effectivePlayerId, effectiveAccountId, effectiveServerId, null, rpcMsgName)) {
 				try {
 					result = invokeCommand(command);
 				} catch (Exception e) {
