@@ -331,11 +331,10 @@ public class VertxThirdPartyConfirmReq implements BaseVertxHandler {
 
 	private void handleChannelCommunicationError(Throwable error, BiConsumer<User, AccountError> callback) {
 		if (error != null) {
-			java.io.StringWriter sw = new java.io.StringWriter();
-			error.printStackTrace(new java.io.PrintWriter(sw));
-			String safeStack = cn.game.util.log.LogContext.maskSensitiveText(sw.toString());
-			log.error("Channel communication error: {}\n{}",
-					cn.game.util.log.LogContext.maskSensitiveText(error.getMessage()), safeStack);
+			log.error("Channel communication error: {} errClass={}\n{}",
+					cn.game.util.log.LogContext.maskSensitiveText(error.getMessage()),
+					error.getClass().getName(),
+					cn.game.util.log.LogContext.formatMaskedThrowable(error));
 		} else {
 			log.error("Channel communication error: unknown");
 		}

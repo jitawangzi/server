@@ -233,15 +233,17 @@ public interface RpcClient {
 			return decoded;
 		} catch (Exception e) {
 		    failedOutcome = TimingMetrics.failureOutcome(e);
+		    String safeCmd = cn.game.util.log.LogContext.maskSensitiveText(String.valueOf(command));
 		    String scene = MessageFormat.format("远程调用异常: targetAddr[{0}] command[{1}] thread[{2}]",
-		            targetAddr, command, Thread.currentThread().getName());
+		            targetAddr, safeCmd, Thread.currentThread().getName());
 		    ExceptionHelper.rethrowWithPolicy(e, log, scene);
 		    return null; // 不会到达
 
 		} catch (Error err) {
 		    // 本地真正的 Error：不要改变它的类型，避免影响框架的默认处理
+		    String safeCmd = cn.game.util.log.LogContext.maskSensitiveText(String.valueOf(command));
 		    log.error("远程调用过程中发生本地致命错误(Error): targetAddr[{}] command[{}] thread[{}]",
-		            targetAddr, command, Thread.currentThread().getName(), err);
+		            targetAddr, safeCmd, Thread.currentThread().getName(), err);
 		    throw err;
 		} finally {
 			timing.end(succeeded ? TimingMetrics.Outcome.SUCCESS : failedOutcome);
@@ -276,7 +278,8 @@ public interface RpcClient {
 	 * @param t 失败原因
 	 */
 	private void logError(String targetAddr, Command command, long startLong, Throwable t) {
-		log.error(MessageFormat.format("request message to targetAddr[{0}] failed ,command[{1}]usetime[{2}]", targetAddr, command,
+		String safeCmd = cn.game.util.log.LogContext.maskSensitiveText(String.valueOf(command));
+		log.error(MessageFormat.format("request message to targetAddr[{0}] failed ,command[{1}]usetime[{2}]", targetAddr, safeCmd,
 				(DateUtil.currentTimeMillis() - startLong) / 1000), t);
 	}
 

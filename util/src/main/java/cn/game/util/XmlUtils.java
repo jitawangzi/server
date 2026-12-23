@@ -329,7 +329,9 @@ public class XmlUtils {
 
 		File f = new File(xmlfile);
 		File dir = f.getParentFile();
-		dir.mkdirs();
+		if (dir != null && !dir.exists()) {
+			dir.mkdirs();
+		}
 		StreamResult sr = new StreamResult(f);
 
 		try {
@@ -343,8 +345,10 @@ public class XmlUtils {
 
 		} catch (TransformerConfigurationException tce) {
 			log.error("XmlUtils save configuration error: file={}", xmlfile, tce);
+			throw tce;
 		} catch (TransformerException te) {
 			log.error("XmlUtils save transform error: file={}", xmlfile, te);
+			throw te;
 		}
 
 	}

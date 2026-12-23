@@ -195,10 +195,8 @@ public class VertxRouterConfig {
 						? LogContext.maskSensitiveText(error.getMessage())
 						: "unknown";
 				if (error != null) {
-					java.io.StringWriter sw = new java.io.StringWriter();
-					error.printStackTrace(new java.io.PrintWriter(sw));
-					String safeStack = LogContext.maskSensitiveText(sw.toString());
-					logger.error("[{}] Request failed: {} {}\n{}", requestId, ctx.statusCode(), safeErrMsg, safeStack);
+					logger.error("[{}] Request failed: {} {} errClass={}\n{}", requestId, ctx.statusCode(), safeErrMsg,
+							error.getClass().getName(), LogContext.formatMaskedThrowable(error));
 				} else {
 					logger.error("[{}] Request failed: {} {}", requestId, ctx.statusCode(), safeErrMsg);
 				}

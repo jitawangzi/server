@@ -120,7 +120,7 @@ public class WebSocketVerticle extends AbstractVerticle {
 				if (ws != null) {
 					ws.close();
 				}
-				if (r instanceof java.net.SocketException && r.getMessage().contains("Connection reset")) {
+				if (r instanceof java.net.SocketException && r.getMessage() != null && r.getMessage().contains("Connection reset")) {
 					return;
 				}
 				log.info("ws error", r);

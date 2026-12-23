@@ -85,8 +85,15 @@ public class Command implements Serializable {
 	}
 	@Override
 	public String toString() {
-		return "Command [methodName=" + methodName + ", args=" + JSON.toJSONString(args) + ", parameterType="
-				+ Arrays.toString(parameterType) + "]";
+		String argsJson;
+		try {
+			argsJson = JSON.toJSONString(args);
+		} catch (Throwable ex) {
+			argsJson = "<unserializable:" + ex.getClass().getSimpleName() + ">";
+		}
+		return cn.game.util.log.LogContext.maskSensitiveText(
+				"Command [methodName=" + methodName + ", args=" + argsJson + ", parameterType="
+						+ Arrays.toString(parameterType) + "]");
 	}
 
 }

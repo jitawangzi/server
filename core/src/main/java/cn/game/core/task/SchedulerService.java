@@ -23,9 +23,12 @@ import cn.game.util.log.LogContext;
 public class SchedulerService {
 	private static Logger log = LoggerFactory.getLogger(SchedulerService.class);
 	/** 保持 Spring 调度入口既有的异常记录策略，覆盖一次性任务的 Throwable。 */
-	private static final ErrorHandler SCHEDULE_ERROR_HANDLER = t -> log.error(
-			"Unexpected error occurred in spring scheduled task: {}",
-			t != null ? LogContext.maskSensitiveText(t.getMessage()) : "unknown", t);
+	private static final ErrorHandler SCHEDULE_ERROR_HANDLER = t -> {
+		try (LogContext.Scope logScope = LogContext.emptySnapshot().attach()) {
+			log.error("Unexpected error occurred in spring scheduled task: {}",
+					t != null ? LogContext.maskSensitiveText(t.getMessage()) : "unknown", t);
+		}
+	};
 
 	private static final SchedulerService INSTANCE = new SchedulerService();
 	private final ThreadPoolTaskScheduler taskScheduler;

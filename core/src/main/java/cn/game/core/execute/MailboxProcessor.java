@@ -68,7 +68,7 @@ public class MailboxProcessor implements Runnable {
 
 		ErrorPolicy delayedRetryPolicy = null;
 
-		try (LogContext.Scope logScope = LogContext.pushPlayer(entityId)) {
+		try (LogContext.Scope logScope = LogContext.emptySnapshot().attachForEntity(entityId)) {
 			try {
 				// 处理循环现在在需要延迟重试时，会返回一个策略。
 				delayedRetryPolicy = processMailboxTasks();

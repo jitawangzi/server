@@ -76,8 +76,11 @@ public class VertxRPCService<T> extends AbstractMessageHandlerService implements
 		String replyAddress = message.replyAddress();
 
 		if (log.isDebugEnabled()) {
-			log.debug("Received RPC command: {}, objectId: {}, replyAddress: {}, traceId: {}", rpcMsgName, objectId, replyAddress,
-					effectiveTraceId);
+			try (LogContext.Scope debugScope = LogContext.replaceFromHeaders(
+					effectiveTraceId, effectivePlayerId, effectiveAccountId, effectiveServerId, null, rpcMsgName)) {
+				log.debug("Received RPC command: {}, objectId: {}, replyAddress: {}, traceId: {}", rpcMsgName, objectId, replyAddress,
+						effectiveTraceId);
+			}
 		}
 		// 回复 Promise 在入队之前建立，未执行拒绝与实际业务结果共用一个终态出口。
 		Promise<Object> promise = Promise.promise();

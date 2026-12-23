@@ -594,6 +594,41 @@ public class LogContextAndJsonLayoutTest {
 				"https:" + bs7 + "/" + bs7 + "/user:***@example.com/path",
 				LogContext.maskSensitiveText("https:" + bs7 + "/" + bs7 + "/user:s3cr3t@example.com/path"));
 		Assertions.assertTrue(LogContext.mayContainSensitiveData("https:" + bs3 + "/" + bs3 + "/user:s3cr3t@example.com/path"));
+		// Round 24：结构化 Auth 单层转义双引号与单引号、编码引号 KV 含空格、多段 session: 与 Apple receipt-data
+		Assertions.assertEquals(
+				"{\"headers\":\"Authorization: WECHATPAY2-SHA256-RSA2048 ***\"}",
+				LogContext.maskSensitiveText("{\"headers\":\"Authorization: WECHATPAY2-SHA256-RSA2048 mchid=\\\"1900\\\",serial_no=\\\"ABC\\\",signature=\\\"REAL_SIG_999\\\"\"}"));
+		Assertions.assertEquals(
+				"Authorization: Digest ***",
+				LogContext.maskSensitiveText("Authorization: Digest username=\\\"alice\\\", response=\\\"REAL_DIGEST_999\\\""));
+		Assertions.assertEquals(
+				"Authorization: WECHATPAY2-SHA256-RSA2048 ***",
+				LogContext.maskSensitiveText("Authorization: WECHATPAY2-SHA256-RSA2048 mchid='1900', signature='REAL_SIG_999'"));
+		Assertions.assertEquals(
+				"token=%22***%22&user=alice",
+				LogContext.maskSensitiveText("token=%22my secret val%22&user=alice"));
+		Assertions.assertEquals(
+				"token=%27***%27&user=alice",
+				LogContext.maskSensitiveText("token=%27my secret val%27&user=alice"));
+		Assertions.assertEquals(
+				"token=%2522***%2522&user=alice",
+				LogContext.maskSensitiveText("token=%2522my secret val%2522&user=alice"));
+		Assertions.assertEquals(
+				"token=%2527***%2527&user=alice",
+				LogContext.maskSensitiveText("token=%2527my secret val%2527&user=alice"));
+		Assertions.assertEquals(
+				"redis key session:*** ok",
+				LogContext.maskSensitiveText("redis key session:game:10086:REAL_SESSION_TOKEN ok"));
+		Assertions.assertEquals(
+				"session: closed by peer",
+				LogContext.maskSensitiveText("session: closed by peer"));
+		Assertions.assertEquals(
+				"receipt-data=*** receipt_data=\"***\"",
+				LogContext.maskSensitiveText("receipt-data=MIITXgYJKoZIhvcNAQcCoIIT receipt_data=\"MIIT_BASE64_DATA\""));
+		String hugeErrMsg = "err=" + "x".repeat(20000);
+		String maskedHugeStack = LogContext.formatMaskedThrowable(new RuntimeException(hugeErrMsg));
+		Assertions.assertTrue(maskedHugeStack.endsWith("... (truncated)"));
+		Assertions.assertTrue(maskedHugeStack.length() <= 16500);
 		Assertions.assertFalse(LogContext.mayContainSensitiveData("playerId=10086, host=10.0.0.1:8080, items=[1,2,3]"));
 		for (String rawKeyword : LogContext.SECRET_KEY_NAMES.split("\\|")) {
 			String sample = rawKeyword
@@ -636,6 +671,12 @@ public class LogContextAndJsonLayoutTest {
 		LogContext.maskSensitiveText("Authorization%3A%20AWS4-HMAC-SHA256%20" + "SignedHeaders%3Da%3Bb%2C".repeat(200));
 		LogContext.maskSensitiveText("token=" + "a".repeat(4000));
 		LogContext.maskSensitiveText("token=" + "%2B".repeat(4000));
+		LogContext.maskSensitiveText("Authorization: WECHATPAY2-SHA256-RSA2048 mchid=\"" + "a".repeat(4000));
+		LogContext.maskSensitiveText("Authorization: WECHATPAY2-SHA256-RSA2048 mchid=\\\"" + "a".repeat(4000));
+		LogContext.maskSensitiveText("Authorization: WECHATPAY2-SHA256-RSA2048 mchid='" + "a".repeat(4000));
+		LogContext.maskSensitiveText("token=%22" + "a".repeat(4000));
+		LogContext.maskSensitiveText("token=%22" + "%20".repeat(2000));
+		LogContext.maskSensitiveText("token=%2522" + "%20".repeat(2000));
 		LogContext.maskSensitiveText("Bearer " + "a".repeat(4000));
 		LogContext.maskSensitiveText("Bearer " + "%2B".repeat(4000));
 		LogContext.maskSensitiveText("https%3A%2F%2Fadmin%3A" + "a".repeat(4000));
@@ -646,7 +687,8 @@ public class LogContextAndJsonLayoutTest {
 		LogContext.maskSensitiveText("INFO: " + "a".repeat(4000));
 		LogContext.maskSensitiveText("-----BEGIN PRIVATE KEY-----".repeat(80));
 		long redosElapsedMs = (System.nanoTime() - redosStart) / 1_000_000L;
-		Assertions.assertTrue(redosElapsedMs < 200, "ReDoS guard failed, elapsed=" + redosElapsedMs + "ms");
+		// 26 条 4000+ 字符对抗样本 × 25 条规则在冷 JIT 下总耗时应保持线性（< 600ms；任何回溯爆炸均会超过数秒）
+		Assertions.assertTrue(redosElapsedMs < 600, "ReDoS guard failed, elapsed=" + redosElapsedMs + "ms");
 
 		// RedisUtil.maskKey 扩展支持 - 分隔符、大小写不敏感 LOCK 后缀、(?is) 多行、复合前缀优先以及无歧义安全键族（保留裸 ticket/sign）
 		Assertions.assertEquals("SECRET_KEY_***", cn.game.util.RedisUtil.maskKey("SECRET_KEY_12345"));

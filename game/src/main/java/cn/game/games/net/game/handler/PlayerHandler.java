@@ -1171,10 +1171,8 @@ public class PlayerHandler extends GameBaseHandler {
 			if (throwable instanceof LogicException) {
 				LogicException logicException = (LogicException) throwable;
 				errorCode = logicException.getErrorCode();
-			}else {
-				if (StringUtils.isNumeric(throwable.getMessage())) {
-					errorCode = Integer.parseInt(throwable.getMessage());
-				}
+			} else if (throwable != null && StringUtils.isNumeric(throwable.getMessage())) {
+				errorCode = Integer.parseInt(throwable.getMessage());
 			}
 		}
 		if (errorCode <= 0) {
