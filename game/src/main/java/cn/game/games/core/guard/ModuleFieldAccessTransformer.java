@@ -92,6 +92,10 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 		if (GuardEnforcementMode.resolveWriteMode(ServerContext.getInstance().getRunMode()) == GuardEnforcementMode.DISABLED) {
 			return null;
 		}
+		// 热更新 captureCurrentBytecode 抓取原始字节码期间临时绕过织入，避免脏字节码污染基线比对
+		if (cn.game.core.hotupdate.HotUpdateInstrumentationBridge.isCapturingRawBytecode()) {
+			return null;
+		}
 		if (className == null || classfileBuffer == null || classfileBuffer.length == 0) {
 			return null;
 		}

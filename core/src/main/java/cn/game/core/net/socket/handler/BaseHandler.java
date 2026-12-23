@@ -68,9 +68,9 @@ public abstract class BaseHandler implements Handler {
 	}
 	@Override
 	public void dispatch(NetClient client, IProtocol<?> protocol) {
-		int cmd = protocol.getMsgID();
-		int seq = protocol.getSeq();
 		if (protocol != null) {
+			int cmd = protocol.getMsgID();
+			int seq = protocol.getSeq();
 			Invoker invoker = this.CMD_INVOKERS.get(cmd);
 			if (invoker != null) {
 				try {

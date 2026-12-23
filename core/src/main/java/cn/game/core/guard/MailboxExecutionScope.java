@@ -67,7 +67,8 @@ public final class MailboxExecutionScope {
 		if (action == null) {
 			return null;
 		}
-		return ScopedValue.where(CURRENT_ENTITY_ID, null).call(action::get);
+		// 同步解除实体绑定与框架豁免，防止与外层 INIT_AND_LOAD 组合后放行越界写入
+		return ScopedValue.where(CURRENT_ENTITY_ID, null).where(ACTIVE_EXEMPTION, null).call(action::get);
 	}
 
 	/**

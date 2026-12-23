@@ -85,24 +85,25 @@ public class ArchitectureInvariantError extends AssertionError {
 			return null;
 		}
 		Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
-		return findInChainRecursive(throwable, visited);
-	}
-
-	private static ArchitectureInvariantError findInChainRecursive(Throwable current, Set<Throwable> visited) {
-		if (current == null || !visited.add(current)) {
-			return null;
-		}
-		if (current instanceof ArchitectureInvariantError invariantError) {
-			return invariantError;
-		}
-		ArchitectureInvariantError inCause = findInChainRecursive(current.getCause(), visited);
-		if (inCause != null) {
-			return inCause;
-		}
-		for (Throwable suppressed : current.getSuppressed()) {
-			ArchitectureInvariantError inSuppressed = findInChainRecursive(suppressed, visited);
-			if (inSuppressed != null) {
-				return inSuppressed;
+		java.util.ArrayDeque<Throwable> stack = new java.util.ArrayDeque<>();
+		stack.push(throwable);
+		while (!stack.isEmpty()) {
+			Throwable current = stack.pop();
+			if (current == null || !visited.add(current)) {
+				continue;
+			}
+			if (current instanceof ArchitectureInvariantError invariantError) {
+				return invariantError;
+			}
+			Throwable[] suppressedList = current.getSuppressed();
+			for (int i = suppressedList.length - 1; i >= 0; i--) {
+				if (suppressedList[i] != null) {
+					stack.push(suppressedList[i]);
+				}
+			}
+			Throwable cause = current.getCause();
+			if (cause != null) {
+				stack.push(cause);
 			}
 		}
 		return null;

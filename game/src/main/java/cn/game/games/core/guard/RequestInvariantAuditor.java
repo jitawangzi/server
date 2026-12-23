@@ -60,10 +60,10 @@ public final class RequestInvariantAuditor {
 	/** 明确属于写库语义的 Mapper 方法名前缀白名单（替代易误判 search/query 的黑名单） */
 	private static final String[] DAO_WRITE_METHOD_PREFIXES = {
 			"insert", "update", "delete", "save", "replace", "merge", "upsert",
-			"batch", "remove", "clear", "del", "addjson", "setjson", "addtojsonarray"
+			"batch", "remove", "clear", "del", "discard", "addjson", "setjson", "addtojsonarray"
 	};
 
-	/** 已知只读 Mapper 方法名前缀（用于区分只读与未知命名告警） */
+	/** 已知只读 Mapper 方法名前缀（用于区分只读与未知命名告警；PlayerDataMapper#executeSql 属原生 SQL 查询且热修复已禁用） */
 	private static final String[] DAO_READ_METHOD_PREFIXES = {
 			"select", "get", "find", "count", "query", "list", "load", "exists", "has", "check", "search"
 	};
@@ -220,8 +220,10 @@ public final class RequestInvariantAuditor {
 							CODE_REWARD_NEGATIVE_COUNT,
 							"source=CREDITED, rewardKey=" + key + ", count=" + count));
 			// 主链路（非事件衍生、非 Init）全部权威发奖统一计入未通知直接账本，由实际发出的 RewardPush/Response 自然抵扣，避免混用 notify=false/true 双重抵扣漏报
+			// 负数已在上一步通过 negativeHandler 统一裁决，此处传空回调避免 DEV 模式下重复打印无节流 warn
 			if (session.eventDispatchDepth == 0 && opType != OpType.Init) {
-				RewardLedgerNormalizer.accumulate(rewards, session.unnotifiedDirectLedger);
+				RewardLedgerNormalizer.accumulate(rewards, session.unnotifiedDirectLedger, (k, c) -> {
+				});
 			}
 		}
 	}
@@ -335,9 +337,10 @@ public final class RequestInvariantAuditor {
 										CODE_REWARD_NEGATIVE_COUNT,
 										"source=REWARD_PUSH, msg=" + HexUtil.toHexString(msgId)
 												+ ", rewardKey=" + key + ", count=" + count));
-						// 推送奖励一律计入出站通知总额，拦截伪造推送或与 Response 双重发奖
+						// 推送奖励一律计入出站通知总额，拦截伪造推送或与 Response 双重发奖（使用饱和加法防溢出回绕）
 						for (Map.Entry<String, Long> entry : pushed.entrySet()) {
-							session.totalOutboundNotifiedLedger.merge(entry.getKey(), entry.getValue(), Long::sum);
+							session.totalOutboundNotifiedLedger.merge(
+									entry.getKey(), entry.getValue(), RewardLedgerNormalizer::saturatedSum);
 						}
 						// 仅在事件传播深度为 0 时允许推送抵扣主链路账本，防止事件衍生推送掩盖主响应漏填
 						if (session.eventDispatchDepth == 0) {
@@ -370,8 +373,10 @@ public final class RequestInvariantAuditor {
 									"source=RESPONSE, msg=" + msgName + "(" + HexUtil.toHexString(msgId) + ")"
 											+ ", rewardKey=" + key + ", count=" + count));
 					for (Map.Entry<String, Long> entry : respLedger.entrySet()) {
-						session.responseRewardLedger.merge(entry.getKey(), entry.getValue(), Long::sum);
-						session.totalOutboundNotifiedLedger.merge(entry.getKey(), entry.getValue(), Long::sum);
+						session.responseRewardLedger.merge(
+								entry.getKey(), entry.getValue(), RewardLedgerNormalizer::saturatedSum);
+						session.totalOutboundNotifiedLedger.merge(
+								entry.getKey(), entry.getValue(), RewardLedgerNormalizer::saturatedSum);
 					}
 				}
 			}

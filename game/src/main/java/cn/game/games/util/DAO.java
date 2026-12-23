@@ -233,7 +233,9 @@ public class DAO {
 				return '\0';
 			}
 			return null;
-		} catch (Throwable ignored) {
+		} catch (Exception e) {
+			log.warn("读取绕过 DAO 方法默认返回值失败 mapper={} method={}",
+					mapperClass != null ? mapperClass.getSimpleName() : "null", methodName, e);
 			return null;
 		}
 	}

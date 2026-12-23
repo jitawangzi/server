@@ -156,7 +156,8 @@ public final class ModuleMailboxGuardInstaller {
 	}
 
 	private static boolean isPermanentAttachFailure(Throwable t) {
-		for (Throwable cursor = t; cursor != null; cursor = cursor.getCause()) {
+		java.util.Set<Throwable> visited = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+		for (Throwable cursor = t; cursor != null && visited.add(cursor); cursor = cursor.getCause()) {
 			if (cursor instanceof NoClassDefFoundError
 					|| cursor instanceof ClassNotFoundException
 					|| cursor instanceof UnsupportedOperationException
@@ -244,10 +245,14 @@ public final class ModuleMailboxGuardInstaller {
 	 * @throws IOException 临时文件写入或移动失败时抛出
 	 */
 	private static Path getOrCreateSharedAgentJar() throws IOException {
-		Path tempDir = Path.of(System.getProperty("java.io.tmpdir"));
+		Path baseTempDir = Path.of(System.getProperty("java.io.tmpdir"));
 		String rawUser = System.getProperty("user.name", "default");
 		String safeUser = rawUser.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9_-]", "_");
-		Path targetJar = tempDir.resolve("arch-guard-agent-v1-" + safeUser + ".jar");
+		String userHash = shortSha256Hex(rawUser);
+		// 使用按原始用户名哈希隔离的私有子目录（POSIX 下收紧为 0700），防止共享 /tmp 劫持与用户名归一化碰撞
+		Path userDir = baseTempDir.resolve("arch-guard-agent-" + safeUser + "-" + userHash);
+		ensurePrivateUserDirectory(userDir);
+		Path targetJar = userDir.resolve("arch-guard-agent-v1.jar");
 		String expectedAgentClass = DynamicGuardAgentBridge.class.getName();
 		if (isValidAgentJar(targetJar, expectedAgentClass)) {
 			return targetJar;
@@ -259,12 +264,13 @@ public final class ModuleMailboxGuardInstaller {
 		attrs.putValue("Can-Redefine-Classes", "true");
 		attrs.putValue("Can-Retransform-Classes", "true");
 
-		Path stagingJar = Files.createTempFile(tempDir, "arch-guard-agent-staging-", ".jar");
+		Path stagingJar = Files.createTempFile(userDir, "arch-guard-agent-staging-", ".jar");
 		try {
 			try (OutputStream os = Files.newOutputStream(stagingJar);
 					JarOutputStream jos = new JarOutputStream(os, manifest)) {
 				jos.flush();
 			}
+			applyStrictPosixPermissions(stagingJar, false);
 			try {
 				try {
 					Files.move(stagingJar, targetJar, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
@@ -273,7 +279,7 @@ public final class ModuleMailboxGuardInstaller {
 					Files.move(stagingJar, targetJar, StandardCopyOption.REPLACE_EXISTING);
 				}
 			} catch (IOException e) {
-				// 并发进程创建（FileAlreadyExistsException）或 Windows 句柄锁定（AccessDeniedException）时校验并复用已就绪文件
+				// 并发进程创建（FileAlreadyExistsException）或 Windows 句柄锁定（AccessDeniedException）时校验属主、权限与条目后复用
 				if (isValidAgentJar(targetJar, expectedAgentClass)) {
 					log.warn("共享 Agent JAR 已被并发进程创建或占用，校验通过后直接复用 target={}", targetJar, e);
 				} else {
@@ -290,6 +296,68 @@ public final class ModuleMailboxGuardInstaller {
 		}
 	}
 
+	private static void ensurePrivateUserDirectory(Path userDir) throws IOException {
+		if (Files.isSymbolicLink(userDir)) {
+			throw new IOException("拒绝使用符号链接作为架构守卫 Agent 临时目录: " + userDir);
+		}
+		if (!Files.exists(userDir, LinkOption.NOFOLLOW_LINKS)) {
+			Files.createDirectories(userDir);
+		} else if (!Files.isDirectory(userDir, LinkOption.NOFOLLOW_LINKS)) {
+			throw new IOException("架构守卫 Agent 临时路径不是目录: " + userDir);
+		}
+		verifyCurrentOwnerIfSupported(userDir);
+		applyStrictPosixPermissions(userDir, true);
+		verifyNoGroupOrWorldWriteIfPosix(userDir);
+	}
+
+	private static void verifyCurrentOwnerIfSupported(Path path) throws IOException {
+		if (!java.nio.file.FileSystems.getDefault().supportedFileAttributeViews().contains("posix")) {
+			return;
+		}
+		String expectedOwner = System.getProperty("user.name");
+		if (expectedOwner == null || expectedOwner.isBlank()) {
+			return;
+		}
+		String actualOwner = Files.getOwner(path, LinkOption.NOFOLLOW_LINKS).getName();
+		if (!expectedOwner.equals(actualOwner)) {
+			throw new IOException("架构守卫 Agent 临时路径属主不匹配 path=" + path + " actual=" + actualOwner + " expected=" + expectedOwner);
+		}
+	}
+
+	private static void applyStrictPosixPermissions(Path path, boolean directory) {
+		if (!java.nio.file.FileSystems.getDefault().supportedFileAttributeViews().contains("posix")) {
+			return;
+		}
+		try {
+			String spec = directory ? "rwx------" : "rw-------";
+			Files.setPosixFilePermissions(path, java.nio.file.attribute.PosixFilePermissions.fromString(spec));
+		} catch (IOException | RuntimeException e) {
+			log.warn("设置架构守卫 Agent 临时路径 POSIX 权限失败 path={}", path, e);
+		}
+	}
+
+	private static void verifyNoGroupOrWorldWriteIfPosix(Path path) throws IOException {
+		if (!java.nio.file.FileSystems.getDefault().supportedFileAttributeViews().contains("posix")) {
+			return;
+		}
+		java.util.Set<java.nio.file.attribute.PosixFilePermission> perms = Files.getPosixFilePermissions(path, LinkOption.NOFOLLOW_LINKS);
+		if (perms.contains(java.nio.file.attribute.PosixFilePermission.GROUP_WRITE)
+				|| perms.contains(java.nio.file.attribute.PosixFilePermission.OTHERS_WRITE)) {
+			throw new IOException("架构守卫 Agent 临时路径存在非安全写权限 path=" + path + " perms=" + perms);
+		}
+	}
+
+	private static String shortSha256Hex(String input) {
+		try {
+			java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
+			byte[] hash = digest.digest(input.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+			return java.util.HexFormat.of().formatHex(hash).substring(0, 8);
+		} catch (java.security.NoSuchAlgorithmException e) {
+			log.warn("计算用户名 SHA-256 哈希失败，回退默认标识", e);
+			return Integer.toHexString(input.hashCode());
+		}
+	}
+
 	private static boolean isValidAgentJar(Path jarPath, String expectedAgentClass) {
 		try {
 			// 拒绝符号链接，防止共享 /tmp 目录下同名路径被符号链接劫持
@@ -298,10 +366,21 @@ public final class ModuleMailboxGuardInstaller {
 					|| Files.size(jarPath) <= 0L) {
 				return false;
 			}
+			verifyCurrentOwnerIfSupported(jarPath);
+			verifyNoGroupOrWorldWriteIfPosix(jarPath);
 			try (JarFile jarFile = new JarFile(jarPath.toFile())) {
 				Manifest manifest = jarFile.getManifest();
 				if (manifest == null) {
 					return false;
+				}
+				// 仅允许最小 Manifest JAR（禁止夹带任何 .class 或额外资源，防止 loadAgent 污染系统 classpath）
+				java.util.Enumeration<java.util.jar.JarEntry> entries = jarFile.entries();
+				while (entries.hasMoreElements()) {
+					String entryName = entries.nextElement().getName();
+					if (!"META-INF/MANIFEST.MF".equals(entryName) && !"META-INF/".equals(entryName)) {
+						log.warn("检测到共享 Agent JAR 含非预期条目，拒绝复用 path={} entry={}", jarPath, entryName);
+						return false;
+					}
 				}
 				Attributes attrs = manifest.getMainAttributes();
 				return expectedAgentClass.equals(attrs.getValue("Agent-Class"))

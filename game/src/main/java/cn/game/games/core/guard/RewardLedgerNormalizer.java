@@ -266,6 +266,23 @@ public final class RewardLedgerNormalizer {
 		}
 	}
 
+	/**
+	 * 饱和加法：防止超大额 {@code AssetInfo.count} 累加溢出回绕为负数而反转奖励守恒判定。
+	 *
+	 * @param a 加数 a
+	 * @param b 加数 b
+	 * @return 饱和后的非负长整型和
+	 */
+	public static long saturatedSum(long a, long b) {
+		if (a > 0L && b > Long.MAX_VALUE - a) {
+			return Long.MAX_VALUE;
+		}
+		if (a < 0L && b < Long.MIN_VALUE - a) {
+			return Long.MIN_VALUE;
+		}
+		return a + b;
+	}
+
 	private static void add(
 			Map<String, Long> ledger,
 			String key,
@@ -282,6 +299,6 @@ public final class RewardLedgerNormalizer {
 			}
 			return;
 		}
-		ledger.merge(key, count, Long::sum);
+		ledger.merge(key, count, RewardLedgerNormalizer::saturatedSum);
 	}
 }

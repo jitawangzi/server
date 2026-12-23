@@ -116,14 +116,46 @@ public final class ArchitectureBytecodeScanner {
 	/** 返回已知非线程安全可变容器的常见静态工厂方法 */
 	private static final Set<String> UNSAFE_CONTAINER_STATIC_FACTORIES = Set.of(
 			"com/google/common/collect/Maps.newHashMap",
+			"com/google/common/collect/Maps.newHashMapWithExpectedSize",
 			"com/google/common/collect/Maps.newLinkedHashMap",
+			"com/google/common/collect/Maps.newLinkedHashMapWithExpectedSize",
 			"com/google/common/collect/Maps.newTreeMap",
 			"com/google/common/collect/Maps.newIdentityHashMap",
 			"com/google/common/collect/Lists.newArrayList",
+			"com/google/common/collect/Lists.newArrayListWithCapacity",
+			"com/google/common/collect/Lists.newArrayListWithExpectedSize",
 			"com/google/common/collect/Lists.newLinkedList",
 			"com/google/common/collect/Sets.newHashSet",
+			"com/google/common/collect/Sets.newHashSetWithExpectedSize",
 			"com/google/common/collect/Sets.newLinkedHashSet",
-			"com/google/common/collect/Sets.newTreeSet");
+			"com/google/common/collect/Sets.newLinkedHashSetWithExpectedSize",
+			"com/google/common/collect/Sets.newTreeSet",
+			"com/google/common/collect/HashMultimap.create",
+			"com/google/common/collect/ArrayListMultimap.create",
+			"com/google/common/collect/LinkedHashMultimap.create",
+			"com/google/common/collect/HashBiMap.create",
+			"com/google/common/collect/HashBasedTable.create");
+
+	/** 额外视为可变静态状态的容器/并发原子/可变缓冲类型描述符（用于跨服静态可变态收口） */
+	private static final Set<String> EXTRA_MUTABLE_STATIC_TYPES = Set.of(
+			"Ljava/lang/StringBuilder;",
+			"Ljava/lang/StringBuffer;",
+			"Ljava/util/concurrent/atomic/AtomicBoolean;",
+			"Ljava/util/concurrent/atomic/AtomicInteger;",
+			"Ljava/util/concurrent/atomic/AtomicLong;",
+			"Ljava/util/concurrent/atomic/AtomicReference;",
+			"Ljava/util/concurrent/atomic/LongAdder;",
+			"Ljava/util/concurrent/atomic/DoubleAdder;",
+			"Lcom/google/common/collect/Multimap;",
+			"Lcom/google/common/collect/ListMultimap;",
+			"Lcom/google/common/collect/SetMultimap;",
+			"Lcom/google/common/collect/ArrayListMultimap;",
+			"Lcom/google/common/collect/HashMultimap;",
+			"Lcom/google/common/collect/LinkedHashMultimap;",
+			"Lcom/google/common/collect/Table;",
+			"Lcom/google/common/collect/HashBasedTable;",
+			"Lcom/google/common/collect/BiMap;",
+			"Lcom/google/common/collect/HashBiMap;");
 
 	/** 需要额外检查默认/时区/Locale 构造器是否隐式读取系统时钟的 GregorianCalendar 构造器签名 */
 	private static final Set<String> NON_DETERMINISTIC_GREGORIAN_CTORS = Set.of(
@@ -317,6 +349,16 @@ public final class ArchitectureBytecodeScanner {
 		List<ArchViolation> violations = new ArrayList<>();
 		Map<String, String> dbEntityToMapper = buildDbEntityMapperMap(index);
 		Map<String, Set<String>> referencedTypesCache = new HashMap<>(index.size());
+		// 预构建 outerInternal -> 嵌套类列表索引，消除 hasSelfTypedStaticFieldOrHolder 的 O(N×M) 全表扫描
+		Map<String, List<ClassModel>> nestedByOuter = new HashMap<>();
+		for (Map.Entry<String, ClassModel> entry : index.entrySet()) {
+			String name = entry.getKey();
+			int dollar = name.lastIndexOf('$');
+			if (dollar > 0) {
+				String outer = name.substring(0, dollar);
+				nestedByOuter.computeIfAbsent(outer, ignored -> new ArrayList<>()).add(entry.getValue());
+			}
+		}
 		// 第一遍全局采集 @ArchitectureGuardExempt，修复抽象父类字段级豁免无法在子类扫描中生效的缺陷
 		Map<String, Set<String>> effectiveExemptRules = new HashMap<>();
 		for (ClassModel model : index.values()) {
@@ -332,8 +374,8 @@ public final class ArchitectureBytecodeScanner {
 					internalName, ignored -> collectAllReferencedInternalTypes(model));
 
 			checkForbiddenApis(model, internalName, ownerClass, index, effectiveExemptRules, violations);
-			checkStatelessSingleton(model, internalName, ownerClass, index, effectiveExemptRules, violations);
-			checkCrossBoundary(model, ownerClass, index, allReferencedTypes, effectiveExemptRules, violations);
+			checkStatelessSingleton(model, internalName, ownerClass, index, nestedByOuter, effectiveExemptRules, violations);
+			checkCrossBoundary(model, ownerClass, index, nestedByOuter, allReferencedTypes, effectiveExemptRules, violations);
 			checkPersistenceWiring(model, internalName, ownerClass, index, dbEntityToMapper, effectiveExemptRules, violations);
 			checkProdTestIsolation(model, ownerClass, allReferencedTypes, effectiveExemptRules, violations);
 		}
@@ -559,11 +601,12 @@ public final class ArchitectureBytecodeScanner {
 					GuardRuleId.ARCH_FORBIDDEN_API, ownerClass, memberSig, target,
 					"禁止直接调用 java.time.*.now()，业务时间请改用 cn.game.util.DateUtil"));
 		} else if ("java/time/Clock".equals(targetOwner)
-				&& ("systemDefaultZone".equals(name) || "systemUTC".equals(name) || "system".equals(name))
+				&& ("systemDefaultZone".equals(name) || "systemUTC".equals(name) || "system".equals(name)
+						|| "tickSeconds".equals(name) || "tickMinutes".equals(name) || "tickMillis".equals(name))
 				&& !isDateUtil) {
 			violations.add(new ArchViolation(
 					GuardRuleId.ARCH_FORBIDDEN_API, ownerClass, memberSig, target,
-					"禁止直接调用 Clock.system*()，请改用 cn.game.util.DateUtil"));
+					"禁止直接调用 Clock.system*()/tick*()，请改用 cn.game.util.DateUtil"));
 		} else if (("java/util/Random".equals(targetOwner)
 				|| "java/security/SecureRandom".equals(targetOwner)
 				|| "java/util/SplittableRandom".equals(targetOwner))
@@ -571,6 +614,10 @@ public final class ArchitectureBytecodeScanner {
 			violations.add(new ArchViolation(
 					GuardRuleId.ARCH_FORBIDDEN_API, ownerClass, memberSig, target,
 					"禁止直接 new Random()/SecureRandom()/SplittableRandom()，请改用 cn.game.util.Rnd"));
+		} else if ("java/util/Random".equals(targetOwner) && "from".equals(name) && !isRnd) {
+			violations.add(new ArchViolation(
+					GuardRuleId.ARCH_FORBIDDEN_API, ownerClass, memberSig, target,
+					"禁止直接调用 Random.from()，请改用 cn.game.util.Rnd"));
 		} else if ("java/security/SecureRandom".equals(targetOwner)
 				&& ("getInstance".equals(name) || "getInstanceStrong".equals(name)) && !isRnd) {
 			violations.add(new ArchViolation(
@@ -602,6 +649,12 @@ public final class ArchitectureBytecodeScanner {
 			violations.add(new ArchViolation(
 					GuardRuleId.ARCH_FORBIDDEN_API, ownerClass, memberSig, target,
 					"禁止业务层私建线程或线程池，请复用统一邮箱执行器"));
+		} else if (!isThreadInfra
+				&& "java/util/concurrent/CompletableFuture".equals(targetOwner)
+				&& "delayedExecutor".equals(name)) {
+			violations.add(new ArchViolation(
+					GuardRuleId.ARCH_FORBIDDEN_API, ownerClass, memberSig, target,
+					"禁止业务层调用 CompletableFuture.delayedExecutor()，请复用统一邮箱定时调度"));
 		} else if (isPlayerBusiness
 				&& ("java/util/concurrent/CompletableFuture".equals(targetOwner)
 						|| "java/util/concurrent/CompletionStage".equals(targetOwner))
@@ -617,6 +670,7 @@ public final class ArchitectureBytecodeScanner {
 			String internalName,
 			String ownerClass,
 			Map<String, ClassModel> index,
+			Map<String, List<ClassModel>> nestedByOuter,
 			Map<String, Set<String>> effectiveExemptRules,
 			List<ArchViolation> violations) {
 		if (ownerClass.startsWith("cn.game.protocol.generated.")) {
@@ -629,9 +683,8 @@ public final class ArchitectureBytecodeScanner {
 		if ((classFlags & ClassFile.ACC_INTERFACE) != 0) {
 			return;
 		}
-		boolean isHandler = isSubclassOf(internalName, BASE_HANDLER, index)
-				|| isSubclassOf(internalName, BASE_VERTX_HANDLER, index);
-		boolean isSingletonManagerOrService = isSingletonManagerOrService(model, internalName, index);
+		boolean isHandler = isHandlerType(internalName, index);
+		boolean isSingletonManagerOrService = isSingletonManagerOrService(model, internalName, nestedByOuter);
 		if (!isHandler && !isSingletonManagerOrService) {
 			return;
 		}
@@ -645,11 +698,12 @@ public final class ArchitectureBytecodeScanner {
 			}
 			String fieldName = field.fieldName().stringValue();
 			String fieldDesc = field.fieldType().stringValue();
-			if (STATELESS_FIELD_TYPES.contains(fieldDesc)) {
+			boolean isFinal = (fieldFlags & ClassFile.ACC_FINAL) != 0;
+			// ThreadLocal/ScopedValue 必须为 final 才能豁免；Logger 允许常规非 final 声明兼容既有写法
+			if (isStatelessFieldExempt(fieldDesc, isFinal)) {
 				continue;
 			}
 			boolean isStatic = (fieldFlags & ClassFile.ACC_STATIC) != 0;
-			boolean isFinal = (fieldFlags & ClassFile.ACC_FINAL) != 0;
 			if (isStatic) {
 				if (selfDesc.equals(fieldDesc) || "serialVersionUID".equals(fieldName)) {
 					continue;
@@ -739,7 +793,7 @@ public final class ArchitectureBytecodeScanner {
 				if (!INTERFACE_CONTAINER_TYPES.contains(fieldDesc)) {
 					continue;
 				}
-				if (isImmediateUnsafeContainerProducer(instructions, i)) {
+				if (isUnsafeContainerProducerAt(model, internalName, instructions, i, new HashSet<>(), new HashSet<>())) {
 					unsafeFields.add(fi.name().stringValue() + ":" + fieldDesc);
 				}
 			}
@@ -747,14 +801,13 @@ public final class ArchitectureBytecodeScanner {
 		return unsafeFields;
 	}
 
-	private static boolean isImmediateUnsafeContainerProducer(List<Instruction> instructions, int storeIndex) {
-		return isUnsafeContainerProducerAt(instructions, storeIndex, new HashSet<>());
-	}
-
 	private static boolean isUnsafeContainerProducerAt(
+			ClassModel model,
+			String internalName,
 			List<Instruction> instructions,
 			int consumerIndex,
-			Set<Integer> visitedSlots) {
+			Set<Integer> visitedSlots,
+			Set<String> visitedMethods) {
 		for (int j = consumerIndex - 1; j >= 0; j--) {
 			Instruction prev = instructions.get(j);
 			if (prev instanceof java.lang.classfile.instruction.TypeCheckInstruction tci
@@ -772,7 +825,7 @@ public final class ArchitectureBytecodeScanner {
 				}
 				for (int k = j - 1; k >= 0; k--) {
 					if (instructions.get(k) instanceof StoreInstruction st && st.slot() == slot) {
-						return isUnsafeContainerProducerAt(instructions, k, visitedSlots);
+						return isUnsafeContainerProducerAt(model, internalName, instructions, k, visitedSlots, visitedMethods);
 					}
 				}
 				return false;
@@ -780,11 +833,22 @@ public final class ArchitectureBytecodeScanner {
 			if (prev instanceof InvokeInstruction ii) {
 				String owner = ii.owner().asInternalName();
 				String name = ii.name().stringValue();
+				String desc = ii.type().stringValue();
 				if (ii.opcode() == Opcode.INVOKESPECIAL && "<init>".equals(name)) {
 					return MUTABLE_UNSAFE_CONTAINER_TYPES.contains("L" + owner + ";");
 				}
 				if (ii.opcode() == Opcode.INVOKESTATIC) {
-					return UNSAFE_CONTAINER_STATIC_FACTORIES.contains(owner + "." + name);
+					if (UNSAFE_CONTAINER_STATIC_FACTORIES.contains(owner + "." + name)) {
+						return true;
+					}
+				}
+				// 单跳追踪同类私有或静态工厂方法（如 private final Map<K, V> cache = createCache();）
+				if (internalName.equals(owner)
+						&& (ii.opcode() == Opcode.INVOKESTATIC || ii.opcode() == Opcode.INVOKESPECIAL || ii.opcode() == Opcode.INVOKEVIRTUAL)) {
+					String methodKey = name + desc;
+					if (visitedMethods.add(methodKey)) {
+						return helperReturnsUnsafeContainer(model, internalName, name, desc, visitedMethods);
+					}
 				}
 				return false;
 			}
@@ -793,7 +857,52 @@ public final class ArchitectureBytecodeScanner {
 		return false;
 	}
 
-	private static boolean isSingletonManagerOrService(ClassModel model, String internalName, Map<String, ClassModel> index) {
+	private static boolean helperReturnsUnsafeContainer(
+			ClassModel model,
+			String internalName,
+			String targetName,
+			String targetDesc,
+			Set<String> visitedMethods) {
+		for (MethodModel helper : model.methods()) {
+			if (!targetName.equals(helper.methodName().stringValue())
+					|| !targetDesc.equals(helper.methodType().stringValue())) {
+				continue;
+			}
+			Optional<CodeModel> codeOpt = helper.code();
+			if (codeOpt.isEmpty()) {
+				return false;
+			}
+			List<Instruction> helperInsts = extractInstructions(codeOpt.get());
+			for (int i = 0; i < helperInsts.size(); i++) {
+				if (helperInsts.get(i).opcode() == Opcode.ARETURN
+						&& isUnsafeContainerProducerAt(model, internalName, helperInsts, i, new HashSet<>(), visitedMethods)) {
+					return true;
+				}
+			}
+			return false;
+		}
+		return false;
+	}
+
+	private static boolean isHandlerType(String internalName, Map<String, ClassModel> index) {
+		return isSubclassOf(internalName, BASE_HANDLER, index)
+				|| isSubclassOf(internalName, BASE_VERTX_HANDLER, index);
+	}
+
+	private static boolean isStatelessFieldExempt(String fieldDesc, boolean isFinal) {
+		if (!STATELESS_FIELD_TYPES.contains(fieldDesc)) {
+			return false;
+		}
+		if ("Ljava/lang/ThreadLocal;".equals(fieldDesc) || "Ljava/lang/ScopedValue;".equals(fieldDesc)) {
+			return isFinal;
+		}
+		return true;
+	}
+
+	private static boolean isSingletonManagerOrService(
+			ClassModel model,
+			String internalName,
+			Map<String, List<ClassModel>> nestedByOuter) {
 		if (hasAnyAnnotation(model.findAttribute(Attributes.runtimeVisibleAnnotations()), SPRING_SINGLETON_ANNOTATIONS)) {
 			return true;
 		}
@@ -801,13 +910,16 @@ public final class ArchitectureBytecodeScanner {
 		if (!simpleName.endsWith("Manager") && !simpleName.endsWith("Service")) {
 			return false;
 		}
-		if (hasSelfTypedStaticFieldOrHolder(model, internalName, index)) {
+		if (hasSelfTypedStaticFieldOrHolder(model, internalName, nestedByOuter)) {
 			return true;
 		}
 		return hasZeroArgStaticSingletonGetter(model, internalName);
 	}
 
-	private static boolean hasSelfTypedStaticFieldOrHolder(ClassModel model, String internalName, Map<String, ClassModel> index) {
+	private static boolean hasSelfTypedStaticFieldOrHolder(
+			ClassModel model,
+			String internalName,
+			Map<String, List<ClassModel>> nestedByOuter) {
 		String selfDesc = "L" + internalName + ";";
 		for (FieldModel field : model.fields()) {
 			if ((field.flags().flagsMask() & ClassFile.ACC_STATIC) != 0
@@ -815,15 +927,14 @@ public final class ArchitectureBytecodeScanner {
 				return true;
 			}
 		}
-		String holderPrefix = internalName + "$";
-		for (Map.Entry<String, ClassModel> entry : index.entrySet()) {
-			if (!entry.getKey().startsWith(holderPrefix)) {
-				continue;
-			}
-			for (FieldModel field : entry.getValue().fields()) {
-				if ((field.flags().flagsMask() & ClassFile.ACC_STATIC) != 0
-						&& selfDesc.equals(field.fieldType().stringValue())) {
-					return true;
+		List<ClassModel> nestedClasses = nestedByOuter.get(internalName);
+		if (nestedClasses != null) {
+			for (ClassModel nested : nestedClasses) {
+				for (FieldModel field : nested.fields()) {
+					if ((field.flags().flagsMask() & ClassFile.ACC_STATIC) != 0
+							&& selfDesc.equals(field.fieldType().stringValue())) {
+						return true;
+					}
 				}
 			}
 		}
@@ -857,6 +968,7 @@ public final class ArchitectureBytecodeScanner {
 			ClassModel model,
 			String ownerClass,
 			Map<String, ClassModel> index,
+			Map<String, List<ClassModel>> nestedByOuter,
 			Set<String> allTargets,
 			Map<String, Set<String>> effectiveExemptRules,
 			List<ArchViolation> violations) {
@@ -872,7 +984,7 @@ public final class ArchitectureBytecodeScanner {
 			if (selfInternal.equals(targetInternal) || !targetInternal.startsWith("cn/game/games/net/cross/")) {
 				continue;
 			}
-			if (!isAllowedCrossTarget(targetInternal, index)) {
+			if (!isAllowedCrossTarget(targetInternal, index, nestedByOuter)) {
 				violations.add(new ArchViolation(
 						GuardRuleId.ARCH_CROSS_BOUNDARY,
 						ownerClass,
@@ -884,7 +996,8 @@ public final class ArchitectureBytecodeScanner {
 	}
 
 	/**
-	 * 汇总类中常量池（含剥离数组维度后的元素类型）、注解属性、字段/方法描述符及泛型签名引用的全部对象内部类名。
+	 * 汇总类中常量池（含剥离数组维度后的元素类型）、注解类名与注解属性值（递归数组/嵌套注解/枚举/Class）、
+	 * 方法参数注解、字段/方法描述符及泛型签名引用的全部对象内部类名。
 	 */
 	private static Set<String> collectAllReferencedInternalTypes(ClassModel model) {
 		Set<String> targets = new LinkedHashSet<>();
@@ -914,6 +1027,20 @@ public final class ArchitectureBytecodeScanner {
 			extractObjectTypesFromMethodSignature(method.methodType().stringValue(), targets);
 			collectAnnotationTypes(method.findAttribute(Attributes.runtimeVisibleAnnotations()), targets);
 			collectInvisibleAnnotationTypes(method.findAttribute(Attributes.runtimeInvisibleAnnotations()), targets);
+			method.findAttribute(Attributes.runtimeVisibleParameterAnnotations()).ifPresent(attr -> {
+				for (List<Annotation> paramAnns : attr.parameterAnnotations()) {
+					for (Annotation ann : paramAnns) {
+						collectSingleAnnotationTypes(ann, targets);
+					}
+				}
+			});
+			method.findAttribute(Attributes.runtimeInvisibleParameterAnnotations()).ifPresent(attr -> {
+				for (List<Annotation> paramAnns : attr.parameterAnnotations()) {
+					for (Annotation ann : paramAnns) {
+						collectSingleAnnotationTypes(ann, targets);
+					}
+				}
+			});
 			method.findAttribute(Attributes.signature())
 					.ifPresent(sig -> extractObjectTypesFromMethodSignature(sig.signature().stringValue(), targets));
 		}
@@ -925,7 +1052,7 @@ public final class ArchitectureBytecodeScanner {
 			return;
 		}
 		for (Annotation ann : attrOpt.get().annotations()) {
-			extractObjectTypesFromFieldSignature(ann.classSymbol().descriptorString(), targets);
+			collectSingleAnnotationTypes(ann, targets);
 		}
 	}
 
@@ -934,11 +1061,35 @@ public final class ArchitectureBytecodeScanner {
 			return;
 		}
 		for (Annotation ann : attrOpt.get().annotations()) {
-			extractObjectTypesFromFieldSignature(ann.classSymbol().descriptorString(), targets);
+			collectSingleAnnotationTypes(ann, targets);
 		}
 	}
 
-	private static boolean isAllowedCrossTarget(String targetInternal, Map<String, ClassModel> index) {
+	private static void collectSingleAnnotationTypes(Annotation ann, Set<String> targets) {
+		extractObjectTypesFromFieldSignature(ann.classSymbol().descriptorString(), targets);
+		for (AnnotationElement elem : ann.elements()) {
+			collectAnnotationValueTypes(elem.value(), targets);
+		}
+	}
+
+	private static void collectAnnotationValueTypes(AnnotationValue value, Set<String> targets) {
+		if (value instanceof AnnotationValue.OfClass ofClass) {
+			extractObjectTypesFromFieldSignature(ofClass.className().stringValue(), targets);
+		} else if (value instanceof AnnotationValue.OfEnum ofEnum) {
+			extractObjectTypesFromFieldSignature(ofEnum.className().stringValue(), targets);
+		} else if (value instanceof AnnotationValue.OfAnnotation ofAnn) {
+			collectSingleAnnotationTypes(ofAnn.annotation(), targets);
+		} else if (value instanceof AnnotationValue.OfArray ofArray) {
+			for (AnnotationValue item : ofArray.values()) {
+				collectAnnotationValueTypes(item, targets);
+			}
+		}
+	}
+
+	private static boolean isAllowedCrossTarget(
+			String targetInternal,
+			Map<String, ClassModel> index,
+			Map<String, List<ClassModel>> nestedByOuter) {
 		ClassModel target = index.get(targetInternal);
 		if (target == null) {
 			return false;
@@ -957,16 +1108,22 @@ public final class ArchitectureBytecodeScanner {
 		if (hasAnyAnnotation(target.findAttribute(Attributes.runtimeVisibleAnnotations()), SPRING_SINGLETON_ANNOTATIONS)) {
 			return false;
 		}
-		if (isSubclassOf(targetInternal, BASE_HANDLER, index)) {
+		if (isHandlerType(targetInternal, index)) {
 			return false;
 		}
-		if (hasSelfTypedStaticFieldOrHolder(target, targetInternal, index)) {
+		if (hasSelfTypedStaticFieldOrHolder(target, targetInternal, nestedByOuter)) {
 			return false;
 		}
 		if (hasMutableStaticState(target)) {
 			return false;
 		}
 		return !hasZeroArgStaticSingletonGetter(target, targetInternal);
+	}
+
+	private static boolean isMutableContainerOrStateType(String desc) {
+		return desc.startsWith("[")
+				|| MUTABLE_ANY_CONTAINER_TYPES.contains(desc)
+				|| EXTRA_MUTABLE_STATIC_TYPES.contains(desc);
 	}
 
 	private static boolean hasMutableEnumOrStaticState(ClassModel model) {
@@ -976,11 +1133,11 @@ public final class ArchitectureBytecodeScanner {
 				continue;
 			}
 			String desc = field.fieldType().stringValue();
-			if (STATELESS_FIELD_TYPES.contains(desc)) {
+			boolean isFinal = (fFlags & ClassFile.ACC_FINAL) != 0;
+			if (isStatelessFieldExempt(desc, isFinal)) {
 				continue;
 			}
-			boolean isFinal = (fFlags & ClassFile.ACC_FINAL) != 0;
-			if (!isFinal || MUTABLE_ANY_CONTAINER_TYPES.contains(desc)) {
+			if (!isFinal || isMutableContainerOrStateType(desc)) {
 				return true;
 			}
 		}
@@ -994,11 +1151,11 @@ public final class ArchitectureBytecodeScanner {
 				continue;
 			}
 			String desc = field.fieldType().stringValue();
-			if (STATELESS_FIELD_TYPES.contains(desc)) {
+			boolean isFinal = (fFlags & ClassFile.ACC_FINAL) != 0;
+			if (isStatelessFieldExempt(desc, isFinal)) {
 				continue;
 			}
-			boolean isFinal = (fFlags & ClassFile.ACC_FINAL) != 0;
-			if (!isFinal || MUTABLE_ANY_CONTAINER_TYPES.contains(desc)) {
+			if (!isFinal || isMutableContainerOrStateType(desc)) {
 				return true;
 			}
 		}
@@ -1112,7 +1269,7 @@ public final class ArchitectureBytecodeScanner {
 			return;
 		}
 		Set<String> targetMappers = defaultMapperMethod != null
-				? extractReferencedClasses(defaultMapperMethod)
+				? collectDefaultDbMappersWithSuper(internalName, index)
 				: Collections.emptySet();
 		// Fail-Safe：当 defaultDbMapperClass() 通过静态常量数组间接返回导致无法提取直接 Class 字面量时，回退全量 DbEntity 匹配
 		boolean matchAllEntities = defaultMapperMethod == null || targetMappers.isEmpty();
@@ -1222,25 +1379,116 @@ public final class ArchitectureBytecodeScanner {
 		return result;
 	}
 
+	/**
+	 * 提取 {@code defaultDbMapperClass()} 引用的全部 Mapper 类，若子类通过 {@code INVOKESPECIAL} 调用父类实现则递归合并。
+	 */
+	private static Set<String> collectDefaultDbMappersWithSuper(String startInternal, Map<String, ClassModel> index) {
+		Set<String> merged = new LinkedHashSet<>();
+		String cursor = startInternal;
+		Set<String> visited = new HashSet<>();
+		while (cursor != null && !"java/lang/Object".equals(cursor) && !BASE_PLAYER_MODULE.equals(cursor)
+				&& visited.add(cursor)) {
+			ClassModel model = index.get(cursor);
+			if (model == null) {
+				break;
+			}
+			MethodModel found = null;
+			for (MethodModel m : model.methods()) {
+				if ("defaultDbMapperClass".equals(m.methodName().stringValue())
+						&& "()[Ljava/lang/Class;".equals(m.methodType().stringValue())) {
+					found = m;
+					break;
+				}
+			}
+			if (found == null) {
+				cursor = model.superclass().map(ClassEntry::asInternalName).orElse(null);
+				continue;
+			}
+			merged.addAll(extractReferencedClasses(found));
+			String superTarget = findSuperDefaultDbMapperCall(found, cursor);
+			if (superTarget == null) {
+				break;
+			}
+			cursor = superTarget;
+		}
+		return merged;
+	}
+
+	private static String findSuperDefaultDbMapperCall(MethodModel method, String currentInternal) {
+		Optional<CodeModel> codeOpt = method.code();
+		if (codeOpt.isEmpty()) {
+			return null;
+		}
+		for (CodeElement elem : codeOpt.get()) {
+			if (elem instanceof InvokeInstruction ii
+					&& ii.opcode() == Opcode.INVOKESPECIAL
+					&& "defaultDbMapperClass".equals(ii.name().stringValue())
+					&& "()[Ljava/lang/Class;".equals(ii.type().stringValue())) {
+				String owner = ii.owner().asInternalName();
+				if (!currentInternal.equals(owner) && !BASE_PLAYER_MODULE.equals(owner)) {
+					return owner;
+				}
+			}
+		}
+		return null;
+	}
+
 	private static String extractReturnedMapperClass(MethodModel method) {
 		Optional<CodeModel> codeOpt = method.code();
 		if (codeOpt.isEmpty()) {
 			return null;
 		}
-		String found = null;
-		for (CodeElement elem : codeOpt.get()) {
-			if (elem instanceof java.lang.classfile.instruction.ConstantInstruction.LoadConstantInstruction ldc
+		List<Instruction> instructions = extractInstructions(codeOpt.get());
+		Set<String> returnedMappers = new LinkedHashSet<>();
+		for (int i = 0; i < instructions.size(); i++) {
+			if (instructions.get(i).opcode() == Opcode.ARETURN) {
+				collectMapperLiteralsProducing(instructions, i, returnedMappers, new HashSet<>());
+			}
+		}
+		// 仅当流入 ARETURN 的 *Mapper 字面量唯一时才精确绑定，多个不同目标返回 null 触发 Fail-Safe
+		return returnedMappers.size() == 1 ? returnedMappers.iterator().next() : null;
+	}
+
+	private static void collectMapperLiteralsProducing(
+			List<Instruction> instructions,
+			int consumerIndex,
+			Set<String> out,
+			Set<Integer> visitedSlots) {
+		for (int j = consumerIndex - 1; j >= 0; j--) {
+			Instruction prev = instructions.get(j);
+			if (prev instanceof java.lang.classfile.instruction.TypeCheckInstruction tci
+					&& tci.opcode() == Opcode.CHECKCAST) {
+				continue;
+			}
+			if (prev instanceof java.lang.classfile.instruction.ConstantInstruction.LoadConstantInstruction ldc
 					&& ldc.constantValue() instanceof java.lang.constant.ClassDesc cd) {
 				String desc = cd.descriptorString();
 				if (desc.startsWith("L") && desc.endsWith(";")) {
 					String internal = desc.substring(1, desc.length() - 1);
 					if (internal.endsWith("Mapper")) {
-						found = internal;
+						out.add(internal);
 					}
 				}
+				return;
 			}
+			if (prev instanceof LoadInstruction ld
+					&& (ld.opcode() == Opcode.ALOAD || ld.opcode() == Opcode.ALOAD_0
+							|| ld.opcode() == Opcode.ALOAD_1 || ld.opcode() == Opcode.ALOAD_2
+							|| ld.opcode() == Opcode.ALOAD_3)) {
+				int slot = ld.slot();
+				if (slot == 0 || !visitedSlots.add(slot)) {
+					return;
+				}
+				for (int k = j - 1; k >= 0; k--) {
+					if (instructions.get(k) instanceof StoreInstruction st && st.slot() == slot) {
+						collectMapperLiteralsProducing(instructions, k, out, visitedSlots);
+						return;
+					}
+				}
+				return;
+			}
+			return;
 		}
-		return found;
 	}
 
 	private static MethodModel findMethodInClassHierarchy(
@@ -1281,16 +1529,47 @@ public final class ArchitectureBytecodeScanner {
 			return false;
 		}
 		List<Instruction> instructions = extractInstructions(codeOpt.get());
-		if (instructions.size() == 2) {
-			return instructions.get(0).opcode() == Opcode.ACONST_NULL
-					&& instructions.get(1) instanceof ReturnInstruction;
+		int returnCount = 0;
+		for (int i = 0; i < instructions.size(); i++) {
+			if (instructions.get(i).opcode() == Opcode.ARETURN) {
+				returnCount++;
+				if (!isGuaranteedNullProducer(instructions, i, new HashSet<>())) {
+					return false;
+				}
+			}
 		}
-		if (instructions.size() == 4) {
-			return instructions.get(0).opcode() == Opcode.ACONST_NULL
-					&& instructions.get(1) instanceof StoreInstruction st
-					&& instructions.get(2) instanceof LoadInstruction ld
-					&& st.slot() == ld.slot()
-					&& instructions.get(3) instanceof ReturnInstruction;
+		return returnCount > 0;
+	}
+
+	private static boolean isGuaranteedNullProducer(
+			List<Instruction> instructions,
+			int consumerIndex,
+			Set<Integer> visitedSlots) {
+		for (int j = consumerIndex - 1; j >= 0; j--) {
+			Instruction prev = instructions.get(j);
+			if (prev instanceof java.lang.classfile.instruction.TypeCheckInstruction tci
+					&& tci.opcode() == Opcode.CHECKCAST) {
+				continue;
+			}
+			if (prev.opcode() == Opcode.ACONST_NULL) {
+				return true;
+			}
+			if (prev instanceof LoadInstruction ld
+					&& (ld.opcode() == Opcode.ALOAD || ld.opcode() == Opcode.ALOAD_0
+							|| ld.opcode() == Opcode.ALOAD_1 || ld.opcode() == Opcode.ALOAD_2
+							|| ld.opcode() == Opcode.ALOAD_3)) {
+				int slot = ld.slot();
+				if (slot == 0 || !visitedSlots.add(slot)) {
+					return false;
+				}
+				for (int k = j - 1; k >= 0; k--) {
+					if (instructions.get(k) instanceof StoreInstruction st && st.slot() == slot) {
+						return isGuaranteedNullProducer(instructions, k, visitedSlots);
+					}
+				}
+				return false;
+			}
+			return false;
 		}
 		return false;
 	}
@@ -1301,16 +1580,43 @@ public final class ArchitectureBytecodeScanner {
 			return false;
 		}
 		List<Instruction> instructions = extractInstructions(codeOpt.get());
-		if (instructions.size() == 2) {
-			return instructions.get(0).opcode() == Opcode.ICONST_0
-					&& instructions.get(1) instanceof ReturnInstruction;
+		int returnCount = 0;
+		for (int i = 0; i < instructions.size(); i++) {
+			if (instructions.get(i).opcode() == Opcode.IRETURN) {
+				returnCount++;
+				if (!isGuaranteedFalseProducer(instructions, i, new HashSet<>())) {
+					return false;
+				}
+			}
 		}
-		if (instructions.size() == 4) {
-			return instructions.get(0).opcode() == Opcode.ICONST_0
-					&& instructions.get(1) instanceof StoreInstruction st
-					&& instructions.get(2) instanceof LoadInstruction ld
-					&& st.slot() == ld.slot()
-					&& instructions.get(3) instanceof ReturnInstruction;
+		return returnCount > 0;
+	}
+
+	private static boolean isGuaranteedFalseProducer(
+			List<Instruction> instructions,
+			int consumerIndex,
+			Set<Integer> visitedSlots) {
+		for (int j = consumerIndex - 1; j >= 0; j--) {
+			Instruction prev = instructions.get(j);
+			if (prev.opcode() == Opcode.ICONST_0) {
+				return true;
+			}
+			if (prev instanceof LoadInstruction ld
+					&& (ld.opcode() == Opcode.ILOAD || ld.opcode() == Opcode.ILOAD_0
+							|| ld.opcode() == Opcode.ILOAD_1 || ld.opcode() == Opcode.ILOAD_2
+							|| ld.opcode() == Opcode.ILOAD_3)) {
+				int slot = ld.slot();
+				if (slot == 0 || !visitedSlots.add(slot)) {
+					return false;
+				}
+				for (int k = j - 1; k >= 0; k--) {
+					if (instructions.get(k) instanceof StoreInstruction st && st.slot() == slot) {
+						return isGuaranteedFalseProducer(instructions, k, visitedSlots);
+					}
+				}
+				return false;
+			}
+			return false;
 		}
 		return false;
 	}
@@ -1536,6 +1842,9 @@ public final class ArchitectureBytecodeScanner {
 					|| "ofPlatform".equals(methodName)
 					|| "startVirtualThread".equals(methodName);
 		}
+		if ("java/util/Timer".equals(targetOwner)) {
+			return "<init>".equals(methodName);
+		}
 		if ("java/util/concurrent/Executors".equals(targetOwner)) {
 			return methodName.startsWith("new");
 		}
@@ -1584,16 +1893,21 @@ public final class ArchitectureBytecodeScanner {
 
 	/**
 	 * 仅供人工初始化或核对基线使用的导出入口；扫描测试运行期间绝不调用此方法写回基线。
+	 * 若目标文件已存在，保留既有条目的人工 {@code reason}、默认拒绝扩容（需显式传入 {@code --allow-expand}）、
+	 * 始终输出 {@code approvedExempts} 数组，并通过临时文件原子替换写入。
 	 *
-	 * @param args 传参格式：{@code --export=<输出JSON路径>}
+	 * @param args 传参格式：{@code --export=<输出JSON路径> [--allow-expand]}
 	 * @throws Exception 导出失败时抛出异常
 	 */
 	public static void main(String[] args) throws Exception {
 		Path exportPath = null;
+		boolean allowExpand = false;
 		if (args != null) {
 			for (String arg : args) {
 				if (arg != null && arg.startsWith("--export=")) {
 					exportPath = Path.of(arg.substring("--export=".length()));
+				} else if ("--allow-expand".equals(arg)) {
+					allowExpand = true;
 				}
 			}
 		}
@@ -1606,10 +1920,16 @@ public final class ArchitectureBytecodeScanner {
 		}
 		Map<String, Set<String>> existingApprovedRules = Collections.emptyMap();
 		List<FrozenBaselineStore.ApprovedExemptEntry> existingApprovedEntries = List.of();
+		Map<String, FrozenBaselineStore.BaselineEntry> existingEntriesByKey = Collections.emptyMap();
 		if (Files.isRegularFile(exportPath)) {
 			FrozenBaselineStore existingBaseline = FrozenBaselineStore.load(exportPath);
 			existingApprovedRules = existingBaseline.getApprovedExemptRulesByKey();
 			existingApprovedEntries = existingBaseline.getApprovedExemptEntries();
+			Map<String, FrozenBaselineStore.BaselineEntry> byKey = new HashMap<>();
+			for (FrozenBaselineStore.BaselineEntry e : existingBaseline.getEntries()) {
+				byKey.put(e.fingerprintKey(), e);
+			}
+			existingEntriesByKey = byKey;
 		}
 		List<ArchViolation> violations = scanDefaultModules(repoRoot, existingApprovedRules);
 		Map<String, Integer> counts = new TreeMap<>();
@@ -1619,39 +1939,74 @@ public final class ArchitectureBytecodeScanner {
 			counts.merge(key, 1, Integer::sum);
 			sampleByKey.putIfAbsent(key, v);
 		}
+		if (!existingEntriesByKey.isEmpty() && !allowExpand) {
+			List<String> expanded = new ArrayList<>();
+			for (Map.Entry<String, Integer> entry : counts.entrySet()) {
+				FrozenBaselineStore.BaselineEntry prev = existingEntriesByKey.get(entry.getKey());
+				int allowed = prev != null ? prev.maxAllowedCount() : 0;
+				if (entry.getValue() > allowed) {
+					expanded.add(entry.getKey() + " (actual=" + entry.getValue() + ", allowed=" + allowed + ")");
+				}
+			}
+			if (!expanded.isEmpty()) {
+				throw new IllegalStateException("静态架构冻结基线拒绝自动扩容（如确系新规则存量冻结请显式传 --allow-expand）: "
+						+ String.join("; ", expanded));
+			}
+		}
 		List<Map<String, Object>> entries = new ArrayList<>(counts.size());
 		for (Map.Entry<String, Integer> entry : counts.entrySet()) {
-			ArchViolation sample = sampleByKey.get(entry.getKey());
+			String key = entry.getKey();
+			ArchViolation sample = sampleByKey.get(key);
+			FrozenBaselineStore.BaselineEntry prev = existingEntriesByKey.get(key);
+			String reason = (prev != null && prev.reason() != null && !prev.reason().isBlank())
+					? prev.reason()
+					: "历史存量冻结，禁止扩容";
 			Map<String, Object> item = new LinkedHashMap<>();
 			item.put("ruleId", sample.ruleId().name());
 			item.put("ownerClass", sample.ownerClass());
 			item.put("memberSignature", sample.memberSignature());
 			item.put("targetSymbol", sample.targetSymbol());
 			item.put("maxAllowedCount", entry.getValue());
-			item.put("reason", "历史存量冻结，禁止扩容");
+			item.put("reason", reason);
 			entries.add(item);
+		}
+		List<Map<String, Object>> exemptItems = new ArrayList<>(existingApprovedEntries.size());
+		for (FrozenBaselineStore.ApprovedExemptEntry ex : existingApprovedEntries) {
+			Map<String, Object> item = new LinkedHashMap<>();
+			item.put("ownerClass", ex.ownerClass());
+			item.put("memberSignature", ex.memberSignature());
+			item.put("rules", ex.rules());
+			item.put("reason", ex.reason());
+			exemptItems.add(item);
 		}
 		Map<String, Object> root = new LinkedHashMap<>();
 		root.put("schemaVersion", "1.0");
 		root.put("entries", entries);
-		if (!existingApprovedEntries.isEmpty()) {
-			List<Map<String, Object>> exemptItems = new ArrayList<>(existingApprovedEntries.size());
-			for (FrozenBaselineStore.ApprovedExemptEntry ex : existingApprovedEntries) {
-				Map<String, Object> item = new LinkedHashMap<>();
-				item.put("ownerClass", ex.ownerClass());
-				item.put("memberSignature", ex.memberSignature());
-				item.put("rules", ex.rules());
-				item.put("reason", ex.reason());
-				exemptItems.add(item);
-			}
-			root.put("approvedExempts", exemptItems);
-		}
+		root.put("approvedExempts", exemptItems);
 
-		if (exportPath.getParent() != null) {
-			Files.createDirectories(exportPath.getParent());
+		Path parent = exportPath.toAbsolutePath().normalize().getParent();
+		if (parent != null) {
+			Files.createDirectories(parent);
 		}
 		ObjectMapper mapper = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
-		mapper.writeValue(exportPath.toFile(), root);
+		Path tempFile = Files.createTempFile(parent != null ? parent : Path.of("."), "arch-guard-baseline-", ".tmp");
+		try {
+			mapper.writeValue(tempFile.toFile(), root);
+			try {
+				Files.move(tempFile, exportPath,
+						java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+						java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+			} catch (java.nio.file.AtomicMoveNotSupportedException e) {
+				log.warn("文件系统不支持原子移动基线文件，回退普通替换 path={}", exportPath, e);
+				Files.move(tempFile, exportPath, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+			}
+		} finally {
+			try {
+				Files.deleteIfExists(tempFile);
+			} catch (IOException e) {
+				log.warn("清理基线导出临时文件失败 temp={}", tempFile, e);
+			}
+		}
 		log.info("导出静态架构冻结基线完成 entries={} totalViolations={} path={}",
 				entries.size(), violations.size(), exportPath);
 	}

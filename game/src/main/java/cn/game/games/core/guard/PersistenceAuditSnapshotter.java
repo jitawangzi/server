@@ -101,7 +101,7 @@ public final class PersistenceAuditSnapshotter {
 	private static final ConcurrentHashMap<Class<?>, Class<?>> ENTITY_MAPPER_CACHE = new ConcurrentHashMap<>();
 	/** 无对应 Mapper 时的缓存哨兵类 */
 	private static final Class<?> NO_MAPPER = Void.class;
-	/** 按类缓存已过滤、已排序且已 setAccessible(true) 的非 static、非 synthetic 声明字段 */
+	/** 按类缓存已过滤、已排序且已尝试解锁访问权的非 static、非 synthetic 声明字段 */
 	private static final ClassValue<Field[]> DECLARED_FIELDS_CACHE = new ClassValue<>() {
 		@Override
 		protected Field[] computeValue(Class<?> type) {
@@ -112,7 +112,11 @@ public final class PersistenceAuditSnapshotter {
 				if (Modifier.isStatic(modifiers) || field.isSynthetic()) {
 					continue;
 				}
-				field.setAccessible(true);
+				if (!field.trySetAccessible()) {
+					log.warn("快照字段受 JDK 模块强封装限制无法解锁访问，跳过缓存 type={} field={}",
+							type.getName(), field.getName());
+					continue;
+				}
 				filtered.add(field);
 			}
 			filtered.sort(Comparator.comparing(Field::getName));
@@ -264,9 +268,9 @@ public final class PersistenceAuditSnapshotter {
 		if (depth > MAX_DEPTH) {
 			return "<maxDepth>";
 		}
-		// 原子数值类继承 Number 但未覆写 equals，必须先提取快照值避免引用相等导致漏检或冷读假阳性
+		// 原子数值类继承 Number 但未覆写 equals，必须先提取归一化值避免引用相等或 Integer/Long 类型不匹配误报
 		if (value instanceof AtomicInteger atomicInteger) {
-			return atomicInteger.get();
+			return (long) atomicInteger.get();
 		}
 		if (value instanceof AtomicLong atomicLong) {
 			return atomicLong.get();
@@ -275,7 +279,12 @@ public final class PersistenceAuditSnapshotter {
 			return longAdder.sum();
 		}
 		if (value instanceof DoubleAdder doubleAdder) {
-			return doubleAdder.sum();
+			double sum = doubleAdder.sum();
+			return sum == 0.0d ? 0.0d : sum;
+		}
+		if (value instanceof java.math.BigDecimal decimal) {
+			java.math.BigDecimal normalized = decimal.stripTrailingZeros();
+			return normalized.compareTo(java.math.BigDecimal.ZERO) == 0 ? java.math.BigDecimal.ZERO : normalized;
 		}
 		// 归一化整型数值宽度与浮点 -0.0，避免 Object/Map<String, Object> 经 CBOR 反序列化出现 Long/Integer 窄化假阳性
 		if (value instanceof Byte || value instanceof Short || value instanceof Integer || value instanceof Long) {
@@ -358,7 +367,16 @@ public final class PersistenceAuditSnapshotter {
 		long digest = 1469598103934665603L;
 		boolean truncated = false;
 		for (Map.Entry<String, Object> entry : keyedEntries) {
-			String key = entry.getKey();
+			String baseKey = entry.getKey();
+			String key = baseKey;
+			// 若不同原始键格式化后冲突，追加确定性消歧后缀防止静默覆盖漏检
+			if (result.containsKey(key)) {
+				int suffix = 1;
+				while (result.containsKey(baseKey + "#" + suffix)) {
+					suffix++;
+				}
+				key = baseKey + "#" + suffix;
+			}
 			Object snap = toDeterministicSnapshot(entry.getValue(), depth + 1, activeAncestors);
 			digest = mixDigest(digest, key);
 			digest = mixDigest(digest, String.valueOf(snap));
@@ -385,7 +403,24 @@ public final class PersistenceAuditSnapshotter {
 			return "S:" + s;
 		}
 		if (key instanceof Number n) {
-			// 不附加 Integer/Long 子类型名，防止 CBOR 反序列化数值宽度归一化触发假阳性，同时与 String("1") 隔离
+			// 归一化整型宽度、-0.0、整值浮点与 BigDecimal 尾随零，同时与 String("1") 隔离
+			if (n instanceof Byte || n instanceof Short || n instanceof Integer || n instanceof Long) {
+				return "N:" + n.longValue();
+			}
+			if (n instanceof Double || n instanceof Float) {
+				double d = n.doubleValue();
+				if (d == 0.0d) {
+					return "N:0";
+				}
+				if (Double.isFinite(d) && d == Math.rint(d) && d >= Long.MIN_VALUE && d <= Long.MAX_VALUE) {
+					return "N:" + (long) d;
+				}
+				return "N:" + d;
+			}
+			if (n instanceof java.math.BigDecimal bd) {
+				java.math.BigDecimal stripped = bd.stripTrailingZeros();
+				return "N:" + (stripped.compareTo(java.math.BigDecimal.ZERO) == 0 ? "0" : stripped.toPlainString());
+			}
 			return "N:" + n;
 		}
 		if (key instanceof Enum<?> e) {
@@ -478,6 +513,8 @@ public final class PersistenceAuditSnapshotter {
 	private static Map<String, Object> convertPojo(Object pojo, int depth, IdentityHashMap<Object, Boolean> activeAncestors) {
 		Map<String, Object> result = new LinkedHashMap<>();
 		int fieldCount = 0;
+		long digest = 1469598103934665603L;
+		boolean truncated = false;
 		for (Class<?> cursor = pojo.getClass(); cursor != null && cursor != Object.class; cursor = cursor.getSuperclass()) {
 			if (isOpaquePackageType(cursor)) {
 				break;
@@ -496,19 +533,28 @@ public final class PersistenceAuditSnapshotter {
 				String snapshotKey = result.containsKey(name)
 						? cursor.getSimpleName() + "#" + name
 						: name;
-				if (fieldCount >= MAX_ELEMENTS) {
-					result.put("_truncated", true);
-					return result;
-				}
-				fieldCount++;
+				Object fieldSnap;
 				try {
-					result.put(snapshotKey, toDeterministicSnapshot(field.get(pojo), depth + 1, activeAncestors));
+					fieldSnap = toDeterministicSnapshot(field.get(pojo), depth + 1, activeAncestors);
 				} catch (Throwable t) {
 					rethrowIfInvariant(t);
 					log.warn("读取嵌套对象快照字段失败 type={} field={}", pojo.getClass().getSimpleName(), snapshotKey, t);
-					result.put(snapshotKey, Map.of("_snapshotError", formatError(t)));
+					fieldSnap = Map.of("_snapshotError", formatError(t));
 				}
+				digest = mixDigest(digest, snapshotKey);
+				digest = mixDigest(digest, String.valueOf(fieldSnap));
+				if (fieldCount < MAX_ELEMENTS) {
+					result.put(snapshotKey, fieldSnap);
+				} else {
+					truncated = true;
+				}
+				fieldCount++;
 			}
+		}
+		if (truncated) {
+			result.put("_truncated", true);
+			result.put("_totalSize", fieldCount);
+			result.put("_digest", Long.toUnsignedString(digest, 16));
 		}
 		return result;
 	}
@@ -538,18 +584,41 @@ public final class PersistenceAuditSnapshotter {
 	}
 
 	private static boolean isRuntimeHandleField(Field field) {
-		Class<?> rawType = field.getType();
-		if (isRuntimeHandleType(rawType)) {
-			return true;
+		return containsRuntimeHandleType(field.getType()) || containsRuntimeHandleType(field.getGenericType());
+	}
+
+	private static boolean containsRuntimeHandleType(Type type) {
+		if (type == null) {
+			return false;
 		}
-		Type genericType = field.getGenericType();
-		if (genericType instanceof ParameterizedType pt) {
-			for (Type arg : pt.getActualTypeArguments()) {
-				if (arg instanceof Class<?> argClass && isRuntimeHandleType(argClass)) {
+		if (type instanceof Class<?> cls) {
+			if (cls.isArray()) {
+				return containsRuntimeHandleType(cls.getComponentType());
+			}
+			return isRuntimeHandleType(cls);
+		}
+		if (type instanceof GenericArrayType genericArray) {
+			return containsRuntimeHandleType(genericArray.getGenericComponentType());
+		}
+		if (type instanceof WildcardType wildcard) {
+			for (Type upper : wildcard.getUpperBounds()) {
+				if (containsRuntimeHandleType(upper)) {
 					return true;
 				}
-				if (arg instanceof ParameterizedType nestedPt && nestedPt.getRawType() instanceof Class<?> rawArg
-						&& isRuntimeHandleType(rawArg)) {
+			}
+			for (Type lower : wildcard.getLowerBounds()) {
+				if (containsRuntimeHandleType(lower)) {
+					return true;
+				}
+			}
+			return false;
+		}
+		if (type instanceof ParameterizedType pt) {
+			if (containsRuntimeHandleType(pt.getRawType())) {
+				return true;
+			}
+			for (Type arg : pt.getActualTypeArguments()) {
+				if (containsRuntimeHandleType(arg)) {
 					return true;
 				}
 			}

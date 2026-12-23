@@ -36,8 +36,19 @@ public final class HotUpdateInstrumentationBridge implements ClassRedefiner {
 
 	private static final HotUpdateInstrumentationBridge INSTANCE = new HotUpdateInstrumentationBridge();
 	private static volatile ClassRedefiner testOverride;
+	/** 标记当前线程是否正在执行原始字节码抓取（供非生产态字节码守卫转换器临时绕过，防脏字节码污染热更新基线） */
+	private static final ThreadLocal<Boolean> CAPTURING_RAW_BYTECODE = new ThreadLocal<>();
 
 	private HotUpdateInstrumentationBridge() {
+	}
+
+	/**
+	 * 判断当前线程是否正在执行热更新原始字节码抓取。
+	 *
+	 * @return true 表示应临时绕过运行时字节码织入
+	 */
+	public static boolean isCapturingRawBytecode() {
+		return Boolean.TRUE.equals(CAPTURING_RAW_BYTECODE.get());
 	}
 
 	public static HotUpdateInstrumentationBridge getInstance() {
@@ -276,11 +287,19 @@ public final class HotUpdateInstrumentationBridge implements ClassRedefiner {
 			}
 		};
 
+		final ThreadLocal<Boolean> prevFlag = CAPTURING_RAW_BYTECODE;
+		Boolean previous = prevFlag.get();
+		prevFlag.set(Boolean.TRUE);
 		inst.addTransformer(transformer, true);
 		try {
 			inst.retransformClasses(targetClass);
 		} finally {
 			inst.removeTransformer(transformer);
+			if (Boolean.TRUE.equals(previous)) {
+				prevFlag.set(Boolean.TRUE);
+			} else {
+				prevFlag.remove();
+			}
 		}
 
 		byte[] bytes = captured.get();

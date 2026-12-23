@@ -65,7 +65,7 @@ public class ModuleAcceptanceEngine {
             return SpringContextLoader.getContext() != null
                     && ServerContext.getInstance().getProcessor() != null
                     && VxHolder.vertx != null;
-        } catch (Throwable t) {
+        } catch (Exception t) {
             return false;
         }
     }
@@ -98,7 +98,7 @@ public class ModuleAcceptanceEngine {
                 if (set != null && !set.isEmpty()) {
                     activeNodes.put(st.name(), new ArrayList<>(set));
                 }
-            } catch (Throwable ignored) {
+            } catch (Exception ignored) {
             }
         }
         if (live && currentServerId != null && !currentServerId.isBlank()) {

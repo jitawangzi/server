@@ -102,6 +102,13 @@
     "ruleId" : "ARCH_FORBIDDEN_API",
     "ownerClass" : "cn.game.core.cache.SimpleCacheManager",
     "memberSignature" : "<init>()V",
+    "targetSymbol" : "java/util/concurrent/CompletableFuture.delayedExecutor:(JLjava/util/concurrent/TimeUnit;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/Executor;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.cache.SimpleCacheManager",
+    "memberSignature" : "<init>()V",
     "targetSymbol" : "java/util/concurrent/ForkJoinPool.commonPool:()Ljava/util/concurrent/ForkJoinPool;",
     "maxAllowedCount" : 1,
     "reason" : "历史存量冻结，禁止扩容"
@@ -4760,5 +4767,6 @@
     "targetSymbol" : "MUTABLE_INSTANCE_FIELD:watchDirs:[Ljava/lang/String;",
     "maxAllowedCount" : 1,
     "reason" : "历史存量冻结，禁止扩容"
-  } ]
+  } ],
+  "approvedExempts" : [ ]
 }

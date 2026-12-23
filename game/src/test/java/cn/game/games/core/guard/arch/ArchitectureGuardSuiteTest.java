@@ -969,6 +969,133 @@ public class ArchitectureGuardSuiteTest {
 				"cn.game.games.net.game.helper.Round6RelaySingleton", "FINAL_MUTABLE_UNSAFE_CONTAINER", "relayMap"),
 				"必须检出经局部变量中转赋值的 final HashMap");
 
+		// 第七轮回归：注解属性值/方法参数注解绕过、BaseVertxHandler 跨服拦截、Timer/delayedExecutor/Random.from/Clock.tick*、
+		// 单跳私有工厂返回 HashMap、非 final ThreadLocal、跨服静态数组/Atomic、多步中转恒 null getMapperClass
+		Map<String, byte[]> round7Samples = new LinkedHashMap<>();
+		round7Samples.put("cn/game/core/net/socket/handler/BaseHandler",
+				CF.build(ClassDesc.of("cn.game.core.net.socket.handler.BaseHandler"), cb -> cb.withFlags(ClassFile.ACC_PUBLIC | ClassFile.ACC_ABSTRACT)));
+		round7Samples.put("cn/game/login/net/clientpacket/vertx/BaseVertxHandler",
+				CF.build(ClassDesc.of("cn.game.login.net.clientpacket.vertx.BaseVertxHandler"), cb -> cb.withFlags(ClassFile.ACC_PUBLIC | ClassFile.ACC_ABSTRACT)));
+		round7Samples.put("cn/game/games/net/cross/BadCrossVertxHandler",
+				CF.build(ClassDesc.of("cn.game.games.net.cross.BadCrossVertxHandler"), cb -> {
+					cb.withFlags(ClassFile.ACC_PUBLIC);
+					cb.withSuperclass(ClassDesc.of("cn.game.login.net.clientpacket.vertx.BaseVertxHandler"));
+				}));
+		round7Samples.put("cn/game/games/net/cross/BadCrossStaticArrayDto",
+				CF.build(ClassDesc.of("cn.game.games.net.cross.BadCrossStaticArrayDto"), cb -> {
+					cb.withFlags(ClassFile.ACC_PUBLIC);
+					cb.withField("ARR", ClassDesc.ofDescriptor("[Ljava/lang/String;"),
+							ClassFile.ACC_PRIVATE | ClassFile.ACC_STATIC | ClassFile.ACC_FINAL);
+				}));
+		round7Samples.put("cn/game/games/net/game/module/sample/Round7AnnValueCaller",
+				CF.build(ClassDesc.of("cn.game.games.net.game.module.sample.Round7AnnValueCaller"), cb -> {
+					cb.withFlags(ClassFile.ACC_PUBLIC);
+					cb.with(RuntimeVisibleAnnotationsAttribute.of(
+							Annotation.of(ClassDesc.of("cn.game.games.net.game.module.sample.SomeAnn"), List.of(
+									AnnotationElement.of("value", AnnotationValue.ofClass(
+											ClassDesc.of("cn.game.games.net.cross.BadCrossVertxHandler")))))));
+					cb.withMethod("m", MethodTypeDesc.ofDescriptor("(Ljava/lang/String;)V"), ClassFile.ACC_PUBLIC, mb -> {
+						mb.with(java.lang.classfile.attribute.RuntimeVisibleParameterAnnotationsAttribute.of(List.of(
+								List.of(Annotation.of(ClassDesc.of("cn.game.games.net.game.module.sample.SomeAnn"), List.of(
+										AnnotationElement.of("value", AnnotationValue.ofClass(
+												ClassDesc.of("cn.game.games.net.cross.BadCrossStaticArrayDto")))))))));
+						mb.withCode(code -> code.return_());
+					});
+				}));
+		round7Samples.put("cn/game/games/net/game/module/sample/Round7BadApis",
+				CF.build(ClassDesc.of("cn.game.games.net.game.module.sample.Round7BadApis"), cb -> {
+					cb.withFlags(ClassFile.ACC_PUBLIC);
+					cb.withMethodBody("bad", MethodTypeDesc.ofDescriptor("()V"), ClassFile.ACC_PUBLIC, code -> {
+						code.new_(ClassDesc.of("java.util.Timer"));
+						code.dup();
+						code.invokespecial(ClassDesc.of("java.util.Timer"), "<init>", MethodTypeDesc.ofDescriptor("()V"));
+						code.pop();
+						code.lconst_0();
+						code.aconst_null();
+						code.invokestatic(ClassDesc.of("java.util.concurrent.CompletableFuture"), "delayedExecutor",
+								MethodTypeDesc.ofDescriptor("(JLjava/util/concurrent/TimeUnit;)Ljava/util/concurrent/Executor;"));
+						code.pop();
+						code.aconst_null();
+						code.invokestatic(ClassDesc.of("java.util.Random"), "from",
+								MethodTypeDesc.ofDescriptor("(Ljava/util/random/RandomGenerator;)Ljava/util/Random;"));
+						code.pop();
+						code.aconst_null();
+						code.invokestatic(ClassDesc.of("java.time.Clock"), "tickSeconds",
+								MethodTypeDesc.ofDescriptor("(Ljava/time/ZoneId;)Ljava/time/Clock;"));
+						code.pop();
+						code.return_();
+					});
+				}));
+		round7Samples.put("cn/game/games/net/game/helper/Round7FactorySingleton",
+				CF.build(ClassDesc.of("cn.game.games.net.game.helper.Round7FactorySingleton"), cb -> {
+					cb.withFlags(ClassFile.ACC_PUBLIC);
+					cb.with(RuntimeVisibleAnnotationsAttribute.of(
+							Annotation.of(ClassDesc.of("org.springframework.stereotype.Service"), List.of())));
+					cb.withField("factoryCache", ClassDesc.of("java.util.Map"), ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+					cb.withField("nonFinalTl", ClassDesc.of("java.lang.ThreadLocal"), ClassFile.ACC_PRIVATE);
+					cb.withMethodBody("createCache", MethodTypeDesc.ofDescriptor("()Ljava/util/Map;"),
+							ClassFile.ACC_PRIVATE | ClassFile.ACC_STATIC, code -> {
+								code.bipush(16);
+								code.invokestatic(ClassDesc.of("com.google.common.collect.Maps"),
+										"newHashMapWithExpectedSize",
+										MethodTypeDesc.ofDescriptor("(I)Ljava/util/HashMap;"));
+								code.areturn();
+							});
+					cb.withMethodBody("<init>", MethodTypeDesc.ofDescriptor("()V"), ClassFile.ACC_PUBLIC, code -> {
+						code.aload(0);
+						code.invokespecial(ClassDesc.of("java.lang.Object"), "<init>", MethodTypeDesc.ofDescriptor("()V"));
+						code.aload(0);
+						code.invokestatic(ClassDesc.of("cn.game.games.net.game.helper.Round7FactorySingleton"),
+								"createCache", MethodTypeDesc.ofDescriptor("()Ljava/util/Map;"));
+						code.putfield(ClassDesc.of("cn.game.games.net.game.helper.Round7FactorySingleton"),
+								"factoryCache", ClassDesc.of("java.util.Map"));
+						code.return_();
+					});
+				}));
+		round7Samples.put("cn/game/games/cache/base/DbEntity",
+				CF.build(ClassDesc.of("cn.game.games.cache.base.DbEntity"), cb -> cb.withFlags(ClassFile.ACC_PUBLIC | ClassFile.ACC_INTERFACE | ClassFile.ACC_ABSTRACT)));
+		round7Samples.put("cn/game/games/cache/entity/Round7DoubleRelayNullEntity",
+				CF.build(ClassDesc.of("cn.game.games.cache.entity.Round7DoubleRelayNullEntity"), cb -> {
+					cb.withFlags(ClassFile.ACC_PUBLIC);
+					cb.withInterfaceSymbols(ClassDesc.of("cn.game.games.cache.base.DbEntity"));
+					cb.withMethodBody("getMapperClass", MethodTypeDesc.ofDescriptor("()Ljava/lang/Class;"), ClassFile.ACC_PUBLIC, code -> {
+						code.aconst_null();
+						code.astore(1);
+						code.aload(1);
+						code.astore(2);
+						code.aload(2);
+						code.areturn();
+					});
+				}));
+		List<ArchViolation> round7Violations = ArchitectureBytecodeScanner.scanInMemory(round7Samples, Map.of());
+		Assertions.assertTrue(hasRuleTarget(round7Violations, GuardRuleId.ARCH_CROSS_BOUNDARY,
+				"cn.game.games.net.game.module.sample.Round7AnnValueCaller", "BadCrossVertxHandler", ""),
+				"必须检出注解属性值中的跨服 BaseVertxHandler 引用");
+		Assertions.assertTrue(hasRuleTarget(round7Violations, GuardRuleId.ARCH_CROSS_BOUNDARY,
+				"cn.game.games.net.game.module.sample.Round7AnnValueCaller", "BadCrossStaticArrayDto", ""),
+				"必须检出方法参数注解属性值中的静态数组可变跨服 DTO 引用");
+		Assertions.assertTrue(hasRuleTarget(round7Violations, GuardRuleId.ARCH_FORBIDDEN_API,
+				"cn.game.games.net.game.module.sample.Round7BadApis", "Timer", "<init>"),
+				"必须检出 new Timer()");
+		Assertions.assertTrue(hasRuleTarget(round7Violations, GuardRuleId.ARCH_FORBIDDEN_API,
+				"cn.game.games.net.game.module.sample.Round7BadApis", "CompletableFuture", "delayedExecutor"),
+				"必须检出 CompletableFuture.delayedExecutor()");
+		Assertions.assertTrue(hasRuleTarget(round7Violations, GuardRuleId.ARCH_FORBIDDEN_API,
+				"cn.game.games.net.game.module.sample.Round7BadApis", "Random", "from"),
+				"必须检出 Random.from()");
+		Assertions.assertTrue(hasRuleTarget(round7Violations, GuardRuleId.ARCH_FORBIDDEN_API,
+				"cn.game.games.net.game.module.sample.Round7BadApis", "Clock", "tickSeconds"),
+				"必须检出 Clock.tickSeconds()");
+		Assertions.assertTrue(hasRuleTarget(round7Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+				"cn.game.games.net.game.helper.Round7FactorySingleton", "FINAL_MUTABLE_UNSAFE_CONTAINER", "factoryCache"),
+				"必须检出单跳静态工厂返回的 Guava 非线程安全可变容器");
+		Assertions.assertTrue(hasRuleTarget(round7Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+				"cn.game.games.net.game.helper.Round7FactorySingleton", "MUTABLE_INSTANCE_FIELD", "nonFinalTl"),
+				"必须检出单例非 final ThreadLocal 字段");
+		Assertions.assertTrue(hasRuleTarget(round7Violations, GuardRuleId.ARCH_PERSISTENCE_WIRING,
+				"cn.game.games.cache.entity.Round7DoubleRelayNullEntity", "NULL_GET_MAPPER_CLASS", ""),
+				"必须检出多步局部槽中转的恒 null getMapperClass()");
+
 		// FrozenBaselineStore 严格校验：重复键 / 未知字段 / 非法 maxAllowedCount / 未知规则 / 占位词理由
 		List<String> invalidBaselines = List.of(
 				"{\"schemaVersion\":\"1.0\",\"entries\":[{\"ruleId\":\"ARCH_FORBIDDEN_API\",\"ownerClass\":\"cn.A\",\"memberSignature\":\"m()V\",\"targetSymbol\":\"t\",\"maxAllowedCount\":1,\"maxAllowedCount\":2,\"reason\":\"dup key\"}]}",

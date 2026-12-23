@@ -1856,7 +1856,7 @@ public class RuntimeArchitectureGuardTest {
 		la.add(5L);
 		DoubleAdder da = new DoubleAdder();
 		da.add(3.5d);
-		Assertions.assertEquals(1, PersistenceAuditSnapshotter.toDeterministicSnapshot(ai1, 1, new IdentityHashMap<>()));
+		Assertions.assertEquals(1L, PersistenceAuditSnapshotter.toDeterministicSnapshot(ai1, 1, new IdentityHashMap<>()));
 		Assertions.assertNotEquals(
 				PersistenceAuditSnapshotter.toDeterministicSnapshot(ai1, 1, new IdentityHashMap<>()),
 				PersistenceAuditSnapshotter.toDeterministicSnapshot(ai2, 1, new IdentityHashMap<>()));
@@ -2429,8 +2429,70 @@ public class RuntimeArchitectureGuardTest {
 							"独立表 Mapper 方法名未命中读写前缀白名单: " + mapper.getSimpleName() + "#" + method.getName());
 				}
 			}
+
+			// 10) 第七轮回归：supplyUnbound 清除 ACTIVE_EXEMPTION、饱和加法防溢出、AtomicInteger/BigDecimal/DoubleAdder 归一化、
+			//     convertMap 键碰撞消歧、convertPojo 超限 _digest/_totalSize、递归运行时句柄识别与 discard 前缀
+			MailboxExecutionScope.runWithExemption(ExemptionReason.INIT_AND_LOAD, () -> {
+				MailboxExecutionScope.supplyUnbound(() -> {
+					Assertions.assertNull(MailboxExecutionScope.currentEntityId(), "supplyUnbound 必须解除实体绑定");
+					Assertions.assertNull(MailboxExecutionScope.currentExemption(),
+							"supplyUnbound 必须同步清除外层 ACTIVE_EXEMPTION，防止与 INIT_AND_LOAD 组合放行越界写");
+					return null;
+				});
+				Assertions.assertEquals(ExemptionReason.INIT_AND_LOAD, MailboxExecutionScope.currentExemption(),
+						"退出 supplyUnbound 后必须恢复外层豁免");
+			});
+
+			Assertions.assertEquals(Long.MAX_VALUE,
+					RewardLedgerNormalizer.saturatedSum(Long.MAX_VALUE - 5L, 100L),
+					"大额奖励累加必须饱和至 Long.MAX_VALUE 而不溢出回绕为负数");
+
+			Object atomicIntSnap = PersistenceAuditSnapshotter.toDeterministicSnapshot(new AtomicInteger(7), 1, new java.util.IdentityHashMap<>());
+			Assertions.assertEquals(7L, atomicIntSnap, "AtomicInteger 快照应归一化为 Long 与普通整数对齐");
+			DoubleAdder zeroAdder = new DoubleAdder();
+			zeroAdder.add(-0.0d);
+			Assertions.assertEquals(0.0d,
+					PersistenceAuditSnapshotter.toDeterministicSnapshot(zeroAdder, 1, new java.util.IdentityHashMap<>()),
+					"DoubleAdder 的 -0.0 应归一化为 +0.0");
+			Object bd1 = PersistenceAuditSnapshotter.toDeterministicSnapshot(new java.math.BigDecimal("1.0"), 1, new java.util.IdentityHashMap<>());
+			Object bd2 = PersistenceAuditSnapshotter.toDeterministicSnapshot(new java.math.BigDecimal("1.00"), 1, new java.util.IdentityHashMap<>());
+			Assertions.assertEquals(bd1, bd2, "BigDecimal 尾随零归一化后必须等价");
+
+			Map<Object, String> collisionKeys = new java.util.LinkedHashMap<>();
+			collisionKeys.put(1, "intOne");
+			collisionKeys.put(1L, "longOne");
+			@SuppressWarnings("unchecked")
+			Map<String, Object> disambiguated = (Map<String, Object>) PersistenceAuditSnapshotter.toDeterministicSnapshot(
+					collisionKeys, 1, new java.util.IdentityHashMap<>());
+			Assertions.assertEquals(2, disambiguated.size(), "格式化后冲突的 Map Key 必须消歧保留而非静默覆盖");
+
+			Assertions.assertTrue(RequestInvariantAuditor.isRecognizedDaoMethodName("discardPlayer"),
+					"PlayerDataMapper#discardPlayer 应命中写前缀白名单");
+			Assertions.assertNull(PersistenceAuditSnapshotter.extractMainDomainSnapshot(new Round7NestedHandleModule())
+					.get("nestedFutures"), "深层嵌套 Future 句柄应被递归识别并排除出主表 CBOR 域");
 		} finally {
 			SandboxExecutionGuard.releaseSandboxPlayer(sandboxPlayer);
+		}
+	}
+
+	/** 测试深层嵌套运行时异步句柄排除 */
+	public static class Round7NestedHandleModule extends BasePlayerModule {
+		private Map<Long, List<java.util.concurrent.Future<String>>> nestedFutures = new java.util.HashMap<>();
+
+		public Round7NestedHandleModule() {
+		}
+
+		@Override
+		public void buildPlayerAllInfo(PlayerAllInfo.Builder builder) {
+		}
+
+		@Override
+		public EventTypeEnum[] getEventTypes() {
+			return null;
+		}
+
+		@Override
+		public void handleEvent(PlayerEvent event) {
 		}
 	}
 
