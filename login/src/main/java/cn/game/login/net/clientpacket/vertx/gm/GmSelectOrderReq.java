@@ -2,6 +2,8 @@ package cn.game.login.net.clientpacket.vertx.gm;
 
 import java.util.List;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 import com.alibaba.fastjson.JSONArray;
@@ -14,6 +16,7 @@ import cn.game.login.mapper.PayOrderMapper;
 import cn.game.login.net.clientpacket.vertx.BaseVertxHandler;
 import cn.game.util.JsonUtil;
 import cn.game.util.SpringContextLoader;
+import cn.game.util.log.LogContext;
 import io.vertx.core.http.HttpServerResponse;
 import io.vertx.ext.web.RoutingContext;
 
@@ -26,6 +29,7 @@ import io.vertx.ext.web.RoutingContext;
  */
 @Component
 public class GmSelectOrderReq implements BaseVertxHandler {
+    private static final Logger log = LoggerFactory.getLogger(GmSelectOrderReq.class);
     @Override
     public void handle(RoutingContext context) {
         HttpServerResponse response = context.response().putHeader("content-type", "application/json");
@@ -75,7 +79,7 @@ public class GmSelectOrderReq implements BaseVertxHandler {
             json = JsonUtil.parserJson(JsonUtil.toJsonStr(payOrder));
             json.addProperty("id",payOrder.getId()+"");
         } catch (Exception e) {
-            e.printStackTrace();
+            log.error("GmSelectOrderReq jsonPayPrder failed, errClass={}\n{}", e.getClass().getName(), LogContext.formatMaskedThrowable(e));
         }
         return json;
     }

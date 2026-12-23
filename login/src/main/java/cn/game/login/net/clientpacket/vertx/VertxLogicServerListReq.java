@@ -42,7 +42,10 @@ public class VertxLogicServerListReq implements BaseVertxHandler {
 		try {
 			from = AccountLogicServerList.parseFrom(bytes);
 		} catch (InvalidProtocolBufferException e) {
-			e.printStackTrace();
+			log.error("AccountLogicServerList parseFrom failed, remote={}, errClass={}\n{}",
+					remoteAddress, e.getClass().getName(), cn.game.util.log.LogContext.formatMaskedThrowable(e));
+			context.fail(400, e);
+			return;
 		}
 		String passportSessionId = from.getPassportSessionId();
 		int page = from.getPage(); 

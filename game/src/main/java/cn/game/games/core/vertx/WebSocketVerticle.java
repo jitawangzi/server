@@ -51,54 +51,60 @@ public class WebSocketVerticle extends AbstractVerticle {
 //			System.out.println("client connected: " + ws.textHandlerID());
 //			System.out.println("client connected: " + ws.binaryHandlerID());
 			ws.binaryMessageHandler(buffer -> {
-				try {
-					ContextInternal context = (ContextInternal) VxHolder.vertx.getOrCreateContext();
+				try (cn.game.util.log.LogContext.Scope logScope = cn.game.util.log.LogContext.replace(
+						null, null, ServerContext.getInstance().getServerId(), cn.game.util.log.LogContext.newTraceId(), null, null)) {
+					try {
+						ContextInternal context = (ContextInternal) VxHolder.vertx.getOrCreateContext();
 
-					int length = buffer.getInt(0);
-					int seq = buffer.getInt(4);
-					int msgID = buffer.getInt(8);
-					Message message = parseMessage(buffer, msgID);
+						int length = buffer.getInt(0);
+						int seq = buffer.getInt(4);
+						int msgID = buffer.getInt(8);
+						Message message = parseMessage(buffer, msgID);
 
-					String connectionId = ws.binaryHandlerID();
-					GameClient client = GameClientManager.getInstance().getGameClientByConnection(connectionId);
-					if (client == null) {
-						client = new GameClient(ws);
-						if (msgID == PbProtocol.PlayerLoginRequest_01000001) {
-//						log.debug("客户端创建新session，id ：{}", client.getSessionId());
-							GameClientManager.getInstance().addGameClientConnection(ws.binaryHandlerID(), client);
+						String connectionId = ws.binaryHandlerID();
+						GameClient client = GameClientManager.getInstance().getGameClientByConnection(connectionId);
+						if (client == null) {
+							client = new GameClient(ws);
+							if (msgID == PbProtocol.PlayerLoginRequest_01000001) {
+//							log.debug("客户端创建新session，id ：{}", client.getSessionId());
+								GameClientManager.getInstance().addGameClientConnection(ws.binaryHandlerID(), client);
 
-						} else {
-							client.sendProtocol(PlayerErrorPush_01000099.getDefaultInstance(), ErrorMsgEnum.need_login.getId());
-							log.warn("session[{}]新连接，但是没有先发登录请求，msgID[{}]", ws, msgID);
-							return;
-						}
-						client.setIp(ws.remoteAddress().host());
-					}
-					if (ServerContext.getInstance().getRunMode().isPressure() && ServerContext.getInstance().isPressureDev()) {
-						client.sendMessages.putIfAbsent(seq, Pair.of(message.getClass().getSimpleName(), System.nanoTime()));
-					}
-
-					if (msgID != PbProtocol.PlayerHeartbeatRequest_01000005) {
-						if (LoggerType.Net.logger.isInfoEnabled()) {
-							Object msgLogValue = message instanceof MessageOrBuilder
-									? TextFormat.shortDebugString((MessageOrBuilder) message)
-									: message;
-							if ((msgID == PbProtocol.PlayerLoginRequest_01000001
-									|| msgID == PbProtocol.PlayerReconnecRequest_01000065)
-									&& msgLogValue != null) {
-								msgLogValue = cn.game.util.log.LogContext.maskSensitiveText(String.valueOf(msgLogValue));
+							} else {
+								client.sendProtocol(PlayerErrorPush_01000099.getDefaultInstance(), ErrorMsgEnum.need_login.getId());
+								log.warn("session[{}]新连接，但是没有先发登录请求，msgID[{}]", ws, msgID);
+								return;
 							}
-							LoggerType.Net.logger.info("opType[recv]{}msgId[{}]msgName[{}]msgValue[{}]seq[{}]", client,
-									HexUtil.toHexString(msgID), message.getClass().getSimpleName(), msgLogValue, seq);
+							client.setIp(ws.remoteAddress().host());
 						}
-					}
+						if (client.getPlayerId() > 0) {
+							cn.game.util.log.LogContext.updatePlayer(client.getPlayerId(), null, null);
+						}
+						if (ServerContext.getInstance().getRunMode().isPressure() && ServerContext.getInstance().isPressureDev()) {
+							client.sendMessages.putIfAbsent(seq, Pair.of(message.getClass().getSimpleName(), System.nanoTime()));
+						}
 
-					ProtobufProtocol protocol = new ProtobufProtocol(msgID, message, seq);
-					client.setLastRecvPacketTime(System.currentTimeMillis());
-					processor.process(client, protocol);
-				} catch (Exception e) {
-					log.warn(ws.binaryHandlerID() + " message parse failed ", e);
-//					ws.close();
+						if (msgID != PbProtocol.PlayerHeartbeatRequest_01000005) {
+							if (LoggerType.Net.logger.isInfoEnabled()) {
+								Object msgLogValue = message instanceof MessageOrBuilder
+										? TextFormat.shortDebugString((MessageOrBuilder) message)
+										: message;
+								if ((msgID == PbProtocol.PlayerLoginRequest_01000001
+										|| msgID == PbProtocol.PlayerReconnecRequest_01000065)
+										&& msgLogValue != null) {
+									msgLogValue = cn.game.util.log.LogContext.maskSensitiveText(String.valueOf(msgLogValue));
+								}
+								LoggerType.Net.logger.info("opType[recv]{}msgId[{}]msgName[{}]msgValue[{}]seq[{}]", client,
+										HexUtil.toHexString(msgID), message.getClass().getSimpleName(), msgLogValue, seq);
+							}
+						}
+
+						ProtobufProtocol protocol = new ProtobufProtocol(msgID, message, seq);
+						client.setLastRecvPacketTime(System.currentTimeMillis());
+						processor.process(client, protocol);
+					} catch (Exception e) {
+						log.warn(ws.binaryHandlerID() + " message parse failed ", e);
+//						ws.close();
+					}
 				}
 //				handlerState.addTotalPacketReceived();
 

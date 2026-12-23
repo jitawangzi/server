@@ -195,7 +195,6 @@ public class ServerContext {
 			try {
 				leaderLatch.close();
 			} catch (Exception e) {
-				e.printStackTrace();
 				log.error("leaderLatch close error", e);
 			}
 		}
@@ -217,7 +216,11 @@ public class ServerContext {
 		} catch (Exception e1) {
 			log.error("发送邮件失败", e1);
 		}
-		e.printStackTrace();
+		log.error("服务器启动失败 serverType={} serverId={}", serverType, serverId, e);
+		try {
+			org.apache.logging.log4j.LogManager.shutdown();
+		} catch (Throwable ignored) {
+		}
 		System.exit(1);
 	}
 

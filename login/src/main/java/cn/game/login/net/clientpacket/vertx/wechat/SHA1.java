@@ -10,6 +10,9 @@ package cn.game.login.net.clientpacket.vertx.wechat;
 
 import java.security.MessageDigest;
 import java.util.Arrays;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import cn.game.util.log.LogContext;
 
 /**
  * SHA1 class
@@ -17,6 +20,7 @@ import java.util.Arrays;
  * 计算公众平台的消息签名接口.
  */
 class SHA1 {
+	private static final Logger log = LoggerFactory.getLogger(SHA1.class);
 
 	/**
 	 * 用SHA1算法生成安全签名
@@ -54,7 +58,7 @@ class SHA1 {
 			}
 			return hexstr.toString();
 		} catch (Exception e) {
-			e.printStackTrace();
+			log.error("SHA1 getSHA1 failed, errClass={}\n{}", e.getClass().getName(), LogContext.formatMaskedThrowable(e));
 			throw new AesException(AesException.ComputeSignatureError);
 		}
 	}

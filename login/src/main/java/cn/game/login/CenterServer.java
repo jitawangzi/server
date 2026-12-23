@@ -90,10 +90,13 @@ public class CenterServer {
 			try {
 				MailUtil.reportException("Center服务器【 " + instance.serverId + " 】启动失败", ExceptionUtils.getFullStackTrace(e));
 			} catch (Exception e1) {
-				e1.printStackTrace();
+				logger().error("发送中心服启动失败邮件异常", e1);
 			}
 			logger().error("中心服启动失败", e);
-			e.printStackTrace();
+			try {
+				org.apache.logging.log4j.LogManager.shutdown();
+			} catch (Throwable ignored) {
+			}
 			System.exit(1);
 		}
 	}

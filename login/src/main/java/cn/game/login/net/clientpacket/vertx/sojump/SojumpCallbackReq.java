@@ -99,7 +99,8 @@ public class SojumpCallbackReq implements BaseVertxHandler {
           response.end("fail");
       }
     } catch (Exception e) {
-      e.printStackTrace();
+      logger.error("sojump callback handle failed, errClass={}\n{}",
+              e.getClass().getName(), cn.game.util.log.LogContext.formatMaskedThrowable(e));
     }
   }
 

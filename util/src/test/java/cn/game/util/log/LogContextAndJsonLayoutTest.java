@@ -659,6 +659,40 @@ public class LogContextAndJsonLayoutTest {
 				LogContext.maskSensitiveText("http:/\\/user:s3cr3t@example.com/ http:\\//user:s3cr3t@example.com/"));
 		Assertions.assertTrue(LogContext.mayContainSensitiveData("http:/\\/user:s3cr3t@example.com/"));
 		Assertions.assertTrue(LogContext.mayContainSensitiveData("http:\\//user:s3cr3t@example.com/"));
+		// R26：[...] 列表与 JSON 数组凭据脱敏保留外层结构、短 Payload JWT、URL 编码点号 JWT、jwt 键名与二次编码 URL 混合用户名
+		Assertions.assertEquals(
+				"headers={Authorization=[Bearer ***]}",
+				LogContext.maskSensitiveText("headers={Authorization=[Bearer mySecretToken123456]}"));
+		Assertions.assertEquals(
+				"headers={Authorization=[Basic ***]}",
+				LogContext.maskSensitiveText("headers={Authorization=[Basic dXNlcjpwYXNzMTIzNDU=]}"));
+		Assertions.assertEquals(
+				"headers={Authorization=[WECHATPAY2-SHA256-RSA2048 ***]}",
+				LogContext.maskSensitiveText("headers={Authorization=[WECHATPAY2-SHA256-RSA2048 mchid=\"1900\",signature=\"SecretSig12345==\"]}"));
+		Assertions.assertEquals(
+				"{\"Authorization\": [\"Basic ***\"]}",
+				LogContext.maskSensitiveText("{\"Authorization\": [\"Basic dXNlcjpwYXNzMTIzNDU=\"]}"));
+		Assertions.assertEquals(
+				"{\"Cookie\": [\"***\"]}",
+				LogContext.maskSensitiveText("{\"Cookie\": [\"sid=secret123; other=secret456\"]}"));
+		Assertions.assertEquals(
+				"headers={Cookie=[***]}",
+				LogContext.maskSensitiveText("headers={Cookie=[sid=secret123; other=secret456]}"));
+		Assertions.assertEquals(
+				"{\"Authorization\": []}",
+				LogContext.maskSensitiveText("{\"Authorization\": []}"));
+		Assertions.assertEquals(
+				"tok=***",
+				LogContext.maskSensitiveText("tok=eyJhbGciOiJIUzI1NiJ9.eyJpZCI6MX0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"));
+		Assertions.assertEquals(
+				"raw *** end",
+				LogContext.maskSensitiveText("raw eyJhbGciOiJIUzI1NiJ9%2EeyJzdWIiOiIxMjM0NTY3ODkwIn0%2ESflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c end"));
+		Assertions.assertEquals(
+				"jwt=***",
+				LogContext.maskSensitiveText("jwt=opaque_jwt_token_value_12345"));
+		Assertions.assertEquals(
+				"http%253A%252F%252Fuser%2B1%253A***%2540host",
+				LogContext.maskSensitiveText("http%253A%252F%252Fuser%2B1%253AMySecret99%2540host"));
 		Assertions.assertFalse(LogContext.mayContainSensitiveData("playerId=10086, host=10.0.0.1:8080, items=[1,2,3]"));
 		for (String rawKeyword : LogContext.SECRET_KEY_NAMES.split("\\|")) {
 			String sample = rawKeyword

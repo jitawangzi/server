@@ -14,6 +14,7 @@ import cn.game.core.net.vertx.VxHolder;
 import cn.game.login.cache.entity.PayOrder;
 import cn.game.login.mapper.PayOrderMapper;
 import cn.game.login.net.clientpacket.vertx.BaseVertxHandler;
+import cn.game.login.net.clientpacket.vertx.VertxRouterConfig;
 import cn.game.util.Config;
 import cn.game.util.SpringContextLoader;
 import cn.game.util.log.LogContext;
@@ -37,8 +38,9 @@ public class WeChatPayPageReq implements BaseVertxHandler {
         HttpServerRequest req = ctx.request();
         String orderId = req.getParam("orderId");
         String openId = req.getParam("openId");
+        String safeOrderId = VertxRouterConfig.sanitizeForLog(orderId);
         if (orderId == null || orderId.trim().isEmpty() || openId == null || openId.trim().isEmpty()) {
-            log.warn("微信支付页缺少必要参数 orderId={}, openId={}", orderId, openId);
+            log.warn("微信支付页缺少必要参数 orderId={}, openId={}", safeOrderId, openId);
             failPage(ctx, "订单参数缺失，请重新下单");
             return;
         }
@@ -46,25 +48,25 @@ public class WeChatPayPageReq implements BaseVertxHandler {
         try {
             parsedOrderId = Long.parseLong(orderId.trim());
         } catch (NumberFormatException e) {
-            log.warn("微信支付页订单号格式非法 orderId={}", orderId);
+            log.warn("微信支付页订单号格式非法 orderId={}", safeOrderId);
             failPage(ctx, "订单号非法，请重新下单");
             return;
         }
         PayOrderMapper mapper = SpringContextLoader.getContext().getBean(PayOrderMapper.class);
         PayOrder payOrder = mapper.selectByPrimaryKey(parsedOrderId);
         if (payOrder == null) {
-            log.error("订单不存在 orderId={}", orderId);
+            log.error("订单不存在 orderId={}", safeOrderId);
             failPage(ctx, "订单不存在");
             return;
         }
         if (payOrder.getPayState() == 2){//该订单已经支付
-            log.error("订单已经支付 orderId={}", orderId);
+            log.error("订单已经支付 orderId={}", safeOrderId);
             failPage(ctx, "该订单已经完成支付");
             return;
         }
         String runOrderId = WeChatCustomerServiceReq.getRunOrderId(openId);
         if (runOrderId == null || !runOrderId.trim().equals(orderId.trim())){
-            log.error("订单与orderId不匹配 orderId={}, openId={}, findRunOrderId={}", orderId, openId, runOrderId);
+            log.error("订单与orderId不匹配 orderId={}, openId={}, findRunOrderId={}", safeOrderId, openId, runOrderId);
             failPage(ctx, "该订单已经过期，请从新下单");
             return;
         }

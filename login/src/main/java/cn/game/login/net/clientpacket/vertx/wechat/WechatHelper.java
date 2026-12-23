@@ -9,12 +9,17 @@ import java.util.List;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import com.alibaba.fastjson2.JSON;
 
 import cn.game.login.net.clientpacket.vertx.wechat.WechatPushBean.Payload;
 import cn.game.util.Config;
+import cn.game.util.log.LogContext;
 
 public class WechatHelper {
+	private static final Logger log = LoggerFactory.getLogger(WechatHelper.class);
 	public static final String WX_AUTH_URL_STRING = "https://api.weixin.qq.com/sns/jscode2session?appid=%s&secret=%s&js_code=%s&grant_type=authorization_code";
 
 	public static WechatPushBean parseWechatPushBean(String arg) {
@@ -58,7 +63,7 @@ public class WechatHelper {
             }
             return sb.toString();
         } catch (Exception e) {
-            e.printStackTrace();
+            log.error("WechatHelper hmacSha256 failed, errClass={}\n{}", e.getClass().getName(), LogContext.formatMaskedThrowable(e));
             return null;
         }
     }
@@ -81,7 +86,7 @@ public class WechatHelper {
 			byte[] digest = md.digest(combinedString.getBytes());
 			signature2 = bytesToHex(digest);
 		} catch (NoSuchAlgorithmException e) {
-			e.printStackTrace();
+			log.error("WechatHelper checkRequest SHA-1 failed, errClass={}\n{}", e.getClass().getName(), LogContext.formatMaskedThrowable(e));
 		}
 		return signature.equals(signature2);
 	}

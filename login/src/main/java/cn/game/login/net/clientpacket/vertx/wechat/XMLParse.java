@@ -9,6 +9,7 @@
 package cn.game.login.net.clientpacket.vertx.wechat;
 
 import java.io.StringReader;
+import javax.xml.XMLConstants;
 import javax.xml.parsers.DocumentBuilder;
 import javax.xml.parsers.DocumentBuilderFactory;
 import org.slf4j.Logger;
@@ -43,6 +44,8 @@ public class XMLParse {
             result[1] = nodelist1.item(0).getTextContent();
             result[2] = nodelist2.item(0).getTextContent();
             return result;
+        } catch (AesException e) {
+            throw e;
         } catch (Exception e) {
             log.error("XMLParse extract failed, errClass={}\n{}", e.getClass().getName(), LogContext.formatMaskedThrowable(e));
             throw new AesException(AesException.ParseXmlError);
@@ -54,11 +57,14 @@ public class XMLParse {
     public static Element loadDocumentElement(String xmltext) throws AesException {
         Object[] result = new Object[3];
         try {
-            DocumentBuilderFactory dbf = DocumentBuilderFactory.newInstance();
+            DocumentBuilderFactory dbf = DocumentBuilderFactory.newDefaultInstance();
+            dbf.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
             dbf.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
             dbf.setFeature("http://xml.org/sax/features/external-general-entities", false);
             dbf.setFeature("http://xml.org/sax/features/external-parameter-entities", false);
             dbf.setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false);
+            dbf.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "");
+            dbf.setAttribute(XMLConstants.ACCESS_EXTERNAL_SCHEMA, "");
             dbf.setXIncludeAware(false);
             dbf.setExpandEntityReferences(false);
             DocumentBuilder db = dbf.newDocumentBuilder();

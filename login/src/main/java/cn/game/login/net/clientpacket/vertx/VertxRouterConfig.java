@@ -298,7 +298,7 @@ public class VertxRouterConfig {
 		logger.info("CORS策略已配置");
 	}
 
-	static String sanitizeForLog(String raw) {
+	public static String sanitizeForLog(String raw) {
 		if (raw == null || raw.isEmpty()) {
 			return "";
 		}

@@ -73,7 +73,7 @@ public class ServerClient extends AbstractNetClient {
 		if (ServerContext.getInstance().getRunMode().isTest()) {
 			// 添加发送前日志
 			logger.debug("ServerClient准备发送回复: replyAddress={}, traceId={}, messageType={}, thread={}", replyAddress, traceId,
-					message.getClass().getName(), Thread.currentThread().getName());
+					message != null ? message.getClass().getName() : "null", Thread.currentThread().getName());
 		}
 
 		try {
