@@ -137,11 +137,11 @@ public class WebSocketVerticle extends AbstractVerticle {
 			}).exceptionHandler(r -> {
 				try (cn.game.util.log.LogContext.Scope logScope = cn.game.util.log.LogContext.replace(
 						null, null, ServerContext.getInstance().getServerId(), cn.game.util.log.LogContext.newTraceId(), null, null)) {
-					GameClient client = GameClientManager.getInstance().getGameClientByConnection(ws.binaryHandlerID());
-					if (client != null && client.getPlayerId() > 0) {
-						cn.game.util.log.LogContext.updatePlayer(client.getPlayerId(), null, null);
-					}
 					if (ws != null) {
+						GameClient client = GameClientManager.getInstance().getGameClientByConnection(ws.binaryHandlerID());
+						if (client != null && client.getPlayerId() > 0) {
+							cn.game.util.log.LogContext.updatePlayer(client.getPlayerId(), null, null);
+						}
 						ws.close();
 					}
 					if (r instanceof java.net.SocketException && r.getMessage() != null && r.getMessage().contains("Connection reset")) {

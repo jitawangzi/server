@@ -277,7 +277,7 @@ public class IOSPayOrderProcessor extends BasePayOrderProcessor {
 		}
 		if (!StringUtils.isEmpty(cn.game.util.Config.center_server_url)) {
 			String url = cn.game.util.Config.center_server_url + "/wechat/getWxAccessToken";
-			log.info("startRefreshAccessTokenTask url:" + url);
+			log.info("startRefreshAccessTokenTask url:{}", VxHolder.sanitizeRequestUri(url));
 			String result = HttpUtil.get(url);
 			if (result != null) {
 				JsonObject jsonObject = JsonUtil.parserJson(result);

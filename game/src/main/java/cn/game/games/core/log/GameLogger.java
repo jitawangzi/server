@@ -668,7 +668,7 @@ public class GameLogger extends DeprecatedLogger {
 			Object[] array = new Object[] {
 					LoggerType
 							.splice(GameLogAssistant
-							.buildLogCYPrefix(player, LoggerType.achievement.name(), LoggerType.achievement.version, "C0103"))
+							.buildLogCYPrefix(player, LoggerType.invite.name(), LoggerType.invite.version, "C0103"))
 					 ,invitePid};
 			LoggerType.invite.logger.info(LoggerType.splice(array));
 		} catch (Exception e) {

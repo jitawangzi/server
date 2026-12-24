@@ -1063,7 +1063,7 @@ public class LogContextAndJsonLayoutTest {
 
 		// 3. 通用 Auth scheme 兜底
 		Assertions.assertEquals("Authorization: ***", LogContext.maskSensitiveText("Authorization: CustomScheme MY_SECRET_TOKEN"));
-		Assertions.assertEquals("Authorization: ***", LogContext.maskSensitiveText("Authorization: MAC abc123def456"));
+		Assertions.assertEquals("Authorization: MAC ***", LogContext.maskSensitiveText("Authorization: MAC abc123def456"));
 		Assertions.assertEquals("Authorization: ***", LogContext.maskSensitiveText("Authorization: HOBA a1b2c3d4e5f6=="));
 		Assertions.assertEquals("Authorization: ***", LogContext.maskSensitiveText("Authorization: CustomScheme dXNlcjpwYXNz=="));
 		Assertions.assertEquals("Authorization: *** ok=1", LogContext.maskSensitiveText("Authorization: CustomScheme dXNlcjpwYXNz= ok=1"));
@@ -1120,5 +1120,57 @@ public class LogContextAndJsonLayoutTest {
 		Assertions.assertEquals("authorization_ab***12", cn.game.util.RedisUtil.maskKey("authorization_abcdefgh9012"));
 		Assertions.assertEquals("pwd_ab***12", cn.game.util.RedisUtil.maskKey("pwd_abcdefgh9012"));
 		Assertions.assertEquals("TICKET_BOSS_1001", cn.game.util.RedisUtil.maskKey("TICKET_BOSS_1001"));
+	}
+
+	@Test
+	public void testRound32NestedListsMacHawkAndNormalizePositive() {
+		// 1. 嵌套数组脱敏
+		Assertions.assertEquals("{\"tokens\":[***]}", LogContext.maskSensitiveText("{\"tokens\":[[\"secret1\"],[\"secret2\"]]}"));
+		Assertions.assertEquals("{\"tokens\": [***]}", LogContext.maskSensitiveText("{\"tokens\": [ [ \"secret1\" ], [ \"secret2\" ] ]}"));
+		Assertions.assertEquals("{\\\"tokens\\\":[***]}", LogContext.maskSensitiveText("{\\\"tokens\\\":[[\\\"secret1\\\"],[\\\"secret2\\\"]]}"));
+		Assertions.assertEquals("{\"tokens\":[***], \"ok\": 1}", LogContext.maskSensitiveText("{\"tokens\":[[\"a\", \"b\"], [\"c\", \"d\"]], \"ok\": 1}"));
+		Assertions.assertEquals("{\"tokens\":[***]}", LogContext.maskSensitiveText("{\"tokens\":[[\"a]b\"], [\"c\"]]}"));
+		Assertions.assertEquals("{\"tokens\":[***]}", LogContext.maskSensitiveText("{\"tokens\":[[\"secret1\"], \"scalarSecret2\"]}"));
+		Assertions.assertEquals("{\"other\":[[\"public1\"],[\"public2\"]]}", LogContext.maskSensitiveText("{\"other\":[[\"public1\"],[\"public2\"]]}"));
+
+		// 2. 结构化 Authorization: MAC / Hawk
+		Assertions.assertEquals(
+				"Authorization: MAC ***",
+				LogContext.maskSensitiveText("Authorization: MAC id=\"h480djs93hd8\", ts=\"1336363200\", nonce=\"dj83hs9s\", mac=\"bYT5mE\""));
+		Assertions.assertEquals(
+				"Authorization: Hawk ***",
+				LogContext.maskSensitiveText("Authorization: Hawk id=\"dh37fgj492je\", ts=\"1353832234\", nonce=\"j4h3g2\", mac=\"aSe1g\""));
+		Assertions.assertEquals(
+				"Authorization: MAC ***; ok=1",
+				LogContext.maskSensitiveText("Authorization: MAC id=\"h480\", nonce=\"dj83\", mac=\"bYT5\"; ok=1"));
+		Assertions.assertEquals(
+				"Authorization: MAC ***",
+				LogContext.maskSensitiveText("Authorization: MAC abc123def456"));
+
+		// 3. normalizePositiveOrText 拦截 playerId="+0"/"+"000（account_id/server_id 为自由文本，按 normalizeText 保留）
+		try (LogContext.Scope scope = LogContext.replace("+0", "+000", "+000", null, null, null)) {
+			Assertions.assertNull(org.apache.logging.log4j.ThreadContext.get(LogContext.KEY_PLAYER_ID));
+			Assertions.assertEquals("+000", org.apache.logging.log4j.ThreadContext.get(LogContext.KEY_ACCOUNT_ID));
+			Assertions.assertEquals("+000", org.apache.logging.log4j.ThreadContext.get(LogContext.KEY_SERVER_ID));
+		}
+		try (LogContext.Scope scope = LogContext.replace("+000", null, null, null, null, null)) {
+			Assertions.assertNull(org.apache.logging.log4j.ThreadContext.get(LogContext.KEY_PLAYER_ID));
+		}
+		try (LogContext.Scope scope = LogContext.replace("+12345", "acc_ok", "1", null, null, null)) {
+			Assertions.assertEquals("+12345", org.apache.logging.log4j.ThreadContext.get(LogContext.KEY_PLAYER_ID));
+			Assertions.assertEquals("acc_ok", org.apache.logging.log4j.ThreadContext.get(LogContext.KEY_ACCOUNT_ID));
+			Assertions.assertEquals("1", org.apache.logging.log4j.ThreadContext.get(LogContext.KEY_SERVER_ID));
+		}
+
+		// 4. 嵌套数组长输入线性耗时且无 StackOverflowError
+		StringBuilder adv1 = new StringBuilder("{\"tokens\":[");
+		for (int i = 0; i < 800; i++) {
+			adv1.append("[\"a\"],");
+		}
+		long t0 = System.nanoTime();
+		LogContext.maskSensitiveText(adv1.toString());
+		LogContext.maskSensitiveText("{\"tokens\":[[" + "a".repeat(8000));
+		long elapsedMs = (System.nanoTime() - t0) / 1_000_000L;
+		Assertions.assertTrue(elapsedMs < 1200L, "Round32 redaction too slow: " + elapsedMs + "ms");
 	}
 }
