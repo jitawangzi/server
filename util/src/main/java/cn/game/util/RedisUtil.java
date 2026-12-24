@@ -80,7 +80,7 @@ public class RedisUtil {
 	// 仅纳入无业务歧义的凭据前缀词（长复合词置于短词之前，防止 SECRET_KEY_*/SESSION_ID_* 被短前缀抢先切分），
 	// 刻意不包含裸 ticket/sign（避免误伤游戏内副本门票/活动入场券或签到等业务缓存 Key）
 	private static final java.util.regex.Pattern SENSITIVE_KEY_PATTERN = java.util.regex.Pattern.compile(
-			"(?is)^((?:.*[_:-])?(?:passport[_:-]?session[_:-]?id|passport[_:-]?session|session[_-]?id|session[_-]?key|secret[_-]?access[_-]?key|secret[_-]?key|app[_-]?secret|access[_-]?token|refresh[_-]?token|api[_-]?v3[_-]?key|api[_-]?key|mch[_-]?key|partner[_-]?key|encoding[_-]?aes[_-]?key|js[_-]?code|jsapi[_-]?ticket|pay[_-]?sig(?:n)?|private[_-]?key|password|passwd|passphrase|session|token|secret|receipt|credential)[_:-])(.+)$");
+			"(?is)^((?:.*[_:-])?(?:passport[_:-]?session[_:-]?id|passport[_:-]?session|session[_-]?id|session[_-]?key|secret[_-]?access[_-]?key|secret[_-]?key|app[_-]?secret|access[_-]?token|refresh[_-]?token|access[-_]?key(?:[-_]?id)?|api[_-]?v3[_-]?key|api[_-]?key|mch[_-]?key|partner[_-]?key|encoding[_-]?aes[_-]?key|js[_-]?code|jsapi[_-]?ticket|pay[_-]?sig(?:n)?|private[_-]?key|password|passwd|passphrase|session|token|secret|receipt|credential)[_:-])(.+)$");
 	private static final java.util.regex.Pattern STATIC_LOCK_KEY_SUFFIX = java.util.regex.Pattern.compile(
 			"(?i)^(?:refresh|init|sync|update|load|clean|expire)$");
 

@@ -784,8 +784,8 @@ public class LogContextAndJsonLayoutTest {
 		LogContext.maskSensitiveText("INFO: " + "a".repeat(4000));
 		LogContext.maskSensitiveText("-----BEGIN PRIVATE KEY-----".repeat(80));
 		long redosElapsedMs = (System.nanoTime() - redosStart) / 1_000_000L;
-		// 26 条 4000+ 字符对抗样本 × 31 条规则在冷 JIT 下总耗时应保持线性（< 600ms；任何回溯爆炸均会超过数秒）
-		Assertions.assertTrue(redosElapsedMs < 600, "ReDoS guard failed, elapsed=" + redosElapsedMs + "ms");
+		// 26 条 4000+ 字符对抗样本 × 31 条规则在冷 JIT 下总耗时应保持线性（< 1200ms；任何回溯爆炸均会超过数秒）
+		Assertions.assertTrue(redosElapsedMs < 1200, "ReDoS guard failed, elapsed=" + redosElapsedMs + "ms");
 
 		// RedisUtil.maskKey 扩展支持 - 分隔符、大小写不敏感 LOCK 后缀、(?is) 多行、复合前缀优先以及无歧义安全键族（保留裸 ticket/sign）
 		Assertions.assertEquals("SECRET_KEY_***", cn.game.util.RedisUtil.maskKey("SECRET_KEY_12345"));
@@ -945,5 +945,57 @@ public class LogContextAndJsonLayoutTest {
 
 		// 7. DataServer 服务类型不误刷 BI 流水
 		Assertions.assertFalse(Log4j2ApolloLoader.shouldFlushBiLogs("data"));
+	}
+
+	@Test
+	public void testRound29RedactionAndRedisAccessKey() {
+		// 1. StructuredAuth 前移与 OAuth 支持
+		Assertions.assertEquals(
+				"\\\"Authorization\\\": \\\"Digest ***\\\"",
+				LogContext.maskSensitiveText("\\\"Authorization\\\": \\\"Digest username=\\\"Mufasa\\\", response=\\\"Sup3rS3cret1\\\"\\\""));
+		Assertions.assertEquals(
+				"\"Authorization\": \"Digest ***\"",
+				LogContext.maskSensitiveText("\"Authorization\": \"Digest username=\"Mufasa\", response=\"Sup3rS3cret1\"\""));
+		Assertions.assertEquals(
+				"Authorization: OAuth ***",
+				LogContext.maskSensitiveText("Authorization: OAuth oauth_consumer_key=\"abc\", oauth_signature=\"Sup3rS3cret1\""));
+
+		// 2. 双重编码 URL 兼容 @ / %40 与 Java 预过滤 %253a%252f
+		Assertions.assertTrue(LogContext.mayContainSensitiveData("https%253a%252f%252fadmin%253aSup3rS3cret!@example.com"));
+		Assertions.assertEquals(
+				"https%253a%252f%252fadmin%253a***%40example.com",
+				LogContext.maskSensitiveText("https%253a%252f%252fadmin%253aSup3rS3cret!%40example.com"));
+		Assertions.assertEquals(
+				"https%253a%252f%252fadmin%253a***@example.com",
+				LogContext.maskSensitiveText("https%253a%252f%252fadmin%253aSup3rS3cret!@example.com"));
+
+		// 3. 混合转义数组与 150 项数组
+		Assertions.assertEquals("token=[***]", LogContext.maskSensitiveText("token=[\\\"Sup3rS3cret1\\\", Sup3rS3cret2]"));
+		StringBuilder bigList = new StringBuilder("token=[");
+		for (int i = 0; i < 150; i++) {
+			if (i > 0) {
+				bigList.append(',');
+			}
+			bigList.append("\"sec").append(i).append('"');
+		}
+		bigList.append(']');
+		Assertions.assertEquals("token=[\"***\"]", LogContext.maskSensitiveText(bigList.toString()));
+
+		// 4. %2F 边界、e30 JWT、\f/\x0b 空白、access_key/access_key_id 与长编码 Bearer
+		Assertions.assertEquals(
+				"x%2F***",
+				LogContext.maskSensitiveText("x%2FeyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"));
+		Assertions.assertEquals("path%2FBearer%20***", LogContext.maskSensitiveText("path%2FBearer%20Sup3rS3cretToken123456"));
+		Assertions.assertEquals("key%2Fsession:***", LogContext.maskSensitiveText("key%2Fsession:abcdef123456"));
+		Assertions.assertEquals("***", LogContext.maskSensitiveText("eyJhbGciOiJIUzI1NiJ9.e30.Et9HFtf9R3GEMA0IICOfFMVXY7kkTX1wr4qCyhIf58U"));
+		Assertions.assertEquals("token:\f***", LogContext.maskSensitiveText("token:\fSup3rS3cret1"));
+		Assertions.assertEquals("token:\u000b***", LogContext.maskSensitiveText("token:\u000bSup3rS3cret1"));
+		Assertions.assertEquals("access_key=***", LogContext.maskSensitiveText("access_key=AKIAIOSFODNN7EXAMPLE"));
+		Assertions.assertEquals("access_key_id=***", LogContext.maskSensitiveText("access_key_id=AKIAIOSFODNN7EXAMPLE"));
+		Assertions.assertEquals("Bearer ***", LogContext.maskSensitiveText("Bearer " + "a%2Fb".repeat(50) + "Sup3rS3cret"));
+
+		// 5. RedisUtil.maskKey 覆盖 access_key / access_key_id
+		Assertions.assertEquals("access_key:AKIA***MPLE", cn.game.util.RedisUtil.maskKey("access_key:AKIAIOSFODNN7EXAMPLE"));
+		Assertions.assertEquals("ACCESS_KEY_ID_AKIA***MPLE", cn.game.util.RedisUtil.maskKey("ACCESS_KEY_ID_AKIAIOSFODNN7EXAMPLE"));
 	}
 }

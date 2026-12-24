@@ -77,6 +77,11 @@ public class ServerClient extends AbstractNetClient {
 		}
 
 		try {
+			if (this.message == null) {
+				logger.warn("ServerClient.sendProtocol skipped because message is null: traceId={}, messageType={}", traceId,
+						message != null ? message.getClass().getName() : "null");
+				return;
+			}
 			if (message instanceof Throwable) {
 				String safeDebugInfo = cn.game.util.log.LogContext.maskSensitiveText(
 						HelperUtils.generateDebugInfo((Throwable) message).toString());
@@ -110,6 +115,10 @@ public class ServerClient extends AbstractNetClient {
 
 	@Override
 	public void sendProtocol(Object message, int errorCode) {
+		if (this.message == null) {
+			logger.warn("ServerClient.sendProtocol(fail) skipped because message is null: errorCode={}", errorCode);
+			return;
+		}
 		this.message.fail(errorCode, "");
 //		throw new UnsupportedOperationException();
 	}

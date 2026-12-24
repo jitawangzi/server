@@ -51,14 +51,16 @@ public class GmPayOrderSuccessReq implements BaseVertxHandler {
         	if (!selectByThirdOrderId.isEmpty()) {
         		payOrderSelect = selectByThirdOrderId.get(0); 
         		if (selectByThirdOrderId.size() > 1) {
-					log.warn("selectByThirdOrderId size > 1 : " + id) ; 
+					log.warn("selectByThirdOrderId size > 1 : {}",
+							cn.game.login.net.clientpacket.vertx.VertxRouterConfig.sanitizeForLog(id));
 				}
 			}
 		}
         PayOrder payOrder = payOrderSelect ; 
         if (!cn.game.login.net.clientpacket.vertx.wechat.PaymentOrderState.canShip(payOrder)){
             result.put("result","param err order not found");
-            log.error(String.format("改订单不存在 id:%s",id));
+            log.error("改订单不存在 id:{}",
+                    cn.game.login.net.clientpacket.vertx.VertxRouterConfig.sanitizeForLog(id));
             response.end(result.toString());
             return;
         }

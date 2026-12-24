@@ -119,7 +119,7 @@ public class DataServer {
 						mapper.insert(player);
 						latch.countDown();
 					} catch (Throwable e) {
-						e.printStackTrace();
+						logger().error("testDB insert player failed", e);
 						return;
 					}
 				}
@@ -130,10 +130,10 @@ public class DataServer {
 		try {
 			latch.await();
 		} catch (InterruptedException e) {
-			e.printStackTrace();
+			Thread.currentThread().interrupt();
+			logger().error("testDB latch interrupted", e);
 		}
-		log.info("创建玩家 " + intarg + " 个消耗时间：" + (System.currentTimeMillis() - start));
-		System.err.println("创建玩家 " + intarg + " 个消耗时间：" + (System.currentTimeMillis() - start));
+		logger().info("创建玩家 {} 个消耗时间：{}", intarg, (System.currentTimeMillis() - start));
 
 	}
 

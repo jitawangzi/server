@@ -110,7 +110,14 @@ public class WeChatCustomerServiceReq implements BaseVertxHandler {
         String nonce = request.getParam("nonce");
         String timestamp = request.getParam("timestamp");
         String echostr = request.getParam("echostr");
-        log.info("customer_service,doGet,timestamp={},nonce={}", timestamp, nonce);
+        String safeTimestamp = cn.game.login.net.clientpacket.vertx.VertxRouterConfig.sanitizeForLog(timestamp);
+        String safeNonce = cn.game.login.net.clientpacket.vertx.VertxRouterConfig.sanitizeForLog(nonce);
+        log.info("customer_service,doGet,timestamp={},nonce={}", safeTimestamp, safeNonce);
+        if (signature == null || nonce == null || timestamp == null) {
+            log.warn("customer_service,doGet,missingParams,timestamp={},nonce={}", safeTimestamp, safeNonce);
+            response.end("error");
+            return;
+        }
         List<String> paramList = new ArrayList<>();
         paramList.add(IOSPayOrderProcessor.CustomerToken);
         paramList.add(nonce);
@@ -121,7 +128,7 @@ public class WeChatCustomerServiceReq implements BaseVertxHandler {
         if (sign.equals(signature)) {
             response.end(echostr);
         } else {
-            log.warn("customer_service,doGet,signerror,timestamp={},nonce={}", timestamp, nonce);
+            log.warn("customer_service,doGet,signerror,timestamp={},nonce={}", safeTimestamp, safeNonce);
             response.end("error");
         }
     }
@@ -135,7 +142,9 @@ public class WeChatCustomerServiceReq implements BaseVertxHandler {
             String timestamp = request.getParam("timestamp");
             String nonceStr = request.getParam("nonce");
             WXBizMsgCrypt pc = new WXBizMsgCrypt(IOSPayOrderProcessor.CustomerToken, IOSPayOrderProcessor.encodingAesKey, Config.wechat_appid);
-            log.info("customer_service,doPost,timestamp={},bodyLen={}", timestamp, postBodyStr != null ? postBodyStr.length() : 0);
+            log.info("customer_service,doPost,timestamp={},bodyLen={}",
+                    cn.game.login.net.clientpacket.vertx.VertxRouterConfig.sanitizeForLog(timestamp),
+                    postBodyStr != null ? postBodyStr.length() : 0);
             //TODO 之后添加
             /*if (!WeChatManager.getInstance().accessTokenIsEffect()) {
                 logger.error("TOKEN 失效 联系客服");
