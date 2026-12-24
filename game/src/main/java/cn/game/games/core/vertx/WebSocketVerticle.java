@@ -128,11 +128,19 @@ public class WebSocketVerticle extends AbstractVerticle {
 			}).closeHandler(v -> {
 				try (cn.game.util.log.LogContext.Scope logScope = cn.game.util.log.LogContext.replace(
 						null, null, ServerContext.getInstance().getServerId(), cn.game.util.log.LogContext.newTraceId(), null, null)) {
-					GameClientManager.getInstance().removeGameClientConnection(ws.binaryHandlerID());
+					GameClient removed = GameClientManager.getInstance().removeGameClientConnection(ws.binaryHandlerID());
+					if (removed != null && removed.getPlayerId() > 0) {
+						cn.game.util.log.LogContext.updatePlayer(removed.getPlayerId(), null, null);
+						log.info("websocket closed connectionId={}", ws.binaryHandlerID());
+					}
 				}
 			}).exceptionHandler(r -> {
 				try (cn.game.util.log.LogContext.Scope logScope = cn.game.util.log.LogContext.replace(
 						null, null, ServerContext.getInstance().getServerId(), cn.game.util.log.LogContext.newTraceId(), null, null)) {
+					GameClient client = GameClientManager.getInstance().getGameClientByConnection(ws.binaryHandlerID());
+					if (client != null && client.getPlayerId() > 0) {
+						cn.game.util.log.LogContext.updatePlayer(client.getPlayerId(), null, null);
+					}
 					if (ws != null) {
 						ws.close();
 					}

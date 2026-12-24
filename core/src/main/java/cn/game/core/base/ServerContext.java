@@ -213,7 +213,8 @@ public class ServerContext {
 	public void handleStartFail(Throwable e) {
 		String typeName = serverType != null ? serverType.name() : "UNKNOWN";
 		try {
-			MailUtil.reportException(typeName + "服务器【 " + serverId + " 】启动失败", ExceptionUtils.getFullStackTrace(e));
+			MailUtil.reportException(typeName + "服务器【 " + serverId + " 】启动失败",
+					cn.game.util.log.LogContext.formatMaskedThrowable(e));
 		} catch (Exception e1) {
 			log.error("发送邮件失败", e1);
 		}

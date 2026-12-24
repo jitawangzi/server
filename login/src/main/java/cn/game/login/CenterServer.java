@@ -88,7 +88,8 @@ public class CenterServer {
 			CenterServer.getInstance().start(args);
 		} catch (Throwable e) {
 			try {
-				MailUtil.reportException("Center服务器【 " + instance.serverId + " 】启动失败", ExceptionUtils.getFullStackTrace(e));
+				MailUtil.reportException("Center服务器【 " + instance.serverId + " 】启动失败",
+						cn.game.util.log.LogContext.formatMaskedThrowable(e));
 			} catch (Exception e1) {
 				logger().error("发送中心服启动失败邮件异常", e1);
 			}

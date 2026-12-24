@@ -325,23 +325,28 @@ public class WeChatCustomerServiceReq implements BaseVertxHandler {
             log.info("sendCustomer,sendUrl={},orderId={},openId={},price={}",
                     VxHolder.sanitizeRequestUri(sendUrl), receipt.getId(), openId, receipt.getPrice());
 //            String result = HttpUtil.postJSON2(sendUrl,  JsonUtil.toJsonStr(paramMap),null);
-             HttpHelp.postJSonUrl( sendUrl,   paramMap,
+            LogContext.Snapshot logSnap = LogContext.capture();
+            HttpHelp.postJSonUrl( sendUrl,   paramMap,
                     result -> {
-                        try {
+                        try (LogContext.Scope s = logSnap.attach()) {
                             String safeResult = LogContext.maskSensitiveText(result);
                             log.info("sendCustomer,result: {}", safeResult);
                             if (JsonUtil.parserJson(result).get("errcode").getAsInt() != 0) {
                                 log.error("发送客服消息失败！result:{}", safeResult);
                             }
                         } catch (Exception e) {
-                            log.error("sendCustomer parse response error: {}", LogContext.maskSensitiveText(e.getMessage()));
+                            try (LogContext.Scope s = logSnap.attach()) {
+                                log.error("sendCustomer parse response error: {}", LogContext.maskSensitiveText(e.getMessage()));
+                            }
                         }
                     },
                      e -> {
-                         Throwable root = (e != null && e.getCause() != null) ? e.getCause() : e;
-                         log.error("sendCustomer---发送客服消息失败！errClass={}, err={}",
-                                 root != null ? root.getClass().getName() : "unknown",
-                                 root != null ? LogContext.maskSensitiveText(root.getMessage()) : "unknown");
+                         try (LogContext.Scope s = logSnap.attach()) {
+                             Throwable root = (e != null && e.getCause() != null) ? e.getCause() : e;
+                             log.error("sendCustomer---发送客服消息失败！errClass={}, err={}",
+                                     root != null ? root.getClass().getName() : "unknown",
+                                     root != null ? LogContext.maskSensitiveText(root.getMessage()) : "unknown");
+                         }
                      }
                     );
 //            String result = HttpUtil.requestHttpWithPostReturnString(sendUrl, JsonUtil.map2Json(paramMap), CharsetEncoding.ENCODING_UTF_8);
@@ -367,23 +372,28 @@ public class WeChatCustomerServiceReq implements BaseVertxHandler {
             try {
                 log.info("TEXT---sendCustomer,sendUrl={},msgType={},openId={}",
                         VxHolder.sanitizeRequestUri(sendUrl), msgType, fromUser);
+                LogContext.Snapshot logSnap = LogContext.capture();
                 HttpHelp.postJSonUrl(sendUrl,paramMap,
                         result -> {
-                            String safeResult = LogContext.maskSensitiveText(result);
-                            log.info("TEXT---sendCustomer,result: {}", safeResult);
-                            try {
-                                if (JsonUtil.parserJson(result).get("errcode").getAsInt() != 0) {
-                                    log.error("TEXT---发送客服消息失败！result:{}", safeResult);
+                            try (LogContext.Scope s = logSnap.attach()) {
+                                String safeResult = LogContext.maskSensitiveText(result);
+                                log.info("TEXT---sendCustomer,result: {}", safeResult);
+                                try {
+                                    if (JsonUtil.parserJson(result).get("errcode").getAsInt() != 0) {
+                                        log.error("TEXT---发送客服消息失败！result:{}", safeResult);
+                                    }
+                                } catch (Exception e) {
+                                    log.error("TEXT---sendCustomer parse response error: {}", LogContext.maskSensitiveText(e.getMessage()));
                                 }
-                            } catch (Exception e) {
-                                log.error("TEXT---sendCustomer parse response error: {}", LogContext.maskSensitiveText(e.getMessage()));
                             }
                         },
                         e -> {
-                            Throwable root = (e != null && e.getCause() != null) ? e.getCause() : e;
-                            log.error("TEXT---发送客服消息失败！errClass={}, err={}",
-                                    root != null ? root.getClass().getName() : "unknown",
-                                    root != null ? LogContext.maskSensitiveText(root.getMessage()) : "unknown");
+                            try (LogContext.Scope s = logSnap.attach()) {
+                                Throwable root = (e != null && e.getCause() != null) ? e.getCause() : e;
+                                log.error("TEXT---发送客服消息失败！errClass={}, err={}",
+                                        root != null ? root.getClass().getName() : "unknown",
+                                        root != null ? LogContext.maskSensitiveText(root.getMessage()) : "unknown");
+                            }
                         }
                 );
 

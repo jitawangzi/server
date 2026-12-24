@@ -47,10 +47,10 @@ public class DataServer {
 			springApolloLoader.init();
 //			SpringContextLoader.main(args);
 
-		} catch (Exception e) {
+		} catch (Throwable e) {
 			Logger log = logger();
 			try {
-				MailUtil.reportException("Data服务器启动失败", ExceptionUtils.getFullStackTrace(e));
+				MailUtil.reportException("Data服务器启动失败", cn.game.util.log.LogContext.formatMaskedThrowable(e));
 			} catch (Exception e1) {
 				log.error("发送Data服务器启动失败邮件异常", e1);
 			}

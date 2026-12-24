@@ -1047,4 +1047,78 @@ public class LogContextAndJsonLayoutTest {
 		Assertions.assertEquals("tokens=[\"***\"]", LogContext.maskSensitiveText("tokens=[\"tok1\",\"tok2\"]"));
 		Assertions.assertEquals("cookies=\"***\"", LogContext.maskSensitiveText("cookies=\"sid=abc123\""));
 	}
+
+	@Test
+	public void testRound31RedactionPrefilterAndRedisMaskKey() {
+		// 1. 单引号 Cookie 与分号前空白
+		Assertions.assertEquals("Cookie: ***", LogContext.maskSensitiveText("Cookie: sid='SECRET1'; tok=SECRET2"));
+		Assertions.assertEquals("Set-Cookie: ***", LogContext.maskSensitiveText("Set-Cookie: sid='SECRET1'; Path=/; tok='SECRET2'"));
+		Assertions.assertEquals("Cookie: ***", LogContext.maskSensitiveText("Cookie: a=1; b=2\t; c=SECRET1"));
+		Assertions.assertEquals("Cookie: ***", LogContext.maskSensitiveText("Cookie: a=1 ; b=2  ; c=SECRET1"));
+
+		// 2. 引号数组尾逗号
+		Assertions.assertEquals("tokens=[\"***\",]", LogContext.maskSensitiveText("tokens=[\"tok_secret_1\", \"tok_secret_2\",]"));
+		Assertions.assertEquals("tokens=[\\\"***\\\",]", LogContext.maskSensitiveText("tokens=[\\\"tok_secret_1\\\", \\\"tok_secret_2\\\",]"));
+		Assertions.assertEquals("tokens=[\\'***\\',]", LogContext.maskSensitiveText("tokens=[\\'tok_secret_1\\', \\'tok_secret_2\\',]"));
+
+		// 3. 通用 Auth scheme 兜底
+		Assertions.assertEquals("Authorization: ***", LogContext.maskSensitiveText("Authorization: CustomScheme MY_SECRET_TOKEN"));
+		Assertions.assertEquals("Authorization: ***", LogContext.maskSensitiveText("Authorization: MAC abc123def456"));
+		Assertions.assertEquals("Authorization: ***", LogContext.maskSensitiveText("Authorization: HOBA a1b2c3d4e5f6=="));
+		Assertions.assertEquals("Authorization: ***", LogContext.maskSensitiveText("Authorization: CustomScheme dXNlcjpwYXNz=="));
+		Assertions.assertEquals("Authorization: *** ok=1", LogContext.maskSensitiveText("Authorization: CustomScheme dXNlcjpwYXNz= ok=1"));
+		Assertions.assertEquals("Authorization: Bearer ***", LogContext.maskSensitiveText("Authorization: Bearer mySecretToken123"));
+		Assertions.assertEquals("Authorization: Basic ***", LogContext.maskSensitiveText("Authorization: Basic dXNlcjpwYXNz"));
+		Assertions.assertEquals("Authorization: ***", LogContext.maskSensitiveText("Authorization: failed"));
+		Assertions.assertEquals("Authorization: *** token", LogContext.maskSensitiveText("Authorization: invalid token"));
+		Assertions.assertEquals("Authorization: *** trace_id=abc123", LogContext.maskSensitiveText("Authorization: failed trace_id=abc123"));
+		Assertions.assertEquals("Authorization: *** 401", LogContext.maskSensitiveText("Authorization: failed 401"));
+
+		// 4. 混合编码 URL userinfo、预过滤与 R21 负面保护
+		Assertions.assertTrue(LogContext.mayContainSensitiveData("http:%252f%252fuser:MySecretPass@example.com"));
+		Assertions.assertTrue(LogContext.mayContainSensitiveData("http%253a%2f%2fuser:MySecretPass@example.com"));
+		Assertions.assertTrue(LogContext.mayContainSensitiveData("http%253a//user:SECRET@host"));
+		Assertions.assertEquals("http:%252f%252fuser:***@example.com", LogContext.maskSensitiveText("http:%252f%252fuser:MySecretPass@example.com"));
+		Assertions.assertEquals("http%253a%2f%2fuser:***@example.com", LogContext.maskSensitiveText("http%253a%2f%2fuser:MySecretPass@example.com"));
+		Assertions.assertEquals("http%3a%2f%2fuser%253a***%2540host", LogContext.maskSensitiveText("http%3a%2f%2fuser%253aSECRET%2540host"));
+		Assertions.assertEquals("http%253a//user:***@host", LogContext.maskSensitiveText("http%253a//user:SECRET@host"));
+		Assertions.assertEquals(
+				"https%3A%2F%2Fexample.com%3A8080%2Fapi%3Femail%3Dbob%40x.com",
+				LogContext.maskSensitiveText("https%3A%2F%2Fexample.com%3A8080%2Fapi%3Femail%3Dbob%40x.com"));
+
+		// 5. 嵌套引号括号、e30* JWT、%5C 边界、GMT+08:00/UTC-0500 时区、新键名与长下标
+		Assertions.assertEquals("tokens=[***]", LogContext.maskSensitiveText("tokens=[a[k=\"]\"], secret_val_2]"));
+		Assertions.assertEquals(
+				"hdr%5C***",
+				LogContext.maskSensitiveText("hdr%5CeyJhbGciOiJIUzI1NiJ9.e30.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"));
+		Assertions.assertEquals(
+				"***",
+				LogContext.maskSensitiveText("eyJhbGciOiJIUzI1NiJ9.e30abc12.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"));
+		Assertions.assertEquals("x%5CBearer%20***", LogContext.maskSensitiveText("x%5CBearer%20abcdef1234567890"));
+		Assertions.assertEquals(
+				"Set-Cookie: ***",
+				LogContext.maskSensitiveText("Set-Cookie: sid=abc; Expires=Wed, 21 Oct 2026 07:28:00 GMT+08:00; tok=SECRET"));
+		Assertions.assertEquals(
+				"Set-Cookie: ***",
+				LogContext.maskSensitiveText("Set-Cookie: sid=abc; Expires=Wed, 21 Oct 2026 07:28:00 UTC-0500; tok=SECRET"));
+		Assertions.assertEquals(
+				"{\"aes_key\": \"***\", \"rsaKey\": \"***\", \"master_key\": \"***\", \"encryption-key\": \"***\"}",
+				LogContext.maskSensitiveText("{\"aes_key\": \"1234567890abcdef\", \"rsaKey\": \"privval\", \"master_key\": \"mk\", \"encryption-key\": \"ek\"}"));
+		Assertions.assertEquals(
+				"token[***]=***",
+				LogContext.maskSensitiveText("token[very_long_index_name_over_thirty_two_characters_1234567890]=SECRET"));
+
+		// 6. RedisUtil.maskKey 新键族覆盖（仍豁免裸 ticket 与非敏感键）
+		Assertions.assertEquals("AES_KEY_1234***cdef", cn.game.util.RedisUtil.maskKey("AES_KEY_1234567890abcdef"));
+		Assertions.assertEquals("rsa_key:ab***12", cn.game.util.RedisUtil.maskKey("rsa_key:abcdefgh9012"));
+		Assertions.assertEquals("master_key_ab***12", cn.game.util.RedisUtil.maskKey("master_key_abcdefgh9012"));
+		Assertions.assertEquals("encryption-key:ab***12", cn.game.util.RedisUtil.maskKey("encryption-key:abcdefgh9012"));
+		Assertions.assertEquals("RECEIPT_DATA_ab***12", cn.game.util.RedisUtil.maskKey("RECEIPT_DATA_abcdefgh9012"));
+		Assertions.assertEquals("jwt:ab***12", cn.game.util.RedisUtil.maskKey("jwt:abcdefgh9012"));
+		Assertions.assertEquals("tokens_ab***12", cn.game.util.RedisUtil.maskKey("tokens_abcdefgh9012"));
+		Assertions.assertEquals("set_cookie:ab***12", cn.game.util.RedisUtil.maskKey("set_cookie:abcdefgh9012"));
+		Assertions.assertEquals("authorization_ab***12", cn.game.util.RedisUtil.maskKey("authorization_abcdefgh9012"));
+		Assertions.assertEquals("pwd_ab***12", cn.game.util.RedisUtil.maskKey("pwd_abcdefgh9012"));
+		Assertions.assertEquals("TICKET_BOSS_1001", cn.game.util.RedisUtil.maskKey("TICKET_BOSS_1001"));
+	}
 }

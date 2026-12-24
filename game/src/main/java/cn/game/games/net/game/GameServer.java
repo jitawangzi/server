@@ -534,16 +534,17 @@ public class GameServer implements GameServerMBean {
 
 			stopWatch.stop();
 			LoggerType.Stdout.logger.info("Game Server  safe  shutdown, use time {} ms ", stopWatch.getTime());
-			// 安全关闭logback
-//			LoggerContext context = (LoggerContext) LoggerFactory.getILoggerFactory();
-//			context.stop();
-			GameSSLogger.getInstance().teFlush();
-			GameSSLogger.getInstance().teClose();
 
 		} catch (Throwable e) {
 			System.err.println("Game Server Shutdown err: " + e.getMessage());
 			LoggerType.Stdout.logger.error("Game Server Shutdown err ", e);
 		} finally {
+			try {
+				GameSSLogger.getInstance().teFlush();
+				GameSSLogger.getInstance().teClose();
+			} catch (Throwable flushErr) {
+				LoggerType.Stdout.logger.error("GameSSLogger flush/close err", flushErr);
+			}
 			LogManager.shutdown(); // 确保无论停服是否异常都刷盘并关闭log4j2异步日志
 		}
 

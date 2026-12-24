@@ -43,12 +43,11 @@ public class SojumpCallbackReq implements BaseVertxHandler {
   public void handle(RoutingContext context) {
     HttpServerResponse response = context.response();
 	String rawString = context.body().asString();
-    logger.info("sojump rawString: " + rawString);
+    logger.info("sojump callback received len={}", rawString != null ? rawString.length() : 0);
     try {
       if (StringUtils.isNotEmpty(rawString)) {
         String jsonString = StringUtils.EMPTY;
 
-        // 问卷星传过来的格式有两种, 一种有content=, 一种没有
         // 问卷星传过来的格式有两种, 一种有content=, 一种没有
         if (rawString.startsWith("content=")) {
           String content = rawString.substring(8);
@@ -64,7 +63,7 @@ public class SojumpCallbackReq implements BaseVertxHandler {
           jsonString = aesDecrypt(rawString, SECURITY_KEY);
         }
         if (StringUtils.isNotBlank(jsonString)) {
-          logger.info("sojump param json:{}", jsonString);
+          logger.info("sojump decrypted payload len={}", jsonString.length());
           JsonObject json = null;
             json = JsonUtil.parserJson(jsonString);
           if (json != null) {
@@ -73,6 +72,7 @@ public class SojumpCallbackReq implements BaseVertxHandler {
             String[] arr = param.split("_");
             long pid =  Long.parseLong(arr[0]);
             int type = Integer.parseInt(arr[1]);
+            logger.info("sojump callback parsed playerId={} type={}", pid, type);
 			String serverId = UserHelper.getServerId(pid);
 			LoginGameQuestionnairePush_7d000090 loginGameQuestionnairePush_7d000090 = LoginGameQuestionnairePush_7d000090.newBuilder()
 					.setPlayerId(pid)
@@ -101,6 +101,9 @@ public class SojumpCallbackReq implements BaseVertxHandler {
     } catch (Exception e) {
       logger.error("sojump callback handle failed, errClass={}\n{}",
               e.getClass().getName(), cn.game.util.log.LogContext.formatMaskedThrowable(e));
+      if (!response.ended()) {
+        response.end("fail");
+      }
     }
   }
 
@@ -117,7 +120,8 @@ public class SojumpCallbackReq implements BaseVertxHandler {
             String originalString = new String(original);
             return originalString.trim();
         } catch (Exception e) {
-            logger.error(e.getMessage());
+            logger.error("sojump aesDecrypt failed, errClass={}\n{}",
+                    e.getClass().getName(), cn.game.util.log.LogContext.formatMaskedThrowable(e));
             return null;
         }
     }

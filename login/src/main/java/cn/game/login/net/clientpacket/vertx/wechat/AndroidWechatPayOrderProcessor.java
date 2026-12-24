@@ -60,26 +60,30 @@ public class AndroidWechatPayOrderProcessor extends BasePayOrderProcessor{
         payOrder.setThirdUid(user.getThirdUid());
 //		ObjUtil.setDefaultValue(payOrder);
 
+		cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
 		return VxHolder.vertx.executeBlocking(() -> {
+			try (cn.game.util.log.LogContext.Scope s = logSnap.attach()) {
+				PayOrderMapper mapper = SpringContextLoader.getContext().getBean(PayOrderMapper.class);
+				mapper.insert(payOrder);
 
-			PayOrderMapper mapper = SpringContextLoader.getContext().getBean(PayOrderMapper.class);
-			mapper.insert(payOrder);
+				String rawDate = signData.toJSONString();
+				//?
+				String paySig = WechatHelper.calcPaymentGameItemPaySig(rawDate);
+				String signature = WechatHelper.calcSignature(rawDate, user.getSessionKey());
 
-            String rawDate = signData.toJSONString();
-            //?
-            String paySig = WechatHelper.calcPaymentGameItemPaySig(rawDate);
-            String signature = WechatHelper.calcSignature(rawDate, user.getSessionKey());
-
-            BaseMsg.PaymentOrderProto.Builder newBuilder = BaseMsg.PaymentOrderProto.newBuilder();
-            newBuilder.setSignData(rawDate);
-            newBuilder.setPaySig(paySig);
-            newBuilder.setSignature(signature);
-            payOrder.setPaymentOrderProto(newBuilder.build()) ; 
-			return payOrder;
+				BaseMsg.PaymentOrderProto.Builder newBuilder = BaseMsg.PaymentOrderProto.newBuilder();
+				newBuilder.setSignData(rawDate);
+				newBuilder.setPaySig(paySig);
+				newBuilder.setSignature(signature);
+				payOrder.setPaymentOrderProto(newBuilder.build());
+				return payOrder;
+			}
         }).onFailure(e -> {
-			log.error("Error creating Wechat pay order errClass={}\n{}",
-					e != null ? e.getClass().getName() : "",
-					cn.game.util.log.LogContext.formatMaskedThrowable(e));
+			try (cn.game.util.log.LogContext.Scope s = logSnap.attach()) {
+				log.error("Error creating Wechat pay order errClass={}\n{}",
+						e != null ? e.getClass().getName() : "",
+						cn.game.util.log.LogContext.formatMaskedThrowable(e));
+			}
         });
     }
 }

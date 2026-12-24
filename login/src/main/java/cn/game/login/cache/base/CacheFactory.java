@@ -13,6 +13,10 @@ public class CacheFactory {
 	private static Map<Class<? extends BaseCache>, BaseCache> caches = new HashMap<>();
 	
 	public static <T> T getCache(Class<? extends BaseCache> cacheClass){
+		if (cacheClass == null) {
+			log.error("Failed to initialize cache: cacheClass is null");
+			return null;
+		}
 		BaseCache c = caches.get(cacheClass);
 		if(c == null){
 			try {

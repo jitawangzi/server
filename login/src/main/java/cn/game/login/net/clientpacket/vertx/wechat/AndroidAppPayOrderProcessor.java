@@ -24,33 +24,38 @@ public class AndroidAppPayOrderProcessor extends BasePayOrderProcessor{
 
     @Override
     public Future<PayOrder> createPayOrder(ServerMsg.PaymentOrderCreateRequest_7d000020 request) {
+		cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
 		return VxHolder.vertx.executeBlocking(() -> {
-			long playerId = request.getPlayerId();
-			long userId = request.getUserId(); 
-			String sessionId = request.getSessionId();
-			long outTradeNo = IdUtil.genOrderId(playerId);
+			try (cn.game.util.log.LogContext.Scope s = logSnap.attach()) {
+				long playerId = request.getPlayerId();
+				long userId = request.getUserId();
+				String sessionId = request.getSessionId();
+				long outTradeNo = IdUtil.genOrderId(playerId);
 
-			User user = UserHelper.getUserBySessionId(sessionId);
-			// 创建一个订单
-			PayOrder payOrder = new PayOrder();
-			payOrder.setId(outTradeNo);
-			payOrder.setCreateDate(DateUtil.nowDateStr());
-			payOrder.setCreateTime(DateUtil.nowTimeStr());
-			payOrder.setEnv((byte) (ServerContext.getInstance().getRunMode().isProduction() ? 0 : 1));
-			payOrder.setIsDeliver(false);
-			payOrder.setPayState((byte) 1);
-			payOrder.setPlayerId(playerId);
-			payOrder.setPrice(request.getGoodsPrice());
-			payOrder.setUserId(userId);
-			payOrder.setThirdUid(user.getUsername());
+				User user = UserHelper.getUserBySessionId(sessionId);
+				// 创建一个订单
+				PayOrder payOrder = new PayOrder();
+				payOrder.setId(outTradeNo);
+				payOrder.setCreateDate(DateUtil.nowDateStr());
+				payOrder.setCreateTime(DateUtil.nowTimeStr());
+				payOrder.setEnv((byte) (ServerContext.getInstance().getRunMode().isProduction() ? 0 : 1));
+				payOrder.setIsDeliver(false);
+				payOrder.setPayState((byte) 1);
+				payOrder.setPlayerId(playerId);
+				payOrder.setPrice(request.getGoodsPrice());
+				payOrder.setUserId(userId);
+				payOrder.setThirdUid(user.getUsername());
 
-			PayOrderMapper mapper = SpringContextLoader.getContext().getBean(PayOrderMapper.class);
-			mapper.insert(payOrder);
-			return payOrder;
+				PayOrderMapper mapper = SpringContextLoader.getContext().getBean(PayOrderMapper.class);
+				mapper.insert(payOrder);
+				return payOrder;
+			}
 		}).onFailure(e -> {
-			log.error("Error creating Android app pay order errClass={}\n{}",
-					e != null ? e.getClass().getName() : "",
-					cn.game.util.log.LogContext.formatMaskedThrowable(e));
+			try (cn.game.util.log.LogContext.Scope s = logSnap.attach()) {
+				log.error("Error creating Android app pay order errClass={}\n{}",
+						e != null ? e.getClass().getName() : "",
+						cn.game.util.log.LogContext.formatMaskedThrowable(e));
+			}
         });
     }
 }
