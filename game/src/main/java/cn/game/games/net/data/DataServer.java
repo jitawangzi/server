@@ -62,6 +62,18 @@ public class DataServer {
 			System.exit(1);
 		}
 
+		Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+			try {
+				SpringContextLoader.close();
+			} catch (Throwable closeErr) {
+				logger().error("Data服务器关闭Spring异常", closeErr);
+			} finally {
+				try {
+					org.apache.logging.log4j.LogManager.shutdown();
+				} catch (Throwable ignored) {
+				}
+			}
+		}, "data-server-shutdown"));
 		logger().info("数据服启动成功");
 //		testDB();
 

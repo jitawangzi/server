@@ -536,7 +536,6 @@ public class GameServer implements GameServerMBean {
 			LoggerType.Stdout.logger.info("Game Server  safe  shutdown, use time {} ms ", stopWatch.getTime());
 
 		} catch (Throwable e) {
-			System.err.println("Game Server Shutdown err: " + e.getMessage());
 			LoggerType.Stdout.logger.error("Game Server Shutdown err ", e);
 		} finally {
 			try {

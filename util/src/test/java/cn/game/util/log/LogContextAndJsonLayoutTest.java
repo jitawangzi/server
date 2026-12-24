@@ -1173,4 +1173,52 @@ public class LogContextAndJsonLayoutTest {
 		long elapsedMs = (System.nanoTime() - t0) / 1_000_000L;
 		Assertions.assertTrue(elapsedMs < 1200L, "Round32 redaction too slow: " + elapsedMs + "ms");
 	}
+
+	@Test
+	public void testRound33EscapedBrackets3DUnclosedAuthAndEncodedSession() {
+		// 1. 转义外括号 + 未转义内引号数组
+		Assertions.assertEquals("tokens=\\[\\\"***\\\"\\]",
+				LogContext.maskSensitiveText("tokens=\\[\\\"SECRET_EB1\\\",\\\"SECRET_EB2\\\"\\]"));
+		Assertions.assertEquals("tokens=\\[\"***\"\\]",
+				LogContext.maskSensitiveText("tokens=\\[\"SECRET_EB1\",\"SECRET_EB2\"\\]"));
+
+		// 2. 三层嵌套数组与混合深层数组
+		Assertions.assertEquals("tokens=[***]", LogContext.maskSensitiveText("tokens=[[[\"SECRET_DEEP_12345\"]]]"));
+		Assertions.assertEquals("tokens=[***]", LogContext.maskSensitiveText("tokens=[[\"a\", [\"SECRET_L3_999\"]]]"));
+		Assertions.assertEquals("tokens=[***]", LogContext.maskSensitiveText("tokens=[1, [[\"SECRET_3L\"]]]"));
+
+		// 3. 截断未闭合单行数组
+		Assertions.assertEquals("tokens=[***", LogContext.maskSensitiveText("tokens=[\"SECRET_1\",\"SECRET_2\""));
+		Assertions.assertEquals("tokens=[***", LogContext.maskSensitiveText("tokens=[[\"SECRET_OK\"],[\"SECRET_UNCLOSED"));
+		Assertions.assertEquals("{\"tokens\": [\"***\"], \"other\": [1, 2",
+				LogContext.maskSensitiveText("{\"tokens\": [\"***\"], \"other\": [1, 2"));
+
+		// 4. 结构化 Auth：逗号前空白、空 SignedHeaders=、OAuth 分号常规参数及 R17 保护
+		Assertions.assertEquals("Authorization: AWS4-HMAC-SHA256 ***",
+				LogContext.maskSensitiveText("Authorization: AWS4-HMAC-SHA256 Credential=AKIA123 , Signature=SPACE_BEFORE_COMMA_SEC"));
+		Assertions.assertEquals("Authorization: MAC ***",
+				LogContext.maskSensitiveText("Authorization: MAC id=123 , mac=SECRET_MAC"));
+		Assertions.assertEquals("Authorization: AWS4-HMAC-SHA256 ***",
+				LogContext.maskSensitiveText("Authorization: AWS4-HMAC-SHA256 Credential=AKIA1, SignedHeaders=, Signature=SECRET_EMPTY_SH"));
+		Assertions.assertEquals("Authorization: OAuth ***",
+				LogContext.maskSensitiveText("Authorization: OAuth oauth_token=\"t1\"; realm=\"x\"; mac=\"SECRET_MAC\""));
+		Assertions.assertEquals("Authorization: WECHATPAY2-SHA256-RSA2048 ***; ok=1",
+				LogContext.maskSensitiveText("Authorization: WECHATPAY2-SHA256-RSA2048 mchid=\"1900\",signature=\"SecretSig12345==\"; ok=1"));
+
+		// 5. 编码冒号 session%3A / session%253A
+		Assertions.assertEquals("session%3A***", LogContext.maskSensitiveText("session%3Aabcd1234efgh"));
+		Assertions.assertEquals("session%253A***", LogContext.maskSensitiveText("session%253Aabcd1234efgh"));
+		Assertions.assertEquals("passport-session%3A***", LogContext.maskSensitiveText("passport-session%3Aabcd1234efgh"));
+
+		// 6. 3D/未闭合数组长输入线性耗时且无 StackOverflowError
+		StringBuilder adv = new StringBuilder("tokens=[");
+		for (int i = 0; i < 600; i++) {
+			adv.append("[[\"a\"]],");
+		}
+		long t0 = System.nanoTime();
+		LogContext.maskSensitiveText(adv.toString());
+		LogContext.maskSensitiveText("tokens=[[[" + "a".repeat(8000));
+		long elapsedMs = (System.nanoTime() - t0) / 1_000_000L;
+		Assertions.assertTrue(elapsedMs < 1200L, "Round33 redaction too slow: " + elapsedMs + "ms");
+	}
 }

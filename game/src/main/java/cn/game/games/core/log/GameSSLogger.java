@@ -260,7 +260,7 @@ public class GameSSLogger extends DeprecatedLogger {
             String eventName = event.remove(BI_MODULE_EVENT_NAME).toString();
             te.track(String.valueOf(roleId), distinctId, eventName, event);
         } catch (Exception e) {
-            System.err.println("[SSLobbyLog][uploadTEEvent]track Error ");
+            SystemLogger.error("[SSLobbyLog][uploadTEEvent]track Error", e);
         }
     }
 
@@ -269,7 +269,7 @@ public class GameSSLogger extends DeprecatedLogger {
             String eventName = event.remove(BI_MODULE_EVENT_NAME).toString();
             te.track(roleId, distinctId, eventName, event);
         } catch (Exception e) {
-            System.err.println("[SSLobbyLog][uploadTEEvent]track Error ");
+            SystemLogger.error("[SSLobbyLog][uploadTEEvent]track Error", e);
         }
     }
 
@@ -284,7 +284,7 @@ public class GameSSLogger extends DeprecatedLogger {
         try {
             te.userSet(roleId, distinctId, userSet);
         } catch (Exception e) {
-            System.err.println("[SSLobbyLog][uploadTEUserSet]userSet Error,");
+            SystemLogger.error("[SSLobbyLog][uploadTEUserSet]userSet Error", e);
         }
     }
 
@@ -292,7 +292,7 @@ public class GameSSLogger extends DeprecatedLogger {
         try {
             te.userSet(String.valueOf(roleId), distinctId, userSet);
         } catch (Exception e) {
-            System.err.println("[SSLobbyLog][uploadTEUserSet]userSet Error,");
+            SystemLogger.error("[SSLobbyLog][uploadTEUserSet]userSet Error", e);
         }
     }
 
@@ -307,7 +307,7 @@ public class GameSSLogger extends DeprecatedLogger {
         try {
             te.userSetOnce(roleId, distinctId, userSetOnce);
         } catch (Exception e) {
-            System.err.println("[SSLobbyLog][uploadTEUserSetOnce]userSetOnce Error");
+            SystemLogger.error("[SSLobbyLog][uploadTEUserSetOnce]userSetOnce Error", e);
         }
     }
 
@@ -315,7 +315,7 @@ public class GameSSLogger extends DeprecatedLogger {
         try {
             te.flush();
         } catch (Exception e) {
-            System.err.println("[SSLobbyLog][teFlush]Error");
+            SystemLogger.error("[SSLobbyLog][teFlush]Error", e);
         }
     }
 
@@ -323,9 +323,9 @@ public class GameSSLogger extends DeprecatedLogger {
         try {
             te.close();
         } catch (Exception e) {
-            System.err.println("[SSLobbyLog][teClose]Error");
+            SystemLogger.error("[SSLobbyLog][teClose]Error", e);
         }
-        System.err.println("[SSLobbyLog][teClose]Call Finish!!!");
+        LoggerType.Stdout.logger.info("[SSLobbyLog][teClose]Call Finish!!!");
     }
 
     private   List<Long>  teCardObject(Player player) {

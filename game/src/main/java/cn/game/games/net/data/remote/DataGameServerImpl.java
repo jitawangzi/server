@@ -24,7 +24,7 @@ import io.vertx.core.Promise;
 
 public class DataGameServerImpl implements DataGameServerInterface {
 
-	private static final Logger log = LoggerFactory.getLogger("dbLog");
+	private static final Logger log = LoggerFactory.getLogger("Db");
 	/** 只序列化字段，不调用get()序列化 */
 	private static final boolean fieldBased = true;
 	private static transient SerializeConfig serializeConfig = new SerializeConfig(fieldBased);
@@ -41,15 +41,14 @@ public class DataGameServerImpl implements DataGameServerInterface {
 			Method me = ClassHelper.findMethodByArgs(mapper.getClass(), method, args);
 			ret = me.invoke(mapper, args);
 		} catch (Exception e) {
-			e.printStackTrace();
-			log.error("调用mapper:" + mapperClass.getSimpleName() + " 异常Method:" + method + " args:"
-					+ JSON.toJSONString(args, serializeConfig), e);
+			String safeArgs = cn.game.util.log.LogContext.maskSensitiveText(JSON.toJSONString(args, serializeConfig));
+			log.error("调用mapper:{} 异常Method:{} args:{}", mapperClass.getSimpleName(), method, safeArgs, e);
 
 			TaskManager.getInstance().addBlockTask(() -> {
 				try {
-					MailUtil.reportException("数据库操作异常", ExceptionUtils.getFullStackTrace(e));
+					MailUtil.reportException("数据库操作异常", cn.game.util.log.LogContext.formatMaskedThrowable(e));
 				} catch (UnsupportedEncodingException | MessagingException e1) {
-					e1.printStackTrace();
+					log.error("发送数据库操作异常邮件失败", e1);
 				}
 			});
 
@@ -57,9 +56,12 @@ public class DataGameServerImpl implements DataGameServerInterface {
 		}
 		// watch.stop();
 		long time = System.currentTimeMillis() - start;
-		log.debug("调用mapper[{}]method[{}]args[{}]dbPre[{}]ret[{}]timeConsuming[{}]", new Object[] {
-				mapperClass.getSimpleName(), method, JSON.toJSONString(args, serializeConfig), start1, JSON.toJSONString(ret,
-						serializeConfig), time });
+		if (log.isDebugEnabled()) {
+			String safeArgs = cn.game.util.log.LogContext.maskSensitiveText(JSON.toJSONString(args, serializeConfig));
+			String safeRet = cn.game.util.log.LogContext.maskSensitiveText(JSON.toJSONString(ret, serializeConfig));
+			log.debug("调用mapper[{}]method[{}]args[{}]dbPre[{}]ret[{}]timeConsuming[{}]",
+					mapperClass.getSimpleName(), method, safeArgs, start1, safeRet, time);
+		}
 		return ret;
 
 	}
@@ -83,7 +85,6 @@ public class DataGameServerImpl implements DataGameServerInterface {
 		try {
 			SpringContextLoader.close();
 		} catch (Exception e) {
-			e.printStackTrace();
 			log.error("spring close err :", e);
 		}
 

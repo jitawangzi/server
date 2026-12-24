@@ -335,9 +335,7 @@ public class WeChatCustomerServiceReq implements BaseVertxHandler {
                                 log.error("发送客服消息失败！result:{}", safeResult);
                             }
                         } catch (Exception e) {
-                            try (LogContext.Scope s = logSnap.attach()) {
-                                log.error("sendCustomer parse response error: {}", LogContext.maskSensitiveText(e.getMessage()));
-                            }
+                            log.error("sendCustomer parse response error: {}", LogContext.maskSensitiveText(e.getMessage()));
                         }
                     },
                      e -> {

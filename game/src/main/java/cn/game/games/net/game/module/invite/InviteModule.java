@@ -154,12 +154,19 @@ public class InviteModule extends BasePlayerModule {
         List<Invite> inviteList = (List<Invite>) iterator.next();
         List<Long> targetPids = new ArrayList<>();
         inviteList.forEach(invite -> {targetPids.add(invite.getDstPid());});
+        cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
         getTargetLvMap(targetPids).onSuccess(lvMap ->{
-            lvMap.forEach( (targetPid ,lv) ->{
-                updateTargetLv(targetPid,lv);
-            });
-            checkRedHot();
-        }).onFailure(e ->{e.printStackTrace();});
+            try (cn.game.util.log.LogContext.Scope s = logSnap.attach()) {
+                lvMap.forEach( (targetPid ,lv) ->{
+                    updateTargetLv(targetPid,lv);
+                });
+                checkRedHot();
+            }
+        }).onFailure(e ->{
+            try (cn.game.util.log.LogContext.Scope s = logSnap.attach()) {
+                org.slf4j.LoggerFactory.getLogger(InviteModule.class).error("initFromDb getTargetLvMap failed", e);
+            }
+        });
     }
 
     @Override
