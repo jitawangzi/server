@@ -6,11 +6,14 @@ import java.lang.classfile.AnnotationValue;
 import java.lang.classfile.ClassFile;
 import java.lang.classfile.attribute.RuntimeVisibleAnnotationsAttribute;
 import java.lang.constant.ClassDesc;
+import java.lang.constant.ConstantDescs;
 import java.lang.constant.MethodTypeDesc;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -180,7 +183,7 @@ public class ArchitectureGuardSuiteTest {
 					"{\"schemaVersion\":\"1.0\",\"entries\":[{\"ruleId\":\"ARCH_PROD_TEST_ISOLATION\","
 							+ "\"ownerClass\":\"cn.game.Sample\",\"memberSignature\":\"<class>\","
 							+ "\"targetSymbol\":\"cn.game.games.net.game.gm.GmDispatcher\","
-							+ "\"maxAllowedCount\":1,\"reason\":\"测试基线超限校验\"}]}",
+							+ "\"maxAllowedCount\":1,\"reason\":\"测试基线超限校验\"}],\"approvedExempts\":[]}",
 					StandardCharsets.UTF_8);
 			FrozenBaselineStore overStore = FrozenBaselineStore.load(ratchetOverFile);
 			ArchViolation dup = new ArchViolation(GuardRuleId.ARCH_PROD_TEST_ISOLATION, "cn.game.Sample",
@@ -193,7 +196,7 @@ public class ArchitectureGuardSuiteTest {
 					"{\"schemaVersion\":\"1.0\",\"entries\":[{\"ruleId\":\"ARCH_PROD_TEST_ISOLATION\","
 							+ "\"ownerClass\":\"cn.game.Sample\",\"memberSignature\":\"<class>\","
 							+ "\"targetSymbol\":\"cn.game.games.net.game.gm.GmDispatcher\","
-							+ "\"maxAllowedCount\":3,\"reason\":\"测试基线可收紧提示\"}]}",
+							+ "\"maxAllowedCount\":3,\"reason\":\"测试基线可收紧提示\"}],\"approvedExempts\":[]}",
 					StandardCharsets.UTF_8);
 			FrozenBaselineStore shrinkStore = FrozenBaselineStore.load(ratchetShrinkFile);
 			FrozenBaselineStore.ComparisonResult shrinkResult = shrinkStore.compare(List.of(dup));
@@ -206,7 +209,7 @@ public class ArchitectureGuardSuiteTest {
 			Files.writeString(wildcardBaseline,
 					"{\"schemaVersion\":\"1.0\",\"entries\":[{\"ruleId\":\"ARCH_FORBIDDEN_API\","
 							+ "\"ownerClass\":\"cn.game.*\",\"memberSignature\":\"<class>\","
-							+ "\"targetSymbol\":\"x\",\"maxAllowedCount\":1,\"reason\":\"禁止通配\"}]}",
+							+ "\"targetSymbol\":\"x\",\"maxAllowedCount\":1,\"reason\":\"禁止通配\"}],\"approvedExempts\":[]}",
 					StandardCharsets.UTF_8);
 			Assertions.assertThrows(IllegalStateException.class, () -> FrozenBaselineStore.load(wildcardBaseline),
 					"含 * 通配符基线必须 Fail-Closed 抛出 IllegalStateException");
@@ -1445,15 +1448,18 @@ public class ArchitectureGuardSuiteTest {
 				"cn.game.games.net.game.handler.sample.Round10ForbiddenApiHandler", "parallelStream", ""),
 				"Collection.parallelStream() 必须被 ARCH_FORBIDDEN_API 检出");
 
-		// FrozenBaselineStore 严格校验：重复键 / 未知字段 / 非法 maxAllowedCount / 未知规则 / 占位词理由 / INVALID_EXEMPT: 禁冻结 / memberSignature 禁通配符
+		// FrozenBaselineStore 严格校验：缺失 approvedExempts / 重复键 / 未知字段 / 非法 maxAllowedCount / 未知规则 / 占位词理由 / INVALID_EXEMPT: 禁冻结 / memberSignature 禁通配符
 		List<String> invalidBaselines = List.of(
-				"{\"schemaVersion\":\"1.0\",\"entries\":[{\"ruleId\":\"ARCH_FORBIDDEN_API\",\"ownerClass\":\"cn.A\",\"memberSignature\":\"m*()V\",\"targetSymbol\":\"t\",\"maxAllowedCount\":1,\"reason\":\"must reject wildcard member\"}]}",
-				"{\"schemaVersion\":\"1.0\",\"entries\":[{\"ruleId\":\"ARCH_FORBIDDEN_API\",\"ownerClass\":\"cn.A\",\"memberSignature\":\"m()V\",\"targetSymbol\":\"INVALID_EXEMPT:unregistered\",\"maxAllowedCount\":1,\"reason\":\"must reject invalid exempt\"}]}",
-				"{\"schemaVersion\":\"1.0\",\"entries\":[{\"ruleId\":\"ARCH_FORBIDDEN_API\",\"ownerClass\":\"cn.A\",\"memberSignature\":\"m()V\",\"targetSymbol\":\"t\",\"maxAllowedCount\":1,\"maxAllowedCount\":2,\"reason\":\"dup key\"}]}",
-				"{\"schemaVersion\":\"1.0\",\"unknownField\":123,\"entries\":[]}",
-				"{\"schemaVersion\":\"1.0\",\"entries\":[{\"ruleId\":\"ARCH_FORBIDDEN_API\",\"ownerClass\":\"cn.A\",\"memberSignature\":\"m()V\",\"targetSymbol\":\"t\",\"maxAllowedCount\":0,\"reason\":\"zero count\"}]}",
+				"{\"schemaVersion\":\"1.0\",\"entries\":[]}",
+				"{\"schemaVersion\":\"1.0\",\"entries\":[{\"ruleId\":\"ARCH_FORBIDDEN_API\",\"ownerClass\":\"cn.A\",\"memberSignature\":\"m*()V\",\"targetSymbol\":\"t\",\"maxAllowedCount\":1,\"reason\":\"must reject wildcard member\"}],\"approvedExempts\":[]}",
+				"{\"schemaVersion\":\"1.0\",\"entries\":[{\"ruleId\":\"ARCH_FORBIDDEN_API\",\"ownerClass\":\"cn.A\",\"memberSignature\":\"m()V\",\"targetSymbol\":\"INVALID_EXEMPT:unregistered\",\"maxAllowedCount\":1,\"reason\":\"must reject invalid exempt\"}],\"approvedExempts\":[]}",
+				"{\"schemaVersion\":\"1.0\",\"entries\":[{\"ruleId\":\"ARCH_FORBIDDEN_API\",\"ownerClass\":\"cn.A\",\"memberSignature\":\"m()V\",\"targetSymbol\":\"t\",\"maxAllowedCount\":1,\"maxAllowedCount\":2,\"reason\":\"dup key\"}],\"approvedExempts\":[]}",
+				"{\"schemaVersion\":\"1.0\",\"unknownField\":123,\"entries\":[],\"approvedExempts\":[]}",
+				"{\"schemaVersion\":\"1.0\",\"entries\":[{\"ruleId\":\"ARCH_FORBIDDEN_API\",\"ownerClass\":\"cn.A\",\"memberSignature\":\"m()V\",\"targetSymbol\":\"t\",\"maxAllowedCount\":0,\"reason\":\"zero count\"}],\"approvedExempts\":[]}",
 				"{\"schemaVersion\":\"1.0\",\"entries\":[],\"approvedExempts\":[{\"ownerClass\":\"cn.A\",\"memberSignature\":\"<class>\",\"rules\":[\"NO_SUCH_RULE\"],\"reason\":\"valid long enough technical reason\"}]}",
-				"{\"schemaVersion\":\"1.0\",\"entries\":[],\"approvedExempts\":[{\"ownerClass\":\"cn.A\",\"memberSignature\":\"<class>\",\"rules\":[\"ARCH_FORBIDDEN_API\"],\"reason\":\"skip\"}]}");
+				"{\"schemaVersion\":\"1.0\",\"entries\":[],\"approvedExempts\":[{\"ownerClass\":\"cn.A\",\"memberSignature\":\"<class>\",\"rules\":[\"ARCH_FORBIDDEN_API\"],\"reason\":\"skip\"}]}",
+				"{\"schemaVersion\":\"1.0\",\"entries\":[],\"approvedExempts\":[{\"ownerClass\":\"cn.A\",\"memberSignature\":\"<class>\",\"rules\":[\"ARCH_FORBIDDEN_API\"],\"reason\":\"skip skip skip\"}]}",
+				"{\"schemaVersion\":\"1.0\",\"entries\":[],\"approvedExempts\":[{\"ownerClass\":\"cn.A\",\"memberSignature\":\"<class>\",\"rules\":[\"ARCH_FORBIDDEN_API\"],\"reason\":\"0000000000\"}]}");
 		for (String json : invalidBaselines) {
 			Path tmpJson = null;
 			try {
@@ -1474,6 +1480,216 @@ public class ArchitectureGuardSuiteTest {
 				}
 			}
 		}
+	}
+
+	@Test
+	void testRound11And12ScannerRegressions() {
+		Map<String, byte[]> classes = new LinkedHashMap<>();
+		ClassDesc handlerBase = ClassDesc.of("cn.game.core.net.socket.handler.BaseHandler");
+		ClassDesc mapDesc = ClassDesc.of("java.util.Map");
+		ClassDesc navMapDesc = ClassDesc.of("java.util.NavigableMap");
+		ClassDesc multimapDesc = ClassDesc.of("com.google.common.collect.Multimap");
+		ClassDesc hashMapDesc = ClassDesc.of("java.util.HashMap");
+		ClassDesc concMapDesc = ClassDesc.of("java.util.concurrent.ConcurrentHashMap");
+		ClassDesc intArrDesc = ClassDesc.ofDescriptor("[I");
+		ClassDesc stringBufDesc = ClassDesc.of("java.lang.StringBuffer");
+		ClassDesc enumMapDesc = ClassDesc.of("java.util.EnumMap");
+		ClassDesc objectDesc = ClassDesc.of("java.lang.Object");
+		ClassDesc classDesc = ClassDesc.of("java.lang.Class");
+		ClassDesc dbEntityDesc = ClassDesc.of("cn.game.games.cache.base.DbEntity");
+		ClassDesc baseModuleDesc = ClassDesc.of("cn.game.games.core.BasePlayerModule");
+
+		// 1) static final 数组、StringBuffer、NavigableMap/Multimap 接口容器字段
+		ClassDesc r12Handler = ClassDesc.of("cn.game.games.net.game.handler.sample.Round12StaticHandler");
+		classes.put("cn/game/games/net/game/handler/sample/Round12StaticHandler", CF.build(r12Handler, cb -> {
+			cb.withFlags(ClassFile.ACC_PUBLIC);
+			cb.withSuperclass(handlerBase);
+			cb.withField("ARR_CACHE", intArrDesc, ClassFile.ACC_PRIVATE | ClassFile.ACC_STATIC | ClassFile.ACC_FINAL);
+			cb.withField("BUF", stringBufDesc, ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+			cb.withField("NAV_MAP", navMapDesc, ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+			cb.withField("GUAVA_MM", multimapDesc, ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+			cb.withField("TERNARY_MAP", mapDesc, ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+			cb.withField("EH_MAP", mapDesc, ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+			cb.withField("DEAD_SLOT_SAFE", mapDesc, ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+			cb.withMethodBody("<clinit>", MethodTypeDesc.of(ConstantDescs.CD_void),
+					ClassFile.ACC_STATIC, code -> {
+						code.bipush(4);
+						code.newarray(java.lang.classfile.TypeKind.INT);
+						code.putstatic(r12Handler, "ARR_CACHE", intArrDesc);
+						code.return_();
+					});
+			cb.withMethodBody("<init>", MethodTypeDesc.of(ConstantDescs.CD_void, ConstantDescs.CD_boolean),
+					ClassFile.ACC_PUBLIC, code -> {
+						code.aload(0);
+						code.invokespecial(handlerBase, "<init>", MethodTypeDesc.of(ConstantDescs.CD_void));
+						code.aload(0);
+						code.new_(stringBufDesc).dup().invokespecial(stringBufDesc, "<init>", MethodTypeDesc.of(ConstantDescs.CD_void));
+						code.putfield(r12Handler, "BUF", stringBufDesc);
+						code.aload(0);
+						code.new_(ClassDesc.of("java.util.TreeMap")).dup().invokespecial(ClassDesc.of("java.util.TreeMap"), "<init>", MethodTypeDesc.of(ConstantDescs.CD_void));
+						code.putfield(r12Handler, "NAV_MAP", navMapDesc);
+						code.aload(0);
+						code.invokestatic(ClassDesc.of("com.google.common.collect.HashMultimap"), "create",
+								MethodTypeDesc.of(ClassDesc.of("com.google.common.collect.HashMultimap")));
+						code.putfield(r12Handler, "GUAVA_MM", multimapDesc);
+						// 三元表达式：flag ? new HashMap<>() : Map.of()
+						java.lang.classfile.Label tFalse = code.newLabel();
+						java.lang.classfile.Label tMerge = code.newLabel();
+						code.aload(0);
+						code.iload(1);
+						code.ifeq(tFalse);
+						code.new_(hashMapDesc).dup().invokespecial(hashMapDesc, "<init>", MethodTypeDesc.of(ConstantDescs.CD_void));
+						code.goto_(tMerge);
+						code.labelBinding(tFalse);
+						code.invokestatic(mapDesc, "of", MethodTypeDesc.of(mapDesc));
+						code.labelBinding(tMerge);
+						code.putfield(r12Handler, "TERNARY_MAP", mapDesc);
+						// try/catch 边界：try 前为 HashMap，try 内为 ConcurrentHashMap，抛异常进入 catch 使用 m
+						java.lang.classfile.Label lTryStart = code.newLabel();
+						java.lang.classfile.Label lTryEnd = code.newLabel();
+						java.lang.classfile.Label lCatch = code.newLabel();
+						java.lang.classfile.Label lAfterEh = code.newLabel();
+						code.new_(hashMapDesc).dup().invokespecial(hashMapDesc, "<init>", MethodTypeDesc.of(ConstantDescs.CD_void));
+						code.astore(2);
+						code.labelBinding(lTryStart);
+						code.new_(concMapDesc).dup().invokespecial(concMapDesc, "<init>", MethodTypeDesc.of(ConstantDescs.CD_void));
+						code.astore(2);
+						code.new_(ClassDesc.of("java.lang.RuntimeException")).dup()
+								.invokespecial(ClassDesc.of("java.lang.RuntimeException"), "<init>", MethodTypeDesc.of(ConstantDescs.CD_void));
+						code.athrow();
+						code.labelBinding(lTryEnd);
+						code.labelBinding(lCatch);
+						code.astore(3);
+						code.aload(0);
+						code.aload(2);
+						code.putfield(r12Handler, "EH_MAP", mapDesc);
+						code.labelBinding(lAfterEh);
+						code.exceptionCatch(lTryStart, lTryEnd, lCatch, ClassDesc.of("java.lang.Exception"));
+						// 死槽复用：先用 slot 4 存 ConcurrentHashMap 并赋值，后复用 slot 4 存临时 HashMap 不应误报
+						code.new_(concMapDesc).dup().invokespecial(concMapDesc, "<init>", MethodTypeDesc.of(ConstantDescs.CD_void));
+						code.astore(4);
+						code.aload(0);
+						code.aload(4);
+						code.putfield(r12Handler, "DEAD_SLOT_SAFE", mapDesc);
+						code.new_(hashMapDesc).dup().invokespecial(hashMapDesc, "<init>", MethodTypeDesc.of(ConstantDescs.CD_void));
+						code.astore(4);
+						code.return_();
+					});
+		}));
+
+		// 2) 匿名 HashMap 子类绕过测试
+		ClassDesc anonSub = ClassDesc.of("cn.game.games.net.game.handler.sample.Round12AnonHandler$1");
+		ClassDesc anonOwner = ClassDesc.of("cn.game.games.net.game.handler.sample.Round12AnonHandler");
+		classes.put("cn/game/games/net/game/handler/sample/Round12AnonHandler$1", CF.build(anonSub, cb -> {
+			cb.withFlags(ClassFile.ACC_FINAL);
+			cb.withSuperclass(hashMapDesc);
+			cb.withMethodBody("<init>", MethodTypeDesc.of(ConstantDescs.CD_void), ClassFile.ACC_PUBLIC, code -> {
+				code.aload(0);
+				code.invokespecial(hashMapDesc, "<init>", MethodTypeDesc.of(ConstantDescs.CD_void));
+				code.return_();
+			});
+		}));
+		classes.put("cn/game/games/net/game/handler/sample/Round12AnonHandler", CF.build(anonOwner, cb -> {
+			cb.withFlags(ClassFile.ACC_PUBLIC);
+			cb.withSuperclass(handlerBase);
+			cb.withField("ANON_MAP", mapDesc, ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+			cb.withMethodBody("<init>", MethodTypeDesc.of(ConstantDescs.CD_void), ClassFile.ACC_PUBLIC, code -> {
+				code.aload(0);
+				code.invokespecial(handlerBase, "<init>", MethodTypeDesc.of(ConstantDescs.CD_void));
+				code.aload(0);
+				code.new_(anonSub).dup().invokespecial(anonSub, "<init>", MethodTypeDesc.of(ConstantDescs.CD_void));
+				code.putfield(anonOwner, "ANON_MAP", mapDesc);
+				code.return_();
+			});
+		}));
+
+		// 3) 跨服接口含 static final EnumMap 不可绕过 ARCH_CROSS_BOUNDARY
+		ClassDesc badCrossIf = ClassDesc.of("cn.game.games.net.cross.sample.BadCrossMutableInterface");
+		classes.put("cn/game/games/net/cross/sample/BadCrossMutableInterface", CF.build(badCrossIf, cb -> {
+			cb.withFlags(ClassFile.ACC_PUBLIC | ClassFile.ACC_INTERFACE | ClassFile.ACC_ABSTRACT);
+			cb.withField("CACHE", enumMapDesc, ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC | ClassFile.ACC_FINAL);
+		}));
+		ClassDesc crossCaller = ClassDesc.of("cn.game.games.net.game.module.sample.CrossIfCaller");
+		classes.put("cn/game/games/net/game/module/sample/CrossIfCaller", CF.build(crossCaller, cb -> {
+			cb.withFlags(ClassFile.ACC_PUBLIC);
+			cb.withSuperclass(objectDesc);
+			cb.withField("ref", badCrossIf, ClassFile.ACC_PRIVATE);
+		}));
+
+		// 4) 仅抛异常的 getMapperClass() 必须被 ARCH_PERSISTENCE_WIRING 拦截
+		ClassDesc throwEntity = ClassDesc.of("cn.game.games.cache.entity.ThrowOnlyMapperEntity");
+		classes.put("cn/game/games/cache/entity/ThrowOnlyMapperEntity", CF.build(throwEntity, cb -> {
+			cb.withFlags(ClassFile.ACC_PUBLIC);
+			cb.withSuperclass(objectDesc);
+			cb.withInterfaceSymbols(dbEntityDesc);
+			cb.withMethodBody("getMapperClass", MethodTypeDesc.of(classDesc), ClassFile.ACC_PUBLIC, code -> {
+				code.new_(ClassDesc.of("java.lang.UnsupportedOperationException")).dup()
+						.invokespecial(ClassDesc.of("java.lang.UnsupportedOperationException"), "<init>", MethodTypeDesc.of(ConstantDescs.CD_void));
+				code.athrow();
+			});
+		}));
+
+		// 5) @JsonIgnore(false) 不得豁免独立表字段隔离
+		ClassDesc validEntity = ClassDesc.of("cn.game.games.cache.entity.ValidJsonIgnoreTestEntity");
+		ClassDesc validMapper = ClassDesc.of("cn.game.games.cache.mapper.ValidSampleMapper");
+		classes.put("cn/game/games/cache/entity/ValidJsonIgnoreTestEntity", CF.build(validEntity, cb -> {
+			cb.withFlags(ClassFile.ACC_PUBLIC);
+			cb.withSuperclass(objectDesc);
+			cb.withInterfaceSymbols(dbEntityDesc);
+			cb.withMethodBody("getMapperClass", MethodTypeDesc.of(classDesc), ClassFile.ACC_PUBLIC, code -> {
+				code.ldc(validMapper);
+				code.areturn();
+			});
+		}));
+		ClassDesc badJsonIgnoreMod = ClassDesc.of("cn.game.games.net.game.module.sample.BadJsonIgnoreFalseModule");
+		classes.put("cn/game/games/net/game/module/sample/BadJsonIgnoreFalseModule", CF.build(badJsonIgnoreMod, cb -> {
+			cb.withFlags(ClassFile.ACC_PUBLIC);
+			cb.withSuperclass(baseModuleDesc);
+			cb.withField("entity", validEntity, fb -> {
+				fb.withFlags(ClassFile.ACC_PRIVATE);
+				fb.with(RuntimeVisibleAnnotationsAttribute.of(Annotation.of(
+						ClassDesc.of("com.fasterxml.jackson.annotation.JsonIgnore"),
+						AnnotationElement.ofBoolean("value", false))));
+			});
+			cb.withMethodBody("<init>", MethodTypeDesc.of(ConstantDescs.CD_void), ClassFile.ACC_PUBLIC, code -> {
+				code.aload(0);
+				code.invokespecial(baseModuleDesc, "<init>", MethodTypeDesc.of(ConstantDescs.CD_void));
+				code.return_();
+			});
+			cb.withMethodBody("alwaysStoreDataInStandaloneTable", MethodTypeDesc.of(ConstantDescs.CD_boolean), ClassFile.ACC_PUBLIC, code -> {
+				code.iconst_1();
+				code.ireturn();
+			});
+		}));
+
+		List<ArchViolation> violations = ArchitectureBytecodeScanner.scanInMemory(classes, Collections.emptyMap());
+		String cls1 = "cn.game.games.net.game.handler.sample.Round12StaticHandler";
+		Assertions.assertTrue(hasRuleTarget(violations, GuardRuleId.ARCH_STATELESS_SINGLETON, cls1, "ARR_CACHE", ""),
+				"static final 数组字段必须被 ARCH_STATELESS_SINGLETON 检出");
+		Assertions.assertTrue(hasRuleTarget(violations, GuardRuleId.ARCH_STATELESS_SINGLETON, cls1, "BUF", ""),
+				"final StringBuffer 字段必须被 ARCH_STATELESS_SINGLETON 检出");
+		Assertions.assertTrue(hasRuleTarget(violations, GuardRuleId.ARCH_STATELESS_SINGLETON, cls1, "NAV_MAP", ""),
+				"final NavigableMap 赋 TreeMap 必须被 ARCH_STATELESS_SINGLETON 检出");
+		Assertions.assertTrue(hasRuleTarget(violations, GuardRuleId.ARCH_STATELESS_SINGLETON, cls1, "GUAVA_MM", ""),
+				"final Multimap 赋 HashMultimap.create 必须被 ARCH_STATELESS_SINGLETON 检出");
+		Assertions.assertTrue(hasRuleTarget(violations, GuardRuleId.ARCH_STATELESS_SINGLETON, cls1, "TERNARY_MAP", ""),
+				"三元表达式 flag ? new HashMap<>() : Map.of() 必须被 ARCH_STATELESS_SINGLETON 检出");
+		Assertions.assertTrue(hasRuleTarget(violations, GuardRuleId.ARCH_STATELESS_SINGLETON, cls1, "EH_MAP", ""),
+				"try/catch 异常处理器路径上的 HashMap 必须被 ARCH_STATELESS_SINGLETON 检出");
+		Assertions.assertFalse(hasRuleTarget(violations, GuardRuleId.ARCH_STATELESS_SINGLETON, cls1, "DEAD_SLOT_SAFE", ""),
+				"赋值后死变量槽复用为 HashMap 不得误报 ARCH_STATELESS_SINGLETON");
+		Assertions.assertTrue(hasRuleTarget(violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+				"cn.game.games.net.game.handler.sample.Round12AnonHandler", "ANON_MAP", ""),
+				"匿名 HashMap 子类必须被 ARCH_STATELESS_SINGLETON 检出");
+		Assertions.assertTrue(hasRuleTarget(violations, GuardRuleId.ARCH_CROSS_BOUNDARY,
+				"cn.game.games.net.game.module.sample.CrossIfCaller", "BadCrossMutableInterface", ""),
+				"跨服接口含 static final EnumMap 必须被 ARCH_CROSS_BOUNDARY 检出");
+		Assertions.assertTrue(hasRuleTarget(violations, GuardRuleId.ARCH_PERSISTENCE_WIRING,
+				"cn.game.games.cache.entity.ThrowOnlyMapperEntity", "NULL_GET_MAPPER_CLASS", ""),
+				"仅抛异常的 getMapperClass() 必须被 ARCH_PERSISTENCE_WIRING 检出");
+		Assertions.assertTrue(hasRuleTarget(violations, GuardRuleId.ARCH_PERSISTENCE_WIRING,
+				"cn.game.games.net.game.module.sample.BadJsonIgnoreFalseModule", "ValidJsonIgnoreTestEntity", ""),
+				"@JsonIgnore(false) 不得豁免独立表字段隔离检查");
 	}
 
 	private static boolean hasRuleTarget(

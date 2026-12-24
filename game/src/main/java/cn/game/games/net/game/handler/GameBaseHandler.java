@@ -125,7 +125,14 @@ public abstract class GameBaseHandler extends BaseHandler {
                 } finally {
                     try {
                         if (stack != null) {
-                            while (stack.size() > depth) { stack.pop().close(); }
+                            while (stack.size() > depth) {
+                                try {
+                                    stack.pop().close();
+                                } catch (Throwable closeErr) {
+                                    log.error("关闭 PlayerWriteGuard.Scope 异常 playerId={} cmd={}",
+                                            playerId, protocol != null ? protocol.getMsgID() : 0, closeErr);
+                                }
+                            }
                         }
                     } finally {
                         if (stack != null && stack.isEmpty()) { scopes.remove(); }

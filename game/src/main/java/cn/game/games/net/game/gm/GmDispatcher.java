@@ -989,7 +989,7 @@ public class GmDispatcher implements ApplicationContextAware, SmartInitializingS
 		if (current != null && current.longValue() == playerId) {
 			return true;
 		}
-		Long mailboxEntityId = MailboxProcessor.currentEntityId();
+		Long mailboxEntityId = cn.game.core.guard.MailboxExecutionScope.currentEntityId();
 		if (mailboxEntityId != null && mailboxEntityId.longValue() == playerId) {
 			return true;
 		}

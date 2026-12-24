@@ -113,12 +113,21 @@ public final class PersistenceAuditSnapshotter {
 	/** 已告警过的未声明 Mapper 的存量独立表字段，避免重复刷屏 */
 	private static final Set<String> UNCLAIMED_STANDALONE_WARNED = ConcurrentHashMap.newKeySet();
 
+	/** 快照读取失败全局自增序号（确保尾部摘要/字符串化键场景下两次相同异常文本也绝不相等） */
+	private static final java.util.concurrent.atomic.AtomicLong SNAPSHOT_FAILURE_SEQ =
+			new java.util.concurrent.atomic.AtomicLong();
+
 	/** 快照读取失败哨兵：每次失败均独立实例且仅按引用相等，防止前后两次相同错误文本被误判为无变更而掩盖故障 */
 	private static final class SnapshotFailure {
+		private final long seq = SNAPSHOT_FAILURE_SEQ.incrementAndGet();
 		private final String detail;
 
 		private SnapshotFailure(String detail) {
 			this.detail = detail;
+		}
+
+		long sequenceId() {
+			return seq;
 		}
 
 		@Override
@@ -133,10 +142,11 @@ public final class PersistenceAuditSnapshotter {
 
 		@Override
 		public String toString() {
-			return "{_snapshotError=" + detail + "}";
+			return "{_snapshotError#" + seq + "=" + detail + "}";
 		}
 	}
-	/** 按类缓存已过滤、已排序且已尝试解锁访问权的非 static、非 synthetic 声明字段 */
+
+	/** 按类缓存已过滤、已排序且已尝试解锁访问权的非 static、非 synthetic 声明字段（不可访问字段仍保留以触发 SnapshotFailure 哨兵） */
 	private static final ClassValue<Field[]> DECLARED_FIELDS_CACHE = new ClassValue<>() {
 		@Override
 		protected Field[] computeValue(Class<?> type) {
@@ -148,9 +158,8 @@ public final class PersistenceAuditSnapshotter {
 					continue;
 				}
 				if (!field.trySetAccessible()) {
-					log.warn("快照字段受 JDK 模块强封装限制无法解锁访问，跳过缓存 type={} field={}",
+					log.warn("快照字段受 JDK 模块强封装限制无法解锁访问，保留字段引用以触发失败哨兵 type={} field={}",
 							type.getName(), field.getName());
-					continue;
 				}
 				filtered.add(field);
 			}
@@ -282,7 +291,11 @@ public final class PersistenceAuditSnapshotter {
 						SnapshotFailure failure = new SnapshotFailure(formatError(e));
 						for (Class<?> matchedMapper : matchedMappers) {
 							Map<String, Object> mapperFields = result.computeIfAbsent(matchedMapper, ignored -> new LinkedHashMap<>());
-							mapperFields.putIfAbsent(field.getName(), failure);
+							String fieldName = field.getName();
+							String key = mapperFields.containsKey(fieldName)
+									? cursor.getSimpleName() + "#" + fieldName
+									: fieldName;
+							mapperFields.put(key, failure);
 						}
 					}
 				}
@@ -459,7 +472,7 @@ public final class PersistenceAuditSnapshotter {
 				if (d == 0.0d) {
 					return "N:0";
 				}
-				if (Double.isFinite(d) && d == Math.rint(d) && d >= Long.MIN_VALUE && d <= Long.MAX_VALUE) {
+				if (Double.isFinite(d) && d == Math.rint(d) && d >= Long.MIN_VALUE && d < 0x1.0p63) {
 					return "N:" + (long) d;
 				}
 				return "N:" + d;
@@ -680,6 +693,7 @@ public final class PersistenceAuditSnapshotter {
 					} catch (Throwable t) {
 						rethrowIfInvariant(t);
 						log.warn("尾部流式摘要读取字段失败 type={} field={}", value.getClass().getSimpleName(), field.getName(), t);
+						h = mixLong(h, SNAPSHOT_FAILURE_SEQ.incrementAndGet());
 						h = mixDigest(h, formatError(t));
 					}
 				}

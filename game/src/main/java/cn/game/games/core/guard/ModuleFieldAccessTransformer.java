@@ -83,8 +83,10 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 	private static final ClassFile PARSER_CLASS_FILE = ClassFile.of();
 	/** 正在执行安装期重转换统计的线程（隔离并发线程的类加载计数污染） */
 	private volatile Thread installTrackingThread;
-	/** 本轮安装周期内真实完成字节码织入的类计数 */
-	private final java.util.concurrent.atomic.AtomicInteger installWovenCount = new java.util.concurrent.atomic.AtomicInteger();
+	/** 本轮安装周期内真实完成字节码织入的 BasePlayerModule 子类计数 */
+	private final java.util.concurrent.atomic.AtomicInteger installModuleWovenCount = new java.util.concurrent.atomic.AtomicInteger();
+	/** 本轮安装周期内真实完成字节码织入的普通外部类计数 */
+	private final java.util.concurrent.atomic.AtomicInteger installOtherWovenCount = new java.util.concurrent.atomic.AtomicInteger();
 	/** 本轮安装周期内 BasePlayerModule 子类发生解析或织入异常的计数 */
 	private final java.util.concurrent.atomic.AtomicInteger installModuleFailureCount = new java.util.concurrent.atomic.AtomicInteger();
 	/** 本轮安装周期内普通外部类发生解析或织入异常的计数 */
@@ -92,7 +94,8 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 
 	/** 开启本轮安装期真实织入/失败统计并清零计数器 */
 	void beginInstallTracking() {
-		installWovenCount.set(0);
+		installModuleWovenCount.set(0);
+		installOtherWovenCount.set(0);
 		installModuleFailureCount.set(0);
 		installOtherFailureCount.set(0);
 		installTrackingThread = Thread.currentThread();
@@ -103,9 +106,19 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 		installTrackingThread = null;
 	}
 
-	/** 获取本轮安装周期内真实织入的类数 */
+	/** 获取本轮安装周期内真实织入的 BasePlayerModule 子类数 */
+	int getInstallModuleWovenCount() {
+		return installModuleWovenCount.get();
+	}
+
+	/** 获取本轮安装周期内真实织入的普通外部类数 */
+	int getInstallOtherWovenCount() {
+		return installOtherWovenCount.get();
+	}
+
+	/** 获取本轮安装周期内真实织入的总类数（模块子类 + 外部类） */
 	int getInstallWovenCount() {
-		return installWovenCount.get();
+		return installModuleWovenCount.get() + installOtherWovenCount.get();
 	}
 
 	/** 获取本轮安装周期内 BasePlayerModule 子类发生异常的类数 */
@@ -171,7 +184,11 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 			byte[] transformed = classFileFor(loader).transformClass(model, classTransform);
 			if (modified[0]) {
 				if (isTrackedThread) {
-					installWovenCount.incrementAndGet();
+					if (isModuleSubclass) {
+						installModuleWovenCount.incrementAndGet();
+					} else {
+						installOtherWovenCount.incrementAndGet();
+					}
 				}
 				return transformed;
 			}
@@ -281,7 +298,7 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 
 	/**
 	 * 判定目标方法是否需要织入字段访问守卫。
-	 * 跳过静态初始化块、桥接方法及模块子类自身构造器，保留外部类构造器及 {@code lambda$*} 闭包方法体。
+	 * 跳过静态初始化块及桥接方法；保留构造器（运行时守卫已豁免未初始化 this，避免构造器跨模块读写绕过）及 {@code lambda$*} 闭包方法体。
 	 *
 	 * @param method 待检查方法模型
 	 * @param isModuleSubclass 当前类是否为 {@code BasePlayerModule} 子类
@@ -290,9 +307,6 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 	private boolean shouldTransformMethod(MethodModel method, boolean isModuleSubclass) {
 		String methodName = method.methodName().stringValue();
 		if ("<clinit>".equals(methodName)) {
-			return false;
-		}
-		if ("<init>".equals(methodName) && isModuleSubclass) {
 			return false;
 		}
 		int flags = method.flags().flagsMask();

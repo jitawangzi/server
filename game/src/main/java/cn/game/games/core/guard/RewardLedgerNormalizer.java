@@ -252,6 +252,14 @@ public final class RewardLedgerNormalizer {
 			accumulateSingle(rewardInfo, ledger, negativeHandler);
 			return;
 		}
+		if (REWARD_INFO_FULL_NAME.equals(message.getDescriptorForType().getFullName())) {
+			try {
+				accumulateSingle(RewardInfo.parseFrom(message.toByteArray()), ledger, negativeHandler);
+			} catch (com.google.protobuf.InvalidProtocolBufferException e) {
+				log.warn("解析 DynamicMessage 形态的 RewardInfo 失败", e);
+			}
+			return;
+		}
 		Map<Descriptors.FieldDescriptor, Object> allFields = message.getAllFields();
 		for (Map.Entry<Descriptors.FieldDescriptor, Object> entry : allFields.entrySet()) {
 			Descriptors.FieldDescriptor fd = entry.getKey();

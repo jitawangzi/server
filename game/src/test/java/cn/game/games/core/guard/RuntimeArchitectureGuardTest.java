@@ -690,7 +690,11 @@ public class RuntimeArchitectureGuardTest {
 				.build();
 		Map<String, Long> ledger20 = new HashMap<>();
 		RewardLedgerNormalizer.accumulateSingle(full20, ledger20);
-		Assertions.assertEquals(20, ledger20.size(), "RewardLedgerNormalizer 必须覆盖全部 20 个 RewardInfo 子字段");
+		List<com.google.protobuf.Descriptors.FieldDescriptor> protoFields = RewardInfo.getDescriptor().getFields();
+		Assertions.assertEquals(protoFields.size(), ledger20.size(),
+				"RewardLedgerNormalizer 覆盖数必须与 RewardInfo.proto 全量字段数一致: "
+						+ protoFields.stream().map(com.google.protobuf.Descriptors.FieldDescriptor::getName).toList());
+		Assertions.assertEquals(20, protoFields.size(), "RewardMsg.proto RewardInfo 当前应为 20 个子字段");
 
 		Player player = SandboxExecutionGuard.acquireSandboxPlayer(GUARD_TEST_PLAYER_ID, 0x0b);
 		try {
@@ -3124,5 +3128,72 @@ public class RuntimeArchitectureGuardTest {
 		@Override
 		public void handleEvent(PlayerEvent event) {
 		}
+	}
+
+	@Test
+	void testRound11And12RuntimeRegressions() throws Exception {
+		// 1) PlayerWriteGuard.begin(null) 明确抛出 NullPointerException（而非延迟到 getPlayerId）
+		NullPointerException npe = Assertions.assertThrows(NullPointerException.class,
+				() -> cn.game.games.net.game.helper.PlayerWriteGuard.begin(null));
+		Assertions.assertEquals("player must not be null", npe.getMessage());
+
+		// 2) formatTypedMapKey: 0x1.0p63 (9223372036854775808.0d) 不得与 Long.MAX_VALUE 碰撞
+		java.lang.reflect.Method formatKey = PersistenceAuditSnapshotter.class.getDeclaredMethod(
+				"formatTypedMapKey", Object.class, int.class, java.util.IdentityHashMap.class);
+		formatKey.setAccessible(true);
+		String longMaxKey = (String) formatKey.invoke(null, Long.MAX_VALUE, 1, new java.util.IdentityHashMap<>());
+		String pow63Key = (String) formatKey.invoke(null, 0x1.0p63, 1, new java.util.IdentityHashMap<>());
+		Assertions.assertNotEquals(longMaxKey, pow63Key, "0x1.0p63 不得饱和为 Long.MAX_VALUE 与之发生键碰撞");
+
+		// 3) SnapshotFailure 字符串化包含递增唯一 seq，两次相同异常文本绝不相等
+		Class<?> failureCls = Class.forName(PersistenceAuditSnapshotter.class.getName() + "$SnapshotFailure");
+		java.lang.reflect.Constructor<?> failureCtor = failureCls.getDeclaredConstructor(String.class);
+		failureCtor.setAccessible(true);
+		Object f1 = failureCtor.newInstance("IllegalAccessException: boom");
+		Object f2 = failureCtor.newInstance("IllegalAccessException: boom");
+		Assertions.assertNotEquals(f1, f2);
+		Assertions.assertNotEquals(String.valueOf(f1), String.valueOf(f2),
+				"SnapshotFailure.toString() 必须携带唯一序号防止键/摘要碰撞");
+
+		// 4) DynamicMessage 形态的 RewardInfo 必须被 RewardLedgerNormalizer 正确归一化
+		RewardInfo rawInfo = RewardInfo.newBuilder()
+				.setAsset(AssetInfo.newBuilder().setId(Asset.gold.ID).setCount(77).build())
+				.build();
+		com.google.protobuf.DynamicMessage dynMsg = com.google.protobuf.DynamicMessage.parseFrom(
+				RewardInfo.getDescriptor(), rawInfo.toByteArray());
+		Map<String, Long> dynLedger = RewardLedgerNormalizer.extractFromMessage(dynMsg, null);
+		Assertions.assertEquals(1, dynLedger.size(), "DynamicMessage 形态 RewardInfo 必须入账");
+		Assertions.assertEquals(77L, dynLedger.values().iterator().next());
+
+		// 5) 非零 errorCode 结束时若存在伪造 RewardPush，仍须触发 REWARD_RESPONSE_EXCEEDS_LEDGER
+		InProcessAcceptanceKit.ensureHandlerRegistered(0x15, ShopHandler::new);
+		GameBaseHandler shopHandler = (GameBaseHandler) DispatcherImpl.getModuleHandlers().get(0x15);
+		Player player = SandboxExecutionGuard.acquireSandboxPlayer(GUARD_TEST_PLAYER_ID + 11, 0x0b);
+		try {
+			IProtocol<?> bizProto = new ProtobufProtocol(PbProtocol.ItemUseRequest_0b000003,
+					ItemUseRequest_0b000003.getDefaultInstance(), 11);
+			RewardInfo forged = RewardInfo.newBuilder()
+					.setAsset(AssetInfo.newBuilder().setId(Asset.gold.ID).setCount(50).build()).build();
+			byte[] pushBytes = cn.game.protocol.protobuf.RewardMsg.RewardPush_55000501.newBuilder()
+					.addRewards(forged).build().toByteArray();
+			RequestInvariantAuditor.RequestAuditSession session =
+					RequestInvariantAuditor.beginRequest(shopHandler, player, bizProto);
+			RequestInvariantAuditor.markInvokerEntered(true);
+			RequestInvariantAuditor.recordOutboundPacket(player.getPlayerId(), PbProtocol.RewardPush_55000501, 0, pushBytes, 0);
+			RequestInvariantAuditor.recordOutboundPacket(player.getPlayerId(), PbProtocol.PlayerErrorPush_01000099, 0, new byte[0], 1001);
+			ArchitectureInvariantError err = Assertions.assertThrows(ArchitectureInvariantError.class,
+					() -> RequestInvariantAuditor.endRequestAndVerify(session, null));
+			Assertions.assertEquals(RequestInvariantAuditor.CODE_REWARD_EXCEEDS_LEDGER, err.getInvariantCode(),
+					"非零 errorCode 请求中若已发送伪造 RewardPush，仍须触发超发告警");
+		} finally {
+			SandboxExecutionGuard.releaseSandboxPlayer(player);
+		}
+
+		// 6) ModuleFieldAccessTransformer 独立计数 moduleWovenCount / otherWovenCount
+		ModuleFieldAccessTransformer tx = new ModuleFieldAccessTransformer();
+		tx.beginInstallTracking();
+		Assertions.assertEquals(0, tx.getInstallModuleWovenCount());
+		Assertions.assertEquals(0, tx.getInstallOtherWovenCount());
+		tx.endInstallTracking();
 	}
 }

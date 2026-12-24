@@ -165,6 +165,8 @@ public class ServerContext {
 		checkServerId(serverId);
 	}
 
+	private volatile RuntimeException runModeInitError;
+
 	public RunMode getRunMode() {
 		if (!runModeInitialized) {
 			synchronized (this) {
@@ -172,6 +174,10 @@ public class ServerContext {
 					initRunModeFromEnvironment();
 				}
 			}
+		}
+		RuntimeException initError = runModeInitError;
+		if (initError != null) {
+			throw initError;
 		}
 		return runMode;
 	}
@@ -197,10 +203,17 @@ public class ServerContext {
 			}
 		}
 		// 跳过空白字符串以防误抛 IllegalArgumentException；未配置时维持既有运行模式（启动默认 PRODUCTION）
-		if (mode != null && !mode.trim().isBlank()) {
-			this.runMode = RunMode.valueOf(mode.trim().toUpperCase(Locale.ROOT));
+		try {
+			if (mode != null && !mode.trim().isBlank()) {
+				this.runMode = RunMode.valueOf(mode.trim().toUpperCase(Locale.ROOT));
+			}
+			this.runModeInitError = null;
+			this.runModeInitialized = true;
+		} catch (IllegalArgumentException e) {
+			this.runModeInitError = e;
+			this.runModeInitialized = true;
+			throw e;
 		}
-		this.runModeInitialized = true;
 	}
 
 	public boolean isPressureDev() {

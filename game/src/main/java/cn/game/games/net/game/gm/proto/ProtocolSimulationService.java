@@ -233,8 +233,17 @@ public class ProtocolSimulationService {
 					try {
 						traceBuilder = RequestTraceService.getInstance().beginForcedTrace(playerId, finalMsgId, finalMsgName, req.getSeq());
 					} catch (Throwable t) {
-						log.warn("开启强制Trace录制异常 playerId={}", playerId, t);
-						warnings.add("开启强制Trace失败: " + t.getMessage());
+						cn.game.core.guard.ArchitectureInvariantError found = cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
+						if (found != null) {
+							log.error("开启强制Trace触发架构不变量违背 playerId={} msg={} code={}",
+									playerId, finalMsgName, found.getInvariantCode(), found);
+							invariantError = found;
+							executionException = invariantError;
+							finalErrorCode = ErrorMsgEnum.unknown.getId();
+						} else {
+							log.warn("开启强制Trace录制异常 playerId={}", playerId, t);
+							warnings.add("开启强制Trace失败: " + t.getMessage());
+						}
 					}
 				}
 
@@ -319,9 +328,14 @@ public class ProtocolSimulationService {
 				if (invariantError != null) {
 					future.completeExceptionally(invariantError);
 				} else {
-					Map<String, Object> outcome = assembleOutcome(playerId, finalMsgId, finalMsgName, req.getSeq(),
-							finalReqMessage, captureSession, finalErrorCode, executionException, traceRecord, diffList, warnings, elapsedMs(invokeStartNs));
-					future.complete(outcome);
+					try {
+						Map<String, Object> outcome = assembleOutcome(playerId, finalMsgId, finalMsgName, req.getSeq(),
+								finalReqMessage, captureSession, finalErrorCode, executionException, traceRecord, diffList, warnings, elapsedMs(invokeStartNs));
+						future.complete(outcome);
+					} catch (Throwable assembleErr) {
+						log.error("模拟发包结果组装异常 playerId={} msg={}", playerId, finalMsgName, assembleErr);
+						future.completeExceptionally(assembleErr);
+					}
 				}
 			}
 		});

@@ -11,7 +11,6 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -153,48 +152,45 @@ public final class FrozenBaselineStore {
 		Map<String, Set<String>> approvedExemptRules = new LinkedHashMap<>();
 		List<ApprovedExemptEntry> approvedExemptEntries = new ArrayList<>();
 		JsonNode exemptsNode = root.get("approvedExempts");
-		if (exemptsNode != null) {
-			if (!exemptsNode.isArray()) {
-				throw new IllegalStateException("静态架构冻结基线 approvedExempts 必须为数组: " + source);
+		if (exemptsNode == null || !exemptsNode.isArray()) {
+			throw new IllegalStateException("静态架构冻结基线缺少 approvedExempts 数组或类型非法: " + source);
+		}
+		for (int i = 0; i < exemptsNode.size(); i++) {
+			JsonNode item = exemptsNode.get(i);
+			if (item == null || !item.isObject()) {
+				throw new IllegalStateException("静态架构冻结基线 approvedExempts 条目不是对象 index=" + i);
 			}
-			for (int i = 0; i < exemptsNode.size(); i++) {
-				JsonNode item = exemptsNode.get(i);
-				if (item == null || !item.isObject()) {
-					throw new IllegalStateException("静态架构冻结基线 approvedExempts 条目不是对象 index=" + i);
-				}
-				rejectUnknownFields(item, ALLOWED_EXEMPT_FIELDS, "approvedExempts", i, source);
-				String ownerClass = requireNonBlankNoWildcard(item, "ownerClass", i);
-				String memberSignature = requireNonBlankNoWildcard(item, "memberSignature", i);
-				String reason = requireNonBlank(item, "reason", i);
-				if (reason.length() < 10
-						|| ArchitectureBytecodeScanner.PLACEHOLDER_EXEMPT_REASONS.contains(reason.toLowerCase(Locale.ROOT))) {
-					throw new IllegalStateException("静态架构冻结基线 approvedExempts reason 至少 10 个有效字符且禁止占位套话 index=" + i);
-				}
-				JsonNode rulesNode = item.get("rules");
-				if (rulesNode == null || !rulesNode.isArray() || rulesNode.isEmpty()) {
-					throw new IllegalStateException("静态架构冻结基线 approvedExempts rules 必须为非空数组 index=" + i);
-				}
-				Set<String> allowedRules = new LinkedHashSet<>();
-				for (int j = 0; j < rulesNode.size(); j++) {
-					JsonNode ruleNode = rulesNode.get(j);
-					if (ruleNode == null || !ruleNode.isTextual() || ruleNode.asText().trim().isBlank()) {
-						throw new IllegalStateException("静态架构冻结基线 approvedExempts rules 元素不能为空 index=" + i + ", ruleIndex=" + j);
-					}
-					String ruleName = ruleNode.asText().trim();
-					if (ruleName.contains("*")) {
-						throw new IllegalStateException("静态架构冻结基线 approvedExempts rules 禁止通配符 index=" + i + ", value=" + ruleName);
-					}
-					if (!ArchitectureBytecodeScanner.KNOWN_EXEMPT_RULES.contains(ruleName)) {
-						throw new IllegalStateException("静态架构冻结基线 approvedExempts rules 包含未知规则 index=" + i + ", value=" + ruleName);
-					}
-					allowedRules.add(ruleName);
-				}
-				String allowKey = ownerClass + "|" + memberSignature;
-				if (approvedExemptRules.putIfAbsent(allowKey, allowedRules) != null) {
-					throw new IllegalStateException("静态架构冻结基线 approvedExempts 存在重复键: " + allowKey);
-				}
-				approvedExemptEntries.add(new ApprovedExemptEntry(ownerClass, memberSignature, List.copyOf(allowedRules), reason));
+			rejectUnknownFields(item, ALLOWED_EXEMPT_FIELDS, "approvedExempts", i, source);
+			String ownerClass = requireNonBlankNoWildcard(item, "ownerClass", i);
+			String memberSignature = requireNonBlankNoWildcard(item, "memberSignature", i);
+			String reason = requireNonBlank(item, "reason", i);
+			if (ArchitectureBytecodeScanner.isWeakExemptReason(reason)) {
+				throw new IllegalStateException("静态架构冻结基线 approvedExempts reason 至少 10 个有效字符且禁止占位套话 index=" + i);
 			}
+			JsonNode rulesNode = item.get("rules");
+			if (rulesNode == null || !rulesNode.isArray() || rulesNode.isEmpty()) {
+				throw new IllegalStateException("静态架构冻结基线 approvedExempts rules 必须为非空数组 index=" + i);
+			}
+			Set<String> allowedRules = new LinkedHashSet<>();
+			for (int j = 0; j < rulesNode.size(); j++) {
+				JsonNode ruleNode = rulesNode.get(j);
+				if (ruleNode == null || !ruleNode.isTextual() || ruleNode.asText().trim().isBlank()) {
+					throw new IllegalStateException("静态架构冻结基线 approvedExempts rules 元素不能为空 index=" + i + ", ruleIndex=" + j);
+				}
+				String ruleName = ruleNode.asText().trim();
+				if (ruleName.contains("*")) {
+					throw new IllegalStateException("静态架构冻结基线 approvedExempts rules 禁止通配符 index=" + i + ", value=" + ruleName);
+				}
+				if (!ArchitectureBytecodeScanner.KNOWN_EXEMPT_RULES.contains(ruleName)) {
+					throw new IllegalStateException("静态架构冻结基线 approvedExempts rules 包含未知规则 index=" + i + ", value=" + ruleName);
+				}
+				allowedRules.add(ruleName);
+			}
+			String allowKey = ownerClass + "|" + memberSignature;
+			if (approvedExemptRules.putIfAbsent(allowKey, allowedRules) != null) {
+				throw new IllegalStateException("静态架构冻结基线 approvedExempts 存在重复键: " + allowKey);
+			}
+			approvedExemptEntries.add(new ApprovedExemptEntry(ownerClass, memberSignature, List.copyOf(allowedRules), reason));
 		}
 		return new FrozenBaselineStore(map, approvedExemptRules, approvedExemptEntries);
 	}
@@ -270,7 +266,7 @@ public final class FrozenBaselineStore {
 	 * @return 比对结果（含超限新增违规列表与可收紧基线提示列表）
 	 */
 	public ComparisonResult compare(List<ArchViolation> actualViolations) {
-		Map<String, Integer> actualCounts = new HashMap<>();
+		Map<String, Integer> actualCounts = new java.util.TreeMap<>();
 		Map<String, ArchViolation> sampleByKey = new HashMap<>();
 		if (actualViolations != null) {
 			for (ArchViolation violation : actualViolations) {

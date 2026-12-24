@@ -370,6 +370,22 @@ public final class RequestInvariantAuditor {
 			}
 			String msgName = PbProtocol.idNameMap != null ? PbProtocol.idNameMap.get(msgId) : null;
 			if (msgName != null && msgName.contains("Push_")) {
+				if (data != null && data.length > 0) {
+					Message pushMsg = parseMessage(msgId, data);
+					if (pushMsg != null && RewardLedgerNormalizer.hasAnyRewardInfoField(pushMsg.getDescriptorForType())) {
+						Map<String, Long> pushed = RewardLedgerNormalizer.extractFromMessage(
+								pushMsg,
+								(key, count) -> handleViolation(
+										session,
+										CODE_REWARD_NEGATIVE_COUNT,
+										"source=CUSTOM_PUSH, msg=" + msgName + "(" + HexUtil.toHexString(msgId) + ")"
+												+ ", rewardKey=" + key + ", count=" + count));
+						for (Map.Entry<String, Long> entry : pushed.entrySet()) {
+							session.totalOutboundNotifiedLedger.merge(
+									entry.getKey(), entry.getValue(), RewardLedgerNormalizer::saturatedSum);
+						}
+					}
+				}
 				return;
 			}
 			if (msgName != null && msgName.contains("Response")) {
@@ -429,6 +445,8 @@ public final class RequestInvariantAuditor {
 										+ ", errorCode=" + session.lastErrorCode
 										+ ", creditedLedger=" + session.totalCreditedLedger);
 					}
+					// 即使请求以非零错误码结束，仍须校验伪造/超发奖励推送不得突破入账总额
+					verifyOutboundNotExceedCredited(session);
 					return;
 				}
 				verifyRewardConservation(session);
@@ -617,25 +635,7 @@ public final class RequestInvariantAuditor {
 		if (session.rewardAuditExempt) {
 			return;
 		}
-		// 无论是否捕获到业务 Response，出站总通知量（Response + RewardPush/RewardShowPush）不得超过权威入账总额
-		for (Map.Entry<String, Long> entry : session.totalOutboundNotifiedLedger.entrySet()) {
-			String key = entry.getKey();
-			long notifiedCount = entry.getValue() != null ? entry.getValue() : 0L;
-			long creditedCount = session.totalCreditedLedger.getOrDefault(key, 0L);
-			if (notifiedCount > creditedCount) {
-				String msgInfo = session.responseCaptured
-						? String.join(",", session.responseMsgLabels)
-						: HexUtil.toHexString(session.msgId);
-				handleViolation(
-						session,
-						CODE_REWARD_EXCEEDS_LEDGER,
-						"msg=" + msgInfo
-								+ ", rewardKey=" + key
-								+ ", outboundNotifiedCount=" + notifiedCount
-								+ ", responseCount=" + session.responseRewardLedger.getOrDefault(key, 0L)
-								+ ", creditedCount=" + creditedCount);
-			}
-		}
+		verifyOutboundNotExceedCredited(session);
 		if (!session.responseCaptured) {
 			return;
 		}
@@ -657,6 +657,31 @@ public final class RequestInvariantAuditor {
 								+ ", omittedRewards=" + omitted
 								+ ", unnotifiedDirectLedger=" + session.unnotifiedDirectLedger
 								+ ", responseRewardLedger=" + session.responseRewardLedger);
+			}
+		}
+	}
+
+	private static void verifyOutboundNotExceedCredited(RequestAuditSession session) {
+		if (session.rewardAuditExempt) {
+			return;
+		}
+		// 无论是否捕获到业务 Response 或是否以非零错误码结束，出站总通知量（Response + RewardPush/RewardShowPush + 含奖励自定义 Push）不得超过权威入账总额
+		for (Map.Entry<String, Long> entry : session.totalOutboundNotifiedLedger.entrySet()) {
+			String key = entry.getKey();
+			long notifiedCount = entry.getValue() != null ? entry.getValue() : 0L;
+			long creditedCount = session.totalCreditedLedger.getOrDefault(key, 0L);
+			if (notifiedCount > creditedCount) {
+				String msgInfo = session.responseCaptured
+						? String.join(",", session.responseMsgLabels)
+						: HexUtil.toHexString(session.msgId);
+				handleViolation(
+						session,
+						CODE_REWARD_EXCEEDS_LEDGER,
+						"msg=" + msgInfo
+								+ ", rewardKey=" + key
+								+ ", outboundNotifiedCount=" + notifiedCount
+								+ ", responseCount=" + session.responseRewardLedger.getOrDefault(key, 0L)
+								+ ", creditedCount=" + creditedCount);
 			}
 		}
 	}

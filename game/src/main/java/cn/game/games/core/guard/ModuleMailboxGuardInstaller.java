@@ -118,6 +118,7 @@ public final class ModuleMailboxGuardInstaller {
 				}
 				RetransformResult result;
 				int wovenCount;
+				int moduleWovenCount;
 				int moduleFailureCount;
 				int otherFailureCount;
 				transformer.beginInstallTracking();
@@ -125,6 +126,7 @@ public final class ModuleMailboxGuardInstaller {
 					result = retransformLoadedModuleSubclasses(inst);
 				} finally {
 					wovenCount = transformer.getInstallWovenCount();
+					moduleWovenCount = transformer.getInstallModuleWovenCount();
 					moduleFailureCount = transformer.getInstallModuleFailureCount();
 					otherFailureCount = transformer.getInstallOtherFailureCount();
 					transformer.endInstallTracking();
@@ -133,14 +135,14 @@ public final class ModuleMailboxGuardInstaller {
 				attempted = true;
 				waitingBackoff = false;
 				boolean allFailedByException = result.candidateCount > 0 && result.succeededCount == 0;
-				// 仅在 BasePlayerModule 子类自身发生转换异常且真实织入数为 0 时判定熔断，避免早启动期单个无关业务类解析异常误卸载整个守卫
-				boolean allRelevantFailedInTransform = moduleFailureCount > 0 && wovenCount == 0;
+				// 仅在 BasePlayerModule 子类自身发生转换异常且真实模块子类织入数为 0 时判定熔断，避免外部类织入成功或解析异常误判
+				boolean allRelevantFailedInTransform = moduleFailureCount > 0 && moduleWovenCount == 0;
 				if (allFailedByException || allRelevantFailedInTransform) {
 					inst.removeTransformer(transformer);
 					registeredTransformer = null;
 					HotUpdateInstrumentationBridge.setPostCaptureRetransformPredicate(null);
-					log.warn("模块串行域字节码守卫重转换全部失败，已移除转换器 candidates={} succeeded={} failed={} woven={} moduleFailures={} otherFailures={}",
-							result.candidateCount, result.succeededCount, result.failedCount, wovenCount, moduleFailureCount, otherFailureCount);
+					log.warn("模块串行域字节码守卫重转换全部失败，已移除转换器 candidates={} succeeded={} failed={} woven={} moduleWoven={} moduleFailures={} otherFailures={}",
+							result.candidateCount, result.succeededCount, result.failedCount, wovenCount, moduleWovenCount, moduleFailureCount, otherFailureCount);
 					return false;
 				}
 				instrumented = true;
@@ -258,7 +260,12 @@ public final class ModuleMailboxGuardInstaller {
 			String pid = Long.toString(ProcessHandle.current().pid());
 			vm = VirtualMachine.attach(pid);
 			vm.loadAgent(agentJar.toAbsolutePath().toString());
-			return new AttachProbeResult(DynamicGuardAgentBridge.getInstrumentation(), false);
+			Instrumentation attached = DynamicGuardAgentBridge.getInstrumentation();
+			if (attached == null) {
+				log.warn("动态自挂载 Agent 返回但 Instrumentation 为空（可能存在类加载器隔离），按永久失败降级");
+				return new AttachProbeResult(null, true);
+			}
+			return new AttachProbeResult(attached, false);
 		} catch (Throwable t) {
 			boolean permanent = isPermanentAttachFailure(t);
 			log.warn("动态自挂载架构守卫 Agent 失败 permanent={}，可能受 -Djdk.attach.allowAttachSelf 限制", permanent, t);

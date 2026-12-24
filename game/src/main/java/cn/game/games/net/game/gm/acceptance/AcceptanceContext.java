@@ -267,9 +267,10 @@ public class AcceptanceContext {
         if (arrangeSuccess) {
             // 阶段 SUT_ACT：非邮箱线程通过 supplyUnbound 临时解绑驱动作用域以严格等待真实邮箱执行
             try {
+                Long currentEntityId = cn.game.core.guard.MailboxExecutionScope.currentEntityId();
                 boolean isMailboxThread = sandboxPlayer != null
-                        && cn.game.core.execute.MailboxProcessor.currentEntityId() != null
-                        && cn.game.core.execute.MailboxProcessor.currentEntityId().longValue() == sandboxPlayer.getPlayerId();
+                        && currentEntityId != null
+                        && currentEntityId.longValue() == sandboxPlayer.getPlayerId();
                 invokeResult = isMailboxThread
                         ? sutAct.get()
                         : cn.game.core.guard.MailboxExecutionScope.supplyUnbound(sutAct);
