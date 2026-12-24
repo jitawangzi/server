@@ -998,4 +998,53 @@ public class LogContextAndJsonLayoutTest {
 		Assertions.assertEquals("access_key:AKIA***MPLE", cn.game.util.RedisUtil.maskKey("access_key:AKIAIOSFODNN7EXAMPLE"));
 		Assertions.assertEquals("ACCESS_KEY_ID_AKIA***MPLE", cn.game.util.RedisUtil.maskKey("ACCESS_KEY_ID_AKIAIOSFODNN7EXAMPLE"));
 	}
+
+	@Test
+	public void testRound30RedactionAndLazyRedisMaskKey() {
+		// 1. RedisUtil 懒惰前缀：从首个敏感词开始脱敏整段尾部
+		Assertions.assertEquals("TOKEN:abc1***7654", cn.game.util.RedisUtil.maskKey("TOKEN:abc123456:SESSION:xyz987654"));
+		Assertions.assertEquals("SESSION_ID_secr***r456", cn.game.util.RedisUtil.maskKey("SESSION_ID_secretValue123_TOKEN_other456"));
+		Assertions.assertEquals("PASSPORT_SESSION_tok1***_abc", cn.game.util.RedisUtil.maskKey("PASSPORT_SESSION_tok1234567890_session_abc"));
+
+		// 2. 空格下标、2/3 层转义 Auth 与数组
+		Assertions.assertEquals("token[***]=***", LogContext.maskSensitiveText("token[foo bar]=mysecret123"));
+		Assertions.assertEquals(
+				"authorization=\\\\\"OAuth ***\\\\\"",
+				LogContext.maskSensitiveText("authorization=\\\\\"OAuth oauth_token=\\\\\"dblTok\\\\\"\\\\\""));
+		Assertions.assertEquals(
+				"authorization=\\\\\\\"OAuth ***\\\\\\\"",
+				LogContext.maskSensitiveText("authorization=\\\\\\\"OAuth oauth_token=\\\\\\\"triTok\\\\\\\"\\\\\\\""));
+		Assertions.assertEquals("token=[\\\\\"***\\\\\"]", LogContext.maskSensitiveText("token=[\\\\\"tok1\\\\\",\\\\\"tok2\\\\\"]"));
+		Assertions.assertEquals("token=[\\\\\\\"***\\\\\\\"]", LogContext.maskSensitiveText("token=[\\\\\\\"tok1\\\\\\\",\\\\\\\"tok2\\\\\\\"]"));
+
+		// 3. 515 项数组与超长/短编码 Bearer
+		StringBuilder bigList = new StringBuilder("token=[");
+		for (int i = 0; i < 515; i++) {
+			if (i > 0) {
+				bigList.append(',');
+			}
+			bigList.append("\"t").append(i).append('"');
+		}
+		bigList.append(']');
+		Assertions.assertEquals("token=[\"***\"]", LogContext.maskSensitiveText(bigList.toString()));
+		Assertions.assertEquals("Bearer ***", LogContext.maskSensitiveText("Bearer " + "a%2B".repeat(600)));
+		Assertions.assertEquals("Bearer%20***", LogContext.maskSensitiveText("Bearer%20ab%2Bcd%2Bef%2Bgh"));
+		Assertions.assertEquals("Bearer short", LogContext.maskSensitiveText("Bearer short"));
+
+		// 4. 边界符、混合键引号、plain list 转义/嵌套、OAuth 分号、%3a%252f 预过滤与复数键名
+		Assertions.assertEquals("a%2BBearer%20***", LogContext.maskSensitiveText("a%2BBearer%20abcdefghijklmno123"));
+		Assertions.assertEquals(
+				"t%3F***",
+				LogContext.maskSensitiveText("t%3FeyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"));
+		Assertions.assertEquals("%22token%22=\"***\"", LogContext.maskSensitiveText("%22token%22=\"mysecret123\""));
+		Assertions.assertEquals("token=[***]", LogContext.maskSensitiveText("token=[tok1\\]more, tok2]"));
+		Assertions.assertEquals("token=[***]", LogContext.maskSensitiveText("token=[sec[1], sec2]"));
+		Assertions.assertEquals(
+				"Authorization: OAuth ***",
+				LogContext.maskSensitiveText("Authorization: OAuth oauth_token=\"tokSemi\"; oauth_signature=\"sigSemi\""));
+		Assertions.assertTrue(LogContext.mayContainSensitiveData("http%3a%252f%252fuser%3apass@host"));
+		Assertions.assertEquals("http%3a%252f%252fuser%3a***@host", LogContext.maskSensitiveText("http%3a%252f%252fuser%3apass@host"));
+		Assertions.assertEquals("tokens=[\"***\"]", LogContext.maskSensitiveText("tokens=[\"tok1\",\"tok2\"]"));
+		Assertions.assertEquals("cookies=\"***\"", LogContext.maskSensitiveText("cookies=\"sid=abc123\""));
+	}
 }

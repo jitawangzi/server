@@ -77,7 +77,9 @@ public class AndroidWechatPayOrderProcessor extends BasePayOrderProcessor{
             payOrder.setPaymentOrderProto(newBuilder.build()) ; 
 			return payOrder;
         }).onFailure(e -> {
-			log.error("Error creating Wechat pay order", e);
+			log.error("Error creating Wechat pay order errClass={}\n{}",
+					e != null ? e.getClass().getName() : "",
+					cn.game.util.log.LogContext.formatMaskedThrowable(e));
         });
     }
 }

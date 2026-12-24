@@ -99,7 +99,8 @@ public class VertxRPCService<T> extends AbstractMessageHandlerService implements
 							log.error("Error invoking RPC method", r.cause());
 							int code = !invocationStarted.get() && r.cause() instanceof TaskNotExecutedException
 									? ErrorMsgEnum.system_overload.getId() : ReplyFailure.ERROR.toInt();
-							message.fail(code, LogContext.maskSensitiveText(r.cause().getMessage()));
+							String causeMsg = r.cause().getMessage();
+							message.fail(code, causeMsg != null ? LogContext.maskSensitiveText(causeMsg) : "");
 						}
 					} else {
 						String errString = "";

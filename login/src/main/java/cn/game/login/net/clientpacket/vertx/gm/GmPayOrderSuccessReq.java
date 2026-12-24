@@ -66,7 +66,7 @@ public class GmPayOrderSuccessReq implements BaseVertxHandler {
         }
         if (Boolean.TRUE.equals(payOrder.getIsDeliver())){
             result.put("result","order has pay");
-            log.error(String.format("该订单已完成，不可再次补单 payOrder:%s",payOrder.toString()));
+            log.error("该订单已完成，不可再次补单 payOrder:{}", payOrder);
             response.end(result.toString());
             return;
         }
@@ -93,7 +93,7 @@ public class GmPayOrderSuccessReq implements BaseVertxHandler {
                              payOrder.setCompleteDate(DateUtil.nowDateStr());
                              payOrder.setCompleteTime(DateUtil.nowTimeStr()) ;
                          }
-                         log.info(String.format("补单成功 payOrder:%s", payOrder.toString()));
+                         log.info("补单成功 payOrder:{}", payOrder);
                          payOrder.setPayState((byte) 2);
                          payOrder.setPayDate(DateUtil.nowDateStr());
                          payOrder.setPayTime(DateUtil.nowTimeStr()) ;
@@ -116,7 +116,8 @@ public class GmPayOrderSuccessReq implements BaseVertxHandler {
                  }
              }).onFailure(err -> {
                  try (cn.game.util.log.LogContext.Scope s = logSnap.attach()) {
-                     log.warn("人工补单发货或订单合并未确认 orderId={} errClass={} err={}\n{}", id,
+                     log.warn("人工补单发货或订单合并未确认 orderId={} errClass={} err={}\n{}",
+                             cn.game.login.net.clientpacket.vertx.VertxRouterConfig.sanitizeForLog(id),
                              err != null ? err.getClass().getName() : "",
                              err != null ? cn.game.util.log.LogContext.maskSensitiveText(err.getMessage()) : "",
                              cn.game.util.log.LogContext.formatMaskedThrowable(err));

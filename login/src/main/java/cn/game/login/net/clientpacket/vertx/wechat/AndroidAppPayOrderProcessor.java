@@ -48,7 +48,9 @@ public class AndroidAppPayOrderProcessor extends BasePayOrderProcessor{
 			mapper.insert(payOrder);
 			return payOrder;
 		}).onFailure(e -> {
-			log.error("", e);
+			log.error("Error creating Android app pay order errClass={}\n{}",
+					e != null ? e.getClass().getName() : "",
+					cn.game.util.log.LogContext.formatMaskedThrowable(e));
         });
     }
 }
