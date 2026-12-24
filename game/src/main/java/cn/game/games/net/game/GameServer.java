@@ -467,28 +467,42 @@ public class GameServer implements GameServerMBean {
 	}
 
 	public void shutdown() {
-		cn.game.games.core.runtime.RuntimeIdentity.stop();
-		cn.game.games.net.game.gm.web.GmWebConsoleServer.getInstance().stop();
+		final long shutdownDeadlineNs = System.nanoTime() + TimeUnit.SECONDS.toNanos(50); // 预留 10s 给 finally 刷盘，避免触发外部 SHUTDOWN_TIMEOUT_SEC(60s) SIGKILL
 		StopWatch stopWatch = new StopWatch();
 		stopWatch.start();
-//		log.info("Game Server starts to shutdown ...");
 		LoggerType.Stdout.logger.info("Game Server starts to shutdown ...");
 		// 关闭模式下，缩短远程调用的超时时间
-		Config.remoteCallTimeOut = 5; 
+		Config.remoteCallTimeOut = 5;
 		try {
+			try {
+				cn.game.util.log.Log4j2ApolloLoader.prepareShutdown();
+			} catch (Throwable e) {
+				LoggerType.Stdout.logger.error("Log4j2ApolloLoader prepareShutdown fail", e);
+			}
+			try {
+				cn.game.games.core.runtime.RuntimeIdentity.stop();
+			} catch (Throwable e) {
+				LoggerType.Stdout.logger.error("RuntimeIdentity stop fail", e);
+			}
+			try {
+				cn.game.games.net.game.gm.web.GmWebConsoleServer.getInstance().stop();
+			} catch (Throwable e) {
+				LoggerType.Stdout.logger.error("GmWebConsoleServer stop fail", e);
+			}
 			// 通知玩家退出
 			GameClientManager.getInstance().notifyLogoutAllClients();
 			stopWatch.split();
 			LoggerType.Stdout.logger.info("Game Server notifyLogoutAllClients complete, use time {} ms", stopWatch.getSplitTime());
 			try {
 				// 关闭websocket服务
-				AsyncUtils.await(VxHolder.vertx.undeploy(wsVerticle));
+				long remSec = Math.max(1L, Math.min(10L, remainingShutdownSeconds(shutdownDeadlineNs)));
+				AsyncUtils.await(VxHolder.vertx.undeploy(wsVerticle), remSec, TimeUnit.SECONDS);
 			} catch (Exception e) {
 				LoggerType.Stdout.logger.error("undeploy wsVerticle fail", e);
 			}
 			stopWatch.split();
 			LoggerType.Stdout.logger.info("Game Server undeploy wsVerticle complete, use time {} ms", stopWatch.getSplitTime());
-			TaskManager.getInstance().shutdown();
+			TaskManager.getInstance().shutdown(Math.max(1L, Math.min(15L, remainingShutdownSeconds(shutdownDeadlineNs))));
 			stopWatch.split();
 			LoggerType.Stdout.logger.info("TaskManager shutdown complete, use time {} ms", stopWatch.getSplitTime());
 
@@ -498,8 +512,6 @@ public class GameServer implements GameServerMBean {
 
 			LoggerType.Stdout.logger.info("start storeAllPlayers on shutdown");
 			// 同步存储所有玩家的数据
-//			Config.remoteCallTimeOut = Config.shutdownWaitTimeSeconds;
-//			setDataServerSyncDefault();
 			GameClientManager.getInstance().storeAllPlayers();
 			stopWatch.split();
 			LoggerType.Stdout.logger.info("Game Server storeAllPlayers complete, use time {} ms", stopWatch.getSplitTime());
@@ -508,7 +520,7 @@ public class GameServer implements GameServerMBean {
 			
 			// 关闭系统服务
 			try {
-				SpringContextLoader.getContext().close();
+				SpringContextLoader.close();
 			} catch (Throwable e) {
 				LoggerType.Stdout.logger.error("close SpringContext fail on shutdown", e);
 			}
@@ -527,7 +539,8 @@ public class GameServer implements GameServerMBean {
 			}
 			LoggerType.Stdout.logger.info("start close vertx on shutdown");
 			if (VxHolder.vertx != null) {
-				AsyncUtils.await(VxHolder.vertx.close(), 45, TimeUnit.SECONDS); // 低于 SHUTDOWN_TIMEOUT_SEC(60s)，确保 finally 中 LogManager.shutdown() 与 teFlush() 执行
+				long remSec = Math.max(1L, Math.min(20L, remainingShutdownSeconds(shutdownDeadlineNs)));
+				AsyncUtils.await(VxHolder.vertx.close(), remSec, TimeUnit.SECONDS); // 受共享 50s deadline 约束，确保 finally 中 LogManager.shutdown() 与 teFlush() 执行
 			}
 			stopWatch.split();
 			LoggerType.Stdout.logger.info("close vertx complete, use time {} ms", stopWatch.getSplitTime());
@@ -547,6 +560,14 @@ public class GameServer implements GameServerMBean {
 			LogManager.shutdown(); // 确保无论停服是否异常都刷盘并关闭log4j2异步日志
 		}
 
+	}
+
+	private static long remainingShutdownSeconds(long deadlineNs) {
+		long remNs = deadlineNs - System.nanoTime();
+		if (remNs <= 0L) {
+			return 0L;
+		}
+		return Math.max(1L, TimeUnit.NANOSECONDS.toSeconds(remNs));
 	}
 
 	/**

@@ -228,43 +228,59 @@ public class AsyncUtils {
 			promise.fail("callOnCallerThread 只针对调用者线程是vertx的线程才有效");
 			return promise.future();
 		}
-		// 捕获调用者上下文
+		// 捕获调用者上下文与日志 MDC 快照
 		Context callerContext = Vertx.currentContext();
+		final cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
 
 		context.runOnContext(v -> {
-			try {
-				R result = supplier.call();
+			try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
 				try {
-					if (mapper == null) {
-						// 同步结果处理
-						if (callOnCallerThread) {
-							callerContext.runOnContext(v2 -> promise.complete((T) result));
-						} else {
-							promise.complete((T) result);
-						}
-					} else {
-						// 异步结果处理
-						Future<T> future = mapper.apply(result);
-						if (callOnCallerThread) {
-							future.onComplete(ar -> {
+					R result = supplier.call();
+					try {
+						if (mapper == null) {
+							// 同步结果处理
+							if (callOnCallerThread) {
 								callerContext.runOnContext(v2 -> {
-									if (ar.succeeded())
-										promise.complete(ar.result());
-									else
-										promise.fail(ar.cause());
+									try (cn.game.util.log.LogContext.Scope cbScope = logSnap.attach()) {
+										promise.complete((T) result);
+									}
 								});
-							});
+							} else {
+								promise.complete((T) result);
+							}
 						} else {
-							future.onComplete(promise);
+							// 异步结果处理
+							Future<T> future = mapper.apply(result);
+							if (callOnCallerThread) {
+								future.onComplete(ar -> {
+									callerContext.runOnContext(v2 -> {
+										try (cn.game.util.log.LogContext.Scope cbScope = logSnap.attach()) {
+											if (ar.succeeded())
+												promise.complete(ar.result());
+											else
+												promise.fail(ar.cause());
+										}
+									});
+								});
+							} else {
+								future.onComplete(ar -> {
+									try (cn.game.util.log.LogContext.Scope cbScope = logSnap.attach()) {
+										if (ar.succeeded())
+											promise.complete(ar.result());
+										else
+											promise.fail(ar.cause());
+									}
+								});
+							}
 						}
+					} catch (ClassCastException e) {
+						handleFailure(promise, new RuntimeException("Type conversion error", e), callerContext, callOnCallerThread);
+					} catch (Exception e) {
+						handleFailure(promise, new RuntimeException("Error processing result", e), callerContext, callOnCallerThread);
 					}
-				} catch (ClassCastException e) {
-					handleFailure(promise, new RuntimeException("Type conversion error", e), callerContext, callOnCallerThread);
 				} catch (Exception e) {
-					handleFailure(promise, new RuntimeException("Error processing result", e), callerContext, callOnCallerThread);
+					handleFailure(promise, e, callerContext, callOnCallerThread);
 				}
-			} catch (Exception e) {
-				handleFailure(promise, e, callerContext, callOnCallerThread);
 			}
 		});
 

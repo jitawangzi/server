@@ -105,6 +105,11 @@ public class CenterServer {
 	public void shutdown() {
 		try {
 			logger().info("Center Server Shutdown...");
+			try {
+				cn.game.util.log.Log4j2ApolloLoader.prepareShutdown();
+			} catch (Throwable e) {
+				logger().error("Center Server Log4j2ApolloLoader prepareShutdown error", e);
+			}
 			if (VxHolder.vertx != null) {
 				try {
 					cn.game.core.util.AsyncUtils.await(VxHolder.vertx.close());
@@ -118,7 +123,7 @@ public class CenterServer {
 				logger().error("Center Server ServerContext shutdown error", e);
 			}
 			try {
-				SpringContextLoader.getContext().close();
+				SpringContextLoader.close();
 			} catch (Throwable e) {
 				logger().error("Center Server close SpringContext error", e);
 			}

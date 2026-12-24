@@ -162,6 +162,12 @@ public class CrossServer {
 			LoggerType.Stdout.logger.info("CrossServer shutdown start");
 
 			// 先同步阻塞完成跨服活动与公会数据落库保存
+			final long shutdownDeadlineNs = System.nanoTime() + TimeUnit.SECONDS.toNanos(50); // 预留 10s 给 finally 刷盘
+			try {
+				cn.game.util.log.Log4j2ApolloLoader.prepareShutdown();
+			} catch (Throwable e) {
+				LoggerType.Stdout.logger.error("Log4j2ApolloLoader prepareShutdown error on CrossServer", e);
+			}
 			try {
 				CrossActivityService.getInstance().saveAll(true);
 			} catch (Exception e) {
@@ -170,7 +176,8 @@ public class CrossServer {
 			try {
 				Future<Void> guildSaveFuture = GuildManager.getInstance().saveAllGuildData(true);
 				if (guildSaveFuture != null) {
-					AsyncUtils.await(guildSaveFuture, 60, TimeUnit.SECONDS);
+					long remSec = Math.max(1L, Math.min(35L, remainingShutdownSeconds(shutdownDeadlineNs)));
+					AsyncUtils.await(guildSaveFuture, remSec, TimeUnit.SECONDS);
 				}
 			} catch (Exception e) {
 				LoggerType.Stdout.logger.error("Failed to saveAll guild data", e);
@@ -185,7 +192,7 @@ public class CrossServer {
 
 			// 关闭系统服务
 			try {
-				SpringContextLoader.getContext().close();
+				SpringContextLoader.close();
 			} catch (Throwable e) {
 				LoggerType.Stdout.logger.error("Failed to close SpringContext on CrossServer shutdown", e);
 			}
@@ -195,7 +202,8 @@ public class CrossServer {
 				LoggerType.Stdout.logger.error("Failed to shutdown ServerContext on CrossServer shutdown", e);
 			}
 			if (VxHolder.vertx != null) {
-				AsyncUtils.await(VxHolder.vertx.close(), 45, TimeUnit.SECONDS); // 低于 SHUTDOWN_TIMEOUT_SEC(60s)，确保 finally 中 LogManager.shutdown() 执行
+				long remSec = Math.max(1L, Math.min(15L, remainingShutdownSeconds(shutdownDeadlineNs)));
+				AsyncUtils.await(VxHolder.vertx.close(), remSec, TimeUnit.SECONDS); // 受共享 50s deadline 约束，确保 finally 中 LogManager.shutdown() 执行
 			}
 
 			stopWatch.stop();
@@ -205,6 +213,14 @@ public class CrossServer {
 		} finally {
 			LogManager.shutdown(); // 确保无论停服是否异常都刷盘并关闭log4j2异步日志
 		}
+	}
+
+	private static long remainingShutdownSeconds(long deadlineNs) {
+		long remNs = deadlineNs - System.nanoTime();
+		if (remNs <= 0L) {
+			return 0L;
+		}
+		return Math.max(1L, TimeUnit.NANOSECONDS.toSeconds(remNs));
 	}
 
 	private void initVerticle() throws Exception {

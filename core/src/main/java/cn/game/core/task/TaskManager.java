@@ -23,6 +23,7 @@ import cn.game.util.Config;
 import cn.game.util.PriorityThreadFactory;
 import cn.game.util.Rnd;
 import cn.game.util.SingleThreadFactory;
+import cn.game.util.log.LogContext;
 import io.netty.util.concurrent.SingleThreadEventExecutor;
 import io.vertx.core.Context;
 
@@ -286,20 +287,30 @@ public class TaskManager {
 	 * 都执行完后再执行callBack,最后的任务在默认的Executor中执行
 	 */
 	public CompletableFuture addBlockTaskOrder(Consumer task, Function... functions) {
-
+		final LogContext.Snapshot logSnap = LogContext.capture();
 		CompletableFuture<Object> first = null;
 		for (Function f : functions) {
 			if (first == null) {
-				first = CompletableFuture.supplyAsync(() -> f.apply(null));
+				first = CompletableFuture.supplyAsync(() -> {
+					try (LogContext.Scope s = logSnap.attach()) {
+						return f.apply(null);
+					}
+				});
 			} else {
-				first = first.thenApply(f);
+				first = first.thenApply(arg -> {
+					try (LogContext.Scope s = logSnap.attach()) {
+						return f.apply(arg);
+					}
+				});
 			}
 		}
 		return first.whenCompleteAsync((t, h) -> {
-			try {
-				task.accept(t); // 需要处理Consumer的异常，Function不用，异常会返回null
-			} catch (Exception e) {
-				log.error("", e);
+			try (LogContext.Scope s = logSnap.attach()) {
+				try {
+					task.accept(t); // 需要处理Consumer的异常，Function不用，异常会返回null
+				} catch (Exception e) {
+					log.error("", e);
+				}
 			}
 		}, mainExecutor);
 	}
@@ -311,13 +322,21 @@ public class TaskManager {
 	 * @param functions
 	 */
 	public void addBlockTaskOrder(Function... functions) {
-
+		final LogContext.Snapshot logSnap = LogContext.capture();
 		CompletableFuture<Object> first = null;
 		for (Function f : functions) {
 			if (first == null) {
-				first = CompletableFuture.supplyAsync(() -> f.apply(null));
+				first = CompletableFuture.supplyAsync(() -> {
+					try (LogContext.Scope s = logSnap.attach()) {
+						return f.apply(null);
+					}
+				});
 			} else {
-				first = first.thenApply(f);
+				first = first.thenApply(arg -> {
+					try (LogContext.Scope s = logSnap.attach()) {
+						return f.apply(arg);
+					}
+				});
 			}
 		}
 	}
@@ -333,9 +352,14 @@ public class TaskManager {
 	 * @return
 	 */
 	public ScheduledFuture<?> scheduleGeneral(Runnable r, long delay) {
+		final LogContext.Snapshot logSnap = LogContext.capture();
 		try {
 			delay = validateDelay(delay);
-			return scheduledThreadPool.schedule(r, delay, TimeUnit.MILLISECONDS);
+			return scheduledThreadPool.schedule(() -> {
+				try (LogContext.Scope s = logSnap.attach()) {
+					r.run();
+				}
+			}, delay, TimeUnit.MILLISECONDS);
 		} catch (RejectedExecutionException e) {
 			return null; /* shutdown, ignore */
 		}
@@ -351,10 +375,15 @@ public class TaskManager {
 	 * @return
 	 */
 	public ScheduledFuture<?> scheduleGeneralAtFixedRate(Runnable command, long initialDelay, long period) {
+		final LogContext.Snapshot logSnap = LogContext.capture();
 		try {
 			period = validateDelay(period);
 			initialDelay = validateDelay(initialDelay);
-			return scheduledThreadPool.scheduleAtFixedRate(command, initialDelay, period, TimeUnit.MILLISECONDS);
+			return scheduledThreadPool.scheduleAtFixedRate(() -> {
+				try (LogContext.Scope s = logSnap.attach()) {
+					command.run();
+				}
+			}, initialDelay, period, TimeUnit.MILLISECONDS);
 		} catch (RejectedExecutionException e) {
 			return null; /* shutdown, ignore */
 		}
@@ -377,11 +406,29 @@ public class TaskManager {
 	}
 
 	public void shutdown() {
-		// 总等待预算 <=15s，确保不击穿 SHUTDOWN_TIMEOUT_SEC(60s) 并在停服 finally 中完成日志与存档刷盘
-		MoreExecutors.shutdownAndAwaitTermination(mainExecutor, 5, TimeUnit.SECONDS);
-		MoreExecutors.shutdownAndAwaitTermination(workerExecutor, 5, TimeUnit.SECONDS);
-		MoreExecutors.shutdownAndAwaitTermination(asyncExecutor, 5, TimeUnit.SECONDS);
+		shutdown(15L);
+	}
+
+	/**
+	 * 按总等待预算关闭全部工作线程池，确保不击穿外部停服超时。
+	 *
+	 * @param maxTotalWaitSeconds 总等待秒数上限（至少 1 秒）
+	 */
+	public void shutdown(long maxTotalWaitSeconds) {
+		long totalMs = Math.max(1000L, TimeUnit.SECONDS.toMillis(Math.max(1L, maxTotalWaitSeconds)));
+		long deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(totalMs);
+		MoreExecutors.shutdownAndAwaitTermination(mainExecutor, Math.max(1L, Math.min(5L, remainingSeconds(deadlineNs))), TimeUnit.SECONDS);
+		MoreExecutors.shutdownAndAwaitTermination(workerExecutor, Math.max(1L, Math.min(5L, remainingSeconds(deadlineNs))), TimeUnit.SECONDS);
+		MoreExecutors.shutdownAndAwaitTermination(asyncExecutor, Math.max(1L, Math.min(5L, remainingSeconds(deadlineNs))), TimeUnit.SECONDS);
 //		shutdownPlayerExecutors();
+	}
+
+	private static long remainingSeconds(long deadlineNs) {
+		long remNs = deadlineNs - System.nanoTime();
+		if (remNs <= 0L) {
+			return 0L;
+		}
+		return Math.max(1L, TimeUnit.NANOSECONDS.toSeconds(remNs));
 	}
 
 	private void shutdownPlayerExecutors() {

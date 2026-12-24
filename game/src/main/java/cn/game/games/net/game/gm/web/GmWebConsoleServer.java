@@ -197,6 +197,21 @@ public class GmWebConsoleServer {
 	private Router buildRouter(Vertx effectiveVertx) {
 		Router router = Router.router(effectiveVertx);
 
+		// 全局 LogContext MDC 中间件：统一为所有 GM/运维端点注入 trace_id / server_id / 脱敏 msg_name
+		router.route("/gm-console/*").handler(ctx -> {
+			String rawTrace = ctx.request().getHeader(cn.game.util.log.LogContext.HDR_TRACE_ID);
+			String traceId = (rawTrace != null && !rawTrace.isBlank()) ? rawTrace.trim() : cn.game.util.log.LogContext.newTraceId();
+			String safePath = sanitizeForLog(ctx.request().path());
+			String msgName = ctx.request().method() + " " + safePath;
+			String serverId = ServerContext.getInstance().getServerId();
+			ctx.put("traceId", traceId);
+			ctx.put("safePath", safePath);
+			try (cn.game.util.log.LogContext.Scope logScope = cn.game.util.log.LogContext.replace(
+					null, null, serverId, traceId, null, msgName)) {
+				ctx.next();
+			}
+		});
+
 		// 跨域支持：非生产保持兼容；PRODUCTION 严禁通配符 *，默认仅同源，仅精确命中 gm.http.allowedOrigins 时回写单源 + Vary: Origin
 		router.route("/gm-console/*").handler(ctx -> {
 			RunMode mode = GmSecurityPolicy.currentRunMode();
@@ -355,7 +370,7 @@ public class GmWebConsoleServer {
 							playerId, dryRun, auditArgs, res.isOk(), res.getErrorCode(), res.getSummary(), diffCnt, res.getElapsedMs());
 					sendJson(ctx, res);
 				} else {
-					log.error("执行GM HTTP请求异常 action={}, cmd={}", action, cmd, ar.cause());
+					log.error("执行GM HTTP请求异常 action={}, cmd={}", sanitizeForLog(action), sanitizeForLog(cmd), ar.cause());
 					GmAuditLogService.getInstance().record(principal, "/gm-console/api/execute", auditActionName,
 							playerId, dryRun, auditArgs, false, ErrorMsgEnum.unknown.getId(), ar.cause().getMessage(), 0, 0L);
 					sendJson(ctx, GmResult.fail(ErrorMsgEnum.unknown, "内部执行异常: " + ar.cause().getMessage()));
@@ -1142,7 +1157,7 @@ public class GmWebConsoleServer {
 							"success=" + res.getOrDefault("successCount", 0) + ", fail=" + res.getOrDefault("failCount", 0), 0, 0L);
 					sendJson(ctx, GmResult.success("ok", res));
 				} else {
-					log.error("配表热重载异常 table={}", table, ar.cause());
+					log.error("配表热重载异常 table={}", sanitizeForLog(table), ar.cause());
 					GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/config/reload",
 							"ops.config.reload", 0L, false, Map.of("table", table != null ? table : "ALL"),
 							false, ErrorMsgEnum.unknown.getId(), ar.cause().getMessage(), 0, 0L);
@@ -1681,7 +1696,7 @@ public class GmWebConsoleServer {
 					if (ar.cause() instanceof HotRepairPatchConflictException) {
 						ctx.response().setStatusCode(409);
 					}
-					log.error("加载热补丁异常 jarFileName={}", jarFileName, ar.cause());
+					log.error("加载热补丁异常 jarFileName={}", sanitizeForLog(jarFileName), ar.cause());
 					GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/repair/patches/load",
 							"repair.patch.load", 0L, false, auditArgs, false,
 							ErrorMsgEnum.unknown.getId(), ar.cause().getMessage(), 0, elapsedMs);
@@ -1758,7 +1773,7 @@ public class GmWebConsoleServer {
 					if (ar.cause() instanceof HotRepairPatchConflictException) {
 						ctx.response().setStatusCode(409);
 					}
-					log.error("卸载热补丁异常 patchId={}", patchId, ar.cause());
+					log.error("卸载热补丁异常 patchId={}", sanitizeForLog(patchId), ar.cause());
 					GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/repair/patches/unload",
 							"repair.patch.unload", 0L, false, auditArgs, false,
 							ErrorMsgEnum.unknown.getId(), ar.cause().getMessage(), 0, elapsedMs);
@@ -1826,9 +1841,15 @@ public class GmWebConsoleServer {
 					sendJson(ctx, GmResult.fail(ErrorMsgEnum.unknown, ar.cause().getMessage()));
 				} else if (ar.cause() instanceof IllegalStateException) {
 					ctx.response().setStatusCode(403);
+					GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/screening",
+							"ops.screening.start", 0L, true, Map.of("mode", mode.name()),
+							false, ErrorMsgEnum.production_gm_not_allow.getId(), ar.cause().getMessage(), 0, elapsedMs);
 					sendJson(ctx, GmResult.fail(ErrorMsgEnum.production_gm_not_allow, ar.cause().getMessage()));
 				} else {
 					log.error("启动全服只读筛查异常", ar.cause());
+					GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/screening",
+							"ops.screening.start", 0L, true, Map.of("mode", mode.name()),
+							false, ErrorMsgEnum.unknown.getId(), ar.cause().getMessage(), 0, elapsedMs);
 					sendJson(ctx, GmResult.fail(ErrorMsgEnum.unknown, "启动筛查失败: " + ar.cause().getMessage()));
 				}
 			});
@@ -2067,7 +2088,7 @@ public class GmWebConsoleServer {
 					if (ar.cause() instanceof HotRepairPatchConflictException) {
 						ctx.response().setStatusCode(409);
 					}
-					log.error("在线编译并分发热补丁异常 artifactName={}", artifactName, ar.cause());
+					log.error("在线编译并分发热补丁异常 artifactName={}", sanitizeForLog(artifactName), ar.cause());
 					sendJson(ctx, GmResult.fail(ErrorMsgEnum.unknown, "在线编译分发异常: " + ar.cause().getMessage()));
 				}
 			});
@@ -2134,7 +2155,7 @@ public class GmWebConsoleServer {
 					if (ar.cause() instanceof HotRepairPatchConflictException) {
 						ctx.response().setStatusCode(409);
 					}
-					log.error("上传预编译 JAR 并分发异常 artifactName={}", artifactName, ar.cause());
+					log.error("上传预编译 JAR 并分发异常 artifactName={}", sanitizeForLog(artifactName), ar.cause());
 					sendJson(ctx, GmResult.fail(ErrorMsgEnum.unknown, "上传分发异常: " + ar.cause().getMessage()));
 				}
 			});
@@ -2201,7 +2222,7 @@ public class GmWebConsoleServer {
 					ctx.response().setStatusCode(409);
 					sendJson(ctx, GmResult.fail(ErrorMsgEnum.unknown, ar.cause().getMessage()));
 				} else {
-					log.error("审批热补丁草稿异常 draftId={}", draftId, ar.cause());
+					log.error("审批热补丁草稿异常 draftId={}", sanitizeForLog(draftId), ar.cause());
 					sendJson(ctx, GmResult.fail(ErrorMsgEnum.unknown, "审批热补丁草稿异常: " + ar.cause().getMessage()));
 				}
 			});
@@ -2408,7 +2429,7 @@ public class GmWebConsoleServer {
 					ctx.response().setStatusCode(409);
 					sendJson(ctx, GmResult.fail(ErrorMsgEnum.request_parameter_error, conflict.getMessage()));
 				} else {
-					log.error("代码热更新 DryRun 异常 artifact={}", artifactName, ar.cause());
+					log.error("代码热更新 DryRun 异常 artifact={}", sanitizeForLog(artifactName), ar.cause());
 					GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/hotupdate/dryrun",
 							"hotupdate.dryrun", 0L, true, auditArgs, false,
 							ErrorMsgEnum.unknown.getId(), ar.cause().getMessage(), 0, elapsedMs);
@@ -2507,7 +2528,7 @@ public class GmWebConsoleServer {
 					ctx.response().setStatusCode(409);
 					sendJson(ctx, GmResult.fail(ErrorMsgEnum.request_parameter_error, conflict.getMessage()));
 				} else {
-					log.error("代码热更新 Apply 异常 artifact={}", artifactName, ar.cause());
+					log.error("代码热更新 Apply 异常 artifact={}", sanitizeForLog(artifactName), ar.cause());
 					GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/hotupdate/apply",
 							"hotupdate.apply", 0L, false, auditArgs, false,
 							ErrorMsgEnum.unknown.getId(), ar.cause().getMessage(), 0, elapsedMs);
@@ -2592,7 +2613,7 @@ public class GmWebConsoleServer {
 					ctx.response().setStatusCode(409);
 					sendJson(ctx, GmResult.fail(ErrorMsgEnum.request_parameter_error, conflict.getMessage()));
 				} else {
-					log.error("代码热更新 Rollback 异常 mode={}, txId={}", mode, txId, ar.cause());
+					log.error("代码热更新 Rollback 异常 mode={}, txId={}", sanitizeForLog(mode), sanitizeForLog(txId), ar.cause());
 					GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/hotupdate/rollback",
 							"hotupdate.rollback", 0L, false, auditArgs, false,
 							ErrorMsgEnum.unknown.getId(), ar.cause().getMessage(), 0, elapsedMs);
@@ -2710,7 +2731,7 @@ public class GmWebConsoleServer {
 			JsonObject json = new JsonObject(raw);
 			return json;
 		} catch (Exception e) {
-			log.warn("解析 HTTP 请求体 JSON 失败: path={}", ctx.request().path(), e);
+			log.warn("解析 HTTP 请求体 JSON 失败: path={}", sanitizeForLog(ctx.request().path()), e);
 			ctx.response().setStatusCode(400);
 			sendJson(ctx, GmResult.fail(ErrorMsgEnum.request_parameter_error, "请求体非合法JSON: " + e.getMessage()));
 			return null;
@@ -2926,7 +2947,7 @@ public class GmWebConsoleServer {
 			try {
 				tokens = GmCommandTokenizer.tokenize(cmd);
 			} catch (IllegalArgumentException e) {
-				log.warn("解析 GM 文本命令分词失败: cmd={}", cmd, e);
+				log.warn("解析 GM 文本命令分词失败: cmd={}", sanitizeForLog(cmd), e);
 				return null;
 			}
 			if (tokens.isEmpty()) {
@@ -3070,28 +3091,88 @@ public class GmWebConsoleServer {
 		return candidates;
 	}
 
+	private static String sanitizeForLog(String value) {
+		if (value == null || value.isEmpty()) {
+			return "";
+		}
+		String cleaned = value.replace('\r', ' ').replace('\n', ' ').replace('\t', ' ');
+		if (cleaned.length() > 256) {
+			cleaned = cleaned.substring(0, 256) + "...";
+		}
+		return cn.game.util.log.LogContext.maskSensitiveText(cleaned);
+	}
+
+	private static boolean isSensitiveAuditKey(String key) {
+		String low = key.toLowerCase(Locale.ROOT);
+		return low.contains("token") || low.contains("secret") || low.contains("password") || low.contains("passwd")
+				|| low.contains("pwd") || low.contains("apikey") || low.contains("api_key") || low.contains("access_key")
+				|| low.contains("private_key") || low.contains("credential") || low.contains("authorization")
+				|| low.contains("cookie") || low.contains("session");
+	}
+
 	private static Map<String, Object> sanitizeAuditArgs(JsonObject json) {
-		Map<String, Object> safe = new LinkedHashMap<>();
 		if (json == null) {
+			return new LinkedHashMap<>();
+		}
+		return sanitizeAuditMap(json.getMap(), 0);
+	}
+
+	private static Map<String, Object> sanitizeAuditMap(Map<?, ?> raw, int depth) {
+		Map<String, Object> safe = new LinkedHashMap<>();
+		if (raw == null || depth > 8) {
 			return safe;
 		}
-		for (Map.Entry<String, Object> entry : json.getMap().entrySet()) {
-			String key = entry.getKey();
-			if (key == null) {
+		for (Map.Entry<?, ?> entry : raw.entrySet()) {
+			if (entry.getKey() == null) {
 				continue;
 			}
-			String low = key.toLowerCase(Locale.ROOT);
-			if (low.contains("token") || low.contains("secret") || low.contains("password") || low.contains("passwd")
-					|| low.contains("apikey") || low.contains("api_key") || low.contains("credential")) {
-				Object val = entry.getValue();
+			String key = String.valueOf(entry.getKey());
+			if (key.isEmpty()) {
+				continue;
+			}
+			Object val = entry.getValue();
+			if (isSensitiveAuditKey(key)) {
 				safe.put("has" + Character.toUpperCase(key.charAt(0)) + key.substring(1),
 						val != null && !String.valueOf(val).isBlank());
-			} else if (entry.getValue() instanceof String s) {
-				safe.put(key, cn.game.util.log.LogContext.maskSensitiveText(s));
 			} else {
-				safe.put(key, entry.getValue());
+				safe.put(key, sanitizeAuditValue(val, depth + 1));
 			}
 		}
 		return safe;
+	}
+
+	private static Object sanitizeAuditValue(Object val, int depth) {
+		if (val == null || depth > 8) {
+			return val == null ? null : "...(max-depth)";
+		}
+		if (val instanceof String s) {
+			return cn.game.util.log.LogContext.maskSensitiveText(s);
+		}
+		if (val instanceof JsonObject jo) {
+			return sanitizeAuditMap(jo.getMap(), depth);
+		}
+		if (val instanceof Map<?, ?> m) {
+			return sanitizeAuditMap(m, depth);
+		}
+		if (val instanceof io.vertx.core.json.JsonArray ja) {
+			return sanitizeAuditCollection(ja.getList(), depth);
+		}
+		if (val instanceof Collection<?> col) {
+			return sanitizeAuditCollection(col, depth);
+		}
+		return val;
+	}
+
+	private static List<Object> sanitizeAuditCollection(Collection<?> col, int depth) {
+		List<Object> list = new ArrayList<>(Math.min(col.size(), 64));
+		int count = 0;
+		for (Object item : col) {
+			if (count++ >= 64) {
+				list.add("...(truncated)");
+				break;
+			}
+			list.add(sanitizeAuditValue(item, depth + 1));
+		}
+		return list;
 	}
 }

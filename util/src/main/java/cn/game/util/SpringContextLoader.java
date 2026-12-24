@@ -46,7 +46,7 @@ public class SpringContextLoader extends ThreadGroup
 					start(args);
 				} catch (Throwable e)
 				{
-					log.error("spring 初始化异常"+Arrays.toString(args), e) ; 
+					log.error("spring 初始化异常 args={}", cn.game.util.log.LogContext.maskSensitiveText(Arrays.toString(args)), e);
 					try {
 						org.apache.logging.log4j.LogManager.shutdown();
 					} catch (Throwable ignored) {
@@ -99,7 +99,7 @@ public class SpringContextLoader extends ThreadGroup
 				try {
 					startWithContent(xmlContent);
 				} catch (Throwable e) {
-					log.error("spring 初始化异常" + Arrays.toString(xmlContent), e);
+					log.error("spring 初始化异常 xmlCount={}", xmlContent != null ? xmlContent.length : 0, e);
 					try {
 						org.apache.logging.log4j.LogManager.shutdown();
 					} catch (Throwable ignored) {

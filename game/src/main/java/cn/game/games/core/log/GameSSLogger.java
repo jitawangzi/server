@@ -312,6 +312,9 @@ public class GameSSLogger extends DeprecatedLogger {
     }
 
     public void teFlush() {
+        if (te == null) {
+            return;
+        }
         try {
             te.flush();
         } catch (Exception e) {
@@ -320,6 +323,9 @@ public class GameSSLogger extends DeprecatedLogger {
     }
 
     public void teClose() {
+        if (te == null) {
+            return;
+        }
         try {
             te.close();
         } catch (Exception e) {

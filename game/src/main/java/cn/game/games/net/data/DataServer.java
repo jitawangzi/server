@@ -65,6 +65,10 @@ public class DataServer {
 
 		Runtime.getRuntime().addShutdownHook(new Thread(() -> {
 			try {
+				cn.game.util.log.Log4j2ApolloLoader.prepareShutdown();
+			} catch (Throwable ignored) {
+			}
+			try {
 				SpringContextLoader.close();
 			} catch (Throwable closeErr) {
 				logger().error("Data服务器关闭Spring异常", closeErr);

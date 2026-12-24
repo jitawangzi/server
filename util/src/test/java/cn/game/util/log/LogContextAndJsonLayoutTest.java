@@ -1296,4 +1296,58 @@ public class LogContextAndJsonLayoutTest {
 		String full = LoggerType.splice(new Object[] { prefix, "nick\r\nline2" });
 		Assertions.assertEquals("2026-12-25\u0001game\u0001v1\u0001nick  line2", full);
 	}
+
+	@Test
+	public void testRound36ColonBearerMultilineEscapedSasBotAndJsonContract() throws Exception {
+		// 1. 裸 Bearer 含冒号（key_id:secret）
+		Assertions.assertEquals("Bearer ***", LogContext.maskSensitiveText("Bearer user:SECRET123456"));
+		Assertions.assertEquals("Bearer ***", LogContext.maskSensitiveText("Bearer key_id:sec.ret_1234"));
+		Assertions.assertEquals("Bearer error: invalid", LogContext.maskSensitiveText("Bearer error: invalid"));
+		Assertions.assertEquals("error: invalid", LogContext.maskSensitiveText("error: invalid"));
+		Assertions.assertEquals("failed: timeout", LogContext.maskSensitiveText("failed: timeout"));
+
+		// 2. 未闭合多行 / 编码 / 无引号续行 / 转义字面量 \n 数组
+		Assertions.assertEquals("{\n  \"tokens\": [***", LogContext.maskSensitiveText("{\n  \"tokens\": [\n  \"SECRET1\",\n  \"SECRET2\""));
+		Assertions.assertEquals("{\n  \"tokens\": [***\nnext=ok", LogContext.maskSensitiveText("{\n  \"tokens\": [\n  \"SECRET1\",\n  \"SECRET2\"\nnext=ok"));
+		Assertions.assertEquals("tokens=%5B***", LogContext.maskSensitiveText("tokens=%5B\n  \"SECRET1\""));
+		Assertions.assertEquals("tokens=[***", LogContext.maskSensitiveText("tokens=[a,\nSECRET2"));
+		Assertions.assertEquals("tokens=[***\nnext=ok", LogContext.maskSensitiveText("tokens=[\"s1\",\nnext=ok"));
+		String esc = LogContext.maskSensitiveText("{\\\"tokens\\\": [\\n\\\"SECRET1\\\",\\n\\\"SECRET2\\\"\\n]}");
+		Assertions.assertFalse(esc.contains("SECRET1"), esc);
+		Assertions.assertFalse(esc.contains("SECRET2"), esc);
+		Assertions.assertEquals("{\"password\": [\n\"***\"\n]}", LogContext.maskSensitiveText("{\"password\": [\n\"secret1\"\n]}"));
+		Assertions.assertEquals("token=[\\\"\n ***\\\"]", LogContext.maskSensitiveText("token=[\\\"\n tok1\\\", \\\"tok2\\\"]"));
+
+		// 3. SharedAccessSignature & Bot & R17 保留
+		Assertions.assertEquals("Authorization: SharedAccessSignature ***",
+				LogContext.maskSensitiveText("Authorization: SharedAccessSignature sr=foo&sig=SECRET_SAS&se=123"));
+		Assertions.assertEquals("Authorization: SharedAccessSignature ***",
+				LogContext.maskSensitiveText("Authorization: SharedAccessSignature sr=foo%26sig=SECRET_SAS%26se=123"));
+		Assertions.assertEquals("Authorization: WECHATPAY2-SHA256-RSA2048 ***; ok=1",
+				LogContext.maskSensitiveText("Authorization: WECHATPAY2-SHA256-RSA2048 mchid=\"1900\"; ok=1"));
+		Assertions.assertEquals("Authorization: Bot ***",
+				LogContext.maskSensitiveText("Authorization: Bot MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0"));
+
+		// 4. JsonTemplateLayout 跨边界契约：空 MDC 省略、ts 非空、多行 msg 单行 JSONL、超长文本合法 JSON
+		org.apache.logging.log4j.layout.template.json.JsonTemplateLayout layout =
+				org.apache.logging.log4j.layout.template.json.JsonTemplateLayout.newBuilder()
+						.setConfiguration(new org.apache.logging.log4j.core.config.DefaultConfiguration())
+						.setEventTemplateUri("classpath:log4j2-json-template.json")
+						.build();
+		org.apache.logging.log4j.ThreadContext.clearMap();
+		String line = layout.toSerializable(org.apache.logging.log4j.core.impl.Log4jLogEvent.newBuilder()
+				.setLoggerName("cn.game.test.Contract")
+				.setLevel(org.apache.logging.log4j.Level.INFO)
+				.setMessage(new org.apache.logging.log4j.message.SimpleMessage("line1\nline2\n" + "A".repeat(20000)))
+				.build());
+		String trimmed = line.endsWith("\n") ? line.substring(0, line.length() - 1) : line;
+		Assertions.assertFalse(trimmed.contains("\n"), "JSONL must be single-line");
+		com.fasterxml.jackson.databind.JsonNode node = new com.fasterxml.jackson.databind.ObjectMapper().readTree(trimmed);
+		Assertions.assertTrue(node.has("ts") && !node.get("ts").asText().isBlank());
+		Assertions.assertFalse(node.has(LogContext.KEY_PLAYER_ID), "empty MDC player_id must be omitted");
+		Assertions.assertFalse(node.has(LogContext.KEY_ACCOUNT_ID), "empty MDC account_id must be omitted");
+		Assertions.assertFalse(node.has(LogContext.KEY_TRACE_ID), "empty MDC trace_id must be omitted");
+		int msgLen = node.get("msg").asText().length();
+		Assertions.assertTrue(msgLen <= 16384 + 16, "unexpected msgLen=" + msgLen);
+	}
 }

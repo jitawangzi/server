@@ -39,6 +39,8 @@ public class Log4j2ApolloLoader extends ApolloLoader {
 	private static Log4j2ApolloLoader instance = new Log4j2ApolloLoader();
 	private final AtomicBoolean listenerRegistered = new AtomicBoolean(false);
 	private final Object reloadLock = new Object();
+	private volatile boolean shuttingDown = false;
+	private volatile ConfigFileChangeListener registeredListener;
 
 	private Log4j2ApolloLoader() {
 		// 私有构造函数，确保单例
@@ -52,10 +54,42 @@ public class Log4j2ApolloLoader extends ApolloLoader {
 		return instance;
 	}
 
+	/**
+	 * 停服前注销 Apollo 热更新监听器并等待在途重载结束，避免与 LogManager.shutdown() 竞态复活 LoggerContext。
+	 */
+	public static void prepareShutdown() {
+		Log4j2ApolloLoader loader = instance;
+		if (loader == null) {
+			return;
+		}
+		loader.shuttingDown = true;
+		ConfigFileChangeListener listener = loader.registeredListener;
+		if (listener != null) {
+			try {
+				ConfigFile configFile = ConfigService.getConfigFile(NAMESPACE, ConfigFileFormat.XML);
+				if (configFile != null) {
+					configFile.removeChangeListener(listener);
+				}
+			} catch (Throwable ignored) {
+				// 停服阶段忽略 Apollo 注销异常
+			}
+			loader.registeredListener = null;
+		}
+		synchronized (loader.reloadLock) {
+			// 等待在途 Apollo reload 完成或中止后再返回给 LogManager.shutdown()
+		}
+	}
+
 	@Override
 	protected void load(String externalConfigFileLocation) throws Exception {
+		if (shuttingDown) {
+			return;
+		}
 		registerConfigChangeListener();
 		synchronized (reloadLock) {
+			if (shuttingDown) {
+				return;
+			}
 			// 从Apollo直接读取内存中的 log4j2.xml，不再依赖父类写入本地 /opt/data 缓存文件
 			ConfigFile configFile = ConfigService.getConfigFile(NAMESPACE, ConfigFileFormat.XML);
 			if (configFile == null) {
@@ -73,7 +107,7 @@ public class Log4j2ApolloLoader extends ApolloLoader {
 				logger().warn("LogManager context is not a Log4j2 LoggerContext, skipping Apollo reload");
 				return;
 			}
-			if (context.isStopping() || context.isStopped()) {
+			if (shuttingDown || context.isStopping() || context.isStopped()) {
 				logger().warn("Log4j2 LoggerContext is stopping/stopped, skipping Apollo reload");
 				return;
 			}
@@ -82,7 +116,7 @@ public class Log4j2ApolloLoader extends ApolloLoader {
 				logger().warn("Invalid or empty-appender log4j2 configuration from Apollo, keeping existing configuration");
 				return;
 			}
-			if (context.isStopping() || context.isStopped()) {
+			if (shuttingDown || context.isStopping() || context.isStopped()) {
 				newConfig.stop();
 				logger().warn("Log4j2 LoggerContext stopped during Apollo reload, discarding new configuration");
 				return;
@@ -98,6 +132,9 @@ public class Log4j2ApolloLoader extends ApolloLoader {
 					}
 				}
 				throw t;
+			}
+			if (shuttingDown) {
+				return;
 			}
 
 			logger().info("Log4j2 configuration updated from Apollo");
@@ -203,7 +240,7 @@ public class Log4j2ApolloLoader extends ApolloLoader {
 	}
 
 	private void registerConfigChangeListener() {
-		if (!listenerRegistered.compareAndSet(false, true)) {
+		if (shuttingDown || !listenerRegistered.compareAndSet(false, true)) {
 			return;
 		}
 		try {
@@ -213,9 +250,12 @@ public class Log4j2ApolloLoader extends ApolloLoader {
 				logger().warn("Null log4j2 ConfigFile from Apollo when registering change listener");
 				return;
 			}
-			configFile.addChangeListener(new ConfigFileChangeListener() {
+			ConfigFileChangeListener listener = new ConfigFileChangeListener() {
 				@Override
 				public void onChange(ConfigFileChangeEvent changeEvent) {
+					if (shuttingDown) {
+						return;
+					}
 					try {
 						logger().info("Detected log4j2.xml changes from Apollo, reloading configuration...");
 						load(null);
@@ -226,8 +266,15 @@ public class Log4j2ApolloLoader extends ApolloLoader {
 						throw err;
 					}
 				}
-			});
+			};
+			if (shuttingDown) {
+				listenerRegistered.set(false);
+				return;
+			}
+			registeredListener = listener;
+			configFile.addChangeListener(listener);
 		} catch (Throwable t) {
+			registeredListener = null;
 			listenerRegistered.set(false);
 			throw t;
 		}

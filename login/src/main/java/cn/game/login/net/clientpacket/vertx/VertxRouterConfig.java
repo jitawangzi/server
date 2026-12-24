@@ -343,6 +343,9 @@ class SecurityHandler implements Handler<RoutingContext> {
 			}
 
 			ctx.next();
+		} catch (IllegalArgumentException e) {
+			logger.warn("拦截非法URL编码路径: err={}", VertxRouterConfig.sanitizeForLog(e.getMessage()));
+			sendBlockResponse(ctx, 400, "Invalid path encoding");
 		} catch (Exception e) {
 			logger.error("安全检测异常: errClass={} err={}\n{}", e.getClass().getName(),
 					VertxRouterConfig.sanitizeForLog(e.getMessage()),

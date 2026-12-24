@@ -96,6 +96,16 @@ public class HttpHelp {
 		int fIdx = url.indexOf('#');
 		int cut = (qIdx >= 0 && fIdx >= 0) ? Math.min(qIdx, fIdx) : Math.max(qIdx, fIdx);
 		String base = cut >= 0 ? url.substring(0, cut) : url;
+		int schemeEnd = base.indexOf("://");
+		if (schemeEnd >= 0) {
+			int authStart = schemeEnd + 3;
+			int pathStart = base.indexOf('/', authStart);
+			int authEnd = pathStart >= 0 ? pathStart : base.length();
+			int atIdx = base.lastIndexOf('@', authEnd - 1);
+			if (atIdx >= authStart) {
+				base = base.substring(0, authStart) + "***@" + base.substring(atIdx + 1);
+			}
+		}
 		return LogContext.maskSensitiveText(base);
 	}
 
@@ -136,19 +146,22 @@ public class HttpHelp {
 	}
 
 	public static void sendForm() {
+		final LogContext.Snapshot logSnap = LogContext.capture();
 		MultiMap multiMap = MultiMap.caseInsensitiveMultiMap();
 		multiMap.add("name", "yitian");
 		multiMap.add("age", "25");
 		getNoKeepAliveClient().post("httpbin.org", "/post").sendForm(multiMap).onComplete(ar -> {
-			if (ar.succeeded()) {
-				io.vertx.ext.web.client.HttpResponse<Buffer> response = ar.result();
-				log.debug("sendForm response received len={}", response.body() != null ? response.body().length() : 0);
-			} else {
-				Throwable err = ar.cause();
-				log.error("Failed to send form errClass={} err={}\n{}",
-						err != null ? err.getClass().getName() : "",
-						err != null ? LogContext.maskSensitiveText(err.getMessage()) : "",
-						LogContext.formatMaskedThrowable(err));
+			try (LogContext.Scope logScope = logSnap.attach()) {
+				if (ar.succeeded()) {
+					io.vertx.ext.web.client.HttpResponse<Buffer> response = ar.result();
+					log.debug("sendForm response received len={}", response.body() != null ? response.body().length() : 0);
+				} else {
+					Throwable err = ar.cause();
+					log.error("Failed to send form errClass={} err={}\n{}",
+							err != null ? err.getClass().getName() : "",
+							err != null ? LogContext.maskSensitiveText(err.getMessage()) : "",
+							LogContext.formatMaskedThrowable(err));
+				}
 			}
 		});
 	}

@@ -189,6 +189,11 @@ public class LoginServer {
 		stopWatch.start();
 		try {
 			LoggerType.Stdout.logger.info("Login Server Shutdown begin...");
+			try {
+				cn.game.util.log.Log4j2ApolloLoader.prepareShutdown();
+			} catch (Throwable e) {
+				LoggerType.Stdout.logger.error("Login Server Log4j2ApolloLoader prepareShutdown error", e);
+			}
 			if (VxHolder.vertx != null) {
 				try {
 					AsyncUtils.await(VxHolder.vertx.close());
@@ -203,7 +208,7 @@ public class LoginServer {
 				LoggerType.Stdout.logger.error("Login Server ServerContext shutdown error", e);
 			}
 			try {
-				SpringContextLoader.getContext().close();
+				SpringContextLoader.close();
 			} catch (Throwable e) {
 				LoggerType.Stdout.logger.error("Login Server close SpringContext error", e);
 			}

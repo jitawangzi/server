@@ -161,7 +161,10 @@ public class WeChatCustomerServiceReq implements BaseVertxHandler {
             String msgTypeLog = msgTypeNode != null ? msgTypeNode.getTextContent() : "";
             String eventLog = event != null ? event.getTextContent() : "";
             log.info("customer_service,doPost,decrypted,msgType={},event={},hasSessionFrom={},openId={}",
-                    msgTypeLog, eventLog, sessionFromNode != null, openId);
+                    cn.game.login.net.clientpacket.vertx.VertxRouterConfig.sanitizeForLog(msgTypeLog),
+                    cn.game.login.net.clientpacket.vertx.VertxRouterConfig.sanitizeForLog(eventLog),
+                    sessionFromNode != null,
+                    cn.game.util.log.LogContext.maskSecret(openId));
             boolean isOrder = false;
             // 有这个节点表示用户点击了进入会话
             if (sessionFromNode != null) {

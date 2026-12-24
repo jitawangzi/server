@@ -59,4 +59,12 @@ public class MultiThreadProcessor extends AbstractProcessor {
 		});
 	}
 
+	@Override
+	public void close() {
+		if (!executorService.isShutdown()) {
+			com.google.common.util.concurrent.MoreExecutors.shutdownAndAwaitTermination(
+					executorService, 5, java.util.concurrent.TimeUnit.SECONDS);
+		}
+	}
+
 }

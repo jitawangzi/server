@@ -198,20 +198,32 @@ public class ServerContext {
 
 	public void shutdown() {
 		if (lock != null) {
-			lock.forceUnlock();
+			try {
+				lock.forceUnlock();
+			} catch (Throwable e) {
+				logger().error("serverId lock forceUnlock error", e);
+			}
 		}
 		if (leaderLatch != null) {
 			try {
 				leaderLatch.close();
-			} catch (Exception e) {
+			} catch (Throwable e) {
 				logger().error("leaderLatch close error", e);
 			}
 		}
 		if (zkCacheRegistry != null) {
-			zkCacheRegistry.close();
+			try {
+				zkCacheRegistry.close();
+			} catch (Throwable e) {
+				logger().error("zkCacheRegistry close error", e);
+			}
 		}
 		if (processor != null) {
-			processor.close();
+			try {
+				processor.close();
+			} catch (Throwable e) {
+				logger().error("processor close error", e);
+			}
 		}
 	}
 
