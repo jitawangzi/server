@@ -407,7 +407,8 @@ public final class ArchitectureBytecodeScanner {
 			Map<String, Set<String>> approvedExemptRules) {
 		List<ArchViolation> violations = new ArrayList<>();
 		Map<String, String> dbEntityToMapper = buildDbEntityMapperMap(index);
-		Map<String, Set<String>> referencedTypesCache = new HashMap<>(index.size());
+		Map<String, Map<String, Set<String>>> memberReferencedTypesCache = new HashMap<>(index.size());
+		Set<String> checkedSingletonParents = new HashSet<>();
 		// 预构建 outerInternal -> 全部后代嵌套类列表索引，覆盖多层嵌套 Static Holder（如 Outer$Inner$Holder）
 		Map<String, List<ClassModel>> nestedByOuter = new HashMap<>();
 		for (Map.Entry<String, ClassModel> entry : index.entrySet()) {
@@ -430,14 +431,15 @@ public final class ArchitectureBytecodeScanner {
 		for (ClassModel model : index.values()) {
 			String internalName = model.thisClass().asInternalName();
 			String ownerClass = internalName.replace('/', '.');
-			Set<String> allReferencedTypes = referencedTypesCache.computeIfAbsent(
-					internalName, ignored -> collectAllReferencedInternalTypes(model));
+			Map<String, Set<String>> memberReferencedTypes = memberReferencedTypesCache.computeIfAbsent(
+					internalName, ignored -> collectMemberReferencedInternalTypes(model));
 
 			checkForbiddenApis(model, internalName, ownerClass, index, effectiveExemptRules, violations);
-			checkStatelessSingleton(model, internalName, ownerClass, index, nestedByOuter, effectiveExemptRules, violations);
-			checkCrossBoundary(model, ownerClass, index, nestedByOuter, allReferencedTypes, effectiveExemptRules, violations);
+			checkStatelessSingleton(model, internalName, ownerClass, index, nestedByOuter,
+					checkedSingletonParents, effectiveExemptRules, violations);
+			checkCrossBoundary(model, ownerClass, index, nestedByOuter, memberReferencedTypes, effectiveExemptRules, violations);
 			checkPersistenceWiring(model, internalName, ownerClass, index, dbEntityToMapper, effectiveExemptRules, violations);
-			checkProdTestIsolation(model, ownerClass, allReferencedTypes, effectiveExemptRules, violations);
+			checkProdTestIsolation(model, ownerClass, memberReferencedTypes, effectiveExemptRules, violations);
 		}
 		return violations;
 	}
@@ -539,15 +541,9 @@ public final class ArchitectureBytecodeScanner {
 					}
 				}
 			}
-			boolean invalidMemberScope = !"<class>".equals(memberSig) && rules.stream().anyMatch(r -> {
-				String trimmed = r != null ? r.trim() : "";
-				return GuardRuleId.ARCH_CROSS_BOUNDARY.name().equals(trimmed)
-						|| GuardRuleId.ARCH_PROD_TEST_ISOLATION.name().equals(trimmed);
-			});
-			if (badRules || unknownRule || invalidMemberScope || badReason || unregistered || unapprovedRule) {
+			if (badRules || unknownRule || badReason || unregistered || unapprovedRule) {
 				String errorKind = badRules ? "emptyRules"
 						: unknownRule ? "unknownRule"
-						: invalidMemberScope ? "memberScopeUnsupported"
 						: badReason ? "weakReason"
 						: unregistered ? "unregistered"
 						: "unapprovedRule";
@@ -745,6 +741,7 @@ public final class ArchitectureBytecodeScanner {
 			String ownerClass,
 			Map<String, ClassModel> index,
 			Map<String, List<ClassModel>> nestedByOuter,
+			Set<String> checkedSingletonParents,
 			Map<String, Set<String>> effectiveExemptRules,
 			List<ArchViolation> violations) {
 		if (ownerClass.startsWith("cn.game.protocol.generated.")) {
@@ -762,6 +759,32 @@ public final class ArchitectureBytecodeScanner {
 		if (!isHandler && !isSingletonManagerOrService) {
 			return;
 		}
+		checkStatelessFieldsOnClass(model, internalName, ownerClass, index, effectiveExemptRules, violations);
+		// 沿继承链向上排查项目内抽象父类的可变字段（按声明父类去重报告，避免在数十个子类中重复刷屏）
+		String cursor = model.superclass().map(ClassEntry::asInternalName).orElse(null);
+		Set<String> visitedParents = new HashSet<>();
+		while (cursor != null && !"java/lang/Object".equals(cursor) && visitedParents.add(cursor)) {
+			ClassModel parentModel = index.get(cursor);
+			if (parentModel == null) {
+				break;
+			}
+			if (checkedSingletonParents.add(cursor)) {
+				String parentOwner = cursor.replace('/', '.');
+				if (!isExempted(effectiveExemptRules, parentOwner, "<class>", GuardRuleId.ARCH_STATELESS_SINGLETON)) {
+					checkStatelessFieldsOnClass(parentModel, cursor, parentOwner, index, effectiveExemptRules, violations);
+				}
+			}
+			cursor = parentModel.superclass().map(ClassEntry::asInternalName).orElse(null);
+		}
+	}
+
+	private static void checkStatelessFieldsOnClass(
+			ClassModel model,
+			String internalName,
+			String ownerClass,
+			Map<String, ClassModel> index,
+			Map<String, Set<String>> effectiveExemptRules,
+			List<ArchViolation> violations) {
 		String selfDesc = "L" + internalName + ";";
 		Set<String> unsafeInitAssignedFields = findUnsafeInterfaceContainerAssignments(model, internalName, "<init>", false, index);
 		Set<String> unsafeClinitAssignedFields = findUnsafeInterfaceContainerAssignments(model, internalName, "<clinit>", true, index);
@@ -1316,7 +1339,7 @@ public final class ArchitectureBytecodeScanner {
 			String ownerClass,
 			Map<String, ClassModel> index,
 			Map<String, List<ClassModel>> nestedByOuter,
-			Set<String> allTargets,
+			Map<String, Set<String>> memberRefs,
 			Map<String, Set<String>> effectiveExemptRules,
 			List<ArchViolation> violations) {
 		if (!ownerClass.startsWith("cn.game.games.net.game.")
@@ -1327,88 +1350,204 @@ public final class ArchitectureBytecodeScanner {
 			return;
 		}
 		String selfInternal = model.thisClass().asInternalName();
-		for (String targetInternal : allTargets) {
-			if (selfInternal.equals(targetInternal) || !targetInternal.startsWith("cn/game/games/net/cross/")) {
+		for (Map.Entry<String, Set<String>> memberEntry : memberRefs.entrySet()) {
+			String memberSig = memberEntry.getKey();
+			if (isExempted(effectiveExemptRules, ownerClass, memberSig, GuardRuleId.ARCH_CROSS_BOUNDARY)) {
 				continue;
 			}
-			if (!isAllowedCrossTarget(targetInternal, index, nestedByOuter)) {
-				violations.add(new ArchViolation(
-						GuardRuleId.ARCH_CROSS_BOUNDARY,
-						ownerClass,
-						"<class>",
-						targetInternal.replace('/', '.'),
-						"业务服禁止直接引用跨服有状态服务/本地单例管理器，请改用 *ServiceInterface 远程代理"));
+			for (String targetInternal : memberEntry.getValue()) {
+				if (selfInternal.equals(targetInternal) || !targetInternal.startsWith("cn/game/games/net/cross/")) {
+					continue;
+				}
+				if (!isAllowedCrossTarget(targetInternal, index, nestedByOuter)) {
+					violations.add(new ArchViolation(
+							GuardRuleId.ARCH_CROSS_BOUNDARY,
+							ownerClass,
+							memberSig,
+							targetInternal.replace('/', '.'),
+							"业务服禁止直接引用跨服有状态服务/本地单例管理器，请改用 *ServiceInterface 远程代理"));
+				}
 			}
 		}
 	}
 
 	/**
-	 * 汇总类中常量池（含剥离数组维度后的元素类型）、注解类名与注解属性值（递归数组/嵌套注解/枚举/Class）、
-	 * 方法参数注解、字段/方法描述符及泛型签名引用的全部对象内部类名。
+	 * 按成员粒度（{@code <class>}、{@code fieldName:fieldDesc}、{@code methodName+methodDesc}）汇总类中
+	 * 常量池、注解与注解属性值、方法参数注解、字段/方法描述符、泛型签名及字节码指令引用的全部对象内部类名。
+	 * 若常量池中存在未能归属到具体成员的残余类型引用，统一归入 {@code <class>} 确保零漏检。
 	 */
-	private static Set<String> collectAllReferencedInternalTypes(ClassModel model) {
-		Set<String> targets = new LinkedHashSet<>();
-		for (PoolEntry entry : model.constantPool()) {
-			if (!(entry instanceof ClassEntry ce)) {
-				continue;
-			}
-			String raw = ce.asInternalName();
-			if (raw.startsWith("[")) {
-				extractObjectTypesFromFieldSignature(raw, targets);
-			} else {
-				targets.add(raw);
-			}
+	private static Map<String, Set<String>> collectMemberReferencedInternalTypes(ClassModel model) {
+		Map<String, Set<String>> byMember = new LinkedHashMap<>();
+		Set<String> classTargets = new LinkedHashSet<>();
+		model.superclass().ifPresent(sc -> classTargets.add(sc.asInternalName()));
+		for (ClassEntry iface : model.interfaces()) {
+			classTargets.add(iface.asInternalName());
 		}
-		collectAnnotationTypes(model.findAttribute(Attributes.runtimeVisibleAnnotations()), targets);
-		collectInvisibleAnnotationTypes(model.findAttribute(Attributes.runtimeInvisibleAnnotations()), targets);
-		collectTypeAnnotationTypes(model.findAttribute(Attributes.runtimeVisibleTypeAnnotations()), targets);
-		collectInvisibleTypeAnnotationTypes(model.findAttribute(Attributes.runtimeInvisibleTypeAnnotations()), targets);
+		collectAnnotationTypes(model.findAttribute(Attributes.runtimeVisibleAnnotations()), classTargets);
+		collectInvisibleAnnotationTypes(model.findAttribute(Attributes.runtimeInvisibleAnnotations()), classTargets);
+		collectTypeAnnotationTypes(model.findAttribute(Attributes.runtimeVisibleTypeAnnotations()), classTargets);
+		collectInvisibleTypeAnnotationTypes(model.findAttribute(Attributes.runtimeInvisibleTypeAnnotations()), classTargets);
 		model.findAttribute(Attributes.record()).ifPresent(recordAttr -> {
 			for (RecordComponentInfo comp : recordAttr.components()) {
-				extractObjectTypesFromFieldSignature(comp.descriptor().stringValue(), targets);
-				collectAnnotationTypes(comp.findAttribute(Attributes.runtimeVisibleAnnotations()), targets);
-				collectInvisibleAnnotationTypes(comp.findAttribute(Attributes.runtimeInvisibleAnnotations()), targets);
-				collectTypeAnnotationTypes(comp.findAttribute(Attributes.runtimeVisibleTypeAnnotations()), targets);
-				collectInvisibleTypeAnnotationTypes(comp.findAttribute(Attributes.runtimeInvisibleTypeAnnotations()), targets);
+				extractObjectTypesFromFieldSignature(comp.descriptor().stringValue(), classTargets);
+				collectAnnotationTypes(comp.findAttribute(Attributes.runtimeVisibleAnnotations()), classTargets);
+				collectInvisibleAnnotationTypes(comp.findAttribute(Attributes.runtimeInvisibleAnnotations()), classTargets);
+				collectTypeAnnotationTypes(comp.findAttribute(Attributes.runtimeVisibleTypeAnnotations()), classTargets);
+				collectInvisibleTypeAnnotationTypes(comp.findAttribute(Attributes.runtimeInvisibleTypeAnnotations()), classTargets);
 				comp.findAttribute(Attributes.signature())
-						.ifPresent(sig -> extractObjectTypesFromFieldSignature(sig.signature().stringValue(), targets));
+						.ifPresent(sig -> extractObjectTypesFromFieldSignature(sig.signature().stringValue(), classTargets));
 			}
 		});
 		model.findAttribute(Attributes.signature())
-				.ifPresent(sig -> extractObjectTypesFromClassSignature(sig.signature().stringValue(), targets));
+				.ifPresent(sig -> extractObjectTypesFromClassSignature(sig.signature().stringValue(), classTargets));
+
+		Set<String> attributedAll = new HashSet<>(classTargets);
 		for (FieldModel field : model.fields()) {
-			extractObjectTypesFromFieldSignature(field.fieldType().stringValue(), targets);
-			collectAnnotationTypes(field.findAttribute(Attributes.runtimeVisibleAnnotations()), targets);
-			collectInvisibleAnnotationTypes(field.findAttribute(Attributes.runtimeInvisibleAnnotations()), targets);
-			collectTypeAnnotationTypes(field.findAttribute(Attributes.runtimeVisibleTypeAnnotations()), targets);
-			collectInvisibleTypeAnnotationTypes(field.findAttribute(Attributes.runtimeInvisibleTypeAnnotations()), targets);
+			String fieldSig = field.fieldName().stringValue() + ":" + field.fieldType().stringValue();
+			Set<String> fieldTargets = new LinkedHashSet<>();
+			extractObjectTypesFromFieldSignature(field.fieldType().stringValue(), fieldTargets);
+			collectAnnotationTypes(field.findAttribute(Attributes.runtimeVisibleAnnotations()), fieldTargets);
+			collectInvisibleAnnotationTypes(field.findAttribute(Attributes.runtimeInvisibleAnnotations()), fieldTargets);
+			collectTypeAnnotationTypes(field.findAttribute(Attributes.runtimeVisibleTypeAnnotations()), fieldTargets);
+			collectInvisibleTypeAnnotationTypes(field.findAttribute(Attributes.runtimeInvisibleTypeAnnotations()), fieldTargets);
 			field.findAttribute(Attributes.signature())
-					.ifPresent(sig -> extractObjectTypesFromFieldSignature(sig.signature().stringValue(), targets));
+					.ifPresent(sig -> extractObjectTypesFromFieldSignature(sig.signature().stringValue(), fieldTargets));
+			if (!fieldTargets.isEmpty()) {
+				byMember.put(fieldSig, fieldTargets);
+				attributedAll.addAll(fieldTargets);
+			}
 		}
 		for (MethodModel method : model.methods()) {
-			extractObjectTypesFromMethodSignature(method.methodType().stringValue(), targets);
-			collectAnnotationTypes(method.findAttribute(Attributes.runtimeVisibleAnnotations()), targets);
-			collectInvisibleAnnotationTypes(method.findAttribute(Attributes.runtimeInvisibleAnnotations()), targets);
-			collectTypeAnnotationTypes(method.findAttribute(Attributes.runtimeVisibleTypeAnnotations()), targets);
-			collectInvisibleTypeAnnotationTypes(method.findAttribute(Attributes.runtimeInvisibleTypeAnnotations()), targets);
+			String methodSig = method.methodName().stringValue() + method.methodType().stringValue();
+			Set<String> methodTargets = new LinkedHashSet<>();
+			extractObjectTypesFromMethodSignature(method.methodType().stringValue(), methodTargets);
+			collectAnnotationTypes(method.findAttribute(Attributes.runtimeVisibleAnnotations()), methodTargets);
+			collectInvisibleAnnotationTypes(method.findAttribute(Attributes.runtimeInvisibleAnnotations()), methodTargets);
+			collectTypeAnnotationTypes(method.findAttribute(Attributes.runtimeVisibleTypeAnnotations()), methodTargets);
+			collectInvisibleTypeAnnotationTypes(method.findAttribute(Attributes.runtimeInvisibleTypeAnnotations()), methodTargets);
 			method.findAttribute(Attributes.runtimeVisibleParameterAnnotations()).ifPresent(attr -> {
 				for (List<Annotation> paramAnns : attr.parameterAnnotations()) {
 					for (Annotation ann : paramAnns) {
-						collectSingleAnnotationTypes(ann, targets);
+						collectSingleAnnotationTypes(ann, methodTargets);
 					}
 				}
 			});
 			method.findAttribute(Attributes.runtimeInvisibleParameterAnnotations()).ifPresent(attr -> {
 				for (List<Annotation> paramAnns : attr.parameterAnnotations()) {
 					for (Annotation ann : paramAnns) {
-						collectSingleAnnotationTypes(ann, targets);
+						collectSingleAnnotationTypes(ann, methodTargets);
 					}
 				}
 			});
 			method.findAttribute(Attributes.signature())
-					.ifPresent(sig -> extractObjectTypesFromMethodSignature(sig.signature().stringValue(), targets));
+					.ifPresent(sig -> extractObjectTypesFromMethodSignature(sig.signature().stringValue(), methodTargets));
+			method.code().ifPresent(code -> collectCodeReferencedInternalTypes(code, methodTargets));
+			if (!methodTargets.isEmpty()) {
+				byMember.put(methodSig, methodTargets);
+				attributedAll.addAll(methodTargets);
+			}
 		}
-		return targets;
+
+		String selfInternal = model.thisClass().asInternalName();
+		for (PoolEntry entry : model.constantPool()) {
+			if (!(entry instanceof ClassEntry ce)) {
+				continue;
+			}
+			String raw = ce.asInternalName();
+			Set<String> cpTypes = new LinkedHashSet<>();
+			if (raw.startsWith("[")) {
+				extractObjectTypesFromFieldSignature(raw, cpTypes);
+			} else {
+				cpTypes.add(raw);
+			}
+			for (String t : cpTypes) {
+				if (!selfInternal.equals(t) && !attributedAll.contains(t)) {
+					classTargets.add(t);
+					attributedAll.add(t);
+				}
+			}
+		}
+		if (!classTargets.isEmpty()) {
+			Map<String, Set<String>> ordered = new LinkedHashMap<>();
+			ordered.put("<class>", classTargets);
+			ordered.putAll(byMember);
+			return ordered;
+		}
+		return byMember;
+	}
+
+	private static void collectCodeReferencedInternalTypes(CodeModel codeModel, Set<String> targets) {
+		for (var eh : codeModel.exceptionHandlers()) {
+			eh.catchType().ifPresent(ce -> targets.add(ce.asInternalName()));
+		}
+		for (CodeElement elem : codeModel) {
+			if (elem instanceof InvokeInstruction ii) {
+				String owner = ii.owner().asInternalName();
+				if (owner.startsWith("[")) {
+					extractObjectTypesFromFieldSignature(owner, targets);
+				} else {
+					targets.add(owner);
+				}
+				extractObjectTypesFromMethodSignature(ii.type().stringValue(), targets);
+			} else if (elem instanceof FieldInstruction fi) {
+				String owner = fi.owner().asInternalName();
+				if (owner.startsWith("[")) {
+					extractObjectTypesFromFieldSignature(owner, targets);
+				} else {
+					targets.add(owner);
+				}
+				extractObjectTypesFromFieldSignature(fi.type().stringValue(), targets);
+			} else if (elem instanceof java.lang.classfile.instruction.TypeCheckInstruction tci) {
+				String raw = tci.type().asInternalName();
+				if (raw.startsWith("[")) {
+					extractObjectTypesFromFieldSignature(raw, targets);
+				} else {
+					targets.add(raw);
+				}
+			} else if (elem instanceof java.lang.classfile.instruction.NewObjectInstruction noi) {
+				targets.add(noi.className().asInternalName());
+			} else if (elem instanceof java.lang.classfile.instruction.NewReferenceArrayInstruction nrai) {
+				String raw = nrai.componentType().asInternalName();
+				if (raw.startsWith("[")) {
+					extractObjectTypesFromFieldSignature(raw, targets);
+				} else {
+					targets.add(raw);
+				}
+			} else if (elem instanceof java.lang.classfile.instruction.NewMultiArrayInstruction nmai) {
+				extractObjectTypesFromFieldSignature(nmai.arrayType().asInternalName(), targets);
+			} else if (elem instanceof java.lang.classfile.instruction.ConstantInstruction.LoadConstantInstruction ldc) {
+				if (ldc.constantValue() instanceof java.lang.constant.ClassDesc cd) {
+					extractObjectTypesFromFieldSignature(cd.descriptorString(), targets);
+				} else if (ldc.constantValue() instanceof java.lang.constant.MethodTypeDesc mtd) {
+					extractObjectTypesFromMethodSignature(mtd.descriptorString(), targets);
+				} else if (ldc.constantValue() instanceof java.lang.constant.DirectMethodHandleDesc dmhd) {
+					extractObjectTypesFromFieldSignature(dmhd.owner().descriptorString(), targets);
+					String lookupDesc = dmhd.lookupDescriptor();
+					if (lookupDesc.startsWith("(")) {
+						extractObjectTypesFromMethodSignature(lookupDesc, targets);
+					} else {
+						extractObjectTypesFromFieldSignature(lookupDesc, targets);
+					}
+				}
+			} else if (elem instanceof java.lang.classfile.instruction.InvokeDynamicInstruction idi) {
+				extractObjectTypesFromMethodSignature(idi.type().stringValue(), targets);
+				for (var arg : idi.bootstrapArgs()) {
+					if (arg instanceof java.lang.constant.DirectMethodHandleDesc dmhd) {
+						extractObjectTypesFromFieldSignature(dmhd.owner().descriptorString(), targets);
+						String lookupDesc = dmhd.lookupDescriptor();
+						if (lookupDesc.startsWith("(")) {
+							extractObjectTypesFromMethodSignature(lookupDesc, targets);
+						} else {
+							extractObjectTypesFromFieldSignature(lookupDesc, targets);
+						}
+					} else if (arg instanceof java.lang.constant.ClassDesc cd) {
+						extractObjectTypesFromFieldSignature(cd.descriptorString(), targets);
+					} else if (arg instanceof java.lang.constant.MethodTypeDesc mtd) {
+						extractObjectTypesFromMethodSignature(mtd.descriptorString(), targets);
+					}
+				}
+			}
+		}
 	}
 
 	private static void collectTypeAnnotationTypes(Optional<RuntimeVisibleTypeAnnotationsAttribute> attrOpt, Set<String> targets) {
@@ -1717,7 +1856,7 @@ public final class ArchitectureBytecodeScanner {
 	private static void checkProdTestIsolation(
 			ClassModel model,
 			String ownerClass,
-			Set<String> allTargets,
+			Map<String, Set<String>> memberRefs,
 			Map<String, Set<String>> effectiveExemptRules,
 			List<ArchViolation> violations) {
 		if (ownerClass.startsWith("cn.game.games.net.game.gm.")) {
@@ -1727,18 +1866,24 @@ public final class ArchitectureBytecodeScanner {
 			return;
 		}
 		String selfInternal = model.thisClass().asInternalName();
-		for (String target : allTargets) {
-			// 排除自身类常量池/描述符自引用（如 TestHelper -> TestHelper）
-			if (selfInternal.equals(target)) {
+		for (Map.Entry<String, Set<String>> memberEntry : memberRefs.entrySet()) {
+			String memberSig = memberEntry.getKey();
+			if (isExempted(effectiveExemptRules, ownerClass, memberSig, GuardRuleId.ARCH_PROD_TEST_ISOLATION)) {
 				continue;
 			}
-			if (FORBIDDEN_PROD_TEST_TARGETS.contains(target)) {
-				violations.add(new ArchViolation(
-						GuardRuleId.ARCH_PROD_TEST_ISOLATION,
-						ownerClass,
-						"<class>",
-						target.replace('/', '.'),
-						"生产代码严禁引用 GmDispatcher、TestHelper、ProtocolSimulationService 或验收沙盒内部组件"));
+			for (String target : memberEntry.getValue()) {
+				// 排除自身类常量池/描述符自引用（如 TestHelper -> TestHelper）
+				if (selfInternal.equals(target)) {
+					continue;
+				}
+				if (FORBIDDEN_PROD_TEST_TARGETS.contains(target)) {
+					violations.add(new ArchViolation(
+							GuardRuleId.ARCH_PROD_TEST_ISOLATION,
+							ownerClass,
+							memberSig,
+							target.replace('/', '.'),
+							"生产代码严禁引用 GmDispatcher、TestHelper、ProtocolSimulationService 或验收沙盒内部组件"));
+				}
 			}
 		}
 	}

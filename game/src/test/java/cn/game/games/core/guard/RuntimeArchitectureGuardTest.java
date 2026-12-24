@@ -3246,5 +3246,16 @@ public class RuntimeArchitectureGuardTest {
 		} finally {
 			SandboxExecutionGuard.releaseSandboxPlayer(player2);
 		}
+
+		// 10) Round 14 #8b: 6 个标量 int32 奖励 ID（head/heroSkin/headPortrait/figure/title/chatBox）为负数时须触发 negativeHandler
+		List<String> negKeys = new ArrayList<>();
+		RewardInfo negScalars = RewardInfo.newBuilder()
+				.setHead(-1).setHeroSkin(-2).setHeadPortrait(-3)
+				.setFigure(-4).setTitle(-5).setChatBox(-6)
+				.build();
+		RewardLedgerNormalizer.extractFromMessage(negScalars, (k, v) -> negKeys.add(k + "=" + v));
+		Assertions.assertEquals(List.of("HEAD:-1=-1", "HERO_SKIN:-2=-2", "HEAD_PORTRAIT:-3=-3",
+				"FIGURE:-4=-4", "TITLE:-5=-5", "CHAT_BOX:-6=-6"), negKeys,
+				"全部 6 个标量 int32 奖励 ID 为负数时必须回调 negativeHandler");
 	}
 }

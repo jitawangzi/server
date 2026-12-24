@@ -3,49 +3,77 @@
   "entries" : [ {
     "ruleId" : "ARCH_CROSS_BOUNDARY",
     "ownerClass" : "cn.game.games.net.game.gm.command.ActivityGm",
-    "memberSignature" : "<class>",
+    "memberSignature" : "status(JLjava/lang/String;Z)Ljava/util/Map;",
     "targetSymbol" : "cn.game.games.net.cross.activity.CrossActivityBase",
     "maxAllowedCount" : 1,
     "reason" : "历史存量冻结，禁止扩容"
   }, {
     "ruleId" : "ARCH_CROSS_BOUNDARY",
     "ownerClass" : "cn.game.games.net.game.gm.command.ActivityGm",
-    "memberSignature" : "<class>",
+    "memberSignature" : "status(JLjava/lang/String;Z)Ljava/util/Map;",
     "targetSymbol" : "cn.game.games.net.cross.activity.CrossGlobalActivityManager",
     "maxAllowedCount" : 1,
     "reason" : "历史存量冻结，禁止扩容"
   }, {
     "ruleId" : "ARCH_CROSS_BOUNDARY",
     "ownerClass" : "cn.game.games.net.game.gm.web.CrossClusterDiagnosticsService",
-    "memberSignature" : "<class>",
+    "memberSignature" : "executeDevAction(Ljava/lang/String;Ljava/util/Map;)Ljava/util/Map;",
+    "targetSymbol" : "cn.game.games.net.cross.activity.service.CrossActivityService",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_CROSS_BOUNDARY",
+    "ownerClass" : "cn.game.games.net.game.gm.web.CrossClusterDiagnosticsService",
+    "memberSignature" : "getClusterOverview()Ljava/util/Map;",
     "targetSymbol" : "cn.game.games.net.cross.activity.CrossActivityBase",
     "maxAllowedCount" : 1,
     "reason" : "历史存量冻结，禁止扩容"
   }, {
     "ruleId" : "ARCH_CROSS_BOUNDARY",
     "ownerClass" : "cn.game.games.net.game.gm.web.CrossClusterDiagnosticsService",
-    "memberSignature" : "<class>",
+    "memberSignature" : "getClusterOverview()Ljava/util/Map;",
     "targetSymbol" : "cn.game.games.net.cross.activity.CrossGlobalActivityManager",
     "maxAllowedCount" : 1,
     "reason" : "历史存量冻结，禁止扩容"
   }, {
     "ruleId" : "ARCH_CROSS_BOUNDARY",
-    "ownerClass" : "cn.game.games.net.game.gm.web.CrossClusterDiagnosticsService",
-    "memberSignature" : "<class>",
-    "targetSymbol" : "cn.game.games.net.cross.activity.service.CrossActivityService",
-    "maxAllowedCount" : 1,
-    "reason" : "历史存量冻结，禁止扩容"
-  }, {
-    "ruleId" : "ARCH_CROSS_BOUNDARY",
     "ownerClass" : "cn.game.games.net.game.helper.ServerHelper",
-    "memberSignature" : "<class>",
+    "memberSignature" : "getAllServerInterface(Lcn/game/util/ServerType;Ljava/lang/Class;)Ljava/util/List;",
     "targetSymbol" : "cn.game.games.net.cross.activity.service.CrossActivityServiceImpl",
     "maxAllowedCount" : 1,
     "reason" : "历史存量冻结，禁止扩容"
   }, {
     "ruleId" : "ARCH_CROSS_BOUNDARY",
     "ownerClass" : "cn.game.games.net.game.helper.ServerHelper",
-    "memberSignature" : "<class>",
+    "memberSignature" : "getAllServerInterface(Lcn/game/util/ServerType;Ljava/lang/Class;)Ljava/util/List;",
+    "targetSymbol" : "cn.game.games.net.cross.guild.service.GuildService",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_CROSS_BOUNDARY",
+    "ownerClass" : "cn.game.games.net.game.helper.ServerHelper",
+    "memberSignature" : "getCrossActivityBalanceProxy()Lcn/game/games/net/cross/activity/service/CrossActivityServiceInterface;",
+    "targetSymbol" : "cn.game.games.net.cross.activity.service.CrossActivityServiceImpl",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_CROSS_BOUNDARY",
+    "ownerClass" : "cn.game.games.net.game.helper.ServerHelper",
+    "memberSignature" : "getCrossActivityProxy(J)Lcn/game/games/net/cross/activity/service/CrossActivityServiceInterface;",
+    "targetSymbol" : "cn.game.games.net.cross.activity.service.CrossActivityServiceImpl",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_CROSS_BOUNDARY",
+    "ownerClass" : "cn.game.games.net.game.helper.ServerHelper",
+    "memberSignature" : "getRemoteInterfaceProxy(Lcn/game/util/ServerType;Ljava/lang/Class;Lcn/game/core/cache/id/DistributedObjectType;J)Ljava/lang/Object;",
+    "targetSymbol" : "cn.game.games.net.cross.activity.service.CrossActivityServiceImpl",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_CROSS_BOUNDARY",
+    "ownerClass" : "cn.game.games.net.game.helper.ServerHelper",
+    "memberSignature" : "getRemoteInterfaceProxy(Lcn/game/util/ServerType;Ljava/lang/Class;Lcn/game/core/cache/id/DistributedObjectType;J)Ljava/lang/Object;",
     "targetSymbol" : "cn.game.games.net.cross.guild.service.GuildService",
     "maxAllowedCount" : 1,
     "reason" : "历史存量冻结，禁止扩容"
@@ -73,7 +101,14 @@
   }, {
     "ruleId" : "ARCH_CROSS_BOUNDARY",
     "ownerClass" : "cn.game.games.net.game.module.activity.PlayerActivityBase",
-    "memberSignature" : "<class>",
+    "memberSignature" : "ensureCrossActivityBinding()V",
+    "targetSymbol" : "cn.game.games.net.cross.activity.RedisCrossActivityDirectory",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_CROSS_BOUNDARY",
+    "ownerClass" : "cn.game.games.net.game.module.activity.PlayerActivityBase",
+    "memberSignature" : "handleCrossRouteFailure(Ljava/lang/Exception;)V",
     "targetSymbol" : "cn.game.games.net.cross.activity.RedisCrossActivityDirectory",
     "maxAllowedCount" : 1,
     "reason" : "历史存量冻结，禁止扩容"
@@ -4315,28 +4350,77 @@
   }, {
     "ruleId" : "ARCH_PROD_TEST_ISOLATION",
     "ownerClass" : "cn.game.games.net.game.handler.TestHandler",
-    "memberSignature" : "<class>",
+    "memberSignature" : "addItem(Lcn/game/core/net/client/NetClient;Ljava/lang/Object;)V",
+    "targetSymbol" : "cn.game.games.net.game.helper.TestHelper",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_PROD_TEST_ISOLATION",
+    "ownerClass" : "cn.game.games.net.game.handler.TestHandler",
+    "memberSignature" : "configCheck(Lcn/game/core/net/client/NetClient;Ljava/lang/Object;)V",
+    "targetSymbol" : "cn.game.games.net.game.helper.TestHelper",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_PROD_TEST_ISOLATION",
+    "ownerClass" : "cn.game.games.net.game.handler.TestHandler",
+    "memberSignature" : "gmCmd(Lcn/game/core/net/client/NetClient;Ljava/lang/Object;)V",
     "targetSymbol" : "cn.game.games.net.game.gm.GmDispatcher",
     "maxAllowedCount" : 1,
     "reason" : "历史存量冻结，禁止扩容"
   }, {
     "ruleId" : "ARCH_PROD_TEST_ISOLATION",
     "ownerClass" : "cn.game.games.net.game.handler.TestHandler",
-    "memberSignature" : "<class>",
+    "memberSignature" : "gmDispatcher:Lcn/game/games/net/game/gm/GmDispatcher;",
+    "targetSymbol" : "cn.game.games.net.game.gm.GmDispatcher",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_PROD_TEST_ISOLATION",
+    "ownerClass" : "cn.game.games.net.game.handler.TestHandler",
+    "memberSignature" : "gmExec(Lcn/game/core/net/client/NetClient;Ljava/lang/Object;)V",
+    "targetSymbol" : "cn.game.games.net.game.gm.GmDispatcher",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_PROD_TEST_ISOLATION",
+    "ownerClass" : "cn.game.games.net.game.handler.TestHandler",
+    "memberSignature" : "gmSchema(Lcn/game/core/net/client/NetClient;Ljava/lang/Object;)V",
+    "targetSymbol" : "cn.game.games.net.game.gm.GmDispatcher",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_PROD_TEST_ISOLATION",
+    "ownerClass" : "cn.game.games.net.game.handler.TestHandler",
+    "memberSignature" : "inititialize()V",
+    "targetSymbol" : "cn.game.games.net.game.gm.GmDispatcher",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_PROD_TEST_ISOLATION",
+    "ownerClass" : "cn.game.games.net.game.handler.TestHandler",
+    "memberSignature" : "playerDelete(Lcn/game/core/net/client/NetClient;Ljava/lang/Object;)V",
     "targetSymbol" : "cn.game.games.net.game.helper.TestHelper",
     "maxAllowedCount" : 1,
     "reason" : "历史存量冻结，禁止扩容"
   }, {
     "ruleId" : "ARCH_PROD_TEST_ISOLATION",
+    "ownerClass" : "cn.game.games.net.game.handler.TestHandler",
+    "memberSignature" : "resolveGmDispatcher()Lcn/game/games/net/game/gm/GmDispatcher;",
+    "targetSymbol" : "cn.game.games.net.game.gm.GmDispatcher",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_PROD_TEST_ISOLATION",
     "ownerClass" : "cn.game.games.net.game.helper.PlayerHelper",
-    "memberSignature" : "<class>",
+    "memberSignature" : "initNewPlayerData(Lcn/game/games/cache/entity/Player;)V",
     "targetSymbol" : "cn.game.games.net.game.helper.TestHelper",
     "maxAllowedCount" : 1,
     "reason" : "历史存量冻结，禁止扩容"
   }, {
     "ruleId" : "ARCH_PROD_TEST_ISOLATION",
     "ownerClass" : "cn.game.games.net.game.manager.DataFixManager",
-    "memberSignature" : "<class>",
+    "memberSignature" : "deleteInactivePlayers()V",
     "targetSymbol" : "cn.game.games.net.game.helper.TestHelper",
     "maxAllowedCount" : 1,
     "reason" : "历史存量冻结，禁止扩容"

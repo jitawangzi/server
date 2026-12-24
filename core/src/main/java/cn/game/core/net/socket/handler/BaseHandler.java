@@ -33,9 +33,9 @@ public abstract class BaseHandler implements Handler {
 	@Autowired
 	protected Dispatcher dispatcher;
 
-	protected PbProtocol protocolParser = PbProtocol.getInstance();
+	protected final PbProtocol protocolParser = PbProtocol.getInstance();
 
-	protected final Map<Integer, Invoker> CMD_INVOKERS = new HashMap<Integer, Invoker>();
+	protected final Map<Integer, Invoker> CMD_INVOKERS = new java.util.concurrent.ConcurrentHashMap<Integer, Invoker>();
 
 	protected abstract void inititialize();
 

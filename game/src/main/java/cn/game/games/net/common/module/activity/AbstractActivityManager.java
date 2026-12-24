@@ -39,9 +39,10 @@ public abstract class AbstractActivityManager {
 	public static final String GLOBAL_SERVER_ID = "serverAll"; // 全局服ID
 
 	/** 进行中的活动，同id只能有一个活动 */
-	protected Map<Integer, ActivityBase> activities = new ConcurrentHashMap<>();
-	/** 活动属于哪一个服 */
-	protected String serverId = GLOBAL_SERVER_ID; 
+	protected final Map<Integer, ActivityBase> activities = new ConcurrentHashMap<>();
+	/** 活动属于哪一个服（使用 final AtomicReference 保证单例基类无非 final 可变字段且跨线程可见） */
+	protected final java.util.concurrent.atomic.AtomicReference<String> serverIdRef =
+			new java.util.concurrent.atomic.AtomicReference<>(GLOBAL_SERVER_ID);
 	
 	public <T extends ActivityBase> T get(int id) {
 		return (T) activities.get(id);
@@ -59,7 +60,7 @@ public abstract class AbstractActivityManager {
 			}
 			ActivityBase activityBase = createActivity(activityConfig);
 			if (activityBase != null) {
-				activityBase.setServerId(serverId);
+				activityBase.setServerId(getServerId());
 				ActivityBase old = activities.putIfAbsent(activityConfig.ID, activityBase); 
 				if (old == null) {
 					beforeActivityOpen(activityBase);
@@ -399,7 +400,10 @@ public abstract class AbstractActivityManager {
 	}
 
 	public void setActivities(Map<Integer, ActivityBase> activities) {
-		this.activities = activities;
+		this.activities.clear();
+		if (activities != null) {
+			this.activities.putAll(activities);
+		}
 	}
 
 	// 抽象方法，由子类实现
@@ -424,13 +428,13 @@ public abstract class AbstractActivityManager {
 			return isInOpenTime(config.ID);
 		}
 		if (config.openType == ActivityHelper.OPENTYPE_SERVER_OPEN_DAY) {
-
-			if (serverId.equals(GLOBAL_SERVER_ID) || StringUtils.isEmpty(serverId)) {
+			String currentServerId = getServerId();
+			if (currentServerId == null || currentServerId.equals(GLOBAL_SERVER_ID) || StringUtils.isEmpty(currentServerId)) {
 				return false;
 			}
 			Map<String, VirtualServerView> validServers = ServerHelper.getServerOpenMap();
 
-			VirtualServerView virtualServerView = validServers.get(serverId);
+			VirtualServerView virtualServerView = validServers.get(currentServerId);
 			if (virtualServerView != null && virtualServerView.openTime != null) {
 				int days =  DateUtil.diffDays(virtualServerView.openTime.toLocalDate(), DateUtil.nowDate()) + 1; 
 				return days >= config.openParam && days < config.openParam + config.destroyDuration;
@@ -442,11 +446,11 @@ public abstract class AbstractActivityManager {
 	protected abstract boolean shouldRefresh(ActivityConfig config);
 
 	public String getServerId() {
-		return serverId;
+		return serverIdRef.get();
 	}
 
 	public void setServerId(String serverId) {
-		this.serverId = serverId;
+		this.serverIdRef.set(serverId);
 	}
 
 	// 钩子方法，允许子类在活动生命周期的关键点进行干预

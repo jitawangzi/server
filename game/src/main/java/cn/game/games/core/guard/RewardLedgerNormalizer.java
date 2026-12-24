@@ -117,9 +117,13 @@ public final class RewardLedgerNormalizer {
 		}
 		if (info.getHead() > 0) {
 			add(targetLedger, "HEAD:" + info.getHead(), 1L, negativeHandler);
+		} else if (info.getHead() < 0 && negativeHandler != null) {
+			negativeHandler.accept("HEAD:" + info.getHead(), (long) info.getHead());
 		}
 		if (info.getHeroSkin() > 0) {
 			add(targetLedger, "HERO_SKIN:" + info.getHeroSkin(), 1L, negativeHandler);
+		} else if (info.getHeroSkin() < 0 && negativeHandler != null) {
+			negativeHandler.accept("HERO_SKIN:" + info.getHeroSkin(), (long) info.getHeroSkin());
 		}
 		if (info.hasPet()) {
 			add(targetLedger, "PET:" + info.getPet().getId(), 1L, negativeHandler);
@@ -129,18 +133,26 @@ public final class RewardLedgerNormalizer {
 		}
 		if (info.getHeadPortrait() > 0) {
 			add(targetLedger, "HEAD_PORTRAIT:" + info.getHeadPortrait(), 1L, negativeHandler);
+		} else if (info.getHeadPortrait() < 0 && negativeHandler != null) {
+			negativeHandler.accept("HEAD_PORTRAIT:" + info.getHeadPortrait(), (long) info.getHeadPortrait());
 		}
 		if (info.getFigure() > 0) {
 			add(targetLedger, "FIGURE:" + info.getFigure(), 1L, negativeHandler);
+		} else if (info.getFigure() < 0 && negativeHandler != null) {
+			negativeHandler.accept("FIGURE:" + info.getFigure(), (long) info.getFigure());
 		}
 		if (info.hasDefenceSkin()) {
 			add(targetLedger, "DEFENCE_SKIN:" + info.getDefenceSkin().getConfigId(), 1L, negativeHandler);
 		}
 		if (info.getTitle() > 0) {
 			add(targetLedger, "TITLE:" + info.getTitle(), 1L, negativeHandler);
+		} else if (info.getTitle() < 0 && negativeHandler != null) {
+			negativeHandler.accept("TITLE:" + info.getTitle(), (long) info.getTitle());
 		}
 		if (info.getChatBox() > 0) {
 			add(targetLedger, "CHAT_BOX:" + info.getChatBox(), 1L, negativeHandler);
+		} else if (info.getChatBox() < 0 && negativeHandler != null) {
+			negativeHandler.accept("CHAT_BOX:" + info.getChatBox(), (long) info.getChatBox());
 		}
 	}
 

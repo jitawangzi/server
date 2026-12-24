@@ -1818,9 +1818,37 @@ public class ArchitectureGuardSuiteTest {
 		Assertions.assertTrue(hasRuleTarget(r13Violations, GuardRuleId.ARCH_PERSISTENCE_WIRING,
 				"cn.game.games.net.game.module.sample.R13NonFinalTlModule", "NON_PRIVATE_MODULE_FIELD", "tl"),
 				"非 final protected ThreadLocal 必须被 ARCH_PERSISTENCE_WIRING 检出");
-		Assertions.assertTrue(hasRuleTarget(r13Violations, GuardRuleId.ARCH_FORBIDDEN_API,
+		// 方法级 ARCH_CROSS_BOUNDARY 豁免现已正式支持（仅豁免被标注的成员，不放行同类的其他方法）
+		Assertions.assertFalse(hasRuleTarget(r13Violations, GuardRuleId.ARCH_FORBIDDEN_API,
 				"cn.game.games.net.game.module.sample.R13MemberExempt", "INVALID_EXEMPT:memberScopeUnsupported", ""),
-				"方法级声明 ARCH_CROSS_BOUNDARY 豁免必须报 INVALID_EXEMPT:memberScopeUnsupported");
+				"成员级 ARCH_CROSS_BOUNDARY 豁免在成员级扫描下必须合法有效");
+		// Round 14 #2: 抽象父类可变字段必须按声明父类去重检出（不在子类重复报告）
+		Map<String, byte[]> r14Parent = new LinkedHashMap<>();
+		ClassDesc absMgr = ClassDesc.of("cn.game.games.net.game.manager.sample.R14AbstractManager");
+		ClassDesc subMgr1 = ClassDesc.of("cn.game.games.net.game.manager.sample.R14FirstSubManager");
+		ClassDesc subMgr2 = ClassDesc.of("cn.game.games.net.game.manager.sample.R14SecondSubManager");
+		r14Parent.put("cn/game/games/net/game/manager/sample/R14AbstractManager", CF.build(absMgr, cb -> {
+			cb.withFlags(ClassFile.ACC_PUBLIC | ClassFile.ACC_ABSTRACT);
+			cb.withSuperclass(objectDesc);
+			cb.withField("sharedState", mapDesc, ClassFile.ACC_PROTECTED);
+		}));
+		r14Parent.put("cn/game/games/net/game/manager/sample/R14FirstSubManager", CF.build(subMgr1, cb -> {
+			cb.withFlags(ClassFile.ACC_PUBLIC);
+			cb.withSuperclass(absMgr);
+			cb.withMethodBody("getInstance", MethodTypeDesc.of(subMgr1), ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC, code -> code.aconst_null().areturn());
+		}));
+		r14Parent.put("cn/game/games/net/game/manager/sample/R14SecondSubManager", CF.build(subMgr2, cb -> {
+			cb.withFlags(ClassFile.ACC_PUBLIC);
+			cb.withSuperclass(absMgr);
+			cb.withMethodBody("getInstance", MethodTypeDesc.of(subMgr2), ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC, code -> code.aconst_null().areturn());
+		}));
+		List<ArchViolation> r14ParentViolations = ArchitectureBytecodeScanner.scanInMemory(r14Parent, Map.of());
+		long parentCount = r14ParentViolations.stream()
+				.filter(v -> v.ruleId() == GuardRuleId.ARCH_STATELESS_SINGLETON
+						&& v.ownerClass().equals("cn.game.games.net.game.manager.sample.R14AbstractManager")
+						&& v.memberSignature().startsWith("sharedState:"))
+				.count();
+		Assertions.assertEquals(1, parentCount, "抽象父类可变字段必须被检出且按声明父类去重仅报 1 次");
 		Assertions.assertThrows(IllegalArgumentException.class,
 				() -> ArchitectureBytecodeScanner.main(new String[] { "--export=target/tmp.json", "--allow-expnd" }),
 				"未知 CLI 参数必须 Fail-Closed 抛出 IllegalArgumentException");
