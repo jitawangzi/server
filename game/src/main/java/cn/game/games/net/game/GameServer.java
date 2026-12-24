@@ -475,20 +475,20 @@ public class GameServer implements GameServerMBean {
 		LoggerType.Stdout.logger.info("Game Server starts to shutdown ...");
 		// 关闭模式下，缩短远程调用的超时时间
 		Config.remoteCallTimeOut = 5; 
-		// 通知玩家退出
-		GameClientManager.getInstance().notifyLogoutAllClients();
-		stopWatch.split();
-		LoggerType.Stdout.logger.info("Game Server notifyLogoutAllClients complete, use time {} ms", stopWatch.getSplitTime());
 		try {
-			// 关闭websocket服务
-			AsyncUtils.await(VxHolder.vertx.undeploy(wsVerticle));
-		} catch (Exception e) {
-			LoggerType.Stdout.logger.error("undeploy wsVerticle fail", e);
-		}
-		stopWatch.split();
-		LoggerType.Stdout.logger.info("Game Server undeploy wsVerticle complete, use time {} ms", stopWatch.getSplitTime());
-		TaskManager.getInstance().shutdown();
-		try {
+			// 通知玩家退出
+			GameClientManager.getInstance().notifyLogoutAllClients();
+			stopWatch.split();
+			LoggerType.Stdout.logger.info("Game Server notifyLogoutAllClients complete, use time {} ms", stopWatch.getSplitTime());
+			try {
+				// 关闭websocket服务
+				AsyncUtils.await(VxHolder.vertx.undeploy(wsVerticle));
+			} catch (Exception e) {
+				LoggerType.Stdout.logger.error("undeploy wsVerticle fail", e);
+			}
+			stopWatch.split();
+			LoggerType.Stdout.logger.info("Game Server undeploy wsVerticle complete, use time {} ms", stopWatch.getSplitTime());
+			TaskManager.getInstance().shutdown();
 			stopWatch.split();
 			LoggerType.Stdout.logger.info("TaskManager shutdown complete, use time {} ms", stopWatch.getSplitTime());
 

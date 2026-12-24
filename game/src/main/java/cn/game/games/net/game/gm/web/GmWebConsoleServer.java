@@ -12,6 +12,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -737,38 +738,41 @@ public class GmWebConsoleServer {
 			final int targetMaxRows = maxMatrixRows;
 			final boolean targetRequireLive = requireLiveCluster;
 
+			final cn.game.util.log.LogContext.Snapshot acceptLogSnap = cn.game.util.log.LogContext.capture();
 			Thread.startVirtualThread(() -> {
-				try {
-					ModuleAcceptanceReport report = ModuleAcceptanceEngine.getInstance().runSuite(
-							targetModuleId, targetMode, targetCaseId, targetMaxRows, targetRequireLive);
-					GmAuditLogService.getInstance().record(principal, "/gm-console/api/workbench/acceptance/run",
-							"workbench.acceptance.run", 0L, false, Map.of("moduleId", targetModuleId, "mode", targetMode.name()),
-							true, 0, "ok", 0, 0L);
-					sendJson(ctx, GmResult.success("ok", report.toMap()));
-				} catch (LogicException le) {
-					log.warn("执行自动化验收业务异常: moduleId={}", targetModuleId, le);
-					GmAuditLogService.getInstance().record(principal, "/gm-console/api/workbench/acceptance/run",
-							"workbench.acceptance.run", 0L, false, Map.of("moduleId", targetModuleId),
-							false, le.getErrorCode(), le.getMessage(), 0, 0L);
-					sendJson(ctx, GmResult.fail(le.getErrorCode(), "LOGIC_ERROR", "执行自动化验收异常: " + le.getMessage()));
-				} catch (IllegalArgumentException iae) {
-					log.warn("执行自动化验收参数异常: moduleId={}", targetModuleId, iae);
-					GmAuditLogService.getInstance().record(principal, "/gm-console/api/workbench/acceptance/run",
-							"workbench.acceptance.run", 0L, false, Map.of("moduleId", targetModuleId),
-							false, ErrorMsgEnum.request_parameter_error.getId(), iae.getMessage(), 0, 0L);
-					sendJson(ctx, GmResult.fail(ErrorMsgEnum.request_parameter_error, "执行自动化验收参数异常: " + iae.getMessage()));
-				} catch (IllegalStateException ise) {
-					log.warn("执行自动化验收集群拓扑未就绪: moduleId={}", targetModuleId, ise);
-					GmAuditLogService.getInstance().record(principal, "/gm-console/api/workbench/acceptance/run",
-							"workbench.acceptance.run", 0L, false, Map.of("moduleId", targetModuleId),
-							false, ErrorMsgEnum.condition_check_error.getId(), ise.getMessage(), 0, 0L);
-					sendJson(ctx, GmResult.fail(ErrorMsgEnum.condition_check_error.getId(), "CLUSTER_TOPOLOGY_NOT_READY", "集群拓扑未就绪: " + ise.getMessage()));
-				} catch (Throwable t) {
-					log.warn("执行自动化验收失败: moduleId={}", targetModuleId, t);
-					GmAuditLogService.getInstance().record(principal, "/gm-console/api/workbench/acceptance/run",
-							"workbench.acceptance.run", 0L, false, Map.of("moduleId", targetModuleId),
-							false, ErrorMsgEnum.unknown.getId(), t.getMessage(), 0, 0L);
-					sendJson(ctx, GmResult.fail(ErrorMsgEnum.unknown, "执行自动化验收异常: " + t.getMessage()));
+				try (cn.game.util.log.LogContext.Scope logScope = acceptLogSnap.attach()) {
+					try {
+						ModuleAcceptanceReport report = ModuleAcceptanceEngine.getInstance().runSuite(
+								targetModuleId, targetMode, targetCaseId, targetMaxRows, targetRequireLive);
+						GmAuditLogService.getInstance().record(principal, "/gm-console/api/workbench/acceptance/run",
+								"workbench.acceptance.run", 0L, false, Map.of("moduleId", targetModuleId, "mode", targetMode.name()),
+								true, 0, "ok", 0, 0L);
+						ctx.vertx().runOnContext(v -> sendJson(ctx, GmResult.success("ok", report.toMap())));
+					} catch (LogicException le) {
+						log.warn("执行自动化验收业务异常: moduleId={}", targetModuleId, le);
+						GmAuditLogService.getInstance().record(principal, "/gm-console/api/workbench/acceptance/run",
+								"workbench.acceptance.run", 0L, false, Map.of("moduleId", targetModuleId),
+								false, le.getErrorCode(), le.getMessage(), 0, 0L);
+						ctx.vertx().runOnContext(v -> sendJson(ctx, GmResult.fail(le.getErrorCode(), "LOGIC_ERROR", "执行自动化验收异常: " + le.getMessage())));
+					} catch (IllegalArgumentException iae) {
+						log.warn("执行自动化验收参数异常: moduleId={}", targetModuleId, iae);
+						GmAuditLogService.getInstance().record(principal, "/gm-console/api/workbench/acceptance/run",
+								"workbench.acceptance.run", 0L, false, Map.of("moduleId", targetModuleId),
+								false, ErrorMsgEnum.request_parameter_error.getId(), iae.getMessage(), 0, 0L);
+						ctx.vertx().runOnContext(v -> sendJson(ctx, GmResult.fail(ErrorMsgEnum.request_parameter_error, "执行自动化验收参数异常: " + iae.getMessage())));
+					} catch (IllegalStateException ise) {
+						log.warn("执行自动化验收集群拓扑未就绪: moduleId={}", targetModuleId, ise);
+						GmAuditLogService.getInstance().record(principal, "/gm-console/api/workbench/acceptance/run",
+								"workbench.acceptance.run", 0L, false, Map.of("moduleId", targetModuleId),
+								false, ErrorMsgEnum.condition_check_error.getId(), ise.getMessage(), 0, 0L);
+						ctx.vertx().runOnContext(v -> sendJson(ctx, GmResult.fail(ErrorMsgEnum.condition_check_error.getId(), "CLUSTER_TOPOLOGY_NOT_READY", "集群拓扑未就绪: " + ise.getMessage())));
+					} catch (Throwable t) {
+						log.warn("执行自动化验收失败: moduleId={}", targetModuleId, t);
+						GmAuditLogService.getInstance().record(principal, "/gm-console/api/workbench/acceptance/run",
+								"workbench.acceptance.run", 0L, false, Map.of("moduleId", targetModuleId),
+								false, ErrorMsgEnum.unknown.getId(), t.getMessage(), 0, 0L);
+						ctx.vertx().runOnContext(v -> sendJson(ctx, GmResult.fail(ErrorMsgEnum.unknown, "执行自动化验收异常: " + t.getMessage())));
+					}
 				}
 			});
 		});
@@ -1275,7 +1279,7 @@ public class GmWebConsoleServer {
 			} catch (IllegalArgumentException e) {
 				String errMsg = e.getMessage();
 				GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/repair/execute",
-						"repair.execute", 0L, false, json.getMap(), false,
+						"repair.execute", 0L, false, sanitizeAuditArgs(json), false,
 						ErrorMsgEnum.request_parameter_error.getId(), errMsg, 0, 0L);
 				ctx.response().setStatusCode(400);
 				sendJson(ctx, GmResult.fail(ErrorMsgEnum.request_parameter_error, errMsg));
@@ -1396,7 +1400,7 @@ public class GmWebConsoleServer {
 			} catch (IllegalArgumentException e) {
 				String errMsg = e.getMessage();
 				GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/repair/batch",
-						"repair.submitBatch", 0L, false, json.getMap(), false,
+						"repair.submitBatch", 0L, false, sanitizeAuditArgs(json), false,
 						ErrorMsgEnum.request_parameter_error.getId(), errMsg, 0, 0L);
 				ctx.response().setStatusCode(400);
 				sendJson(ctx, GmResult.fail(ErrorMsgEnum.request_parameter_error, errMsg));
@@ -1631,7 +1635,7 @@ public class GmWebConsoleServer {
 			} catch (IllegalArgumentException e) {
 				String errMsg = e.getMessage();
 				GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/repair/patches/load",
-						"repair.patch.load", 0L, false, json.getMap(), false,
+						"repair.patch.load", 0L, false, sanitizeAuditArgs(json), false,
 						ErrorMsgEnum.request_parameter_error.getId(), errMsg, 0, 0L);
 				ctx.response().setStatusCode(400);
 				sendJson(ctx, GmResult.fail(ErrorMsgEnum.request_parameter_error, errMsg));
@@ -1709,7 +1713,7 @@ public class GmWebConsoleServer {
 			} catch (IllegalArgumentException e) {
 				String errMsg = e.getMessage();
 				GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/repair/patches/unload",
-						"repair.patch.unload", 0L, false, json.getMap(), false,
+						"repair.patch.unload", 0L, false, sanitizeAuditArgs(json), false,
 						ErrorMsgEnum.request_parameter_error.getId(), errMsg, 0, 0L);
 				ctx.response().setStatusCode(400);
 				sendJson(ctx, GmResult.fail(ErrorMsgEnum.request_parameter_error, errMsg));
@@ -2344,7 +2348,7 @@ public class GmWebConsoleServer {
 			} catch (IllegalArgumentException e) {
 				String errMsg = e.getMessage();
 				GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/hotupdate/dryrun",
-						"hotupdate.dryrun", 0L, true, json.getMap(), false,
+						"hotupdate.dryrun", 0L, true, sanitizeAuditArgs(json), false,
 						ErrorMsgEnum.request_parameter_error.getId(), errMsg, 0, 0L);
 				ctx.response().setStatusCode(400);
 				sendJson(ctx, GmResult.fail(ErrorMsgEnum.request_parameter_error, errMsg));
@@ -2438,7 +2442,7 @@ public class GmWebConsoleServer {
 			} catch (IllegalArgumentException e) {
 				String errMsg = e.getMessage();
 				GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/hotupdate/apply",
-						"hotupdate.apply", 0L, false, json.getMap(), false,
+						"hotupdate.apply", 0L, false, sanitizeAuditArgs(json), false,
 						ErrorMsgEnum.request_parameter_error.getId(), errMsg, 0, 0L);
 				ctx.response().setStatusCode(400);
 				sendJson(ctx, GmResult.fail(ErrorMsgEnum.request_parameter_error, errMsg));
@@ -2535,7 +2539,7 @@ public class GmWebConsoleServer {
 			} catch (IllegalArgumentException e) {
 				String errMsg = e.getMessage();
 				GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/hotupdate/rollback",
-						"hotupdate.rollback", 0L, false, json.getMap(), false,
+						"hotupdate.rollback", 0L, false, sanitizeAuditArgs(json), false,
 						ErrorMsgEnum.request_parameter_error.getId(), errMsg, 0, 0L);
 				ctx.response().setStatusCode(400);
 				sendJson(ctx, GmResult.fail(ErrorMsgEnum.request_parameter_error, errMsg));
@@ -3064,5 +3068,30 @@ public class GmWebConsoleServer {
 		candidates.add(Path.of("gm-console", fileName).toAbsolutePath().normalize());
 		candidates.add(Path.of("..", "gm-console", fileName).toAbsolutePath().normalize());
 		return candidates;
+	}
+
+	private static Map<String, Object> sanitizeAuditArgs(JsonObject json) {
+		Map<String, Object> safe = new LinkedHashMap<>();
+		if (json == null) {
+			return safe;
+		}
+		for (Map.Entry<String, Object> entry : json.getMap().entrySet()) {
+			String key = entry.getKey();
+			if (key == null) {
+				continue;
+			}
+			String low = key.toLowerCase(Locale.ROOT);
+			if (low.contains("token") || low.contains("secret") || low.contains("password") || low.contains("passwd")
+					|| low.contains("apikey") || low.contains("api_key") || low.contains("credential")) {
+				Object val = entry.getValue();
+				safe.put("has" + Character.toUpperCase(key.charAt(0)) + key.substring(1),
+						val != null && !String.valueOf(val).isBlank());
+			} else if (entry.getValue() instanceof String s) {
+				safe.put(key, cn.game.util.log.LogContext.maskSensitiveText(s));
+			} else {
+				safe.put(key, entry.getValue());
+			}
+		}
+		return safe;
 	}
 }

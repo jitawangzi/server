@@ -1262,4 +1262,38 @@ public class LogContextAndJsonLayoutTest {
 		Assertions.assertTrue(formatted.endsWith("\n... (truncated)"));
 		Assertions.assertTrue(formatted.length() <= 16384, "formatted length=" + formatted.length());
 	}
+
+	@Test
+	public void testRound35PemLazyCookiesBearerMultilineNestedAndSplice() {
+		// 1. 短单行 PEM 私钥惰性匹配（掩码私钥体并保留后续日志）
+		Assertions.assertEquals(
+				"-----BEGIN PRIVATE KEY-----***-----END PRIVATE KEY----- after=ok",
+				LogContext.maskSensitiveText("-----BEGIN PRIVATE KEY-----MIIEvgIBADANBgkqhkiG9w0BAQ-----END PRIVATE KEY----- after=ok"));
+		Assertions.assertEquals(
+				"-----BEGIN RSA PRIVATE KEY-----***-----END RSA PRIVATE KEY-----\nnext=1",
+				LogContext.maskSensitiveText("-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----\nnext=1"));
+
+		// 2. 复数 cookies / set-cookies 与 Cookie auth=Bearer SECRET
+		Assertions.assertEquals("cookies=***", LogContext.maskSensitiveText("cookies=a=SECRET1; b=SECRET2"));
+		Assertions.assertEquals("set-cookies: ***", LogContext.maskSensitiveText("set-cookies: sid=SECRET1; tok=SECRET2"));
+		Assertions.assertEquals("Cookie: ***", LogContext.maskSensitiveText("Cookie: auth=Bearer SECRET1; sid=SECRET2"));
+
+		// 3. 多行引号未闭合数组
+		Assertions.assertEquals("tokens=[***", LogContext.maskSensitiveText("tokens=[\"s1\",\n\"s2\""));
+		Assertions.assertEquals("tokens=[***\nnext=ok", LogContext.maskSensitiveText("tokens=[\"s1\",\n\"s2\"\nnext=ok"));
+
+		// 4. 2D 嵌套数组内含单层转义引号
+		Assertions.assertEquals("tokens=[***]", LogContext.maskSensitiveText("tokens=[[\"a\\\"b\", \"c\"]]"));
+
+		// 5. 复数敏感键名
+		for (String k : new String[] { "credentials", "secret_keys", "private_keys", "access_keys", "master_keys",
+				"encryption_keys", "session_keys", "jsapi_tickets" }) {
+			Assertions.assertEquals(k + "=[\"***\"]", LogContext.maskSensitiveText(k + "=[\"s1\",\"s2\"]"), k);
+		}
+
+		// 6. LoggerType.splice 清洗换行且保留嵌套 \x01 分隔符
+		String prefix = LoggerType.splice(new Object[] { "2026-12-25", "game", "v1" });
+		String full = LoggerType.splice(new Object[] { prefix, "nick\r\nline2" });
+		Assertions.assertEquals("2026-12-25\u0001game\u0001v1\u0001nick  line2", full);
+	}
 }

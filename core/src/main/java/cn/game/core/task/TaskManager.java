@@ -377,11 +377,10 @@ public class TaskManager {
 	}
 
 	public void shutdown() {
-		// 不需要执行定时任务了，否则会等待
-//		MoreExecutors.shutdownAndAwaitTermination(scheduledThreadPool, 60, TimeUnit.SECONDS);
-		MoreExecutors.shutdownAndAwaitTermination(mainExecutor, 600, TimeUnit.SECONDS);
-		MoreExecutors.shutdownAndAwaitTermination(workerExecutor, 600, TimeUnit.SECONDS);
-		MoreExecutors.shutdownAndAwaitTermination(asyncExecutor, 600, TimeUnit.SECONDS);
+		// 总等待预算 <=15s，确保不击穿 SHUTDOWN_TIMEOUT_SEC(60s) 并在停服 finally 中完成日志与存档刷盘
+		MoreExecutors.shutdownAndAwaitTermination(mainExecutor, 5, TimeUnit.SECONDS);
+		MoreExecutors.shutdownAndAwaitTermination(workerExecutor, 5, TimeUnit.SECONDS);
+		MoreExecutors.shutdownAndAwaitTermination(asyncExecutor, 5, TimeUnit.SECONDS);
 //		shutdownPlayerExecutors();
 	}
 

@@ -47,8 +47,11 @@ public class SpringContextLoader extends ThreadGroup
 				} catch (Throwable e)
 				{
 					log.error("spring 初始化异常"+Arrays.toString(args), e) ; 
-					e.printStackTrace();
-					System.exit(0);
+					try {
+						org.apache.logging.log4j.LogManager.shutdown();
+					} catch (Throwable ignored) {
+					}
+					System.exit(1);
 				}
 			}
 		};
@@ -96,9 +99,12 @@ public class SpringContextLoader extends ThreadGroup
 				try {
 					startWithContent(xmlContent);
 				} catch (Throwable e) {
-					log.error("spring 初始化异常" + xmlContent, e);
-					e.printStackTrace();
-					System.exit(0);
+					log.error("spring 初始化异常" + Arrays.toString(xmlContent), e);
+					try {
+						org.apache.logging.log4j.LogManager.shutdown();
+					} catch (Throwable ignored) {
+					}
+					System.exit(1);
 				}
 			}
 		};
@@ -127,10 +133,36 @@ public class SpringContextLoader extends ThreadGroup
 	 * @throws Exception
 	 *             异常
 	 */
-	public static void close() throws Exception
-	{
-		if (appContext == null) return;
-		appContext.close();
+	public static void close() throws Exception {
+		Throwable first = null;
+		if (appContextGeneric != null) {
+			try {
+				appContextGeneric.close();
+			} catch (Throwable t) {
+				first = t;
+			} finally {
+				appContextGeneric = null;
+			}
+		}
+		if (appContext != null) {
+			try {
+				appContext.close();
+			} catch (Throwable t) {
+				if (first == null) {
+					first = t;
+				} else {
+					first.addSuppressed(t);
+				}
+			} finally {
+				appContext = null;
+			}
+		}
+		if (first instanceof Exception ex) {
+			throw ex;
+		}
+		if (first instanceof Error err) {
+			throw err;
+		}
 	}
 
 	/**

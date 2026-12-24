@@ -30,7 +30,11 @@ public class DataGameServerImpl implements DataGameServerInterface {
 	private static transient SerializeConfig serializeConfig = new SerializeConfig(fieldBased);
 	private static String safeJson(Object obj) {
 		try {
-			return cn.game.util.log.LogContext.maskSensitiveText(JSON.toJSONString(obj, serializeConfig));
+			String raw = JSON.toJSONString(obj, serializeConfig);
+			if (raw != null && raw.length() > 8192) {
+				raw = raw.substring(0, 8192) + "...(truncated)";
+			}
+			return cn.game.util.log.LogContext.maskSensitiveText(raw);
 		} catch (Throwable t) {
 			return "<serialize-error:" + t.getClass().getSimpleName() + ">";
 		}

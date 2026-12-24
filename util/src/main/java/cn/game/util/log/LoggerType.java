@@ -119,7 +119,28 @@ public enum LoggerType {
     public static final char delimiter = 0x01;
 
     public static String splice(Object[] objects) {
-        return ArrayUtils.isEmpty(objects) ? null : StringUtils.join(objects, LoggerType.delimiter);
+        if (ArrayUtils.isEmpty(objects)) {
+            return null;
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < objects.length; i++) {
+            if (i > 0) {
+                sb.append(delimiter);
+            }
+            Object obj = objects[i];
+            if (obj == null) {
+                continue;
+            }
+            String s = obj.toString();
+            if (s != null) {
+                // 仅清洗换行符（保留已嵌套 splice 产生的 \x01 分隔符，防止破坏 BI 前缀列契约）
+                if (s.indexOf('\r') >= 0 || s.indexOf('\n') >= 0) {
+                    s = s.replace('\r', ' ').replace('\n', ' ');
+                }
+                sb.append(s);
+            }
+        }
+        return sb.toString();
     }
 
     public final Logger logger;

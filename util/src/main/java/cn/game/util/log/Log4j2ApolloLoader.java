@@ -73,9 +73,18 @@ public class Log4j2ApolloLoader extends ApolloLoader {
 				logger().warn("LogManager context is not a Log4j2 LoggerContext, skipping Apollo reload");
 				return;
 			}
+			if (context.isStopping() || context.isStopped()) {
+				logger().warn("Log4j2 LoggerContext is stopping/stopped, skipping Apollo reload");
+				return;
+			}
 			Configuration newConfig = buildValidatedConfiguration(context, configContent);
 			if (newConfig == null) {
 				logger().warn("Invalid or empty-appender log4j2 configuration from Apollo, keeping existing configuration");
+				return;
+			}
+			if (context.isStopping() || context.isStopped()) {
+				newConfig.stop();
+				logger().warn("Log4j2 LoggerContext stopped during Apollo reload, discarding new configuration");
 				return;
 			}
 			try {
