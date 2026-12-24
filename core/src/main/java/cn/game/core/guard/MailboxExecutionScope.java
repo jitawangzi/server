@@ -30,7 +30,8 @@ public final class MailboxExecutionScope {
 			return;
 		}
 		if (entityId <= 0L) {
-			ScopedValue.where(CURRENT_ENTITY_ID, null).run(action);
+			// 与 supplyUnbound 对齐：解绑实体时同步清除外层框架豁免，防止 INIT_AND_LOAD 与 null 实体组合放行越界写
+			ScopedValue.where(CURRENT_ENTITY_ID, null).where(ACTIVE_EXEMPTION, null).run(action);
 			return;
 		}
 		ScopedValue.where(CURRENT_ENTITY_ID, entityId).run(action);
@@ -50,7 +51,7 @@ public final class MailboxExecutionScope {
 			return null;
 		}
 		if (entityId <= 0L) {
-			return ScopedValue.where(CURRENT_ENTITY_ID, null).call(action::call);
+			return ScopedValue.where(CURRENT_ENTITY_ID, null).where(ACTIVE_EXEMPTION, null).call(action::call);
 		}
 		return ScopedValue.where(CURRENT_ENTITY_ID, entityId).call(action::call);
 	}

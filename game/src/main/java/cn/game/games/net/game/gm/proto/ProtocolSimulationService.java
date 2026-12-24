@@ -455,11 +455,16 @@ public class ProtocolSimulationService {
 			});
 		}
 
+		boolean completed = false;
 		try {
 			readyLatch.await(3, TimeUnit.SECONDS);
 			startLatch.countDown();
 			long waitMs = Math.max(10000L, (long) Math.max(500, baseReq.getTimeoutMs()) * 2L);
-			doneLatch.await(waitMs, TimeUnit.MILLISECONDS);
+			completed = doneLatch.await(waitMs, TimeUnit.MILLISECONDS);
+			if (!completed) {
+				log.warn("并发协议连发测试等待超时 playerId={} waitMs={} remaining={}",
+						playerId, waitMs, doneLatch.getCount());
+			}
 		} catch (InterruptedException ie) {
 			Thread.currentThread().interrupt();
 			log.warn("等待并发协议连发测试完成被中断 playerId={}", playerId, ie);
@@ -520,6 +525,9 @@ public class ProtocolSimulationService {
 		}
 
 		List<String> warnings = new ArrayList<>();
+		if (!completed) {
+			warnings.add("并发任务未全部在超时窗口内结束，剩余未完成数: " + doneLatch.getCount());
+		}
 		if (successCount > 1) {
 			warnings.add("并发 " + n + " 次请求中有 " + successCount + " 次返回成功；若目标接口属于限购/领奖/消耗类一次性操作，请排查并发锁或幂等防刷机制");
 		}

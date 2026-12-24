@@ -57,10 +57,11 @@ public final class RequestInvariantAuditor {
 	/** 奖励数量出现负数的不变量码 */
 	public static final String CODE_REWARD_NEGATIVE_COUNT = "REWARD_NEGATIVE_COUNT";
 
-	/** 明确属于写库语义的 Mapper 方法名前缀白名单（替代易误判 search/query 的黑名单） */
+	/** 明确属于写库语义的 Mapper 方法名前缀白名单（替代易误判 batchSelect/batchGet 的裸 batch 前缀） */
 	private static final String[] DAO_WRITE_METHOD_PREFIXES = {
 			"insert", "update", "delete", "save", "replace", "merge", "upsert",
-			"batch", "remove", "clear", "del", "discard", "addjson", "setjson", "addtojsonarray"
+			"batchinsert", "batchupdate", "batchdelete", "batchsave", "batchreplace", "batchmerge", "batchupsert",
+			"remove", "clear", "del", "discard", "addjson", "setjson", "addtojsonarray"
 	};
 
 	/** 已知只读 Mapper 方法名前缀（用于区分只读与未知命名告警；PlayerDataMapper#executeSql 属原生 SQL 查询且热修复已禁用） */
@@ -156,9 +157,10 @@ public final class RequestInvariantAuditor {
 			if (session.closed) {
 				return;
 			}
-			session.invokerEntered = true;
-			// 单调 OR 锁存，防止内层嵌套分发无写保护时覆写外层已确认的写保护标记
-			session.writeGuardEntered = session.writeGuardEntered || writeGuardEntered;
+			if (!session.invokerEntered) {
+				session.invokerEntered = true;
+				session.writeGuardEntered = writeGuardEntered;
+			}
 		}
 	}
 
@@ -334,9 +336,25 @@ public final class RequestInvariantAuditor {
 			if (session.closed || !session.invokerEntered) {
 				return;
 			}
-			// 无论后续是否忽略该包，非零错误码都必须优先落入会话以便终止成功态闭环核验
+			// 无论后续是否忽略该包，非零错误码都必须优先落入会话；同时若错误回包夹带 RewardInfo 仍须记入出站总额与负数核验
 			if (errorCode != 0) {
 				session.lastErrorCode = errorCode;
+				if (data != null && data.length > 0) {
+					Message errMsg = parseMessage(msgId, data);
+					if (errMsg != null && RewardLedgerNormalizer.hasAnyRewardInfoField(errMsg.getDescriptorForType())) {
+						Map<String, Long> errRewards = RewardLedgerNormalizer.extractFromMessage(
+								errMsg,
+								(key, count) -> handleViolation(
+										session,
+										CODE_REWARD_NEGATIVE_COUNT,
+										"source=ERROR_RESPONSE, msg=" + HexUtil.toHexString(msgId)
+												+ ", errorCode=" + errorCode + ", rewardKey=" + key + ", count=" + count));
+						for (Map.Entry<String, Long> entry : errRewards.entrySet()) {
+							session.totalOutboundNotifiedLedger.merge(
+									entry.getKey(), entry.getValue(), RewardLedgerNormalizer::saturatedSum);
+						}
+					}
+				}
 				return;
 			}
 			if (msgId == PbProtocol.PlayerErrorPush_01000099
@@ -383,6 +401,9 @@ public final class RequestInvariantAuditor {
 						for (Map.Entry<String, Long> entry : pushed.entrySet()) {
 							session.totalOutboundNotifiedLedger.merge(
 									entry.getKey(), entry.getValue(), RewardLedgerNormalizer::saturatedSum);
+						}
+						if (session.eventDispatchDepth == 0) {
+							RewardLedgerNormalizer.deduct(session.unnotifiedDirectLedger, pushed);
 						}
 					}
 				}

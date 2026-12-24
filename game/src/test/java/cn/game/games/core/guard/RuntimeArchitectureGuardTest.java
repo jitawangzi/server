@@ -3189,11 +3189,62 @@ public class RuntimeArchitectureGuardTest {
 			SandboxExecutionGuard.releaseSandboxPlayer(player);
 		}
 
-		// 6) ModuleFieldAccessTransformer 独立计数 moduleWovenCount / otherWovenCount
+		// 6) ModuleFieldAccessTransformer 独立计数 moduleWovenCount / otherWovenCount（按类名去重）
 		ModuleFieldAccessTransformer tx = new ModuleFieldAccessTransformer();
 		tx.beginInstallTracking();
 		Assertions.assertEquals(0, tx.getInstallModuleWovenCount());
 		Assertions.assertEquals(0, tx.getInstallOtherWovenCount());
 		tx.endInstallTracking();
+
+		// 7) Round 13: MailboxExecutionScope.runWithEntity(0) 同步清除 ACTIVE_EXEMPTION，防止与 INIT_AND_LOAD 组合越界写
+		MailboxExecutionScope.runWithExemption(ExemptionReason.INIT_AND_LOAD, () -> {
+			MailboxExecutionScope.runWithEntity(0L, () -> {
+				Assertions.assertNull(MailboxExecutionScope.currentEntityId(), "runWithEntity(0) 必须解除实体绑定");
+				Assertions.assertNull(MailboxExecutionScope.currentExemption(), "runWithEntity(0) 必须同步清除外层框架豁免");
+			});
+			Assertions.assertEquals(ExemptionReason.INIT_AND_LOAD, MailboxExecutionScope.currentExemption(),
+					"退出 runWithEntity(0) 后外层框架豁免必须恢复");
+		});
+
+		// 8) Round 13: batchSelect* 不得被误判为独立表写库操作
+		InProcessAcceptanceKit.ensureHandlerRegistered(0x15, ShopHandler::new);
+		GameBaseHandler shopHandler2 = (GameBaseHandler) DispatcherImpl.getModuleHandlers().get(0x15);
+		Player player2 = SandboxExecutionGuard.acquireSandboxPlayer(GUARD_TEST_PLAYER_ID + 12, 0x0b);
+		try {
+			IProtocol<?> bizProto2 = new ProtobufProtocol(PbProtocol.ItemUseRequest_0b000003,
+					ItemUseRequest_0b000003.getDefaultInstance(), 12);
+			RequestInvariantAuditor.RequestAuditSession s =
+					RequestInvariantAuditor.beginRequest(shopHandler2, player2, bizProto2);
+			RequestInvariantAuditor.markInvokerEntered(true);
+			java.lang.reflect.Field rwField = RequestInvariantAuditor.RequestAuditSession.class
+					.getDeclaredField("recordedWriteMappers");
+			rwField.setAccessible(true);
+			@SuppressWarnings("unchecked")
+			Set<Class<?>> recordedWrites = (Set<Class<?>>) rwField.get(s);
+			RequestInvariantAuditor.recordDaoOperation(MailMapper.class, "batchSelectByIds", List.of(1L));
+			Assertions.assertFalse(recordedWrites.contains(MailMapper.class),
+					"batchSelect* 属只读查询，不得写入 recordedWriteMappers");
+			RequestInvariantAuditor.recordDaoOperation(MailMapper.class, "batchUpdateStatus", List.of(1L));
+			Assertions.assertTrue(recordedWrites.contains(MailMapper.class),
+					"batchUpdate* 必须正确写入 recordedWriteMappers");
+			RequestInvariantAuditor.endRequestAndVerify(s, null);
+
+			// 9) Round 13: errorCode != 0 回包夹带伪造 RewardInfo 仍须触发 REWARD_RESPONSE_EXCEEDS_LEDGER
+			RequestInvariantAuditor.RequestAuditSession sErr =
+					RequestInvariantAuditor.beginRequest(shopHandler2, player2, bizProto2);
+			RequestInvariantAuditor.markInvokerEntered(true);
+			byte[] badErrResp = ItemUseResponse_0b000004.newBuilder()
+					.addReward(RewardInfo.newBuilder()
+							.setAsset(AssetInfo.newBuilder().setId(Asset.gold.ID).setCount(99).build()).build())
+					.build().toByteArray();
+			RequestInvariantAuditor.recordOutboundPacket(player2.getPlayerId(),
+					PbProtocol.ItemUseResponse_0b000004, 12, badErrResp, 1002);
+			ArchitectureInvariantError errReward = Assertions.assertThrows(ArchitectureInvariantError.class,
+					() -> RequestInvariantAuditor.endRequestAndVerify(sErr, null));
+			Assertions.assertEquals(RequestInvariantAuditor.CODE_REWARD_EXCEEDS_LEDGER, errReward.getInvariantCode(),
+					"非零 errorCode 回包若异常夹带 RewardInfo，仍须触发超发告警");
+		} finally {
+			SandboxExecutionGuard.releaseSandboxPlayer(player2);
+		}
 	}
 }

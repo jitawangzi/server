@@ -1690,6 +1690,140 @@ public class ArchitectureGuardSuiteTest {
 		Assertions.assertTrue(hasRuleTarget(violations, GuardRuleId.ARCH_PERSISTENCE_WIRING,
 				"cn.game.games.net.game.module.sample.BadJsonIgnoreFalseModule", "ValidJsonIgnoreTestEntity", ""),
 				"@JsonIgnore(false) 不得豁免独立表字段隔离检查");
+
+		// Round 13 回归：
+		// 1) 三元式 alwaysStoreDataInStandaloneTable() 不得被误判恒返 false 而跳过独立表隔离
+		// 2) 三元式 getMapperClass() (flag ? RealMapper : null) 不得误报 NULL_GET_MAPPER_CLASS
+		// 3) 多分支 getMapperClass() (flag ? FooMapper : BarMapper) 必须触发全量 Fail-Safe
+		// 4) this.a = local = new HashMap<>() 与汇合标签后 CHECKCAST 必须被 ARCH_STATELESS_SINGLETON 检出
+		// 5) 非 final protected ThreadLocal 必须被 ARCH_PERSISTENCE_WIRING 检出
+		// 6) 方法级 ARCH_CROSS_BOUNDARY 豁免必须报 INVALID_EXEMPT:memberScopeUnsupported
+		Map<String, byte[]> r13 = new LinkedHashMap<>();
+		ClassDesc fooMapper = ClassDesc.of("cn.game.games.cache.mapper.R13FooMapper");
+		ClassDesc barMapper = ClassDesc.of("cn.game.games.cache.mapper.R13BarMapper");
+		ClassDesc condNullEntity = ClassDesc.of("cn.game.games.cache.entity.R13CondNullEntity");
+		ClassDesc dualMapperEntity = ClassDesc.of("cn.game.games.cache.entity.R13DualMapperEntity");
+		ClassDesc condStandaloneMod = ClassDesc.of("cn.game.games.net.game.module.sample.R13CondStandaloneModule");
+		ClassDesc r13Singleton = ClassDesc.of("cn.game.games.net.game.handler.sample.R13SingletonHandler");
+		ClassDesc r13MemberExempt = ClassDesc.of("cn.game.games.net.game.module.sample.R13MemberExempt");
+		ClassDesc r13TlMod = ClassDesc.of("cn.game.games.net.game.module.sample.R13NonFinalTlModule");
+
+		r13.put("cn/game/games/cache/entity/R13CondNullEntity", CF.build(condNullEntity, cb -> {
+			cb.withFlags(ClassFile.ACC_PUBLIC);
+			cb.withSuperclass(objectDesc);
+			cb.withInterfaceSymbols(dbEntityDesc);
+			cb.withMethodBody("getMapperClass", MethodTypeDesc.of(classDesc), ClassFile.ACC_PUBLIC, code -> {
+				java.lang.classfile.Label lNull = code.newLabel();
+				java.lang.classfile.Label lRet = code.newLabel();
+				code.aload(0);
+				code.ifnull(lNull);
+				code.ldc(fooMapper);
+				code.goto_(lRet);
+				code.labelBinding(lNull);
+				code.aconst_null();
+				code.labelBinding(lRet);
+				code.areturn();
+			});
+		}));
+		r13.put("cn/game/games/cache/entity/R13DualMapperEntity", CF.build(dualMapperEntity, cb -> {
+			cb.withFlags(ClassFile.ACC_PUBLIC);
+			cb.withSuperclass(objectDesc);
+			cb.withInterfaceSymbols(dbEntityDesc);
+			cb.withMethodBody("getMapperClass", MethodTypeDesc.of(classDesc), ClassFile.ACC_PUBLIC, code -> {
+				java.lang.classfile.Label lBar = code.newLabel();
+				java.lang.classfile.Label lRet = code.newLabel();
+				code.aload(0);
+				code.ifnull(lBar);
+				code.ldc(fooMapper);
+				code.goto_(lRet);
+				code.labelBinding(lBar);
+				code.ldc(barMapper);
+				code.labelBinding(lRet);
+				code.areturn();
+			});
+		}));
+		r13.put("cn/game/games/net/game/module/sample/R13CondStandaloneModule", CF.build(condStandaloneMod, cb -> {
+			cb.withFlags(ClassFile.ACC_PUBLIC);
+			cb.withSuperclass(baseModuleDesc);
+			cb.withField("entity", dualMapperEntity, ClassFile.ACC_PRIVATE);
+			cb.withMethodBody("<init>", MethodTypeDesc.of(ConstantDescs.CD_void), ClassFile.ACC_PUBLIC, code -> {
+				code.aload(0).invokespecial(baseModuleDesc, "<init>", MethodTypeDesc.of(ConstantDescs.CD_void)).return_();
+			});
+			cb.withMethodBody("alwaysStoreDataInStandaloneTable", MethodTypeDesc.of(ConstantDescs.CD_boolean), ClassFile.ACC_PUBLIC, code -> {
+				java.lang.classfile.Label lFalse = code.newLabel();
+				java.lang.classfile.Label lRet = code.newLabel();
+				code.aload(0).ifnull(lFalse).iconst_1().goto_(lRet).labelBinding(lFalse).iconst_0().labelBinding(lRet).ireturn();
+			});
+		}));
+		r13.put("cn/game/games/net/game/handler/sample/R13SingletonHandler", CF.build(r13Singleton, cb -> {
+			cb.withFlags(ClassFile.ACC_PUBLIC);
+			cb.withSuperclass(handlerBase);
+			cb.withField("CHAIN_LOCAL", mapDesc, ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+			cb.withField("CAST_MERGE", mapDesc, ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+			cb.withMethodBody("<init>", MethodTypeDesc.of(ConstantDescs.CD_void, ConstantDescs.CD_boolean), ClassFile.ACC_PUBLIC, code -> {
+				code.aload(0).invokespecial(handlerBase, "<init>", MethodTypeDesc.of(ConstantDescs.CD_void));
+				// this.CHAIN_LOCAL = local = new HashMap<>()
+				code.aload(0);
+				code.new_(hashMapDesc).dup().invokespecial(hashMapDesc, "<init>", MethodTypeDesc.of(ConstantDescs.CD_void));
+				code.dup().astore(2);
+				code.putfield(r13Singleton, "CHAIN_LOCAL", mapDesc);
+				// 汇合标签后跟 CHECKCAST
+				java.lang.classfile.Label lSafe = code.newLabel();
+				java.lang.classfile.Label lMerge = code.newLabel();
+				code.aload(0).iload(1).ifeq(lSafe);
+				code.new_(hashMapDesc).dup().invokespecial(hashMapDesc, "<init>", MethodTypeDesc.of(ConstantDescs.CD_void));
+				code.goto_(lMerge);
+				code.labelBinding(lSafe);
+				code.invokestatic(mapDesc, "of", MethodTypeDesc.of(mapDesc));
+				code.labelBinding(lMerge);
+				code.checkcast(mapDesc);
+				code.putfield(r13Singleton, "CAST_MERGE", mapDesc);
+				code.return_();
+			});
+		}));
+		r13.put("cn/game/games/net/game/module/sample/R13NonFinalTlModule", CF.build(r13TlMod, cb -> {
+			cb.withFlags(ClassFile.ACC_PUBLIC);
+			cb.withSuperclass(baseModuleDesc);
+			cb.withField("tl", ClassDesc.of("java.lang.ThreadLocal"), ClassFile.ACC_PROTECTED);
+			cb.withMethodBody("<init>", MethodTypeDesc.of(ConstantDescs.CD_void), ClassFile.ACC_PUBLIC, code -> {
+				code.aload(0).invokespecial(baseModuleDesc, "<init>", MethodTypeDesc.of(ConstantDescs.CD_void)).return_();
+			});
+		}));
+		r13.put("cn/game/games/net/game/module/sample/R13MemberExempt", CF.build(r13MemberExempt, cb -> {
+			cb.withFlags(ClassFile.ACC_PUBLIC);
+			cb.withSuperclass(objectDesc);
+			cb.withMethod("bad", MethodTypeDesc.of(ConstantDescs.CD_void), ClassFile.ACC_PUBLIC, mb -> {
+				mb.with(RuntimeVisibleAnnotationsAttribute.of(Annotation.of(
+						ClassDesc.of("cn.game.core.guard.ArchitectureGuardExempt"),
+						AnnotationElement.ofArray("rules", AnnotationValue.ofString("ARCH_CROSS_BOUNDARY")),
+						AnnotationElement.ofString("reason", "测试方法级声明跨服边界豁免应被直接拒绝"))));
+				mb.withCode(code -> code.return_());
+			});
+		}));
+
+		List<ArchViolation> r13Violations = ArchitectureBytecodeScanner.scanInMemory(r13,
+				Map.of("cn.game.games.net.game.module.sample.R13MemberExempt|bad()V", Set.of("ARCH_CROSS_BOUNDARY")));
+		Assertions.assertFalse(hasRuleTarget(r13Violations, GuardRuleId.ARCH_PERSISTENCE_WIRING,
+				"cn.game.games.cache.entity.R13CondNullEntity", "NULL_GET_MAPPER_CLASS", ""),
+				"三元式 getMapperClass (flag ? FooMapper : null) 不得误报 NULL_GET_MAPPER_CLASS");
+		Assertions.assertTrue(hasRuleTarget(r13Violations, GuardRuleId.ARCH_PERSISTENCE_WIRING,
+				"cn.game.games.net.game.module.sample.R13CondStandaloneModule", "R13DualMapperEntity", ""),
+				"条件式 alwaysStoreDataInStandaloneTable() 与多分支 getMapperClass() 必须触发独立表字段隔离检查");
+		Assertions.assertTrue(hasRuleTarget(r13Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+				"cn.game.games.net.game.handler.sample.R13SingletonHandler", "CHAIN_LOCAL", ""),
+				"this.a = local = new HashMap<>() 必须被 ARCH_STATELESS_SINGLETON 检出");
+		Assertions.assertTrue(hasRuleTarget(r13Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+				"cn.game.games.net.game.handler.sample.R13SingletonHandler", "CAST_MERGE", ""),
+				"汇合标签后跟 CHECKCAST 必须被 ARCH_STATELESS_SINGLETON 检出");
+		Assertions.assertTrue(hasRuleTarget(r13Violations, GuardRuleId.ARCH_PERSISTENCE_WIRING,
+				"cn.game.games.net.game.module.sample.R13NonFinalTlModule", "NON_PRIVATE_MODULE_FIELD", "tl"),
+				"非 final protected ThreadLocal 必须被 ARCH_PERSISTENCE_WIRING 检出");
+		Assertions.assertTrue(hasRuleTarget(r13Violations, GuardRuleId.ARCH_FORBIDDEN_API,
+				"cn.game.games.net.game.module.sample.R13MemberExempt", "INVALID_EXEMPT:memberScopeUnsupported", ""),
+				"方法级声明 ARCH_CROSS_BOUNDARY 豁免必须报 INVALID_EXEMPT:memberScopeUnsupported");
+		Assertions.assertThrows(IllegalArgumentException.class,
+				() -> ArchitectureBytecodeScanner.main(new String[] { "--export=target/tmp.json", "--allow-expnd" }),
+				"未知 CLI 参数必须 Fail-Closed 抛出 IllegalArgumentException");
 	}
 
 	private static boolean hasRuleTarget(

@@ -326,12 +326,18 @@ public final class HotUpdateInstrumentationBridge implements ClassRedefiner {
 			CAPTURING_RAW_BYTECODE.set(active);
 		}
 		int prevDepth = active.getOrDefault(targetClass, 0);
+		boolean transformerAdded = false;
+		boolean retransformAttempted = false;
 		active.put(targetClass, prevDepth + 1);
-		inst.addTransformer(transformer, true);
 		try {
+			inst.addTransformer(transformer, true);
+			transformerAdded = true;
+			retransformAttempted = true;
 			inst.retransformClasses(targetClass);
 		} finally {
-			inst.removeTransformer(transformer);
+			if (transformerAdded) {
+				inst.removeTransformer(transformer);
+			}
 			int remaining = active.getOrDefault(targetClass, 1) - 1;
 			if (remaining <= 0) {
 				active.remove(targetClass);
@@ -341,8 +347,8 @@ public final class HotUpdateInstrumentationBridge implements ClassRedefiner {
 			if (active.isEmpty()) {
 				CAPTURING_RAW_BYTECODE.remove();
 			}
-			// 退出当前目标类最外层原始字节码抓取后立即触发守卫重织，支持异类嵌套捕获各自独立恢复
-			if (remaining <= 0) {
+			// 退出当前目标类最外层原始字节码抓取且首次 retransform 已执行后，立即触发守卫重织
+			if (remaining <= 0 && retransformAttempted) {
 				java.util.function.Predicate<Class<?>> predicate = postCaptureRetransformPredicate;
 				if (predicate != null && predicate.test(targetClass)) {
 					try {

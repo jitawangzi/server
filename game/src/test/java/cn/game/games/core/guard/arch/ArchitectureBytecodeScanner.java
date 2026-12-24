@@ -539,9 +539,15 @@ public final class ArchitectureBytecodeScanner {
 					}
 				}
 			}
-			if (badRules || unknownRule || badReason || unregistered || unapprovedRule) {
+			boolean invalidMemberScope = !"<class>".equals(memberSig) && rules.stream().anyMatch(r -> {
+				String trimmed = r != null ? r.trim() : "";
+				return GuardRuleId.ARCH_CROSS_BOUNDARY.name().equals(trimmed)
+						|| GuardRuleId.ARCH_PROD_TEST_ISOLATION.name().equals(trimmed);
+			});
+			if (badRules || unknownRule || invalidMemberScope || badReason || unregistered || unapprovedRule) {
 				String errorKind = badRules ? "emptyRules"
 						: unknownRule ? "unknownRule"
+						: invalidMemberScope ? "memberScopeUnsupported"
 						: badReason ? "weakReason"
 						: unregistered ? "unregistered"
 						: "unapprovedRule";
@@ -968,14 +974,28 @@ public final class ArchitectureBytecodeScanner {
 
 	private static boolean isReferenceStore(StoreInstruction st) {
 		return switch (st.opcode()) {
-			case ASTORE, ASTORE_0, ASTORE_1, ASTORE_2, ASTORE_3 -> true;
+			case ASTORE, ASTORE_0, ASTORE_1, ASTORE_2, ASTORE_3, ASTORE_W -> true;
 			default -> false;
 		};
 	}
 
 	private static boolean isIntStore(StoreInstruction st) {
 		return switch (st.opcode()) {
-			case ISTORE, ISTORE_0, ISTORE_1, ISTORE_2, ISTORE_3 -> true;
+			case ISTORE, ISTORE_0, ISTORE_1, ISTORE_2, ISTORE_3, ISTORE_W -> true;
+			default -> false;
+		};
+	}
+
+	private static boolean isReferenceLoad(LoadInstruction ld) {
+		return switch (ld.opcode()) {
+			case ALOAD, ALOAD_0, ALOAD_1, ALOAD_2, ALOAD_3, ALOAD_W -> true;
+			default -> false;
+		};
+	}
+
+	private static boolean isIntLoad(LoadInstruction ld) {
+		return switch (ld.opcode()) {
+			case ILOAD, ILOAD_0, ILOAD_1, ILOAD_2, ILOAD_3, ILOAD_W -> true;
 			default -> false;
 		};
 	}
@@ -1024,6 +1044,16 @@ public final class ArchitectureBytecodeScanner {
 			}
 			for (int j = consumerIndex - 1; j >= 0; j--) {
 				Instruction prev = instructions.get(j);
+				// 在跳过 CHECKCAST/DUP/DUP_X1/链式存储后若命中汇合标签，同样并行追溯其 GOTO 前驱分支
+				List<Integer> midGotoSources = cfg.incomingGotoSources().get(j + 1);
+				if (midGotoSources != null && (j + 1) != consumerIndex) {
+					for (int gotoIdx : midGotoSources) {
+						if (isUnsafeContainerProducerAt(model, internalName, instructions, cfg, gotoIdx,
+								isStaticMethod, index, visitedSlots, visitedMethods, visitedFields, visitedConsumers)) {
+							return true;
+						}
+					}
+				}
 				if (prev instanceof java.lang.classfile.instruction.TypeCheckInstruction tci
 						&& tci.opcode() == Opcode.CHECKCAST) {
 					continue;
@@ -1032,6 +1062,16 @@ public final class ArchitectureBytecodeScanner {
 				if (prev instanceof java.lang.classfile.instruction.StackInstruction dupInst
 						&& (dupInst.opcode() == Opcode.DUP_X1 || dupInst.opcode() == Opcode.DUP)) {
 					continue;
+				}
+				// 兼容局部变量链式赋值（如 this.a = local = new HashMap<>()）：javac 生成 DUP; ASTORE n; PUTFIELD a
+				if (prev instanceof StoreInstruction chainLocalStore && isReferenceStore(chainLocalStore)) {
+					int dupIdx = j - 1;
+					if (dupIdx >= 0 && instructions.get(dupIdx) instanceof java.lang.classfile.instruction.StackInstruction si
+							&& (si.opcode() == Opcode.DUP || si.opcode() == Opcode.DUP_X1)) {
+						j = dupIdx;
+						continue;
+					}
+					return false;
 				}
 				// 兼容链式赋值（如 this.a = this.b = new HashMap<>()）：
 				// javac 生成 DUP_X1; PUTFIELD b; PUTFIELD a（静态为 DUP; PUTSTATIC b; PUTSTATIC a）
@@ -1071,10 +1111,7 @@ public final class ArchitectureBytecodeScanner {
 					return false;
 				}
 				// 兼容局部变量中转与 if/else 分支汇合，并在同基本块内按反向到达定义处理死变量槽复用防误报；静态方法允许回溯 slot 0
-				if (prev instanceof LoadInstruction ld
-						&& (ld.opcode() == Opcode.ALOAD || ld.opcode() == Opcode.ALOAD_0
-								|| ld.opcode() == Opcode.ALOAD_1 || ld.opcode() == Opcode.ALOAD_2
-								|| ld.opcode() == Opcode.ALOAD_3)) {
+				if (prev instanceof LoadInstruction ld && isReferenceLoad(ld)) {
 					int slot = ld.slot();
 					if ((!isStaticMethod && slot == 0) || !visitedSlots.add(slot)) {
 						return false;
@@ -1587,7 +1624,8 @@ public final class ArchitectureBytecodeScanner {
 			}
 			String fieldName = field.fieldName().stringValue();
 			String fieldDesc = field.fieldType().stringValue();
-			if (STATELESS_FIELD_TYPES.contains(fieldDesc)) {
+			boolean isFinal = (fFlags & ClassFile.ACC_FINAL) != 0;
+			if (isStatelessFieldExempt(fieldDesc, isFinal)) {
 				continue;
 			}
 			// 非 private final 可变容器、数组或原子/可变状态仍可被外部类直接修改绕过封装与写守卫，仅放行非可变 final 字段
@@ -1804,11 +1842,13 @@ public final class ArchitectureBytecodeScanner {
 		if (codeOpt.isEmpty()) {
 			return null;
 		}
-		List<Instruction> instructions = extractInstructions(codeOpt.get());
+		CodeModel codeModel = codeOpt.get();
+		List<Instruction> instructions = extractInstructions(codeModel);
+		ControlFlowInfo cfg = collectControlFlowInfo(codeModel);
 		Set<String> returnedMappers = new LinkedHashSet<>();
 		for (int i = 0; i < instructions.size(); i++) {
 			if (instructions.get(i).opcode() == Opcode.ARETURN) {
-				collectMapperLiteralsProducing(instructions, i, returnedMappers, new HashSet<>());
+				collectMapperLiteralsProducing(instructions, cfg, i, returnedMappers, new HashSet<>(), new HashSet<>());
 			}
 		}
 		// 仅当流入 ARETURN 的 *Mapper 字面量唯一时才精确绑定，多个不同目标返回 null 触发 Fail-Safe
@@ -1817,43 +1857,73 @@ public final class ArchitectureBytecodeScanner {
 
 	private static void collectMapperLiteralsProducing(
 			List<Instruction> instructions,
+			ControlFlowInfo cfg,
 			int consumerIndex,
 			Set<String> out,
-			Set<Integer> visitedSlots) {
-		for (int j = consumerIndex - 1; j >= 0; j--) {
-			Instruction prev = instructions.get(j);
-			if (prev instanceof java.lang.classfile.instruction.TypeCheckInstruction tci
-					&& tci.opcode() == Opcode.CHECKCAST) {
-				continue;
+			Set<Integer> visitedSlots,
+			Set<Integer> visitedConsumers) {
+		if (!visitedConsumers.add(consumerIndex)) {
+			return;
+		}
+		try {
+			List<Integer> gotoSources = cfg.incomingGotoSources().get(consumerIndex);
+			if (gotoSources != null) {
+				for (int gotoIdx : gotoSources) {
+					collectMapperLiteralsProducing(instructions, cfg, gotoIdx, out, visitedSlots, visitedConsumers);
+				}
 			}
-			if (prev instanceof java.lang.classfile.instruction.ConstantInstruction.LoadConstantInstruction ldc
-					&& ldc.constantValue() instanceof java.lang.constant.ClassDesc cd) {
-				String desc = cd.descriptorString();
-				if (desc.startsWith("L") && desc.endsWith(";")) {
-					String internal = desc.substring(1, desc.length() - 1);
-					if (internal.endsWith("Mapper")) {
-						out.add(internal);
+			for (int j = consumerIndex - 1; j >= 0; j--) {
+				List<Integer> midGotoSources = cfg.incomingGotoSources().get(j + 1);
+				if (midGotoSources != null && (j + 1) != consumerIndex) {
+					for (int gotoIdx : midGotoSources) {
+						collectMapperLiteralsProducing(instructions, cfg, gotoIdx, out, visitedSlots, visitedConsumers);
 					}
 				}
-				return;
-			}
-			if (prev instanceof LoadInstruction ld
-					&& (ld.opcode() == Opcode.ALOAD || ld.opcode() == Opcode.ALOAD_0
-							|| ld.opcode() == Opcode.ALOAD_1 || ld.opcode() == Opcode.ALOAD_2
-							|| ld.opcode() == Opcode.ALOAD_3)) {
-				int slot = ld.slot();
-				if (slot == 0 || !visitedSlots.add(slot)) {
+				Instruction prev = instructions.get(j);
+				if (prev instanceof java.lang.classfile.instruction.TypeCheckInstruction tci
+						&& tci.opcode() == Opcode.CHECKCAST) {
+					continue;
+				}
+				if (prev instanceof java.lang.classfile.instruction.ConstantInstruction.LoadConstantInstruction ldc
+						&& ldc.constantValue() instanceof java.lang.constant.ClassDesc cd) {
+					String desc = cd.descriptorString();
+					if (desc.startsWith("L") && desc.endsWith(";")) {
+						String internal = desc.substring(1, desc.length() - 1);
+						if (internal.endsWith("Mapper")) {
+							out.add(internal);
+						}
+					}
 					return;
 				}
-				// 遍历方法内所有写该 slot 的 StoreInstruction 取并集，兼容 if/else 分支汇合
-				for (int k = 0; k < instructions.size(); k++) {
-					if (instructions.get(k) instanceof StoreInstruction st && st.slot() == slot) {
-						collectMapperLiteralsProducing(instructions, k, out, visitedSlots);
+				if (prev instanceof LoadInstruction ld && isReferenceLoad(ld)) {
+					int slot = ld.slot();
+					if (slot == 0 || !visitedSlots.add(slot)) {
+						return;
 					}
+					try {
+						int dominatingStore = findSameBlockDominatingStore(instructions, cfg.branchTargets(), j, slot, true);
+						if (dominatingStore >= 0) {
+							collectMapperLiteralsProducing(instructions, cfg, dominatingStore, out, visitedSlots, visitedConsumers);
+							return;
+						}
+						for (int k = 0; k < instructions.size(); k++) {
+							if (k >= j && !hasBackEdgeReaching(cfg.backEdges(), k, j)) {
+								continue;
+							}
+							if (instructions.get(k) instanceof StoreInstruction st
+									&& isReferenceStore(st) && st.slot() == slot) {
+								collectMapperLiteralsProducing(instructions, cfg, k, out, visitedSlots, visitedConsumers);
+							}
+						}
+					} finally {
+						visitedSlots.remove(slot);
+					}
+					return;
 				}
 				return;
 			}
-			return;
+		} finally {
+			visitedConsumers.remove(consumerIndex);
 		}
 	}
 
@@ -1909,7 +1979,7 @@ public final class ArchitectureBytecodeScanner {
 		ControlFlowInfo cfg = collectControlFlowInfo(codeModel);
 		for (int i = 0; i < instructions.size(); i++) {
 			if (instructions.get(i).opcode() == Opcode.ARETURN) {
-				if (!isGuaranteedNullProducer(instructions, cfg, i, paramSlots, new HashSet<>())) {
+				if (!isGuaranteedNullProducer(instructions, cfg, i, paramSlots, new HashSet<>(), new HashSet<>())) {
 					return false;
 				}
 			}
@@ -1923,54 +1993,76 @@ public final class ArchitectureBytecodeScanner {
 			ControlFlowInfo cfg,
 			int consumerIndex,
 			int paramSlots,
-			Set<Integer> visitedSlots) {
-		for (int j = consumerIndex - 1; j >= 0; j--) {
-			Instruction prev = instructions.get(j);
-			if (prev instanceof java.lang.classfile.instruction.TypeCheckInstruction tci
-					&& tci.opcode() == Opcode.CHECKCAST) {
-				continue;
-			}
-			if (prev.opcode() == Opcode.ACONST_NULL) {
-				return true;
-			}
-			if (prev instanceof LoadInstruction ld
-					&& (ld.opcode() == Opcode.ALOAD || ld.opcode() == Opcode.ALOAD_0
-							|| ld.opcode() == Opcode.ALOAD_1 || ld.opcode() == Opcode.ALOAD_2
-							|| ld.opcode() == Opcode.ALOAD_3)) {
-				int slot = ld.slot();
-				if (slot < paramSlots) {
-					return false;
+			Set<Integer> visitedSlots,
+			Set<Integer> visitedConsumers) {
+		if (!visitedConsumers.add(consumerIndex)) {
+			return true;
+		}
+		try {
+			// 全称（AND）校验：汇合标签处所有 GOTO 前驱分支都必须恒返 null
+			List<Integer> gotoSources = cfg.incomingGotoSources().get(consumerIndex);
+			if (gotoSources != null) {
+				for (int gotoIdx : gotoSources) {
+					if (!isGuaranteedNullProducer(instructions, cfg, gotoIdx, paramSlots, visitedSlots, visitedConsumers)) {
+						return false;
+					}
 				}
-				if (!visitedSlots.add(slot)) {
+			}
+			for (int j = consumerIndex - 1; j >= 0; j--) {
+				List<Integer> midGotoSources = cfg.incomingGotoSources().get(j + 1);
+				if (midGotoSources != null && (j + 1) != consumerIndex) {
+					for (int gotoIdx : midGotoSources) {
+						if (!isGuaranteedNullProducer(instructions, cfg, gotoIdx, paramSlots, visitedSlots, visitedConsumers)) {
+							return false;
+						}
+					}
+				}
+				Instruction prev = instructions.get(j);
+				if (prev instanceof java.lang.classfile.instruction.TypeCheckInstruction tci
+						&& tci.opcode() == Opcode.CHECKCAST) {
+					continue;
+				}
+				if (prev.opcode() == Opcode.ACONST_NULL) {
 					return true;
 				}
-				try {
-					int dominatingStore = findSameBlockDominatingStore(instructions, cfg.branchTargets(), j, slot, true);
-					if (dominatingStore >= 0) {
-						return isGuaranteedNullProducer(instructions, cfg, dominatingStore, paramSlots, visitedSlots);
+				if (prev instanceof LoadInstruction ld && isReferenceLoad(ld)) {
+					int slot = ld.slot();
+					if (slot < paramSlots) {
+						return false;
 					}
-					int storeCount = 0;
-					for (int k = 0; k < instructions.size(); k++) {
-						if (k >= j && !hasBackEdgeReaching(cfg.backEdges(), k, j)) {
-							continue;
+					if (!visitedSlots.add(slot)) {
+						return true;
+					}
+					try {
+						int dominatingStore = findSameBlockDominatingStore(instructions, cfg.branchTargets(), j, slot, true);
+						if (dominatingStore >= 0) {
+							return isGuaranteedNullProducer(instructions, cfg, dominatingStore, paramSlots, visitedSlots, visitedConsumers);
 						}
-						if (instructions.get(k) instanceof StoreInstruction st
-								&& isReferenceStore(st) && st.slot() == slot) {
-							storeCount++;
-							// 必然性判定必须要求所有可达写入点均为 null（逻辑 AND），杜绝 if/else 汇合误报
-							if (!isGuaranteedNullProducer(instructions, cfg, k, paramSlots, visitedSlots)) {
-								return false;
+						int storeCount = 0;
+						for (int k = 0; k < instructions.size(); k++) {
+							if (k >= j && !hasBackEdgeReaching(cfg.backEdges(), k, j)) {
+								continue;
+							}
+							if (instructions.get(k) instanceof StoreInstruction st
+									&& isReferenceStore(st) && st.slot() == slot) {
+								storeCount++;
+								// 必然性判定必须要求所有可达写入点均为 null（逻辑 AND），杜绝 if/else 汇合误报
+								if (!isGuaranteedNullProducer(instructions, cfg, k, paramSlots, visitedSlots, visitedConsumers)) {
+									return false;
+								}
 							}
 						}
+						return storeCount > 0;
+					} finally {
+						visitedSlots.remove(slot);
 					}
-					return storeCount > 0;
-				} finally {
-					visitedSlots.remove(slot);
 				}
+				return false;
 			}
 			return false;
+		} finally {
+			visitedConsumers.remove(consumerIndex);
 		}
-		return false;
 	}
 
 	private static boolean isConstantFalseReturnMethod(MethodModel method) {
@@ -1986,7 +2078,7 @@ public final class ArchitectureBytecodeScanner {
 		for (int i = 0; i < instructions.size(); i++) {
 			if (instructions.get(i).opcode() == Opcode.IRETURN) {
 				returnCount++;
-				if (!isGuaranteedFalseProducer(instructions, cfg, i, paramSlots, new HashSet<>())) {
+				if (!isGuaranteedFalseProducer(instructions, cfg, i, paramSlots, new HashSet<>(), new HashSet<>())) {
 					return false;
 				}
 			}
@@ -1999,49 +2091,71 @@ public final class ArchitectureBytecodeScanner {
 			ControlFlowInfo cfg,
 			int consumerIndex,
 			int paramSlots,
-			Set<Integer> visitedSlots) {
-		for (int j = consumerIndex - 1; j >= 0; j--) {
-			Instruction prev = instructions.get(j);
-			if (prev.opcode() == Opcode.ICONST_0) {
-				return true;
-			}
-			if (prev instanceof LoadInstruction ld
-					&& (ld.opcode() == Opcode.ILOAD || ld.opcode() == Opcode.ILOAD_0
-							|| ld.opcode() == Opcode.ILOAD_1 || ld.opcode() == Opcode.ILOAD_2
-							|| ld.opcode() == Opcode.ILOAD_3)) {
-				int slot = ld.slot();
-				if (slot < paramSlots) {
-					return false;
+			Set<Integer> visitedSlots,
+			Set<Integer> visitedConsumers) {
+		if (!visitedConsumers.add(consumerIndex)) {
+			return true;
+		}
+		try {
+			// 全称（AND）校验：汇合标签处所有 GOTO 前驱分支都必须恒返 false（ICONST_0）
+			List<Integer> gotoSources = cfg.incomingGotoSources().get(consumerIndex);
+			if (gotoSources != null) {
+				for (int gotoIdx : gotoSources) {
+					if (!isGuaranteedFalseProducer(instructions, cfg, gotoIdx, paramSlots, visitedSlots, visitedConsumers)) {
+						return false;
+					}
 				}
-				if (!visitedSlots.add(slot)) {
+			}
+			for (int j = consumerIndex - 1; j >= 0; j--) {
+				List<Integer> midGotoSources = cfg.incomingGotoSources().get(j + 1);
+				if (midGotoSources != null && (j + 1) != consumerIndex) {
+					for (int gotoIdx : midGotoSources) {
+						if (!isGuaranteedFalseProducer(instructions, cfg, gotoIdx, paramSlots, visitedSlots, visitedConsumers)) {
+							return false;
+						}
+					}
+				}
+				Instruction prev = instructions.get(j);
+				if (prev.opcode() == Opcode.ICONST_0) {
 					return true;
 				}
-				try {
-					int dominatingStore = findSameBlockDominatingStore(instructions, cfg.branchTargets(), j, slot, false);
-					if (dominatingStore >= 0) {
-						return isGuaranteedFalseProducer(instructions, cfg, dominatingStore, paramSlots, visitedSlots);
+				if (prev instanceof LoadInstruction ld && isIntLoad(ld)) {
+					int slot = ld.slot();
+					if (slot < paramSlots) {
+						return false;
 					}
-					int storeCount = 0;
-					for (int k = 0; k < instructions.size(); k++) {
-						if (k >= j && !hasBackEdgeReaching(cfg.backEdges(), k, j)) {
-							continue;
+					if (!visitedSlots.add(slot)) {
+						return true;
+					}
+					try {
+						int dominatingStore = findSameBlockDominatingStore(instructions, cfg.branchTargets(), j, slot, false);
+						if (dominatingStore >= 0) {
+							return isGuaranteedFalseProducer(instructions, cfg, dominatingStore, paramSlots, visitedSlots, visitedConsumers);
 						}
-						if (instructions.get(k) instanceof StoreInstruction st
-								&& isIntStore(st) && st.slot() == slot) {
-							storeCount++;
-							if (!isGuaranteedFalseProducer(instructions, cfg, k, paramSlots, visitedSlots)) {
-								return false;
+						int storeCount = 0;
+						for (int k = 0; k < instructions.size(); k++) {
+							if (k >= j && !hasBackEdgeReaching(cfg.backEdges(), k, j)) {
+								continue;
+							}
+							if (instructions.get(k) instanceof StoreInstruction st
+									&& isIntStore(st) && st.slot() == slot) {
+								storeCount++;
+								if (!isGuaranteedFalseProducer(instructions, cfg, k, paramSlots, visitedSlots, visitedConsumers)) {
+									return false;
+								}
 							}
 						}
+						return storeCount > 0;
+					} finally {
+						visitedSlots.remove(slot);
 					}
-					return storeCount > 0;
-				} finally {
-					visitedSlots.remove(slot);
 				}
+				return false;
 			}
 			return false;
+		} finally {
+			visitedConsumers.remove(consumerIndex);
 		}
-		return false;
 	}
 
 	private static List<Instruction> extractInstructions(CodeModel codeModel) {
@@ -2397,10 +2511,11 @@ public final class ArchitectureBytecodeScanner {
 
 	/**
 	 * 仅供人工初始化或核对基线使用的导出入口；扫描测试运行期间绝不调用此方法写回基线。
-	 * 若目标文件已存在，保留既有条目的人工 {@code reason}、默认拒绝扩容（需显式传入 {@code --allow-expand}）、
+	 * 若目标文件已存在，保留既有条目的人工 {@code reason}、默认拒绝扩容（需显式传入 {@code --allow-expand}）
+	 * 与异常大幅缩容（需显式传入 {@code --allow-shrink}）、
 	 * 始终输出 {@code approvedExempts} 数组，并通过临时文件原子替换写入。
 	 *
-	 * @param args 传参格式：{@code --export=<输出JSON路径> [--allow-expand]}
+	 * @param args 传参格式：{@code --export=<输出JSON路径> [--allow-expand] [--allow-shrink]}
 	 * @throws Exception 导出失败时抛出异常
 	 */
 	public static void main(String[] args) throws Exception {
@@ -2415,6 +2530,8 @@ public final class ArchitectureBytecodeScanner {
 					allowExpand = true;
 				} else if ("--allow-shrink".equals(arg)) {
 					allowShrink = true;
+				} else {
+					throw new IllegalArgumentException("未知导出参数: " + arg + "（仅支持 --export=<路径> / --allow-expand / --allow-shrink）");
 				}
 			}
 		}

@@ -484,11 +484,11 @@ public final class PersistenceAuditSnapshotter {
 			return "N:" + n;
 		}
 		if (key instanceof Enum<?> e) {
-			return "E:" + e.getClass().getSimpleName() + ":" + e.name();
+			return "E:" + e.getClass().getName() + ":" + e.name();
 		}
-		// 对自定义 POJO/复合对象 Key 走确定性字段快照序列化，杜绝未覆写 toString() 时 identityHashCode 触发冷读假阳性
+		// 对自定义 POJO/复合对象 Key 走确定性字段快照序列化，并使用全限定类名防跨包同名碰撞
 		Object snap = toDeterministicSnapshot(key, depth, activeAncestors);
-		return "O:" + key.getClass().getSimpleName() + ":" + snap;
+		return "O:" + key.getClass().getName() + ":" + snap;
 	}
 
 	private static List<Object> convertSet(Set<?> set, int depth, IdentityHashMap<Object, Boolean> activeAncestors) {
@@ -676,6 +676,7 @@ public final class PersistenceAuditSnapshotter {
 			if (isOpaquePackageType(value.getClass())) {
 				return mixDigest(h, "<opaque:" + value.getClass().getSimpleName() + ">");
 			}
+			Set<String> seenFieldNames = new java.util.HashSet<>();
 			for (Class<?> cursor = value.getClass(); cursor != null && cursor != Object.class; cursor = cursor.getSuperclass()) {
 				if (isOpaquePackageType(cursor)) {
 					break;
@@ -687,7 +688,11 @@ public final class PersistenceAuditSnapshotter {
 							|| Logger.class.isAssignableFrom(field.getType())) {
 						continue;
 					}
-					h = mixDigest(h, field.getName());
+					String fieldName = field.getName();
+					String digestKey = seenFieldNames.add(fieldName)
+							? fieldName
+							: cursor.getSimpleName() + "#" + fieldName;
+					h = mixDigest(h, digestKey);
 					try {
 						h = mixObjectDigest(h, field.get(value), depth + 1, activeAncestors);
 					} catch (Throwable t) {
@@ -923,16 +928,20 @@ public final class PersistenceAuditSnapshotter {
 		try {
 			Constructor<?> ctor = entityClass.getDeclaredConstructor();
 			if (!ctor.trySetAccessible()) {
-				log.warn("独立表实体无参构造受强封装限制无法解锁访问，跳过缓存 entity={} field={}",
+				log.warn("独立表实体无参构造受强封装限制无法解锁访问，按永久不可解析缓存 entity={} field={}",
 						entityClass.getName(), field.getName());
-				return null;
+				return NO_MAPPER;
 			}
 			DbEntity sample = (DbEntity) ctor.newInstance();
 			Class<?> resolved = sample.getMapperClass();
 			return resolved != null ? resolved : NO_MAPPER;
+		} catch (NoSuchMethodException | InstantiationException | IllegalAccessException e) {
+			// 结构性反射失败（缺无参构造/抽象类/不可访问）不会自愈，写入 NO_MAPPER 避免每次请求重复反射告警刷屏
+			log.warn("独立表实体结构性反射失败，按永久不可解析缓存 entity={} field={}", entityClass.getName(), field.getName(), e);
+			return NO_MAPPER;
 		} catch (ReflectiveOperationException | RuntimeException e) {
 			rethrowIfInvariant(e);
-			// 解析异常不写入缓存，防止暂态失败永久毒化后续独立表审计
+			// 暂态或构造体异常不写入缓存，防止暂态失败永久毒化后续独立表审计
 			log.warn("解析独立表实体 Mapper 失败 entity={} field={}", entityClass.getName(), field.getName(), e);
 			return null;
 		}
