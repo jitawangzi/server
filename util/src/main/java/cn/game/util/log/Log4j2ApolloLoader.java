@@ -68,7 +68,10 @@ public class Log4j2ApolloLoader extends ApolloLoader {
 				return;
 			}
 
-			LoggerContext context = (LoggerContext) LogManager.getContext(false);
+			if (!(LogManager.getContext(false) instanceof LoggerContext context)) {
+				logger().warn("LogManager context is not a Log4j2 LoggerContext, skipping Apollo reload");
+				return;
+			}
 			Configuration newConfig = buildValidatedConfiguration(context, configContent);
 			if (newConfig == null) {
 				logger().warn("Invalid or empty-appender log4j2 configuration from Apollo, keeping existing configuration");
@@ -195,6 +198,11 @@ public class Log4j2ApolloLoader extends ApolloLoader {
 		}
 		try {
 			ConfigFile configFile = ConfigService.getConfigFile(NAMESPACE, ConfigFileFormat.XML);
+			if (configFile == null) {
+				listenerRegistered.set(false);
+				logger().warn("Null log4j2 ConfigFile from Apollo when registering change listener");
+				return;
+			}
 			configFile.addChangeListener(new ConfigFileChangeListener() {
 				@Override
 				public void onChange(ConfigFileChangeEvent changeEvent) {

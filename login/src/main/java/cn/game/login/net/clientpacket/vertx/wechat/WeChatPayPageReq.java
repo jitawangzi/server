@@ -67,7 +67,8 @@ public class WeChatPayPageReq implements BaseVertxHandler {
         }
         String runOrderId = WeChatCustomerServiceReq.getRunOrderId(openId);
         if (runOrderId == null || !runOrderId.trim().equals(orderId.trim())){
-            log.error("订单与orderId不匹配 orderId={}, openId={}, findRunOrderId={}", safeOrderId, safeOpenId, runOrderId);
+            log.error("订单与orderId不匹配 orderId={}, openId={}, findRunOrderId={}", safeOrderId, safeOpenId,
+                    VertxRouterConfig.sanitizeForLog(runOrderId));
             failPage(ctx, "该订单已经过期，请从新下单");
             return;
         }

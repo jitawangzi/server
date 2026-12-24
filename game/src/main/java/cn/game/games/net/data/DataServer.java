@@ -14,12 +14,23 @@ import cn.game.games.net.data.mapper.PlayerDataMapper;
 import cn.game.util.DateUtil;
 import cn.game.util.MailUtil;
 import cn.game.util.ObjUtil;
+import cn.game.util.ServerType;
 import cn.game.util.SpringApolloLoader;
 import cn.game.util.SpringContextLoader;
+import cn.game.util.log.LoggerManager;
 
 public class DataServer {
 
-	private static Logger log = LoggerFactory.getLogger(DataServer.class);
+	private static volatile Logger log;
+
+	private static Logger logger() {
+		Logger current = log;
+		if (current == null) {
+			current = LoggerFactory.getLogger(DataServer.class);
+			log = current;
+		}
+		return current;
+	}
 
 	/** 唯一实例 */
 	private static DataServer instance = new DataServer();
@@ -31,11 +42,13 @@ public class DataServer {
 	public static void main(String args[]) {
 
 		try {
+			LoggerManager.init(null, ServerType.Data);
 			SpringApolloLoader springApolloLoader = new SpringApolloLoader();
 			springApolloLoader.init();
 //			SpringContextLoader.main(args);
 
 		} catch (Exception e) {
+			Logger log = logger();
 			try {
 				MailUtil.reportException("Data服务器启动失败", ExceptionUtils.getFullStackTrace(e));
 			} catch (Exception e1) {
@@ -49,7 +62,7 @@ public class DataServer {
 			System.exit(1);
 		}
 
-		log.info("数据服启动成功");
+		logger().info("数据服启动成功");
 //		testDB();
 
 	}

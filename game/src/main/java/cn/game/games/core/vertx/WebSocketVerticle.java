@@ -125,7 +125,12 @@ public class WebSocketVerticle extends AbstractVerticle {
 					}
 					log.error("not support ws text message len={} preview={}", r != null ? r.length() : 0, preview);
 				}
-			}).closeHandler(v -> GameClientManager.getInstance().removeGameClientConnection(ws.binaryHandlerID())).exceptionHandler(r -> {
+			}).closeHandler(v -> {
+				try (cn.game.util.log.LogContext.Scope logScope = cn.game.util.log.LogContext.replace(
+						null, null, ServerContext.getInstance().getServerId(), cn.game.util.log.LogContext.newTraceId(), null, null)) {
+					GameClientManager.getInstance().removeGameClientConnection(ws.binaryHandlerID());
+				}
+			}).exceptionHandler(r -> {
 				try (cn.game.util.log.LogContext.Scope logScope = cn.game.util.log.LogContext.replace(
 						null, null, ServerContext.getInstance().getServerId(), cn.game.util.log.LogContext.newTraceId(), null, null)) {
 					if (ws != null) {
@@ -139,8 +144,11 @@ public class WebSocketVerticle extends AbstractVerticle {
 			});
 		}).connectionHandler(r -> {
 			if (log.isDebugEnabled()) {
-				log.debug("websocket connection create success , remoteAddress[{}] threadName[{}] ", r.remoteAddress(),
-						Thread.currentThread().getName());
+				try (cn.game.util.log.LogContext.Scope logScope = cn.game.util.log.LogContext.replace(
+						null, null, ServerContext.getInstance().getServerId(), cn.game.util.log.LogContext.newTraceId(), null, null)) {
+					log.debug("websocket connection create success , remoteAddress[{}] threadName[{}] ", r.remoteAddress(),
+							Thread.currentThread().getName());
+				}
 			}
 		}).listen(port).onSuccess(r -> {
 			log.debug("websocket listen on {} success ", port);

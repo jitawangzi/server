@@ -784,7 +784,7 @@ public class LogContextAndJsonLayoutTest {
 		LogContext.maskSensitiveText("INFO: " + "a".repeat(4000));
 		LogContext.maskSensitiveText("-----BEGIN PRIVATE KEY-----".repeat(80));
 		long redosElapsedMs = (System.nanoTime() - redosStart) / 1_000_000L;
-		// 26 条 4000+ 字符对抗样本 × 25 条规则在冷 JIT 下总耗时应保持线性（< 600ms；任何回溯爆炸均会超过数秒）
+		// 26 条 4000+ 字符对抗样本 × 31 条规则在冷 JIT 下总耗时应保持线性（< 600ms；任何回溯爆炸均会超过数秒）
 		Assertions.assertTrue(redosElapsedMs < 600, "ReDoS guard failed, elapsed=" + redosElapsedMs + "ms");
 
 		// RedisUtil.maskKey 扩展支持 - 分隔符、大小写不敏感 LOCK 后缀、(?is) 多行、复合前缀优先以及无歧义安全键族（保留裸 ticket/sign）
@@ -878,5 +878,72 @@ public class LogContextAndJsonLayoutTest {
 		} finally {
 			isolatedCtx.stop();
 		}
+	}
+
+	@Test
+	public void testRound28RedactionAndBoundedThrowable() {
+		// 1. 预过滤覆盖 %3a%2f 混合编码 URL 凭据
+		Assertions.assertTrue(LogContext.mayContainSensitiveData("http%3a%2f%2fuser%3as3cr3t@example.com/path"));
+		Assertions.assertEquals(
+				"http%3a%2f%2fuser%3a***@example.com/path",
+				LogContext.maskSensitiveText("http%3a%2f%2fuser%3as3cr3t@example.com/path"));
+
+		// 2. JWT / 裸 Bearer / 裸 session: 编码前缀边界与 JWE / alg:none
+		Assertions.assertEquals(
+				"raw%20***",
+				LogContext.maskSensitiveText("raw%20eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"));
+		Assertions.assertEquals(
+				"param%3D***",
+				LogContext.maskSensitiveText("param%3DeyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"));
+		Assertions.assertEquals("hdr%20Bearer%20***", LogContext.maskSensitiveText("hdr%20Bearer%20abcdef1234567890"));
+		Assertions.assertEquals("key%20session:***", LogContext.maskSensitiveText("key%20session:abcdef1234567890"));
+		Assertions.assertEquals("***", LogContext.maskSensitiveText("eyJhbGciOiJub25lIn0.eyJzdWIiOiIxMjM0NTY3ODkwIn0."));
+		Assertions.assertEquals("***", LogContext.maskSensitiveText("eyJhbGciOiJkaXIiLCJlbmMiOiJBMjU2R0NNIn0..iv123456.cipher123456.tag123456"));
+		Assertions.assertEquals("cn.game.util.log.LogContext", LogContext.maskSensitiveText("cn.game.util.log.LogContext"));
+
+		// 3. 单层转义数组、混合引号数组、混合编码括号与 >33 元素数组
+		Assertions.assertEquals(
+				"{\\\"token\\\":[\\\"***\\\"]},\\\"ok\\\":1",
+				LogContext.maskSensitiveText("{\\\"token\\\":[\\\"secret1\\\",\\\"secret2\\\"]},\\\"ok\\\":1"));
+		Assertions.assertEquals(
+				"{\\'password\\': [\\'***\\']}",
+				LogContext.maskSensitiveText("{\\'password\\': [\\'s1\\', \\'s2\\']}"));
+		Assertions.assertEquals("token=[***]", LogContext.maskSensitiveText("token=[\"secret1\", 'secret2']"));
+		Assertions.assertEquals("token=%5B\"***\"]", LogContext.maskSensitiveText("token=%5B\"secret1\",\"secret2\"]"));
+		Assertions.assertEquals("token=[\"***\"%5D", LogContext.maskSensitiveText("token=[\"secret1\",\"secret2\"%5D"));
+		StringBuilder bigList = new StringBuilder("token=[");
+		for (int i = 0; i < 40; i++) {
+			if (i > 0) {
+				bigList.append(',');
+			}
+			bigList.append("\"s").append(i).append('"');
+		}
+		bigList.append(']');
+		Assertions.assertEquals("token=[\"***\"]", LogContext.maskSensitiveText(bigList.toString()));
+
+		// 4. Cookie 首项双引号规则顺序（不破坏单字段 JSON）
+		Assertions.assertEquals("Cookie: ***", LogContext.maskSensitiveText("Cookie: \"a=1\"; sid=REAL_SECRET_999"));
+		Assertions.assertEquals(
+				"{\"Cookie\": \"***\", \"ok\": 1}",
+				LogContext.maskSensitiveText("{\"Cookie\": \"a=1; sid=REAL_SECRET_999\", \"ok\": 1}"));
+
+		// 5. 混合编码 URL 凭据
+		Assertions.assertEquals(
+				"https%3A%2F%2Fadmin%3A***@10.0.0.5:6379/0",
+				LogContext.maskSensitiveText("https%3A%2F%2Fadmin%3Ap@ssw0rd@10.0.0.5:6379/0"));
+		Assertions.assertEquals(
+				"https%253A%252F%252Fadmin:***%2540db.internal",
+				LogContext.maskSensitiveText("https%253A%252F%252Fadmin:superpass%2540db.internal"));
+
+		// 6. BoundedStringWriter 截断边界与敏感词脱敏
+		String hugeSecretMsg = "token=TOP_SECRET_R28 " + "x".repeat(40000);
+		String maskedStack = LogContext.formatMaskedThrowable(new RuntimeException(hugeSecretMsg));
+		Assertions.assertFalse(maskedStack.contains("TOP_SECRET_R28"));
+		Assertions.assertTrue(maskedStack.contains("token=***"));
+		Assertions.assertTrue(maskedStack.endsWith("\n... (truncated)"));
+		Assertions.assertTrue(maskedStack.length() <= 16384 + 32);
+
+		// 7. DataServer 服务类型不误刷 BI 流水
+		Assertions.assertFalse(Log4j2ApolloLoader.shouldFlushBiLogs("data"));
 	}
 }
