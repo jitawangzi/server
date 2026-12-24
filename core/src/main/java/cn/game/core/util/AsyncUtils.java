@@ -404,8 +404,11 @@ public class AsyncUtils {
         }
         // 如果是 EventLoop 线程，使用独立的线程池执行
         logger.warn("在 EventLoop 线程上执行阻塞操作，切换到专用线程池: {}", operationName);
+        cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
         CompletableFuture<T> future = CompletableFuture.supplyAsync(() -> {
-            return executeWithMonitoring(operationName, supplier, true);
+            try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
+                return executeWithMonitoring(operationName, supplier, true);
+            }
         });
         try {
             return future.get(3000, TimeUnit.MILLISECONDS);

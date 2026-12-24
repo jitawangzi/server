@@ -28,6 +28,14 @@ public class DataGameServerImpl implements DataGameServerInterface {
 	/** 只序列化字段，不调用get()序列化 */
 	private static final boolean fieldBased = true;
 	private static transient SerializeConfig serializeConfig = new SerializeConfig(fieldBased);
+	private static String safeJson(Object obj) {
+		try {
+			return cn.game.util.log.LogContext.maskSensitiveText(JSON.toJSONString(obj, serializeConfig));
+		} catch (Throwable t) {
+			return "<serialize-error:" + t.getClass().getSimpleName() + ">";
+		}
+	}
+
 	@Override
 	public Object exec(Class<?> mapperClass, String method, Object args) {
 
@@ -41,7 +49,7 @@ public class DataGameServerImpl implements DataGameServerInterface {
 			Method me = ClassHelper.findMethodByArgs(mapper.getClass(), method, args);
 			ret = me.invoke(mapper, args);
 		} catch (Exception e) {
-			String safeArgs = cn.game.util.log.LogContext.maskSensitiveText(JSON.toJSONString(args, serializeConfig));
+			String safeArgs = safeJson(args);
 			log.error("调用mapper:{} 异常Method:{} args:{}", mapperClass.getSimpleName(), method, safeArgs, e);
 
 			TaskManager.getInstance().addBlockTask(() -> {
@@ -57,8 +65,8 @@ public class DataGameServerImpl implements DataGameServerInterface {
 		// watch.stop();
 		long time = System.currentTimeMillis() - start;
 		if (log.isDebugEnabled()) {
-			String safeArgs = cn.game.util.log.LogContext.maskSensitiveText(JSON.toJSONString(args, serializeConfig));
-			String safeRet = cn.game.util.log.LogContext.maskSensitiveText(JSON.toJSONString(ret, serializeConfig));
+			String safeArgs = safeJson(args);
+			String safeRet = safeJson(ret);
 			log.debug("调用mapper[{}]method[{}]args[{}]dbPre[{}]ret[{}]timeConsuming[{}]",
 					mapperClass.getSimpleName(), method, safeArgs, start1, safeRet, time);
 		}

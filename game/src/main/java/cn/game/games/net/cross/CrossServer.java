@@ -89,6 +89,7 @@ public class CrossServer {
 			cn.game.util.log.LoggerManager.init(serverId, ServerType.Cross);
 			cn.game.core.runtime.RuntimeStartup.verify(serverId);
 		}
+		Thread.setDefaultUncaughtExceptionHandler(new cn.game.util.ThreadUncaughtExceptionHandler());
 		LoggerType.Stdout.logger.debug(System.getProperty("java.class.path"));
 		LoggerType.Stdout.logger.info("启动跨服。。");
 		RedisUtil.init();
@@ -194,7 +195,7 @@ public class CrossServer {
 				LoggerType.Stdout.logger.error("Failed to shutdown ServerContext on CrossServer shutdown", e);
 			}
 			if (VxHolder.vertx != null) {
-				AsyncUtils.await(VxHolder.vertx.close(), 300, TimeUnit.SECONDS); // 等待vertx关闭完成
+				AsyncUtils.await(VxHolder.vertx.close(), 45, TimeUnit.SECONDS); // 低于 SHUTDOWN_TIMEOUT_SEC(60s)，确保 finally 中 LogManager.shutdown() 执行
 			}
 
 			stopWatch.stop();

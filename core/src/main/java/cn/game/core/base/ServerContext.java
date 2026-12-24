@@ -51,7 +51,16 @@ import cn.game.util.log.LoggerType;
 import cn.game.util.reflect.ClassHelper;
 
 public class ServerContext {
-	private static final Logger log = LoggerFactory.getLogger(ServerContext.class);
+	private static volatile Logger log;
+
+	private static Logger logger() {
+		Logger current = log;
+		if (current == null) {
+			current = LoggerFactory.getLogger(ServerContext.class);
+			log = current;
+		}
+		return current;
+	}
 
 	private static final ServerContext instance = new ServerContext();
 	public static final String SERVER_RUN_MODE = "server.run.mode";
@@ -195,7 +204,7 @@ public class ServerContext {
 			try {
 				leaderLatch.close();
 			} catch (Exception e) {
-				log.error("leaderLatch close error", e);
+				logger().error("leaderLatch close error", e);
 			}
 		}
 		if (zkCacheRegistry != null) {
@@ -212,13 +221,14 @@ public class ServerContext {
 	 */
 	public void handleStartFail(Throwable e) {
 		String typeName = serverType != null ? serverType.name() : "UNKNOWN";
+		String maskedStack = cn.game.util.log.LogContext.formatMaskedThrowable(e);
+		System.err.println("服务器启动失败 serverType=" + typeName + " serverId=" + serverId + "\n" + maskedStack);
 		try {
-			MailUtil.reportException(typeName + "服务器【 " + serverId + " 】启动失败",
-					cn.game.util.log.LogContext.formatMaskedThrowable(e));
+			MailUtil.reportException(typeName + "服务器【 " + serverId + " 】启动失败", maskedStack);
 		} catch (Exception e1) {
-			log.error("发送邮件失败", e1);
+			logger().error("发送邮件失败", e1);
 		}
-		log.error("服务器启动失败 serverType={} serverId={}", typeName, serverId, e);
+		logger().error("服务器启动失败 serverType={} serverId={}", typeName, serverId, e);
 		try {
 			org.apache.logging.log4j.LogManager.shutdown();
 		} catch (Throwable ignored) {
@@ -243,7 +253,7 @@ public class ServerContext {
 	 */
 	public void initHotUpdate() {
 		if (HotUpdateInstrumentationBridge.detectPremain()) {
-			log.info("检测到 HotUpdateAgent 已通过启动参数挂载 (mode={}, agent={})，跳过动态 VirtualMachine.attach",
+			logger().info("检测到 HotUpdateAgent 已通过启动参数挂载 (mode={}, agent={})，跳过动态 VirtualMachine.attach",
 					HotUpdateRuntimeState.getAttachMode(), HotUpdateRuntimeState.getAgentClassName());
 			return;
 		}
@@ -253,7 +263,7 @@ public class ServerContext {
 		}
 
 		HotUpdateRuntimeState.markAttaching("正在异步执行受控动态 Attach: " + HOTUPDATE_AGENT_JAR);
-		log.warn("未检测到 -javaagent 启动挂载，正在回退尝试受控动态 VirtualMachine.attach ({})；"
+		logger().warn("未检测到 -javaagent 启动挂载，正在回退尝试受控动态 VirtualMachine.attach ({})；"
 				+ "JDK 25 自附加需配置 -Djdk.attach.allowAttachSelf=true，生产环境强烈推荐改用 -javaagent:{}",
 				HOTUPDATE_AGENT_JAR, HOTUPDATE_AGENT_JAR);
 
@@ -264,7 +274,7 @@ public class ServerContext {
 		attachThread.setUncaughtExceptionHandler((t, e) -> {
 			String err = e.getClass().getSimpleName() + ": " + e.getMessage();
 			HotUpdateRuntimeState.markAttachFailed(err);
-			log.error("受控动态 Attach 线程未捕获异常，已无损降级放行服务启动", e);
+			logger().error("受控动态 Attach 线程未捕获异常，已无损降级放行服务启动", e);
 		});
 		attachThread.setDaemon(true);
 		attachThread.start();
@@ -288,7 +298,7 @@ public class ServerContext {
 			if (agentPath == null || agentPath.isBlank()) {
 				String msg = "Agent JAR not found: " + HOTUPDATE_AGENT_JAR;
 				HotUpdateRuntimeState.markJarNotFound(msg);
-				log.warn("未找到 {}，代码热更新功能降级为未挂载状态，服务继续正常启动", HOTUPDATE_AGENT_JAR);
+				logger().warn("未找到 {}，代码热更新功能降级为未挂载状态，服务继续正常启动", HOTUPDATE_AGENT_JAR);
 				return HotUpdateRuntimeState.getStatus();
 			}
 			String runtimeName = ManagementFactory.getRuntimeMXBean().getName();
@@ -297,14 +307,14 @@ public class ServerContext {
 			if (!HotUpdateInstrumentationBridge.syncAfterDynamicAttach()) {
 				HotUpdateRuntimeState.markAgentmainActive(HotUpdateInstrumentationBridge.PRIMARY_AGENT_CLASS, System.currentTimeMillis());
 			}
-			log.info("受控动态 Attach 热更新代理成功, pid={}, mode={}, agent={}",
+			logger().info("受控动态 Attach 热更新代理成功, pid={}, mode={}, agent={}",
 					pid, HotUpdateRuntimeState.getAttachMode(), HotUpdateRuntimeState.getAgentClassName());
 			LoggerType.Stdout.logger.info("hotUpdate agent loaded (dynamic attach), pid: " + pid);
 			return HotUpdateRuntimeState.getStatus();
 		} catch (Throwable e) {
 			String err = e.getClass().getSimpleName() + (e.getMessage() != null ? ": " + e.getMessage() : "");
 			HotUpdateRuntimeState.markAttachFailed(err);
-			log.error("受控动态 Attach {} 失败，已降级放行服务启动（生产请使用 -javaagent:{}，JDK 25 自附加需 -Djdk.attach.allowAttachSelf=true）",
+			logger().error("受控动态 Attach {} 失败，已降级放行服务启动（生产请使用 -javaagent:{}，JDK 25 自附加需 -Djdk.attach.allowAttachSelf=true）",
 					HOTUPDATE_AGENT_JAR, HOTUPDATE_AGENT_JAR, e);
 			return HotUpdateRuntimeState.getStatus();
 		}
@@ -320,7 +330,7 @@ public class ServerContext {
 				try {
 					vm.detach();
 				} catch (IOException e) {
-					log.warn("Failed to detach from VM after hotUpdate attach", e);
+					logger().warn("Failed to detach from VM after hotUpdate attach", e);
 				}
 			}
 		}
@@ -342,7 +352,7 @@ public class ServerContext {
 					return Boolean.parseBoolean(apolloVal.trim());
 				}
 			} catch (Throwable e) {
-				log.debug("读取 Apollo {} 失败，回退默认 false", PROP_HOTUPDATE_ALLOW_DYNAMIC_ATTACH, e);
+				logger().debug("读取 Apollo {} 失败，回退默认 false", PROP_HOTUPDATE_ALLOW_DYNAMIC_ATTACH, e);
 			}
 		}
 		return Config.hotUpdate;
@@ -370,7 +380,7 @@ public class ServerContext {
 
 	private void startLeaderTask() throws Exception {
 		String latchPath = LEADER_PATH + serverType.name().toLowerCase();
-		log.info("Starting leader election for node: {}, path: {}", serverId, latchPath);
+		logger().info("Starting leader election for node: {}, path: {}", serverId, latchPath);
 
 		leaderLatch = new LeaderLatch(ZkHelper.curator, latchPath, serverId);
 
@@ -378,26 +388,26 @@ public class ServerContext {
 			@Override
 			public void isLeader() {
 				isLeader = true;
-				log.info("I am leader: {}", serverId);
+				logger().info("I am leader: {}", serverId);
 				notifyLeaderChanged(true);
 			}
 
 			@Override
 			public void notLeader() {
 				isLeader = false;
-				log.info("I am not leader: {}", serverId);
+				logger().info("I am not leader: {}", serverId);
 				notifyLeaderChanged(false);
 			}
 		});
 		try {
 			leaderLatch.start();
 //			leaderLatch.await(30,TimeUnit.SECONDS); 
-			log.info("LeaderLatch started successfully");
+			logger().info("LeaderLatch started successfully");
 		} catch (Exception e) {
-			log.error("Failed to start LeaderLatch", e);
+			logger().error("Failed to start LeaderLatch", e);
 			throw e;
 		}
-		log.info("Leader elected: {}", leaderLatch.getLeader());
+		logger().info("Leader elected: {}", leaderLatch.getLeader());
 	}
 
 	private void waitOtherNodeStartup() throws Exception {
@@ -408,7 +418,7 @@ public class ServerContext {
 		if (serverSet.size() < Config.ExpectedNodeCount) {
 			int waitCount = 0;
 			while (serverSet.size() < Config.ExpectedNodeCount) {
-				log.info("等待[{}]节点数达到预期数量[{}],当前节点{}", serverType, Config.ExpectedNodeCount, serverSet);
+				logger().info("等待[{}]节点数达到预期数量[{}],当前节点{}", serverType, Config.ExpectedNodeCount, serverSet);
 				Thread.sleep(3000);
 				serverSet = ActiveServerListManager.getInstance().getServerSet(serverType);
 				waitCount++;
@@ -417,7 +427,7 @@ public class ServerContext {
 							serverType.name() + "预期节点数未达到，当前节点数：" + serverSet.size() + "，预期节点数：" + Config.ExpectedNodeCount);
 				}
 			}
-			log.info("节点数达到预期值: {},当前节点数量: {}", Config.ExpectedNodeCount, serverSet.size());
+			logger().info("节点数达到预期值: {},当前节点数量: {}", Config.ExpectedNodeCount, serverSet.size());
 		}
 	}
 
@@ -481,7 +491,7 @@ public class ServerContext {
 			try {
 				listener.onLeaderChanged(isLeader);
 			} catch (Exception e) {
-				log.error("Error executing leader state listener", e);
+				logger().error("Error executing leader state listener", e);
 			}
 		}
 	}

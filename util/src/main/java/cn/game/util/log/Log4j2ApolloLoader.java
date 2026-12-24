@@ -54,6 +54,7 @@ public class Log4j2ApolloLoader extends ApolloLoader {
 
 	@Override
 	protected void load(String externalConfigFileLocation) throws Exception {
+		registerConfigChangeListener();
 		synchronized (reloadLock) {
 			// 从Apollo直接读取内存中的 log4j2.xml，不再依赖父类写入本地 /opt/data 缓存文件
 			ConfigFile configFile = ConfigService.getConfigFile(NAMESPACE, ConfigFileFormat.XML);

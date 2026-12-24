@@ -283,6 +283,9 @@ public class VertxThirdPartyConfirmReq implements BaseVertxHandler {
 				})
 				.onFailure(error -> {
 					try (cn.game.util.log.LogContext.Scope logScope = createSnap.attach()) {
+						log.error("Account creation failed, errClass={}\n{}",
+								error != null ? error.getClass().getName() : "unknown",
+								cn.game.util.log.LogContext.formatMaskedThrowable(error));
 						callback.accept(null, new AccountError("Account creation failed", AccountErrorCode.ACCOUNT_CREATE_FAIL));
 					}
 				});

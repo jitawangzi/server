@@ -150,7 +150,7 @@ public class LoginServer {
 
 	public static void main(String[] args) {
 		// 设置异常处理类
-//		Thread.setDefaultUncaughtExceptionHandler(new ThreadUncaughtExceptionHandler());
+		Thread.setDefaultUncaughtExceptionHandler(new cn.game.util.ThreadUncaughtExceptionHandler());
 		// java.util.logging.Logger rootLogger =
 		// LogManager.getLogManager().getLogger("");
 		// Handler[] handlers = rootLogger.getHandlers();

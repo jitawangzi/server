@@ -43,6 +43,7 @@ public class DataServer {
 
 		try {
 			LoggerManager.init(null, ServerType.Data);
+			Thread.setDefaultUncaughtExceptionHandler(new cn.game.util.ThreadUncaughtExceptionHandler());
 			SpringApolloLoader springApolloLoader = new SpringApolloLoader();
 			springApolloLoader.init();
 //			SpringContextLoader.main(args);

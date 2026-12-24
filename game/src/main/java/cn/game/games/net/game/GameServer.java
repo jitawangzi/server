@@ -527,7 +527,7 @@ public class GameServer implements GameServerMBean {
 			}
 			LoggerType.Stdout.logger.info("start close vertx on shutdown");
 			if (VxHolder.vertx != null) {
-				AsyncUtils.await(VxHolder.vertx.close(), 300, TimeUnit.SECONDS); // 等待vertx关闭完成
+				AsyncUtils.await(VxHolder.vertx.close(), 45, TimeUnit.SECONDS); // 低于 SHUTDOWN_TIMEOUT_SEC(60s)，确保 finally 中 LogManager.shutdown() 与 teFlush() 执行
 			}
 			stopWatch.split();
 			LoggerType.Stdout.logger.info("close vertx complete, use time {} ms", stopWatch.getSplitTime());

@@ -50,25 +50,33 @@ public class GmSelectOrderReq implements BaseVertxHandler {
         Integer finalPageSize = pageSize;
         JSONObject result = getResultData();
         String finalPlayerId = playerId;
+        cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
 		VxHolder.vertx.executeBlocking(() -> {
-			return mapper.selectOrderList(finalPlayerId == null ? null : Long.parseLong(finalPlayerId), status,
-					selfOrderId == null ? null : selfOrderId, finalPage, finalPageSize);
+			try (cn.game.util.log.LogContext.Scope s = logSnap.attach()) {
+				return mapper.selectOrderList(finalPlayerId == null ? null : Long.parseLong(finalPlayerId), status,
+						selfOrderId == null ? null : selfOrderId, finalPage, finalPageSize);
+			}
 		}, false).onComplete(res -> {
-            if (res.succeeded()) {
-                String resJson = "";
-                JSONArray arrJson = new JSONArray();
-                if (res.result() != null) {
-                    List<PayOrder> list = (List<PayOrder>) res.result();
-                    list.forEach(payOrder -> {
-                        arrJson.add(jsonPayPrder(payOrder));
-                    });
-                    resJson = JsonUtil.toJsonStr(arrJson);
+            try (cn.game.util.log.LogContext.Scope s = logSnap.attach()) {
+                if (res.succeeded()) {
+                    String resJson = "";
+                    JSONArray arrJson = new JSONArray();
+                    if (res.result() != null) {
+                        List<PayOrder> list = (List<PayOrder>) res.result();
+                        list.forEach(payOrder -> {
+                            arrJson.add(jsonPayPrder(payOrder));
+                        });
+                        resJson = JsonUtil.toJsonStr(arrJson);
+                    }
+                    result.put("data", resJson);
+                    response.end(result.toString());
+                } else {
+                    log.error("GmSelectOrderReq selectOrderList failed, errClass={}\n{}",
+                            res.cause() != null ? res.cause().getClass().getName() : "unknown",
+                            LogContext.formatMaskedThrowable(res.cause()));
+                    result.put("result","fail");
+                    response.end(result.toString());
                 }
-                result.put("data", resJson);
-                response.end(result.toString());
-            } else {
-                result.put("result","fail");
-                response.end(result.toString());
             }
         });
     }

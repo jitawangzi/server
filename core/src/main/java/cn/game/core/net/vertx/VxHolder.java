@@ -557,16 +557,18 @@ public class VxHolder {
 		RLock lock = LockUtil.initLock(lockKeys);
 		Context context = VxHolder.vertx.getOrCreateContext();
 		long threadId = Thread.currentThread().getId();
+		java.util.concurrent.atomic.AtomicBoolean acquired = new java.util.concurrent.atomic.AtomicBoolean(false);
 		return Future.<Boolean>future(promise -> lock.tryLockAsync(waitTime, leaseTime, unit).whenComplete((locked, throwable) -> {
 			// 这里可能在redisson的线程中执行
 			try (LogContext.Scope logScope = logSnap.attach()) {
 				if (throwable != null) {
 					log.error("Error acquiring lock: " + cn.game.util.RedisUtil.maskKeys(lockKeys), throwable);
 					promise.fail(throwable);
-				} else if (!locked) {
+				} else if (!Boolean.TRUE.equals(locked)) {
 					log.warn("Failed to acquire lock: " + cn.game.util.RedisUtil.maskKeys(lockKeys));
 					promise.fail("Failed to acquire lock");
 				} else {
+					acquired.set(true);
 					promise.complete(true);
 				}
 			}
@@ -592,7 +594,9 @@ public class VxHolder {
 				}));
 			}
 		}).onComplete(result -> {
-			releaseLock(lock, threadId, logSnap, lockKeys);
+			if (acquired.get()) {
+				releaseLock(lock, threadId, logSnap, lockKeys);
+			}
 		});
 	}
 

@@ -1221,4 +1221,45 @@ public class LogContextAndJsonLayoutTest {
 		long elapsedMs = (System.nanoTime() - t0) / 1_000_000L;
 		Assertions.assertTrue(elapsedMs < 1200L, "Round33 redaction too slow: " + elapsedMs + "ms");
 	}
+
+	@Test
+	public void testRound34MultilineUnclosedAuthPluralAndStackCap() {
+		// 1. 多行未闭合列表 & 嵌套未闭合
+		Assertions.assertEquals("tokens=[***\nnext_line=ok",
+				LogContext.maskSensitiveText("tokens=[\"sec1\", \"sec2\"\nnext_line=ok"));
+		Assertions.assertEquals("tokens=[***\r\nnext_line=ok",
+				LogContext.maskSensitiveText("tokens=[\"sec1\", \"sec2\"\r\nnext_line=ok"));
+		Assertions.assertEquals("tokens=[***", LogContext.maskSensitiveText("tokens=[[\"sec1\"], [[\"sec2\""));
+		Assertions.assertEquals("tokens=[***", LogContext.maskSensitiveText("tokens=[sec1, [sec2], [sec3"));
+
+		// 2. 自定义 Authorization 方案 URL 编码尾值（不吞 %20）
+		Assertions.assertEquals("Authorization: ***",
+				LogContext.maskSensitiveText("Authorization: CustomScheme sec%2Bret%3D1234"));
+		Assertions.assertEquals("Authorization%3A%20***",
+				LogContext.maskSensitiveText("Authorization%3A%20CustomScheme%20sec%2Bret%3D1234%20ok=1"));
+		Assertions.assertEquals("Authorization: *** ok=1",
+				LogContext.maskSensitiveText("Authorization: CustomScheme sec%2Bret%3D1234 ok=1"));
+
+		// 3. Auth 分号敏感词根（保留 ; ok=1 / ; user=alice / ; req_id=42）
+		Assertions.assertEquals("Authorization: OAuth ***",
+				LogContext.maskSensitiveText("Authorization: OAuth oauth_token=\"sec123\"; custom_tok=\"leaked_secret\""));
+		Assertions.assertEquals("Authorization: OAuth ***; ok=1; user=alice; req_id=42",
+				LogContext.maskSensitiveText("Authorization: OAuth oauth_token=\"sec123\"; auth_sig=\"leaked2\"; ok=1; user=alice; req_id=42"));
+
+		// 4. 复数键名
+		Assertions.assertEquals("secrets=[\"***\"]", LogContext.maskSensitiveText("secrets=[\"s1\",\"s2\"]"));
+		Assertions.assertEquals("passwords=[\"***\"]", LogContext.maskSensitiveText("passwords=[\"p1\",\"p2\"]"));
+		Assertions.assertEquals("api_keys=[\"***\"]", LogContext.maskSensitiveText("api_keys=[\"k1\",\"k2\"]"));
+		Assertions.assertEquals("session_ids=[\"***\"]", LogContext.maskSensitiveText("session_ids=[\"id1\",\"id2\"]"));
+
+		// 5. 未闭合 PEM 末尾含换行保持三端一致
+		Assertions.assertEquals("-----BEGIN PRIVATE KEY-----***\n",
+				LogContext.maskSensitiveText("-----BEGIN PRIVATE KEY-----\nMIIEvQIBADAN\n"));
+
+		// 6. formatMaskedThrowable 完整落在 Log4j2 JsonTemplateLayout 默认 maxStringLength(16384) 内
+		RuntimeException huge = new RuntimeException("X".repeat(30000));
+		String formatted = LogContext.formatMaskedThrowable(huge);
+		Assertions.assertTrue(formatted.endsWith("\n... (truncated)"));
+		Assertions.assertTrue(formatted.length() <= 16384, "formatted length=" + formatted.length());
+	}
 }

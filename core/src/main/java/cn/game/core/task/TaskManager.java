@@ -104,7 +104,6 @@ public class TaskManager {
 		try {
 			mainExecutor.execute(runnable);
 		} catch (Throwable e) {
-			e.printStackTrace();
 			log.error("taskManager main  task  run error ", e);
 		}
 	}
@@ -117,7 +116,6 @@ public class TaskManager {
 		try {
 			workerExecutor.execute(runnable);
 		} catch (Throwable e) {
-			e.printStackTrace();
 			log.error("taskManager worker  task  run error ", e);
 		}
 	}
@@ -130,7 +128,6 @@ public class TaskManager {
 		try {
 			asyncExecutor.execute(runnable);
 		} catch (Throwable e) {
-			e.printStackTrace();
 			log.error("taskManager worker  task  run error ", e);
 		}
 	}
@@ -190,13 +187,19 @@ public class TaskManager {
 	 *            当前要执行的阻塞任务
 	 */
 	public <T> CompletableFuture<T> addBlockTask(Consumer<T> callbackTask, Supplier<T> blockTask) {
-
-		CompletableFuture<T> future = CompletableFuture.supplyAsync(blockTask);
+		final cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
+		CompletableFuture<T> future = CompletableFuture.supplyAsync(() -> {
+			try (cn.game.util.log.LogContext.Scope s = logSnap.attach()) {
+				return blockTask.get();
+			}
+		});
 		return future.whenCompleteAsync((t, h) -> {
-			try {
-				callbackTask.accept(t);
-			} catch (Exception e) {
-				log.error("", e);
+			try (cn.game.util.log.LogContext.Scope s = logSnap.attach()) {
+				try {
+					callbackTask.accept(t);
+				} catch (Exception e) {
+					log.error("", e);
+				}
 			}
 		}, mainExecutor);
 	}
@@ -206,11 +209,17 @@ public class TaskManager {
 	 *            当前要执行的阻塞任务
 	 */
 	public <T> CompletableFuture<T> addBlockTask(Supplier<T> blockTask) {
-
-		CompletableFuture<T> future = CompletableFuture.supplyAsync(blockTask);
+		final cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
+		CompletableFuture<T> future = CompletableFuture.supplyAsync(() -> {
+			try (cn.game.util.log.LogContext.Scope s = logSnap.attach()) {
+				return blockTask.get();
+			}
+		});
 		return future.whenCompleteAsync((r, e) -> {
 			if (e != null) {
-				log.error("", e);
+				try (cn.game.util.log.LogContext.Scope s = logSnap.attach()) {
+					log.error("", e);
+				}
 			}
 		});
 	}
@@ -220,11 +229,17 @@ public class TaskManager {
 	 *            当前要执行的阻塞任务
 	 */
 	public CompletableFuture<Void> addBlockTask(Runnable runnable) {
-
-		CompletableFuture<Void> future = CompletableFuture.runAsync(runnable);
+		final cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
+		CompletableFuture<Void> future = CompletableFuture.runAsync(() -> {
+			try (cn.game.util.log.LogContext.Scope s = logSnap.attach()) {
+				runnable.run();
+			}
+		});
 		return future.whenCompleteAsync((r, e) -> {
 			if (e != null) {
-				log.error("", e);
+				try (cn.game.util.log.LogContext.Scope s = logSnap.attach()) {
+					log.error("", e);
+				}
 			}
 		});
 	}
@@ -235,27 +250,32 @@ public class TaskManager {
 	 * @param suppliers 所有任务完成后，获取所有的返回结果，再执行callBack（任务间没有依赖关系）
 	 */
 	public CompletableFuture<Void> addBlockTaskNoOrder(Consumer<Object[]> callbackTask, Supplier<?>... suppliers) {
-
+		final cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
 		CompletableFuture<?>[] futures = new CompletableFuture[suppliers.length];
 		for (int i = 0; i < suppliers.length; i++) {
-			futures[i] = CompletableFuture.supplyAsync(suppliers[i]);
+			final Supplier<?> supplier = suppliers[i];
+			futures[i] = CompletableFuture.supplyAsync(() -> {
+				try (cn.game.util.log.LogContext.Scope s = logSnap.attach()) {
+					return supplier.get();
+				}
+			});
 		}
 		return CompletableFuture.allOf(futures).whenCompleteAsync((v, th) -> {
-			Object[] ret = new Object[futures.length];
-			for (int j = 0; j < futures.length; j++) {
-//				ret[j] = futures[j].getNow(null);
+			try (cn.game.util.log.LogContext.Scope s = logSnap.attach()) {
+				Object[] ret = new Object[futures.length];
+				for (int j = 0; j < futures.length; j++) {
+					try {
+						ret[j] = futures[j].get();
+					} catch (Exception e) {
+						log.error("", e);
+					}
+				}
 				try {
-					ret[j] = futures[j].get();
+					callbackTask.accept(ret); // 需要处理Consumer的异常，Function不用，异常会返回null
 				} catch (Exception e) {
 					log.error("", e);
 				}
 			}
-			try {
-				callbackTask.accept(ret); // 需要处理Consumer的异常，Function不用，异常会返回null
-			} catch (Exception e) {
-				log.error("", e);
-			}
-
 		}, mainExecutor);
 	}
 
