@@ -200,7 +200,8 @@ public class GmWebConsoleServer {
 		// 全局 LogContext MDC 中间件：统一为所有 GM/运维端点注入 trace_id / server_id / 脱敏 msg_name
 		router.route("/gm-console/*").handler(ctx -> {
 			String rawTrace = ctx.request().getHeader(cn.game.util.log.LogContext.HDR_TRACE_ID);
-			String traceId = (rawTrace != null && !rawTrace.isBlank()) ? rawTrace.trim() : cn.game.util.log.LogContext.newTraceId();
+			String trimmedTrace = rawTrace != null ? rawTrace.trim() : "";
+			String traceId = trimmedTrace.matches("^[A-Za-z0-9_-]{1,64}$") ? trimmedTrace : cn.game.util.log.LogContext.newTraceId();
 			String safePath = sanitizeForLog(ctx.request().path());
 			String msgName = ctx.request().method() + " " + safePath;
 			String serverId = ServerContext.getInstance().getServerId();
@@ -344,7 +345,7 @@ public class GmWebConsoleServer {
 				}
 			}
 
-			effectiveVertx.executeBlocking(() -> {
+			executeBlockingWithLogContext(effectiveVertx, ctx, () -> {
 				OpsRepairService.setAuthenticatedOperator(principal.getOperator());
 				OpsRepairService.setAuthenticatedRole(principal.getRole());
 				try {
@@ -415,7 +416,7 @@ public class GmWebConsoleServer {
 				keyword = ctx.request().getParam("k");
 			}
 			final String finalKeyword = keyword;
-			effectiveVertx.executeBlocking(() -> {
+			executeBlockingWithLogContext(effectiveVertx, ctx, () -> {
 				FeatureWorkbenchService service = new FeatureWorkbenchService();
 				return service.buildCatalog(finalKeyword);
 			}, false).onComplete(ar -> {
@@ -438,7 +439,7 @@ public class GmWebConsoleServer {
 				sendJson(ctx, GmResult.success("ok", data));
 				return;
 			}
-			effectiveVertx.executeBlocking(() -> {
+			executeBlockingWithLogContext(effectiveVertx, ctx, () -> {
 				List<Map<String, Object>> players = new ArrayList<>();
 				for (Player p : PlayerManager.getInstance().getAllPlayer().values()) {
 					if (p != null && !p.isIslogouting() && p.isOnline()) {
@@ -504,7 +505,7 @@ public class GmWebConsoleServer {
 			}
 
 			GmAuthPrincipal principal = getPrincipal(ctx);
-			effectiveVertx.executeBlocking(() -> {
+			executeBlockingWithLogContext(effectiveVertx, ctx, () -> {
 				return ProtocolSimulationService.getInstance().invoke(req);
 			}, false).onComplete(ar -> {
 				if (ar.succeeded()) {
@@ -832,7 +833,7 @@ public class GmWebConsoleServer {
 			final Integer finalTypeId = parsedTypeId;
 			final String finalKeyword = keywordParam;
 			final Integer finalLimit = parsedLimit;
-			effectiveVertx.executeBlocking(() -> {
+			executeBlockingWithLogContext(effectiveVertx, ctx, () -> {
 				GoodsCatalogService service = new GoodsCatalogService();
 				return service.queryCatalog(finalTypeId, finalKeyword, finalLimit);
 			}, false).onComplete(ar -> {
@@ -883,7 +884,7 @@ public class GmWebConsoleServer {
 			int concurrency = json.getInteger("concurrency", 5);
 			GmAuthPrincipal principal = getPrincipal(ctx);
 
-			effectiveVertx.executeBlocking(() -> {
+			executeBlockingWithLogContext(effectiveVertx, ctx, () -> {
 				return ProtocolSimulationService.getInstance().invokeConcurrent(req, concurrency);
 			}, false).onComplete(ar -> {
 				if (ar.succeeded()) {
@@ -950,7 +951,7 @@ public class GmWebConsoleServer {
 			if (!requireRole(ctx, GmRole.READONLY)) {
 				return;
 			}
-			effectiveVertx.executeBlocking(() -> {
+			executeBlockingWithLogContext(effectiveVertx, ctx, () -> {
 				return new ServerDiagnosticsService().buildHealthSnapshot();
 			}, false).onComplete(ar -> {
 				if (ar.succeeded()) {
@@ -967,7 +968,7 @@ public class GmWebConsoleServer {
 			if (!requireRole(ctx, GmRole.READONLY)) {
 				return;
 			}
-			effectiveVertx.executeBlocking(() -> {
+			executeBlockingWithLogContext(effectiveVertx, ctx, () -> {
 				return new ServerDiagnosticsService().buildPerfSnapshot();
 			}, false).onComplete(ar -> {
 				if (ar.succeeded()) {
@@ -995,7 +996,7 @@ public class GmWebConsoleServer {
 			} catch (Exception ignore) {
 			}
 			boolean enabled = body == null || !body.containsKey("enabled") || body.getBoolean("enabled", true);
-			effectiveVertx.executeBlocking(() -> {
+			executeBlockingWithLogContext(effectiveVertx, ctx, () -> {
 				return new ServerDiagnosticsService().resetPerfWindow(enabled);
 			}, false).onComplete(ar -> {
 				if (ar.succeeded()) {
@@ -1027,7 +1028,7 @@ public class GmWebConsoleServer {
 			}
 			final String finalKw = kw;
 			final int finalLimit = limit;
-			effectiveVertx.executeBlocking(() -> {
+			executeBlockingWithLogContext(effectiveVertx, ctx, () -> {
 				return new OpsPlayerQueryService().searchPlayers(finalKw, finalLimit);
 			}, false).onComplete(ar -> {
 				if (ar.succeeded()) {
@@ -1053,7 +1054,7 @@ public class GmWebConsoleServer {
 				sendJson(ctx, GmResult.fail(ErrorMsgEnum.request_parameter_error, "playerId 必须为整数"));
 				return;
 			}
-			effectiveVertx.executeBlocking(() -> {
+			executeBlockingWithLogContext(effectiveVertx, ctx, () -> {
 				return new OpsPlayerQueryService().getPlayerDetail(playerId);
 			}, false).onComplete(ar -> {
 				if (ar.succeeded()) {
@@ -1089,7 +1090,7 @@ public class GmWebConsoleServer {
 			int count = json.getInteger("count", 0);
 			GmAuthPrincipal principal = getPrincipal(ctx);
 
-			effectiveVertx.executeBlocking(() -> {
+			executeBlockingWithLogContext(effectiveVertx, ctx, () -> {
 				return new OpsPlayerQueryService().sendOpsMail(playerId, title, content, itemId, count);
 			}, false).onComplete(ar -> {
 				if (ar.succeeded()) {
@@ -1118,7 +1119,7 @@ public class GmWebConsoleServer {
 			if (!requireRole(ctx, GmRole.READONLY)) {
 				return;
 			}
-			effectiveVertx.executeBlocking(() -> {
+			executeBlockingWithLogContext(effectiveVertx, ctx, () -> {
 				return new ConfigHealthService().getSummary();
 			}, false).onComplete(ar -> {
 				if (ar.succeeded()) {
@@ -1145,7 +1146,7 @@ public class GmWebConsoleServer {
 			}
 			final String table = rawTable;
 			GmAuthPrincipal principal = getPrincipal(ctx);
-			effectiveVertx.executeBlocking(() -> {
+			executeBlockingWithLogContext(effectiveVertx, ctx, () -> {
 				return new ConfigHealthService().reloadTables(table);
 			}, false).onComplete(ar -> {
 				if (ar.succeeded()) {
@@ -1171,7 +1172,7 @@ public class GmWebConsoleServer {
 			if (!requireRole(ctx, GmRole.READONLY)) {
 				return;
 			}
-			effectiveVertx.executeBlocking(() -> {
+			executeBlockingWithLogContext(effectiveVertx, ctx, () -> {
 				return new ConfigHealthService().validateIntegrity();
 			}, false).onComplete(ar -> {
 				if (ar.succeeded()) {
@@ -1188,7 +1189,7 @@ public class GmWebConsoleServer {
 			if (!requireRole(ctx, GmRole.READONLY)) {
 				return;
 			}
-			effectiveVertx.executeBlocking(() -> {
+			executeBlockingWithLogContext(effectiveVertx, ctx, () -> {
 				return new CrossClusterDiagnosticsService().getClusterOverview();
 			}, false).onComplete(ar -> {
 				if (ar.succeeded()) {
@@ -1220,7 +1221,7 @@ public class GmWebConsoleServer {
 			String op = json.getString("op", "");
 			JsonObject paramsObj = json.getJsonObject("params");
 			Map<String, Object> params = paramsObj != null ? paramsObj.getMap() : Collections.emptyMap();
-			effectiveVertx.executeBlocking(() -> {
+			executeBlockingWithLogContext(effectiveVertx, ctx, () -> {
 				return new CrossClusterDiagnosticsService().executeDevAction(op, params);
 			}, false).onComplete(ar -> {
 				if (ar.succeeded()) {
@@ -1346,7 +1347,7 @@ public class GmWebConsoleServer {
 			}
 
 			long startNs = System.nanoTime();
-			effectiveVertx.executeBlocking(() -> {
+			executeBlockingWithLogContext(effectiveVertx, ctx, () -> {
 				OpsRepairService.setAuthenticatedOperator(principal.getOperator());
 				OpsRepairService.setAuthenticatedRole(principal.getRole());
 				try {
@@ -1442,7 +1443,7 @@ public class GmWebConsoleServer {
 			}
 
 			long startNs = System.nanoTime();
-			effectiveVertx.executeBlocking(() -> {
+			executeBlockingWithLogContext(effectiveVertx, ctx, () -> {
 				OpsRepairService.setAuthenticatedOperator(principal.getOperator());
 				OpsRepairService.setAuthenticatedRole(principal.getRole());
 				try {
@@ -1580,7 +1581,7 @@ public class GmWebConsoleServer {
 				sendJson(ctx, GmResult.fail(ErrorMsgEnum.request_parameter_error, "cluster 参数必须为 true 或 false: " + clusterParam));
 				return;
 			}
-			effectiveVertx.executeBlocking(() -> {
+			executeBlockingWithLogContext(effectiveVertx, ctx, () -> {
 				return HotRepairPatchClusterCoordinator.getInstance().queryClusterPatchStatus(cluster);
 			}, false).onComplete(ar -> {
 				if (ar.succeeded()) {
@@ -1599,7 +1600,7 @@ public class GmWebConsoleServer {
 			}
 			GmAuthPrincipal principal = getPrincipal(ctx);
 			long startNs = System.nanoTime();
-			effectiveVertx.executeBlocking(() -> {
+			executeBlockingWithLogContext(effectiveVertx, ctx, () -> {
 				Map<String, Object> data = new LinkedHashMap<>();
 				data.put("patchEnabled", GmSecurityPolicy.isRepairPatchEnabled());
 				data.put("patchDir", GmSecurityPolicy.resolveRepairPatchDir().toString());
@@ -1675,7 +1676,7 @@ public class GmWebConsoleServer {
 
 			String traceId = UUID.randomUUID().toString();
 			long startNs = System.nanoTime();
-			effectiveVertx.executeBlocking(() -> {
+			executeBlockingWithLogContext(effectiveVertx, ctx, () -> {
 				return HotRepairPatchClusterCoordinator.getInstance().loadPatchCluster(
 						jarFileName, expectedSha256, syncCluster, principal.getOperator(), reason, traceId);
 			}, false).onComplete(ar -> {
@@ -1752,7 +1753,7 @@ public class GmWebConsoleServer {
 
 			String traceId = UUID.randomUUID().toString();
 			long startNs = System.nanoTime();
-			effectiveVertx.executeBlocking(() -> {
+			executeBlockingWithLogContext(effectiveVertx, ctx, () -> {
 				return HotRepairPatchClusterCoordinator.getInstance().unloadPatchCluster(
 						patchId, syncCluster, principal.getOperator(), reason, traceId);
 			}, false).onComplete(ar -> {
@@ -1822,7 +1823,7 @@ public class GmWebConsoleServer {
 			}
 
 			long startNs = System.nanoTime();
-			effectiveVertx.executeBlocking(() -> {
+			executeBlockingWithLogContext(effectiveVertx, ctx, () -> {
 				return OpsPlayerScreeningService.getInstance().startScreening(
 						mode, filter, windowSize, throttleMs, maxScanRows, maxMatches, timeoutMs, principal.getOperator());
 			}, false).onComplete(ar -> {
@@ -1956,7 +1957,7 @@ public class GmWebConsoleServer {
 			}
 
 			long startNs = System.nanoTime();
-			effectiveVertx.executeBlocking(() -> {
+			executeBlockingWithLogContext(effectiveVertx, ctx, () -> {
 				OpsRepairService.setAuthenticatedOperator(principal.getOperator());
 				OpsRepairService.setAuthenticatedRole(principal.getRole());
 				try {
@@ -2066,7 +2067,7 @@ public class GmWebConsoleServer {
 
 			String traceId = UUID.randomUUID().toString();
 			long startNs = System.nanoTime();
-			effectiveVertx.executeBlocking(() -> {
+			executeBlockingWithLogContext(effectiveVertx, ctx, () -> {
 				return HotRepairPatchClusterCoordinator.getInstance().compileAndDeployCluster(
 						artifactName, sources, customPanels, syncCluster, principal.getOperator(), reason, traceId);
 			}, false).onComplete(ar -> {
@@ -2132,7 +2133,7 @@ public class GmWebConsoleServer {
 
 			String traceId = UUID.randomUUID().toString();
 			long startNs = System.nanoTime();
-			effectiveVertx.executeBlocking(() -> {
+			executeBlockingWithLogContext(effectiveVertx, ctx, () -> {
 				return HotRepairPatchClusterCoordinator.getInstance().deployPatchBytesCluster(
 						artifactName, jarBytes, expectedSha256, HotRepairPatchBundle.SOURCE_UPLOAD_JAR,
 						"", syncCluster, principal.getOperator(), reason, traceId);
@@ -2193,7 +2194,7 @@ public class GmWebConsoleServer {
 			}
 			String traceId = UUID.randomUUID().toString();
 			long startNs = System.nanoTime();
-			effectiveVertx.executeBlocking(() -> {
+			executeBlockingWithLogContext(effectiveVertx, ctx, () -> {
 				return HotRepairPatchClusterCoordinator.getInstance()
 						.approveDraft(draftId, principal.getOperator(), reason, traceId);
 			}, false).onComplete(ar -> {
@@ -2300,7 +2301,7 @@ public class GmWebConsoleServer {
 				sendJson(ctx, GmResult.fail(ErrorMsgEnum.request_parameter_error, "cluster 参数必须为 true 或 false: " + clusterParam));
 				return;
 			}
-			effectiveVertx.executeBlocking(() -> {
+			executeBlockingWithLogContext(effectiveVertx, ctx, () -> {
 				return HotUpdateClusterCoordinator.getInstance().queryClusterStatus(cluster);
 			}, false).onComplete(ar -> {
 				if (ar.succeeded()) {
@@ -2319,7 +2320,7 @@ public class GmWebConsoleServer {
 			}
 			GmAuthPrincipal principal = getPrincipal(ctx);
 			long startNs = System.nanoTime();
-			effectiveVertx.executeBlocking(() -> {
+			executeBlockingWithLogContext(effectiveVertx, ctx, () -> {
 				Map<String, Object> data = new LinkedHashMap<>();
 				data.put("scope", HotUpdateClusterCoordinator.SCOPE_GAME_CLUSTER);
 				data.put("enabled", GmSecurityPolicy.isCodeHotUpdateEnabled());
@@ -2402,7 +2403,7 @@ public class GmWebConsoleServer {
 
 			String traceId = UUID.randomUUID().toString();
 			long startNs = System.nanoTime();
-			effectiveVertx.executeBlocking(() -> {
+			executeBlockingWithLogContext(effectiveVertx, ctx, () -> {
 				return HotUpdateClusterCoordinator.getInstance().dryRunCluster(
 						artifactName, expectedSha256, principal.getOperator(), reason, traceId);
 			}, false).onComplete(ar -> {
@@ -2497,7 +2498,7 @@ public class GmWebConsoleServer {
 
 			String traceId = UUID.randomUUID().toString();
 			long startNs = System.nanoTime();
-			effectiveVertx.executeBlocking(() -> {
+			executeBlockingWithLogContext(effectiveVertx, ctx, () -> {
 				return HotUpdateClusterCoordinator.getInstance().applyCluster(
 						artifactName, expectedSha256, dryRunToken, principal.getOperator(), reason, traceId);
 			}, false).onComplete(ar -> {
@@ -2584,7 +2585,7 @@ public class GmWebConsoleServer {
 
 			String traceId = UUID.randomUUID().toString();
 			long startNs = System.nanoTime();
-			effectiveVertx.executeBlocking(() -> {
+			executeBlockingWithLogContext(effectiveVertx, ctx, () -> {
 				return HotUpdateClusterCoordinator.getInstance().rollbackCluster(
 						mode, txId, principal.getOperator(), reason, traceId);
 			}, false).onComplete(ar -> {
@@ -3095,11 +3096,48 @@ public class GmWebConsoleServer {
 		if (value == null || value.isEmpty()) {
 			return "";
 		}
-		String cleaned = value.replace('\r', ' ').replace('\n', ' ').replace('\t', ' ');
-		if (cleaned.length() > 256) {
-			cleaned = cleaned.substring(0, 256) + "...";
+		StringBuilder sb = new StringBuilder(value.length());
+		for (int i = 0; i < value.length(); i++) {
+			char c = value.charAt(i);
+			if (c < 0x20 || (c >= 0x7F && c <= 0x9F) || c == '\u2028' || c == '\u2029') {
+				sb.append(' ');
+			} else {
+				sb.append(c);
+			}
 		}
-		return cn.game.util.log.LogContext.maskSensitiveText(cleaned);
+		String masked = cn.game.util.log.LogContext.maskSensitiveText(sb.toString());
+		if (masked.length() > 256) {
+			return masked.substring(0, 256) + "...";
+		}
+		return masked;
+	}
+
+	private static <T> io.vertx.core.Future<T> executeBlockingWithLogContext(
+			Vertx vertx, RoutingContext ctx, java.util.concurrent.Callable<T> callable, boolean ordered) {
+		final cn.game.util.log.LogContext.Snapshot snap = cn.game.util.log.LogContext.capture();
+		final String traceId = ctx != null ? ctx.get("traceId") : null;
+		final String safePath = ctx != null ? ctx.get("safePath") : null;
+		final String msgName = (ctx != null && safePath != null) ? (ctx.request().method() + " " + safePath) : null;
+		final String serverId = ServerContext.getInstance().getServerId();
+		io.vertx.core.Promise<T> promise = io.vertx.core.Promise.promise();
+		vertx.executeBlocking(() -> {
+			try (cn.game.util.log.LogContext.Scope s = !snap.isEmpty()
+					? snap.attach()
+					: cn.game.util.log.LogContext.replace(null, null, serverId, traceId, null, msgName)) {
+				return callable.call();
+			}
+		}, ordered).onComplete(ar -> {
+			try (cn.game.util.log.LogContext.Scope s = !snap.isEmpty()
+					? snap.attach()
+					: cn.game.util.log.LogContext.replace(null, null, serverId, traceId, null, msgName)) {
+				if (ar.succeeded()) {
+					promise.complete(ar.result());
+				} else {
+					promise.fail(ar.cause());
+				}
+			}
+		});
+		return promise.future();
 	}
 
 	private static boolean isSensitiveAuditKey(String key) {

@@ -242,6 +242,10 @@ public class ServerContext {
 		}
 		logger().error("服务器启动失败 serverType={} serverId={}", typeName, serverId, e);
 		try {
+			cn.game.util.log.Log4j2ApolloLoader.prepareShutdown();
+		} catch (Throwable ignored) {
+		}
+		try {
 			org.apache.logging.log4j.LogManager.shutdown();
 		} catch (Throwable ignored) {
 		}

@@ -57,6 +57,10 @@ public class DataServer {
 			}
 			log.error("Data服务器启动失败", e);
 			try {
+				cn.game.util.log.Log4j2ApolloLoader.prepareShutdown();
+			} catch (Throwable ignored) {
+			}
+			try {
 				org.apache.logging.log4j.LogManager.shutdown();
 			} catch (Throwable ignored) {
 			}

@@ -101,9 +101,13 @@ public class TaskManager {
 	 * @param runnable
 	 */
 	public void addMainTask(Runnable runnable) {
-
+		final LogContext.Snapshot logSnap = LogContext.capture();
 		try {
-			mainExecutor.execute(runnable);
+			mainExecutor.execute(() -> {
+				try (LogContext.Scope s = logSnap.attach()) {
+					runnable.run();
+				}
+			});
 		} catch (Throwable e) {
 			log.error("taskManager main  task  run error ", e);
 		}
@@ -113,9 +117,13 @@ public class TaskManager {
 	 * @param runnable
 	 */
 	public void addWorkerTask(Runnable runnable) {
-
+		final LogContext.Snapshot logSnap = LogContext.capture();
 		try {
-			workerExecutor.execute(runnable);
+			workerExecutor.execute(() -> {
+				try (LogContext.Scope s = logSnap.attach()) {
+					runnable.run();
+				}
+			});
 		} catch (Throwable e) {
 			log.error("taskManager worker  task  run error ", e);
 		}
@@ -125,9 +133,13 @@ public class TaskManager {
 	 * @param runnable
 	 */
 	public void addAsyncTask(Runnable runnable) {
-
+		final LogContext.Snapshot logSnap = LogContext.capture();
 		try {
-			asyncExecutor.execute(runnable);
+			asyncExecutor.execute(() -> {
+				try (LogContext.Scope s = logSnap.attach()) {
+					runnable.run();
+				}
+			});
 		} catch (Throwable e) {
 			log.error("taskManager worker  task  run error ", e);
 		}
@@ -415,12 +427,28 @@ public class TaskManager {
 	 * @param maxTotalWaitSeconds 总等待秒数上限（至少 1 秒）
 	 */
 	public void shutdown(long maxTotalWaitSeconds) {
-		long totalMs = Math.max(1000L, TimeUnit.SECONDS.toMillis(Math.max(1L, maxTotalWaitSeconds)));
-		long deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(totalMs);
-		MoreExecutors.shutdownAndAwaitTermination(mainExecutor, Math.max(1L, Math.min(5L, remainingSeconds(deadlineNs))), TimeUnit.SECONDS);
-		MoreExecutors.shutdownAndAwaitTermination(workerExecutor, Math.max(1L, Math.min(5L, remainingSeconds(deadlineNs))), TimeUnit.SECONDS);
-		MoreExecutors.shutdownAndAwaitTermination(asyncExecutor, Math.max(1L, Math.min(5L, remainingSeconds(deadlineNs))), TimeUnit.SECONDS);
+		if (maxTotalWaitSeconds <= 0L) {
+			mainExecutor.shutdown();
+			workerExecutor.shutdown();
+			asyncExecutor.shutdown();
+			scheduledThreadPool.shutdown();
+			return;
+		}
+		long deadlineNs = System.nanoTime() + TimeUnit.SECONDS.toNanos(maxTotalWaitSeconds);
+		shutdownPoolBounded(mainExecutor, deadlineNs, 5L);
+		shutdownPoolBounded(workerExecutor, deadlineNs, 5L);
+		shutdownPoolBounded(asyncExecutor, deadlineNs, 5L);
+		shutdownPoolBounded(scheduledThreadPool, deadlineNs, 3L);
 //		shutdownPlayerExecutors();
+	}
+
+	private static void shutdownPoolBounded(ExecutorService pool, long deadlineNs, long capSec) {
+		long rem = Math.min(capSec, remainingSeconds(deadlineNs));
+		if (rem <= 0L) {
+			pool.shutdown();
+		} else {
+			MoreExecutors.shutdownAndAwaitTermination(pool, rem, TimeUnit.SECONDS);
+		}
 	}
 
 	private static long remainingSeconds(long deadlineNs) {
@@ -428,7 +456,7 @@ public class TaskManager {
 		if (remNs <= 0L) {
 			return 0L;
 		}
-		return Math.max(1L, TimeUnit.NANOSECONDS.toSeconds(remNs));
+		return TimeUnit.NANOSECONDS.toSeconds(remNs);
 	}
 
 	private void shutdownPlayerExecutors() {

@@ -256,18 +256,30 @@ public class GameSSLogger extends DeprecatedLogger {
      * @param event
      */
     private void uploadTEEvent(long roleId, String distinctId, Map<String, Object> event) {
+        if (te == null || event == null) {
+            return;
+        }
         try {
-            String eventName = event.remove(BI_MODULE_EVENT_NAME).toString();
-            te.track(String.valueOf(roleId), distinctId, eventName, event);
+            Object rawName = event.remove(BI_MODULE_EVENT_NAME);
+            if (rawName == null) {
+                return;
+            }
+            te.track(String.valueOf(roleId), distinctId, rawName.toString(), event);
         } catch (Exception e) {
             SystemLogger.error("[SSLobbyLog][uploadTEEvent]track Error", e);
         }
     }
 
     private void uploadTEEvent(String roleId, String distinctId, Map<String, Object> event) {
+        if (te == null || event == null) {
+            return;
+        }
         try {
-            String eventName = event.remove(BI_MODULE_EVENT_NAME).toString();
-            te.track(roleId, distinctId, eventName, event);
+            Object rawName = event.remove(BI_MODULE_EVENT_NAME);
+            if (rawName == null) {
+                return;
+            }
+            te.track(roleId, distinctId, rawName.toString(), event);
         } catch (Exception e) {
             SystemLogger.error("[SSLobbyLog][uploadTEEvent]track Error", e);
         }
@@ -281,6 +293,9 @@ public class GameSSLogger extends DeprecatedLogger {
      * @param userSet
      */
     private void uploadTEUserSet(String roleId, String distinctId, Map<String, Object> userSet) {
+        if (te == null) {
+            return;
+        }
         try {
             te.userSet(roleId, distinctId, userSet);
         } catch (Exception e) {
@@ -289,6 +304,9 @@ public class GameSSLogger extends DeprecatedLogger {
     }
 
     private void uploadTEUserSet(long roleId, String distinctId, Map<String, Object> userSet) {
+        if (te == null) {
+            return;
+        }
         try {
             te.userSet(String.valueOf(roleId), distinctId, userSet);
         } catch (Exception e) {
@@ -304,6 +322,9 @@ public class GameSSLogger extends DeprecatedLogger {
      * @param userSetOnce
      */
     private void uploadTEUserSetOnce(String roleId, String distinctId, Map<String, Object> userSetOnce) {
+        if (te == null) {
+            return;
+        }
         try {
             te.userSetOnce(roleId, distinctId, userSetOnce);
         } catch (Exception e) {
@@ -513,7 +534,7 @@ public class GameSSLogger extends DeprecatedLogger {
         event.put("rechargechannel", player.getAccount().sdkPayChannel);
         event.put("currency", payItem.getAddCount());// 币种 人民币元
         event.put("valuequantity", 1);
-        event.put("recharge_valueamount", player.getGameClient().getIp());
+        event.put("recharge_valueamount", player.getGameClient() != null ? player.getGameClient().getIp() : "");
         event.put("goods_id", payItem.getSdkGoodsId());
         event.put("orderid", payItem.getSdkOrderId());
         event.put("isvouchers", 2);
@@ -527,17 +548,20 @@ public class GameSSLogger extends DeprecatedLogger {
         Map<String, Object> event = teHeaderEvent(player, LoggerType.adwatching, "B9410");
         event.put("rolename", player.getPlayerName());
         event.put("vip", player.getVipLevel());
-        event.put("adposition", params.get(0));
-        event.put("adloadingstate", params.get(1));
-        event.put("adid", params.get(2));
-        event.put("adtype", params.get(3));
-        event.put("watchtype", params.get(4));
-        event.put("adplatform", params.get(5));
-        event.put("adnetworksource", params.get(6));
-        event.put("errorcodes", params.get(7));
-        event.put("commoditysource", params.get(8));
-        event.put("adtime", params.get(9));
-        event.put("isskip", params.get(10));
+        if (params == null) {
+            return;
+        }
+        event.put("adposition", params.size() > 0 ? params.get(0) : "");
+        event.put("adloadingstate", params.size() > 1 ? params.get(1) : "");
+        event.put("adid", params.size() > 2 ? params.get(2) : "");
+        event.put("adtype", params.size() > 3 ? params.get(3) : "");
+        event.put("watchtype", params.size() > 4 ? params.get(4) : "");
+        event.put("adplatform", params.size() > 5 ? params.get(5) : "");
+        event.put("adnetworksource", params.size() > 6 ? params.get(6) : "");
+        event.put("errorcodes", params.size() > 7 ? params.get(7) : "");
+        event.put("commoditysource", params.size() > 8 ? params.get(8) : "");
+        event.put("adtime", params.size() > 9 ? params.get(9) : "");
+        event.put("isskip", params.size() > 10 ? params.get(10) : "");
         uploadTEEvent(getRoleID(player), teDistinctId(player), event);
     }
 

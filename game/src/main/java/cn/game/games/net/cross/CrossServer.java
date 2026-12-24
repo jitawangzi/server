@@ -176,8 +176,10 @@ public class CrossServer {
 			try {
 				Future<Void> guildSaveFuture = GuildManager.getInstance().saveAllGuildData(true);
 				if (guildSaveFuture != null) {
-					long remSec = Math.max(1L, Math.min(35L, remainingShutdownSeconds(shutdownDeadlineNs)));
-					AsyncUtils.await(guildSaveFuture, remSec, TimeUnit.SECONDS);
+					long remSec = Math.min(35L, remainingShutdownSeconds(shutdownDeadlineNs));
+					if (remSec > 0L) {
+						AsyncUtils.await(guildSaveFuture, remSec, TimeUnit.SECONDS);
+					}
 				}
 			} catch (Exception e) {
 				LoggerType.Stdout.logger.error("Failed to saveAll guild data", e);
@@ -202,8 +204,12 @@ public class CrossServer {
 				LoggerType.Stdout.logger.error("Failed to shutdown ServerContext on CrossServer shutdown", e);
 			}
 			if (VxHolder.vertx != null) {
-				long remSec = Math.max(1L, Math.min(15L, remainingShutdownSeconds(shutdownDeadlineNs)));
-				AsyncUtils.await(VxHolder.vertx.close(), remSec, TimeUnit.SECONDS); // 受共享 50s deadline 约束，确保 finally 中 LogManager.shutdown() 执行
+				long remSec = Math.min(15L, remainingShutdownSeconds(shutdownDeadlineNs));
+				if (remSec > 0L) {
+					AsyncUtils.await(VxHolder.vertx.close(), remSec, TimeUnit.SECONDS); // 受共享 50s deadline 约束，确保 finally 中 LogManager.shutdown() 执行
+				} else {
+					VxHolder.vertx.close();
+				}
 			}
 
 			stopWatch.stop();

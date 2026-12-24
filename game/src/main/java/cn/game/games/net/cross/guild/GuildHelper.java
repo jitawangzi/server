@@ -111,15 +111,19 @@ public class GuildHelper {
 		builder.setMsgId(msgId);
 		builder.setData(msg.toByteString());
 		builder.addPlayerId(playerId);
+		final cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
 		VxHolder.vertx.executeBlocking(() -> {
-			String serverId = IdCache.getPlayerServerId(playerId);
-			GuildManager.log
-					.info("notifyMsgToPlayer playerId : " + playerId + " serverId : " + serverId + " msgId : " + msgId + " msg : " + msg);
-			if (org.apache.commons.lang3.StringUtils.isEmpty(serverId)) {
-				VxHolder.sendRemoteServer(ServerType.Game, builder.build());
+			try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
+				String serverId = IdCache.getPlayerServerId(playerId);
+				GuildManager.log
+						.info("notifyMsgToPlayer playerId : " + playerId + " serverId : " + serverId + " msgId : " + msgId + " msg : " + msg);
+				if (org.apache.commons.lang3.StringUtils.isEmpty(serverId)) {
+					VxHolder.sendRemoteServer(ServerType.Game, builder.build());
+				} else {
+					VxHolder.sendRemoteServer(serverId, builder.build());
+				}
+				return null;
 			}
-			VxHolder.sendRemoteServer(serverId, builder.build());
-			return null;
 		});
 	}
 

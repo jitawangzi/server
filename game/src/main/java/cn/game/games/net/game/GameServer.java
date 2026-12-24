@@ -495,14 +495,18 @@ public class GameServer implements GameServerMBean {
 			LoggerType.Stdout.logger.info("Game Server notifyLogoutAllClients complete, use time {} ms", stopWatch.getSplitTime());
 			try {
 				// 关闭websocket服务
-				long remSec = Math.max(1L, Math.min(10L, remainingShutdownSeconds(shutdownDeadlineNs)));
-				AsyncUtils.await(VxHolder.vertx.undeploy(wsVerticle), remSec, TimeUnit.SECONDS);
+				if (VxHolder.vertx != null && wsVerticle != null) {
+					long remSec = Math.min(10L, remainingShutdownSeconds(shutdownDeadlineNs));
+					if (remSec > 0L) {
+						AsyncUtils.await(VxHolder.vertx.undeploy(wsVerticle), remSec, TimeUnit.SECONDS);
+					}
+				}
 			} catch (Exception e) {
 				LoggerType.Stdout.logger.error("undeploy wsVerticle fail", e);
 			}
 			stopWatch.split();
 			LoggerType.Stdout.logger.info("Game Server undeploy wsVerticle complete, use time {} ms", stopWatch.getSplitTime());
-			TaskManager.getInstance().shutdown(Math.max(1L, Math.min(15L, remainingShutdownSeconds(shutdownDeadlineNs))));
+			TaskManager.getInstance().shutdown(Math.min(15L, remainingShutdownSeconds(shutdownDeadlineNs)));
 			stopWatch.split();
 			LoggerType.Stdout.logger.info("TaskManager shutdown complete, use time {} ms", stopWatch.getSplitTime());
 
@@ -539,8 +543,12 @@ public class GameServer implements GameServerMBean {
 			}
 			LoggerType.Stdout.logger.info("start close vertx on shutdown");
 			if (VxHolder.vertx != null) {
-				long remSec = Math.max(1L, Math.min(20L, remainingShutdownSeconds(shutdownDeadlineNs)));
-				AsyncUtils.await(VxHolder.vertx.close(), remSec, TimeUnit.SECONDS); // 受共享 50s deadline 约束，确保 finally 中 LogManager.shutdown() 与 teFlush() 执行
+				long remSec = Math.min(20L, remainingShutdownSeconds(shutdownDeadlineNs));
+				if (remSec > 0L) {
+					AsyncUtils.await(VxHolder.vertx.close(), remSec, TimeUnit.SECONDS); // 受共享 50s deadline 约束，确保 finally 中 LogManager.shutdown() 与 teFlush() 执行
+				} else {
+					VxHolder.vertx.close();
+				}
 			}
 			stopWatch.split();
 			LoggerType.Stdout.logger.info("close vertx complete, use time {} ms", stopWatch.getSplitTime());

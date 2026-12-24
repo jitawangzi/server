@@ -31,10 +31,11 @@ public class DataGameServerImpl implements DataGameServerInterface {
 	private static String safeJson(Object obj) {
 		try {
 			String raw = JSON.toJSONString(obj, serializeConfig);
-			if (raw != null && raw.length() > 8192) {
-				raw = raw.substring(0, 8192) + "...(truncated)";
+			String masked = cn.game.util.log.LogContext.maskSensitiveText(raw);
+			if (masked != null && masked.length() > 8192) {
+				return masked.substring(0, 8192) + "...(truncated)";
 			}
-			return cn.game.util.log.LogContext.maskSensitiveText(raw);
+			return masked;
 		} catch (Throwable t) {
 			return "<serialize-error:" + t.getClass().getSimpleName() + ">";
 		}

@@ -157,7 +157,8 @@ public class WeChatCustomerServiceReq implements BaseVertxHandler {
             Node miniGame = element.getElementsByTagName("MiniGame").item(0);
             Node sessionFromNode = element.getElementsByTagName("SessionFrom").item(0);
 
-            String openId = element.getElementsByTagName("FromUserName").item(0).getTextContent();
+            Node fromNode = element.getElementsByTagName("FromUserName").item(0);
+            String openId = fromNode != null ? fromNode.getTextContent() : "";
             String msgTypeLog = msgTypeNode != null ? msgTypeNode.getTextContent() : "";
             String eventLog = event != null ? event.getTextContent() : "";
             log.info("customer_service,doPost,decrypted,msgType={},event={},hasSessionFrom={},openId={}",
@@ -403,8 +404,8 @@ public class WeChatCustomerServiceReq implements BaseVertxHandler {
             }
         }
         String rst = "<xml>" +
-                "<ToUserName><![CDATA[" + fromUser + "]]></ToUserName>" +
-                "<FromUserName><![CDATA[" + toUser + "]]></FromUserName>" +
+                "<ToUserName><![CDATA[" + (fromUser != null ? fromUser.replace("]]>", "]]]]><![CDATA[>") : "") + "]]></ToUserName>" +
+                "<FromUserName><![CDATA[" + (toUser != null ? toUser.replace("]]>", "]]]]><![CDATA[>") : "") + "]]></FromUserName>" +
                 "<CreateTime>" + System.currentTimeMillis() / 1000 + "</CreateTime>" +
                 "<MsgType><![CDATA[transfer_customer_service]]></MsgType>" +
                 "</xml>";

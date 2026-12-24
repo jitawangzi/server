@@ -1350,4 +1350,61 @@ public class LogContextAndJsonLayoutTest {
 		int msgLen = node.get("msg").asText().length();
 		Assertions.assertTrue(msgLen <= 16384 + 16, "unexpected msgLen=" + msgLen);
 	}
+
+	@Test
+	public void testRound37PossessiveNoStackOverflowAndRule12NoRedos() {
+		// 1. P0 #1: 32KB 超长敏感载荷无 StackOverflowError 且全部脱敏（无 regex-overflow 降级）
+		String a32k = "A".repeat(32768);
+		String[] bigCases = new String[] {
+				"receipt_data=\"" + a32k + "\"",
+				"\\\"token\\\":\\\"" + a32k + "\\\"",
+				"\\\\\"token\\\\\":\\\\\"" + a32k + "\\\\\"",
+				"token[" + a32k + "]",
+				"Cookie: sid=" + a32k + "; tok=SECRET2",
+				"Cookie: sid=\"" + a32k + "\"",
+				"tokens=[\"" + "A".repeat(16000) + "\",\"" + "B".repeat(16000) + "\"]",
+				"tokens=[\\\"" + "A".repeat(16000) + "\\\",\\\"" + "B".repeat(16000) + "\\\"]",
+				"receipt_data=\"" + "\\\"".repeat(4096) + "\"",
+				"receipt_data=\"" + a32k,
+		};
+		for (String input : bigCases) {
+			String out = LogContext.maskSensitiveText(input);
+			Assertions.assertNotEquals("<redacted:regex-overflow>", out, "unexpected SOE fallback for len=" + input.length());
+			Assertions.assertTrue(out.contains("***"), "expected masking for prefix=" + input.substring(0, Math.min(32, input.length())));
+		}
+
+		// 2. P0 #2: 96 字节 / 89 字节 Rule #12 灾难性 ReDoS 必须瞬间返回
+		StringBuilder r1 = new StringBuilder("token=[");
+		for (int i = 0; i < 15; i++) {
+			if (i > 0) r1.append(", ");
+			r1.append("A, B");
+		}
+		r1.append("]");
+		long t0 = System.nanoTime();
+		LogContext.maskSensitiveText(r1.toString());
+		LogContext.maskSensitiveText("tokens=" + "[" + "A , ".repeat(20) + "]");
+		long elapsedMs = (System.nanoTime() - t0) / 1_000_000L;
+		Assertions.assertTrue(elapsedMs < 200L, "Rule #12 ReDoS too slow: " + elapsedMs + "ms");
+
+		// 3. P2 A1-A6 回归
+		Assertions.assertEquals("Bearer: ***", LogContext.maskSensitiveText("Bearer: abcdef1234567890"));
+		Assertions.assertEquals("{\"msg\":\"Authorization: Bearer ***\\nHost: example.com\"}",
+				LogContext.maskSensitiveText("{\"msg\":\"Authorization: Bearer abc123456789\\nHost: example.com\"}"));
+		Assertions.assertEquals("Authorization: SharedAccessSignature ***",
+				LogContext.maskSensitiveText("Authorization: SharedAccessSignature sr=foo;sig=SECRET;se=12345;skn=RootKey"));
+		Assertions.assertEquals("Authorization: SharedAccessSignature ***",
+				LogContext.maskSensitiveText("Authorization: SharedAccessSignature sr=foo sig=SECRET"));
+		Assertions.assertEquals("Authorization: AWS4-HMAC-SHA256 ***",
+				LogContext.maskSensitiveText("Authorization: AWS4-HMAC-SHA256 Credential=AKIA123 Signature=SECRET"));
+		Assertions.assertEquals("***",
+				LogContext.maskSensitiveText("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc123456"));
+		Assertions.assertFalse(LogContext.maskSensitiveText("Authorization: Bearer Bearer SECRETTOK1").contains("SECRETTOK1"));
+		Assertions.assertEquals("Cookie: ***", LogContext.maskSensitiveText("Cookie: sid=abc; \"SECRETVAL123\""));
+		Assertions.assertEquals("Cookie: ***", LogContext.maskSensitiveText("Cookie: sid=abc; tok=\\\"SECRETVAL123\\\""));
+
+		// 4. P2 #12: C1 控制字符与 Unicode 行分隔符清洗
+		try (LogContext.Scope scope = LogContext.replace(null, "acc\u0085\u2028\u2029id", "s1", null, null, null)) {
+			Assertions.assertEquals("accid", org.apache.logging.log4j.ThreadContext.get(LogContext.KEY_ACCOUNT_ID));
+		}
+	}
 }

@@ -273,6 +273,14 @@ public class Log4j2ApolloLoader extends ApolloLoader {
 			}
 			registeredListener = listener;
 			configFile.addChangeListener(listener);
+			if (shuttingDown) {
+				try {
+					configFile.removeChangeListener(listener);
+				} catch (Throwable ignored) {
+				}
+				registeredListener = null;
+				listenerRegistered.set(false);
+			}
 		} catch (Throwable t) {
 			registeredListener = null;
 			listenerRegistered.set(false);
