@@ -485,7 +485,13 @@ public class GameServer implements GameServerMBean {
 				LoggerType.Stdout.logger.error("RuntimeIdentity stop fail", e);
 			}
 			try {
-				cn.game.games.net.game.gm.web.GmWebConsoleServer.getInstance().stop();
+				io.vertx.core.Future<Void> gmStopFuture = cn.game.games.net.game.gm.web.GmWebConsoleServer.getInstance().stop();
+				if (gmStopFuture != null) {
+					long remSec = Math.min(5L, remainingShutdownSeconds(shutdownDeadlineNs));
+					if (remSec > 0L) {
+						AsyncUtils.await(gmStopFuture, remSec, TimeUnit.SECONDS);
+					}
+				}
 			} catch (Throwable e) {
 				LoggerType.Stdout.logger.error("GmWebConsoleServer stop fail", e);
 			}
@@ -506,6 +512,11 @@ public class GameServer implements GameServerMBean {
 			}
 			stopWatch.split();
 			LoggerType.Stdout.logger.info("Game Server undeploy wsVerticle complete, use time {} ms", stopWatch.getSplitTime());
+			try {
+				cn.game.core.task.SchedulerService.getInstance().shutdown();
+			} catch (Throwable e) {
+				LoggerType.Stdout.logger.error("SchedulerService shutdown fail", e);
+			}
 			TaskManager.getInstance().shutdown(Math.min(15L, remainingShutdownSeconds(shutdownDeadlineNs)));
 			stopWatch.split();
 			LoggerType.Stdout.logger.info("TaskManager shutdown complete, use time {} ms", stopWatch.getSplitTime());

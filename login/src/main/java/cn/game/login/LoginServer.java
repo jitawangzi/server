@@ -194,6 +194,21 @@ public class LoginServer {
 			} catch (Throwable e) {
 				LoggerType.Stdout.logger.error("Login Server Log4j2ApolloLoader prepareShutdown error", e);
 			}
+			try {
+				cn.game.core.task.SchedulerService.getInstance().shutdown();
+			} catch (Throwable e) {
+				LoggerType.Stdout.logger.error("Login Server SchedulerService shutdown error", e);
+			}
+			try {
+				cn.game.core.task.TaskManager.getInstance().shutdown(10L);
+			} catch (Throwable e) {
+				LoggerType.Stdout.logger.error("Login Server TaskManager shutdown error", e);
+			}
+			try {
+				cn.game.core.net.vertx.VxContextRegistry.getInstance().shutdown();
+			} catch (Throwable e) {
+				LoggerType.Stdout.logger.error("Login Server VxContextRegistry shutdown error", e);
+			}
 			if (VxHolder.vertx != null) {
 				try {
 					AsyncUtils.await(VxHolder.vertx.close());

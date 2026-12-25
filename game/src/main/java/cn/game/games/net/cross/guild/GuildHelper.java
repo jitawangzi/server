@@ -167,12 +167,13 @@ public class GuildHelper {
 	public static void sendMsgToPlayer(long playerId, Message msg) {
 
 		String serverId = IdCache.getPlayerServerId(playerId);
-		GuildManager.log
-				.info("sendMsgToPlayer playerId : " + playerId + " serverId : " + serverId  + " msg : " + msg);
+		GuildManager.log.info("sendMsgToPlayer playerId={} serverId={} msgType={}",
+				playerId, serverId, msg != null ? msg.getClass().getSimpleName() : "null");
 		if (org.apache.commons.lang3.StringUtils.isEmpty(serverId)) {
 			VxHolder.sendRemoteServer(ServerType.Game, msg);
+		} else {
+			VxHolder.sendRemoteServer(serverId, msg);
 		}
-		VxHolder.sendRemoteServer(serverId, msg);
 	}
 
 	public static Future<GuildHandler.GuildCallbackMsg> sendMsgToGuildServer(Player player, Message req, String... params) {

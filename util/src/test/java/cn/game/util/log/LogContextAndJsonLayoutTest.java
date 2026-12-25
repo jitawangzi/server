@@ -1407,4 +1407,53 @@ public class LogContextAndJsonLayoutTest {
 			Assertions.assertEquals("accid", org.apache.logging.log4j.ThreadContext.get(LogContext.KEY_ACCOUNT_ID));
 		}
 	}
+
+	@Test
+	public void testRound38PlainListNoSoECookieObjAws4EncQuotesApiKeyJwtUnicode() {
+		// 1. P1 #1: SECRET_PLAIN_LIST_VALUE_PATTERN 大数组无 StackOverflowError 且不降级
+		StringBuilder esc700 = new StringBuilder("password=[");
+		for (int i = 0; i < 700; i++) {
+			if (i > 0) esc700.append(",");
+			esc700.append("\\\"a\\\"");
+		}
+		esc700.append("]");
+		String out700 = LogContext.maskSensitiveText(esc700.toString());
+		Assertions.assertNotEquals("<redacted:regex-overflow>", out700);
+		Assertions.assertTrue(out700.contains("***"));
+
+		StringBuilder plain1200 = new StringBuilder("password=[");
+		for (int i = 0; i < 1200; i++) {
+			if (i > 0) plain1200.append(",");
+			plain1200.append("\"a\"");
+		}
+		plain1200.append("]");
+		String out1200 = LogContext.maskSensitiveText(plain1200.toString());
+		Assertions.assertNotEquals("<redacted:regex-overflow>", out1200);
+		Assertions.assertTrue(out1200.contains("***"));
+
+		// 2. P1 #2-#7 & P2 #3 回归
+		Assertions.assertEquals("cookies: ***", LogContext.maskSensitiveText("cookies: {\"a\": \"SECRET_A\", \"b\": \"SECRET_B\"}"));
+		Assertions.assertEquals("Set-Cookie: ***", LogContext.maskSensitiveText("Set-Cookie: {\\\"sid=SECRET_1; auth=SECRET_2\\\"}"));
+		Assertions.assertEquals("Authorization: AWS4-HMAC-SHA256-PAYLOAD ***",
+				LogContext.maskSensitiveText("Authorization: AWS4-HMAC-SHA256-PAYLOAD Credential=AKIA123, SignedHeaders=host, Signature=DEADBEEF123456"));
+		Assertions.assertEquals("%7B%22secret%22%3A%22***%22%7D",
+				LogContext.maskSensitiveText("%7B%22secret%22%3A%22ab%5C%22cdSECRET123%22%7D"));
+		Assertions.assertEquals("passwords=%5B***%5D",
+				LogContext.maskSensitiveText("passwords=%5B%22a%5D%22%2C%22SECRET123%22%5D"));
+		Assertions.assertEquals("Authorization: Api-Key ***", LogContext.maskSensitiveText("Authorization: Api-Key supersecretkey"));
+		Assertions.assertEquals("Authorization: JWT ***", LogContext.maskSensitiveText("Authorization: JWT mysecrettokenvalue"));
+		Assertions.assertEquals("password\\u003d***", LogContext.maskSensitiveText("password\\u003dSECRET123"));
+		Assertions.assertEquals("{\"password\"\\u003a\"***\"}", LogContext.maskSensitiveText("{\"password\"\\u003a\"SECRET123\"}"));
+		Assertions.assertEquals("https://api.example.com/v1?auth=Bearer%20***&ok=1",
+				LogContext.maskSensitiveText("https://api.example.com/v1?auth=Bearer%20SECRET123&ok=1"));
+		Assertions.assertEquals("Bearer ***", LogContext.maskSensitiveText("Bearer abc12345678"));
+		Assertions.assertEquals("Bearer expired", LogContext.maskSensitiveText("Bearer expired"));
+		Assertions.assertEquals("https://ghp_***@github.com/org/repo.git",
+				LogContext.maskSensitiveText("https://ghp_1234567890abcdef@github.com/org/repo.git"));
+		Assertions.assertEquals("https://user@example.com/path",
+				LogContext.maskSensitiveText("https://user@example.com/path"));
+		Assertions.assertEquals("signing_key=***", LogContext.maskSensitiveText("signing_key=SECRET123"));
+		Assertions.assertEquals("authorized_keys=***", LogContext.maskSensitiveText("authorized_keys=SECRET123"));
+		Assertions.assertFalse(LogContext.maskSensitiveText("Authorization: Bearer *** abcd1234").contains("abcd1234"));
+	}
 }

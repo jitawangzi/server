@@ -443,20 +443,20 @@ public class TaskManager {
 	}
 
 	private static void shutdownPoolBounded(ExecutorService pool, long deadlineNs, long capSec) {
-		long rem = Math.min(capSec, remainingSeconds(deadlineNs));
-		if (rem <= 0L) {
+		long remMs = Math.min(TimeUnit.SECONDS.toMillis(capSec), remainingMillis(deadlineNs));
+		if (remMs <= 0L) {
 			pool.shutdown();
 		} else {
-			MoreExecutors.shutdownAndAwaitTermination(pool, rem, TimeUnit.SECONDS);
+			MoreExecutors.shutdownAndAwaitTermination(pool, remMs, TimeUnit.MILLISECONDS);
 		}
 	}
 
-	private static long remainingSeconds(long deadlineNs) {
+	private static long remainingMillis(long deadlineNs) {
 		long remNs = deadlineNs - System.nanoTime();
 		if (remNs <= 0L) {
 			return 0L;
 		}
-		return TimeUnit.NANOSECONDS.toSeconds(remNs);
+		return Math.max(1L, TimeUnit.NANOSECONDS.toMillis(remNs));
 	}
 
 	private void shutdownPlayerExecutors() {

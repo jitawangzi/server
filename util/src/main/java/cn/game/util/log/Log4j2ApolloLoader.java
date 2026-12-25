@@ -38,6 +38,7 @@ public class Log4j2ApolloLoader extends ApolloLoader {
 
 	private static Log4j2ApolloLoader instance = new Log4j2ApolloLoader();
 	private final AtomicBoolean listenerRegistered = new AtomicBoolean(false);
+	private final AtomicBoolean initialized = new AtomicBoolean(false);
 	private final Object reloadLock = new Object();
 	private volatile boolean shuttingDown = false;
 	private volatile ConfigFileChangeListener registeredListener;
@@ -216,19 +217,27 @@ public class Log4j2ApolloLoader extends ApolloLoader {
 	}
 
 	@Override
-	public void init() throws Exception {
-		// 设置必要的系统属性
-		setupLogProperties();
-		// 先幂等注册配置变更监听器，避免首次拉取抖动失败时永久失去热更新能力
-		registerConfigChangeListener();
-		// 直接基于 Apollo 内存内容加载，脱离父类 ApolloLoader 对 /opt/data 的磁盘转写依赖
-		load(null);
-
-		// 刷新所有日志（仅游戏服/未指定服务类型时预热 BI 流水文件，避免 LoginServer/CrossServer 误刷）
-		if (shouldFlushBiLogs(System.getProperty("LOG_SERVICE"))) {
-			LoggerManager.flushBiLoggers();
+	public synchronized void init() throws Exception {
+		if (!initialized.compareAndSet(false, true)) {
+			return;
 		}
-		LoggerManager.markInitialized();
+		try {
+			// 设置必要的系统属性
+			setupLogProperties();
+			// 先幂等注册配置变更监听器，避免首次拉取抖动失败时永久失去热更新能力
+			registerConfigChangeListener();
+			// 直接基于 Apollo 内存内容加载，脱离父类 ApolloLoader 对 /opt/data 的磁盘转写依赖
+			load(null);
+
+			// 刷新所有日志（仅游戏服/未指定服务类型时预热 BI 流水文件，避免 LoginServer/CrossServer 误刷）
+			if (shouldFlushBiLogs(System.getProperty("LOG_SERVICE"))) {
+				LoggerManager.flushBiLoggers();
+			}
+			LoggerManager.markInitialized();
+		} catch (Throwable t) {
+			initialized.set(false);
+			throw t;
+		}
 	}
 
 	static boolean shouldFlushBiLogs(String logService) {

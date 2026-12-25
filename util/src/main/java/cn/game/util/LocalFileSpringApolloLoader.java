@@ -30,7 +30,7 @@ public class LocalFileSpringApolloLoader extends SpringApolloLoader {
 			// 先把配置文件缓存到本地
 			ConfigFile configFile = ConfigService.getConfigFile(fileName.substring(0, fileName.indexOf(".")), ConfigFileFormat.XML);
 			String content = configFile.getContent();
-			logger.debug(content);
+			logger.debug("Loaded Spring XML config name={} length={}", fileName, content != null ? content.length() : 0);
 			String pathName = getPathName();
 			String xmlPath = prop2Xml(pathName);
 			args[i] = xmlPath; // 转绝对路径

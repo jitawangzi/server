@@ -114,7 +114,7 @@ public final class GmAuditLogService {
 		entry.put("argsSummary", serializeAndSanitizeArgs(args));
 		entry.put("ok", ok);
 		entry.put("errorCode", errorCode);
-		entry.put("summary", truncate(summary, 300));
+		entry.put("summary", truncate(summary != null ? cn.game.util.log.LogContext.maskSensitiveText(summary) : "", 300));
 		entry.put("diffCount", Math.max(0, diffCount));
 		entry.put("elapsedMs", Math.max(0L, elapsedMs));
 

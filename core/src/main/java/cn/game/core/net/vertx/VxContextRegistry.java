@@ -84,8 +84,13 @@ public class VxContextRegistry {
 			log.warn("No context found for objectId={}, skipping task", objectId);
 			return;
 		}
-		// 异步投递到对应的 event loop 上
-		ctx.runOnContext(v -> task.run());
+		// 异步投递到对应的 event loop 上并透传 MDC 快照
+		final cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
+		ctx.runOnContext(v -> {
+			try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
+				task.run();
+			}
+		});
 	}
 
 	/** 
@@ -111,8 +116,9 @@ public class VxContextRegistry {
 		Context ctx = null;
 		if (objectId == 0) {
 			ctx = VxHolder.vertx.getOrCreateContext();
+		} else {
+			ctx = getContext(objectId);
 		}
-		ctx = getContext(objectId);
 		if (ctx == null) {
 			log.warn("No context found for objectId={}, skipping task", objectId);
 			return Future.failedFuture("No context found for objectId=" + objectId);

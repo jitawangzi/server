@@ -191,6 +191,21 @@ public class CrossServer {
 			} catch (Throwable e) {
 				LoggerType.Stdout.logger.error("Failed to clear IdCache on CrossServer shutdown", e);
 			}
+			try {
+				cn.game.core.task.SchedulerService.getInstance().shutdown();
+			} catch (Throwable e) {
+				LoggerType.Stdout.logger.error("Failed to shutdown SchedulerService on CrossServer", e);
+			}
+			try {
+				cn.game.core.task.TaskManager.getInstance().shutdown(Math.min(10L, remainingShutdownSeconds(shutdownDeadlineNs)));
+			} catch (Throwable e) {
+				LoggerType.Stdout.logger.error("Failed to shutdown TaskManager on CrossServer", e);
+			}
+			try {
+				VxContextRegistry.getInstance().shutdown();
+			} catch (Throwable e) {
+				LoggerType.Stdout.logger.error("Failed to shutdown VxContextRegistry on CrossServer", e);
+			}
 
 			// 关闭系统服务
 			try {

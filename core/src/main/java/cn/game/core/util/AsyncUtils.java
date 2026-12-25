@@ -295,7 +295,12 @@ public class AsyncUtils {
 	// 辅助方法：统一处理失败情况
 	private static <T> void handleFailure(Promise<T> promise, Throwable t, Context callerContext, boolean callOnCallerThread) {
 		if (callOnCallerThread && callerContext != null) {
-			callerContext.runOnContext(v -> promise.fail(t));
+			final cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
+			callerContext.runOnContext(v -> {
+				try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
+					promise.fail(t);
+				}
+			});
 		} else {
 			promise.fail(t);
 		}

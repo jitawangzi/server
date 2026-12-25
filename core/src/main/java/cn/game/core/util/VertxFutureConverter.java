@@ -40,20 +40,26 @@ public class VertxFutureConverter {
 	/** JDK Future转换器的静态单例实现 */
 	private static final Function<?, ?> jdkFutureConverter = (Function<java.util.concurrent.Future<?>, Future<?>>) jdkFuture -> {
 		Promise<Object> promise = Promise.promise();
+		final cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
 
 		if (jdkFuture instanceof CompletableFuture) {
 			CompletableFuture<?> cf = (CompletableFuture<?>) jdkFuture;
-			cf.whenComplete((result, error) -> {
-				if (error != null) {
-					promise.fail(error);
-				} else {
-					promise.complete(result);
+			// 超时控制（记录 timerId，提前完成时取消，避免定时器泄漏）
+			final long timeoutTimerId = VxHolder.vertx.setTimer(DEFAULT_TIMEOUT_MS, id -> {
+				try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
+					if (!promise.future().isComplete()) {
+						promise.fail(new TimeoutException("Timeout after " + DEFAULT_TIMEOUT_MS + "ms"));
+					}
 				}
 			});
-			// 超时控制
-			VxHolder.vertx.setTimer(DEFAULT_TIMEOUT_MS, id -> {
-				if (!promise.future().isComplete()) {
-					promise.fail(new TimeoutException("Timeout after " + DEFAULT_TIMEOUT_MS + "ms"));
+			cf.whenComplete((result, error) -> {
+				try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
+					VxHolder.vertx.cancelTimer(timeoutTimerId);
+					if (error != null) {
+						promise.fail(error);
+					} else {
+						promise.complete(result);
+					}
 				}
 			});
 			return promise.future();
@@ -61,18 +67,20 @@ public class VertxFutureConverter {
 		// 其他 JDK Future
 		if (DEFAULT_MODE == JdkFutureMode.THREAD_POOL) {
 			EXECUTOR.submit(() -> {
-				try {
-					Object result = jdkFuture.get(DEFAULT_TIMEOUT_MS, TimeUnit.MILLISECONDS);
-					promise.complete(result);
-				} catch (TimeoutException e) {
-					promise.fail(e);
-				} catch (ExecutionException e) {
-					promise.fail(e.getCause());
-				} catch (InterruptedException e) {
-					Thread.currentThread().interrupt();
-					promise.fail(e);
-				} catch (CancellationException e) {
-					promise.fail("Future cancelled");
+				try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
+					try {
+						Object result = jdkFuture.get(DEFAULT_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+						promise.complete(result);
+					} catch (TimeoutException e) {
+						promise.fail(e);
+					} catch (ExecutionException e) {
+						promise.fail(e.getCause());
+					} catch (InterruptedException e) {
+						Thread.currentThread().interrupt();
+						promise.fail(e);
+					} catch (CancellationException e) {
+						promise.fail("Future cancelled");
+					}
 				}
 			});
 			return promise.future();

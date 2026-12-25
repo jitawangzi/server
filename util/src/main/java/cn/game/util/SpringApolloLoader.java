@@ -27,7 +27,7 @@ public class SpringApolloLoader extends ApolloLoader {
 		for (int i = 0; i < args.length; i++) {
 			ConfigFile configFile = ConfigService.getConfigFile(args[i].substring(0, args[i].indexOf(".")), ConfigFileFormat.XML);
 			String content = configFile.getContent();
-			logger.debug(content);
+			logger.debug("Loaded Spring XML config name={} length={}", args[i], content != null ? content.length() : 0);
 			contents[i] = content;
 		}
 		SpringContextLoader.loadWithContent(contents);
