@@ -64,37 +64,33 @@ public class GuildHelper {
 	}
 
 	/**
-	 * 异步获取公会列表
+	 * 同步批量获取公会简要展示信息列表。
 	 *
-	 * @param guildIdList
-	 * @return
+	 * @param guildIdList 公会 ID 列表
+	 * @return 与入参顺序一致的 SimpleGuild 列表
 	 */
-	public static CompletionStage<List<Object>> getSimpleGuildListAsync(List<Long> guildIdList) {
-		List<String> keyList = new ArrayList<>();
+	public static List<SimpleGuild> getSimpleGuildList(List<Long> guildIdList) {
+		if (guildIdList == null || guildIdList.isEmpty()) {
+			return java.util.Collections.emptyList();
+		}
+		List<String> keyList = new ArrayList<>(guildIdList.size());
 		for (Long guildId : guildIdList) {
 			keyList.add(CacheType.ZONG_MEN_SIMPLE_DATA.key(guildId));
 		}
-		return RedisLocalCache.getInstance().multiGetAsync(keyList).toCompletionStage();
+		return RedisLocalCache.getInstance().multiGet(keyList);
 	}
 
-	public static Future<SimpleGuild> getSimpleGuildAsync(long guildId) {
-		Promise<SimpleGuild> promise = Promise.promise();
-		List<Long> keys = new ArrayList<>();
-		keys.add(guildId);
-		getSimpleGuildListAsync(keys).thenAccept(list -> {
-			if (list == null || list.size() == 0) {
-				promise.complete(null);
-				return;
-			}
-			SimpleGuild simpleGuild = (SimpleGuild) list.get(0);
-			promise.complete(simpleGuild);
-
-		}).exceptionally(e -> {
-			e.printStackTrace();
-			promise.complete(null);
+	/**
+	 * 同步获取单个公会简要展示信息。
+	 *
+	 * @param guildId 公会 ID
+	 * @return SimpleGuild（不存在时返回 null）
+	 */
+	public static SimpleGuild getSimpleGuild(long guildId) {
+		if (guildId <= 0) {
 			return null;
-		});
-		return promise.future();
+		}
+		return RedisLocalCache.getInstance().get(CacheType.ZONG_MEN_SIMPLE_DATA.key(guildId));
 	}
 
 	/**

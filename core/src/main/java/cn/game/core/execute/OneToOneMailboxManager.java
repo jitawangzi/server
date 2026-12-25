@@ -20,6 +20,18 @@ import cn.game.util.DateUtil;
 */
 public class OneToOneMailboxManager implements MailboxManager {
 	protected static final Logger LOGGER = LoggerFactory.getLogger(OneToOneMailboxManager.class);
+	/** 无特定实体（entityId == 0）任务随机映射的高位匿名邮箱池起始号段。 */
+	public static final long ANONYMOUS_POOL_START = Long.MAX_VALUE - 128L;
+
+	/**
+	 * 判断指定邮箱 ID 是否属于 {@code entityId == 0} 映射的高位匿名分片池（而非真实业务实体邮箱）。
+	 *
+	 * @param mailboxId 邮箱 ID
+	 * @return true 表示属于无实体匿名池
+	 */
+	public static boolean isAnonymousPoolMailboxId(long mailboxId) {
+		return mailboxId >= ANONYMOUS_POOL_START && mailboxId < Long.MAX_VALUE;
+	}
 
 	// 邮箱映射，每个id一个邮箱
 	protected final ConcurrentMap<Long, ActorMailbox> mailboxes = new ConcurrentHashMap<>();
@@ -58,8 +70,8 @@ public class OneToOneMailboxManager implements MailboxManager {
 		return entityId;
 	}
 	protected long mapToMailboxId0() {
-			// 0的时候，不对应任何实体，随机返回一个邮箱ID，避免0的任务堆积到一起。并且避开默认队列
-		return ThreadLocalRandom.current().nextLong(Long.MAX_VALUE - 128, Long.MAX_VALUE);
+		// 0的时候，不对应任何实体，随机返回一个邮箱ID，避免0的任务堆积到一起。并且避开默认队列
+		return ThreadLocalRandom.current().nextLong(ANONYMOUS_POOL_START, Long.MAX_VALUE);
 	}
 
 	@Override

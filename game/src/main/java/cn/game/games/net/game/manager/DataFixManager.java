@@ -136,8 +136,7 @@ public class DataFixManager {
 		remoteLoginInterfaceProxy.isAvailable(); 
 		Function<Player, Boolean> function = player -> {
 			PlayerData data = player.getData(); 
-			Future<Void> updateUserServer = remoteLoginInterfaceProxy.updateUserServer(data.getServerId(), data.getUid(), data.getPlayerId(), data.getName(), player.getLevel());
-			AsyncUtils.await(updateUserServer); 
+			remoteLoginInterfaceProxy.updateUserServer(data.getServerId(), data.getUid(), data.getPlayerId(), data.getName(), player.getLevel());
 			return false;
 		};
 		

@@ -249,6 +249,10 @@ public class GameSSLogger extends DeprecatedLogger {
         return event;
     }
 
+    private boolean shouldSkipTeUpload() {
+        return te == null || cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted();
+    }
+
     /**
      * 上报事件统一入口
      *
@@ -256,6 +260,9 @@ public class GameSSLogger extends DeprecatedLogger {
      * @param event
      */
     private void uploadTEEvent(long roleId, String distinctId, Map<String, Object> event) {
+        if (shouldSkipTeUpload() || cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(roleId)) {
+            return;
+        }
         try {
             String eventName = event.remove(BI_MODULE_EVENT_NAME).toString();
             te.track(String.valueOf(roleId), distinctId, eventName, event);
@@ -265,6 +272,9 @@ public class GameSSLogger extends DeprecatedLogger {
     }
 
     private void uploadTEEvent(String roleId, String distinctId, Map<String, Object> event) {
+        if (shouldSkipTeUpload()) {
+            return;
+        }
         try {
             String eventName = event.remove(BI_MODULE_EVENT_NAME).toString();
             te.track(roleId, distinctId, eventName, event);
@@ -281,6 +291,9 @@ public class GameSSLogger extends DeprecatedLogger {
      * @param userSet
      */
     private void uploadTEUserSet(String roleId, String distinctId, Map<String, Object> userSet) {
+        if (shouldSkipTeUpload()) {
+            return;
+        }
         try {
             te.userSet(roleId, distinctId, userSet);
         } catch (Exception e) {
@@ -289,6 +302,9 @@ public class GameSSLogger extends DeprecatedLogger {
     }
 
     private void uploadTEUserSet(long roleId, String distinctId, Map<String, Object> userSet) {
+        if (shouldSkipTeUpload() || cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(roleId)) {
+            return;
+        }
         try {
             te.userSet(String.valueOf(roleId), distinctId, userSet);
         } catch (Exception e) {
@@ -304,6 +320,9 @@ public class GameSSLogger extends DeprecatedLogger {
      * @param userSetOnce
      */
     private void uploadTEUserSetOnce(String roleId, String distinctId, Map<String, Object> userSetOnce) {
+        if (shouldSkipTeUpload()) {
+            return;
+        }
         try {
             te.userSetOnce(roleId, distinctId, userSetOnce);
         } catch (Exception e) {

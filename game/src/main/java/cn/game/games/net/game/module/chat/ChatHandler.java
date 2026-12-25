@@ -124,74 +124,66 @@ public class ChatHandler extends GameBaseHandler {
 		ProtocolStringList atPlayerIdsList = req.getAtPlayerIdsList();
 		String targetPlayerId = req.getTargetPlayerId();
 
-		Future<Boolean> checkFuture =  PlayerHelper.checkContextData(sendPlayer,content);
-		checkFuture.onSuccess( b -> {
-			if(!b) {
-				client.sendProtocol(resp, ErrorMsgEnum.we_chat_context_check_fail.getId());
-				return;
-			}
-			int errorCode = 0;
-			switch (chatType) {
-				case PRIVATE_CHAT: {
-					if (targetPlayerId == null || targetPlayerId.isEmpty()) {
-						errorCode = ErrorMsgEnum.player_not_exist.getId();
-						break;
-					}
-					if (!PlayerManager.getInstance().isOnline(Long.valueOf(targetPlayerId))) {
-						errorCode = ErrorMsgEnum.player_not_online.getId();
-					}
-					ChatMessageInfo.Builder messageBuilder = ChatMessageInfo.newBuilder();
-					messageBuilder.setChatType(chatType);
-					messageBuilder.setContent(content);
-					messageBuilder.setSendPlayer(sendPlayer.buildSimplePlayerInfo());
-					PlayerHelper.sendOnlinePlayer(Long.valueOf(targetPlayerId), ChatMessagePush_31010001.newBuilder().addMessageInfo(messageBuilder.build()).build());
-					break;
-				}
-				case SYSTEM_CHAT: {
-					errorCode = ErrorMsgEnum.request_parameter_error.getId();
-					break;
-				}
-				case WORLD_CHAT: {
-					int lastChatTime = sendPlayer.getPlayerModule().getLastChatTime();
-					if (DateUtil.currentTimeSeconds() - lastChatTime < 5) {
-						errorCode = ErrorMsgEnum.operation_too_fast.getId();
-						break;
-					}
-					ServerChatMessagePush_31000010.Builder messageBuilder = ServerChatMessagePush_31000010.newBuilder();
-					messageBuilder.setServerId(sendPlayer.getServerId()); 
-					messageBuilder.setChatType(chatType);
-					messageBuilder.setContent(content);
-					messageBuilder.setSendPlayer(sendPlayer.buildSimplePlayerInfo());
-					messageBuilder.addAllAtPlayerIds(atPlayerIdsList);
-					VxHolder.broadcastRemoteServer(ServerType.Game, messageBuilder.build());
-					sendPlayer.getPlayerModule().setLastChatTime(DateUtil.currentTimeSeconds());
-					break;
-				}
-				case UNINON_CHAT: {
-					if (sendPlayer.getGuildId() == 0){//公会不存在
-						client.sendProtocol(resp, ErrorMsgEnum.zong_men_not_exist.getId());
-						return;
-					}
-					ChatMessageInfo.Builder messageBuilder = ChatMessageInfo.newBuilder();
-					messageBuilder.setChatType(chatType);
-					messageBuilder.setContent(content);
-					messageBuilder.setSendPlayer(sendPlayer.buildSimplePlayerInfo());
-					GuildServiceInterface guildProxy = ServerHelper.getGuildProxy(sendPlayer.getGuildId());
-					guildProxy.broadcastGuildMessage(sendPlayer.getGuildId(), PbProtocol.ChatMessagePush_31010001,
-							ChatMessagePush_31010001.newBuilder().addMessageInfo(messageBuilder.build()).build().toByteArray());
-					break;
-				}
-				default:
-					throw new IllegalArgumentException("Unexpected value: " + chatType);
-			}
-
-			client.sendProtocol(resp, errorCode);
-		}).onFailure(err ->{
-			err.printStackTrace();
+		if (!PlayerHelper.checkContextDataSync(sendPlayer, content)) {
 			client.sendProtocol(resp, ErrorMsgEnum.we_chat_context_check_fail.getId());
-		});
+			return;
+		}
+		int errorCode = 0;
+		switch (chatType) {
+			case PRIVATE_CHAT: {
+				if (targetPlayerId == null || targetPlayerId.isEmpty()) {
+					errorCode = ErrorMsgEnum.player_not_exist.getId();
+					break;
+				}
+				if (!PlayerManager.getInstance().isOnline(Long.valueOf(targetPlayerId))) {
+					errorCode = ErrorMsgEnum.player_not_online.getId();
+				}
+				ChatMessageInfo.Builder messageBuilder = ChatMessageInfo.newBuilder();
+				messageBuilder.setChatType(chatType);
+				messageBuilder.setContent(content);
+				messageBuilder.setSendPlayer(sendPlayer.buildSimplePlayerInfo());
+				PlayerHelper.sendOnlinePlayer(Long.valueOf(targetPlayerId), ChatMessagePush_31010001.newBuilder().addMessageInfo(messageBuilder.build()).build());
+				break;
+			}
+			case SYSTEM_CHAT: {
+				errorCode = ErrorMsgEnum.request_parameter_error.getId();
+				break;
+			}
+			case WORLD_CHAT: {
+				int lastChatTime = sendPlayer.getPlayerModule().getLastChatTime();
+				if (DateUtil.currentTimeSeconds() - lastChatTime < 5) {
+					errorCode = ErrorMsgEnum.operation_too_fast.getId();
+					break;
+				}
+				ServerChatMessagePush_31000010.Builder messageBuilder = ServerChatMessagePush_31000010.newBuilder();
+				messageBuilder.setServerId(sendPlayer.getServerId());
+				messageBuilder.setChatType(chatType);
+				messageBuilder.setContent(content);
+				messageBuilder.setSendPlayer(sendPlayer.buildSimplePlayerInfo());
+				messageBuilder.addAllAtPlayerIds(atPlayerIdsList);
+				VxHolder.broadcastRemoteServer(ServerType.Game, messageBuilder.build());
+				sendPlayer.getPlayerModule().setLastChatTime(DateUtil.currentTimeSeconds());
+				break;
+			}
+			case UNINON_CHAT: {
+				if (sendPlayer.getGuildId() == 0) {
+					client.sendProtocol(resp, ErrorMsgEnum.zong_men_not_exist.getId());
+					return;
+				}
+				ChatMessageInfo.Builder messageBuilder = ChatMessageInfo.newBuilder();
+				messageBuilder.setChatType(chatType);
+				messageBuilder.setContent(content);
+				messageBuilder.setSendPlayer(sendPlayer.buildSimplePlayerInfo());
+				GuildServiceInterface guildProxy = ServerHelper.getGuildProxy(sendPlayer.getGuildId());
+				guildProxy.broadcastGuildMessage(sendPlayer.getGuildId(), PbProtocol.ChatMessagePush_31010001,
+						ChatMessagePush_31010001.newBuilder().addMessageInfo(messageBuilder.build()).build().toByteArray());
+				break;
+			}
+			default:
+				throw new IllegalArgumentException("Unexpected value: " + chatType);
+		}
 
-
+		client.sendProtocol(resp, errorCode);
 	}
 }
 

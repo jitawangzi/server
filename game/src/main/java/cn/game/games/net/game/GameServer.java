@@ -511,8 +511,9 @@ public class GameServer implements GameServerMBean {
 			LoggerType.Stdout.logger.info("VxContextRegistry shutdown complete, use time {} ms", stopWatch.getSplitTime());
 
 			LoggerType.Stdout.logger.info("start storeAllPlayers on shutdown");
-			// 同步存储所有玩家的数据
+			// 同步存储所有玩家的数据并排空独立表异步写队列
 			GameClientManager.getInstance().storeAllPlayers();
+			cn.game.games.util.DAO.flushAll(Math.max(1L, Math.min(15L, remainingShutdownSeconds(shutdownDeadlineNs))), TimeUnit.SECONDS);
 			stopWatch.split();
 			LoggerType.Stdout.logger.info("Game Server storeAllPlayers complete, use time {} ms", stopWatch.getSplitTime());
 			// 这里也先清除下所有id

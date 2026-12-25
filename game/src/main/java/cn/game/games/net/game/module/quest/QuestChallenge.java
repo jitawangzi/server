@@ -120,4 +120,9 @@ public class QuestChallenge implements Serializable, DbEntity {
 	public Object primaryKey() {
 		return new Object[] { id, playerId };
 	}
+
+	@Override
+	public long ownerId() {
+		return playerId == null ? 0L : playerId;
+	}
 }

@@ -182,6 +182,11 @@ public class CrossServer {
 			} catch (Exception e) {
 				LoggerType.Stdout.logger.error("Failed to saveAll guild data", e);
 			}
+			try {
+				cn.game.games.util.DAO.flushAll(Math.max(1L, Math.min(15L, remainingShutdownSeconds(shutdownDeadlineNs))), TimeUnit.SECONDS);
+			} catch (Throwable e) {
+				LoggerType.Stdout.logger.error("Failed to flush DAO lanes on CrossServer shutdown", e);
+			}
 
 			// 数据落库完成后再清除路由缓存
 			try {

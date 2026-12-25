@@ -728,24 +728,28 @@ public class PlayerHandler extends GameBaseHandler {
 	private void reconnect(NetClient client, Object message) {
 		PlayerReconnecRequest_01000065 req = (PlayerReconnecRequest_01000065) message;
 		PlayerReconnecResponse_01000066.Builder resp = PlayerReconnecResponse_01000066.newBuilder();
-		String passportSessionId = req.getSessionId();
 		long playerId = req.getPlayerId();
 		Player player = findPlayer(playerId);
 		if (player == null) {
 			client.sendProtocol(resp.build(), ErrorMsgEnum.reconnect_fail.getId());
 			return;
 		}
-        submitPlayerMutation(player, () -> {
-		boolean reconnect = PlayerHelper.reconnectNew((GameClient)client, true, playerId); 
-		if (!reconnect) {
+		try {
+			PlayerWriteGuard.callInPlayerMailbox(player, () -> {
+				boolean reconnect = PlayerHelper.reconnectNew((GameClient) client, true, playerId);
+				if (!reconnect) {
+					client.sendProtocol(resp.build(), ErrorMsgEnum.reconnect_fail.getId());
+					return null;
+				}
+				resp.setPlayerInfo(PbBuilder.buildPlayerInfo(player));
+				resp.setTime(DateUtil.currentTimeMillis() + "");
+				client.sendProtocol(resp);
+				return null;
+			});
+		} catch (Exception failure) {
+			log.warn("重连因玩家保存风险或调度失败被拒绝 playerId={}", playerId, failure);
 			client.sendProtocol(resp.build(), ErrorMsgEnum.reconnect_fail.getId());
-			return;
 		}
-		resp.setPlayerInfo(PbBuilder.buildPlayerInfo(player));
-		resp.setTime(System.currentTimeMillis() + "");
-		client.sendProtocol(resp);
-        }).onFailure(failure -> { log.warn("重连因玩家保存风险或调度失败被拒绝 playerId={}", playerId, failure);
-            client.sendProtocol(resp.build(), ErrorMsgEnum.reconnect_fail.getId()); });
 	}
 	/**
 		private void spiritReceive(NetClient client, Object message) {
@@ -873,14 +877,15 @@ public class PlayerHandler extends GameBaseHandler {
 			return;
 		}
 
-		GameServerInterface gameServerInterface = GameServer.getInstance().getGameServerInterface(DistributedObjectType.PLAYER, playerId);
-		Future<?> renameFuture = gameServerInterface.rename(playerId, newName);
-		renameFuture.compose(r -> submitPlayerMutation(player, () -> {
+		GameServerInterface gameServerInterface = ServerHelper.getPlayerNodeProxy(playerId);
+		try {
+			gameServerInterface.rename(playerId, newName);
 			PlayerHelper.delResources(player, cost, OpType.Rename);
 			player.getVarModule().addVar(VarConstant.RANAME_COUNT);
 			client.sendProtocol(resp);
-
-		})).onFailure(e -> player.handleFail(e));
+		} catch (Throwable e) {
+			player.handleFail(e);
+		}
 	}
 
 	protected void gender(NetClient client, Object message) {
@@ -946,49 +951,28 @@ public class PlayerHandler extends GameBaseHandler {
 			}
 			return ;
 		} else {
-			// 客户端新登陆
 			boolean isReallyReconnect = PlayerHelper.reconnect(newGameClient, reconnect, uid, account);
 			if (!isReallyReconnect) {
-				java.util.concurrent.atomic.AtomicReference<cn.game.util.log.LogContext.Snapshot> activeSnap =
-						new java.util.concurrent.atomic.AtomicReference<>(cn.game.util.log.LogContext.capture());
-				checkOtherServer(uid).compose(r -> {
-					try (cn.game.util.log.LogContext.Scope logScope = activeSnap.get().attach()) {
-						return loadOrCreatePlayerData(uid, account, newGameClient);
+				try {
+					checkOtherServerSync(uid);
+					PlayerData playerData = loadOrCreatePlayerDataSync(uid, account, newGameClient);
+					if (playerData != null) {
+						cn.game.util.log.LogContext.updatePlayer(playerData.getPlayerId(), account.accountId, playerData.getServerId());
 					}
-				})
-						.compose(playerData -> {
-							try (cn.game.util.log.LogContext.Scope logScope = activeSnap.get().attach()) {
-								if (playerData != null) {
-									cn.game.util.log.LogContext.updatePlayer(playerData.getPlayerId(), account.accountId, playerData.getServerId());
-									activeSnap.set(cn.game.util.log.LogContext.capture());
-								}
-								return handlePlayerData(playerData, account, newGameClient);
-							}
-						})
-//						.compose(PlayerHelper::saveSimplePlayer)
-						.compose(r -> {
-							try (cn.game.util.log.LogContext.Scope outerScope = activeSnap.get().attach()) {
-								return ServerContext.getInstance().getProcessor().process(r.getPlayerId(), () -> {
-									// 这里可能有阻塞操作
-									try (cn.game.util.log.LogContext.Scope logScope = activeSnap.get().attach()) {
-										cn.game.util.log.LogContext.updatePlayer(
-												r.getPlayerId(),
-												account.accountId,
-												r.getData() != null ? r.getData().getServerId() : account.serverId);
-										PlayerWriteGuard.run(r, () -> handleLoginSuccess(newGameClient, r));
-									}
-									return null;
-								}, null);
-							}
-						})
-						.onFailure(t -> {
-							try (cn.game.util.log.LogContext.Scope logScope = activeSnap.get().attach()) {
-								handleLoginFailure(t, 0, newGameClient, passportSessionId);
-							}
-						});
+					Player loadedPlayer = handlePlayerDataSync(playerData, account, newGameClient);
+					PlayerWriteGuard.callInPlayerMailbox(loadedPlayer, () -> {
+						cn.game.util.log.LogContext.updatePlayer(
+								loadedPlayer.getPlayerId(),
+								account.accountId,
+								loadedPlayer.getData() != null ? loadedPlayer.getData().getServerId() : account.serverId);
+						handleLoginSuccess(newGameClient, loadedPlayer);
+						return null;
+					});
+				} catch (Throwable t) {
+					handleLoginFailure(t, 0, newGameClient, passportSessionId);
+				}
 			}
 		}
-//		uidFuture.map(uid -> {}).onFailure(t -> handleLoginFailure(t, 0, newGameClient, passportSessionId));
 	}
 
 	protected void login(NetClient client, Object message) {
@@ -1000,86 +984,48 @@ public class PlayerHandler extends GameBaseHandler {
 		PlayerMsg.PlayerLoginRequest_01000001 req = (PlayerLoginRequest_01000001) message;
 		String passportSessionId = req.getSessionId();
 		boolean reconnect = req.getReconnect();
-		log.info("passportSessionId : " + cn.game.util.log.LogContext.maskSecret(passportSessionId) + " start login");
-		int canLogin = GameServerStatus.getInstance().canLogin(req.getVerstion());
-		if (canLogin > 0) {
-//			handleLoginFailure(null, ErrorMsgEnum.version_mismatch.ID, (GameClient) client, passportSessionId);
-//			return;
-		}
-		long playerId = StringUtils.isEmpty(req.getPlayerId()) ? 0 : Long.parseLong(req.getPlayerId()); 
-//		GameClient oldGameClient = GameClientManager.getInstance().getGameClient(passportSessionId);
-//		long playerId = oldGameClient == null ? 0 : oldGameClient.getPlayerId();
+		log.info("passportSessionId : {} start login", cn.game.util.log.LogContext.maskSecret(passportSessionId));
+		long playerId = StringUtils.isEmpty(req.getPlayerId()) ? 0 : Long.parseLong(req.getPlayerId());
 		GameClient newGameClient = (GameClient) client;
 
 		Account account = new Account(req);
 		cn.game.util.log.LogContext.updatePlayer(playerId, account.accountId, account.serverId);
-		String sererId = account.serverId; 
+		String sererId = account.serverId;
 		if (!StringUtils.isEmpty(sererId)) {
-			boolean checkValidServer = ServerContext.getInstance().getValidGameService().checkValidServer(sererId); 
+			boolean checkValidServer = ServerContext.getInstance().getValidGameService().checkValidServer(sererId);
 			if (!checkValidServer) {
 				throw new LogicException(ErrorMsgEnum.server_not_found);
 			}
 		}
 		LoginPlayerUidResponse_7d000019 uidResponse = AsyncUtils.await(getPlayerUid(passportSessionId));
 		long userId = uidResponse.getUid();
-		// 使用sdk登陆，这两个参数都从客户端传递，不使用Login中获取的了
-//		account.accountId = uidResponse.getAccountId();
-//		account.deviceId = uidResponse.getDeviceId();
 
 		try {
 			newGameClient.setSessionId(passportSessionId);
-			if (reconnect) { // 客户端主动重连
+			if (reconnect) {
 				boolean isReallyReconnect = PlayerHelper.reconnect(newGameClient, reconnect, playerId, account);
-//			if (!isReallyReconnect) {
-//				client.sendProtocol(PlayerLoginResponse_01000002.getDefaultInstance(), ErrorMsgEnum.reconnect_fail.getId());
-//				GameClientManager.getInstance().removeGameClient(newGameClient, LogoutType.WrongReconnection);
-//			}
 				if (isReallyReconnect) {
 					return;
 				}
 			}
-			// 客户端新登陆,或者主动重连失败，都重新加载
 			boolean isReallyReconnect = PlayerHelper.reconnect(newGameClient, false, playerId, account);
 			if (!isReallyReconnect) {
-				java.util.concurrent.atomic.AtomicReference<cn.game.util.log.LogContext.Snapshot> activeSnap =
-						new java.util.concurrent.atomic.AtomicReference<>(cn.game.util.log.LogContext.capture());
-				checkOtherServer(playerId).compose(r -> {
-					try (cn.game.util.log.LogContext.Scope logScope = activeSnap.get().attach()) {
-						return loadOrCreatePlayerData(userId, account, newGameClient);
-					}
-				})
-						.compose(playerData -> {
-							try (cn.game.util.log.LogContext.Scope logScope = activeSnap.get().attach()) {
-								if (playerData != null) {
-									cn.game.util.log.LogContext.updatePlayer(playerData.getPlayerId(), account.accountId, playerData.getServerId());
-									activeSnap.set(cn.game.util.log.LogContext.capture());
-								}
-								return handlePlayerData(playerData, account, newGameClient);
-							}
-						})
-//					.compose(PlayerHelper::saveSimplePlayer)
-						.compose(r -> {
-							try (cn.game.util.log.LogContext.Scope outerScope = activeSnap.get().attach()) {
-								return ServerContext.getInstance().getProcessor().process(r.getPlayerId(), () -> {
-									// 这里可能有阻塞操作
-									try (cn.game.util.log.LogContext.Scope logScope = activeSnap.get().attach()) {
-										cn.game.util.log.LogContext.updatePlayer(
-												r.getPlayerId(),
-												account.accountId,
-												r.getData() != null ? r.getData().getServerId() : account.serverId);
-										PlayerWriteGuard.run(r, () -> handleLoginSuccess(newGameClient, r));
-									}
-									return null;
-								}, null);
-							}
-						})
-						.onFailure(t -> {
-							try (cn.game.util.log.LogContext.Scope logScope = activeSnap.get().attach()) {
-								handleLoginFailure(t, 0, newGameClient, passportSessionId);
-							}
-						});
+				checkOtherServerSync(playerId);
+				PlayerData playerData = loadOrCreatePlayerDataSync(userId, account, newGameClient);
+				if (playerData != null) {
+					cn.game.util.log.LogContext.updatePlayer(playerData.getPlayerId(), account.accountId, playerData.getServerId());
+				}
+				Player loadedPlayer = handlePlayerDataSync(playerData, account, newGameClient);
+				PlayerWriteGuard.callInPlayerMailbox(loadedPlayer, () -> {
+					cn.game.util.log.LogContext.updatePlayer(
+							loadedPlayer.getPlayerId(),
+							account.accountId,
+							loadedPlayer.getData() != null ? loadedPlayer.getData().getServerId() : account.serverId);
+					handleLoginSuccess(newGameClient, loadedPlayer);
+					return null;
+				});
 			}
-		} catch (Exception e) {
+		} catch (Throwable e) {
 			handleLoginFailure(e, 0, (GameClient) client, passportSessionId);
 		}
 	}
@@ -1088,89 +1034,55 @@ public class PlayerHandler extends GameBaseHandler {
 		return VxHolder.requestRemoteServer(ServerType.Login, LoginPlayerUidRequest_7d000018.newBuilder().setPassportSessionId(passportSessionId).build());
 	}
 
-	private Future<PlayerData> loadOrCreatePlayerData(long userId, Account account, GameClient client) {
-		cn.game.util.log.LogContext.Snapshot snap = cn.game.util.log.LogContext.capture();
-		return PlayerHelper.getPlayerDistributedLock(userId)
-				.compose(snap.wrapFunction(r -> DAO.execute(PlayerDataMapper.class, "selectByUkUidServerid", userId, account.serverId)))
-				.compose(snap.wrapFunction(playerData -> {
-					if (playerData == null) {
-						return createNewPlayer(userId, account, client);
-					}
-					return Future.succeededFuture((PlayerData) playerData);
-				}));
+	private PlayerData loadOrCreatePlayerDataSync(long userId, Account account, GameClient client) {
+		PlayerHelper.acquirePlayerDistributedLockSync(userId);
+		PlayerData playerData = DAO.executeSync(PlayerDataMapper.class, "selectByUkUidServerid", userId, account.serverId);
+		if (playerData == null) {
+			return createNewPlayerSync(userId, account, client);
+		}
+		return playerData;
 	}
 
-	private Future<PlayerData> createNewPlayer(long userId, Account account, GameClient client) {
-		cn.game.util.log.LogContext.Snapshot snap = cn.game.util.log.LogContext.capture();
-		return PlayerNameManager.getInstance()
-				.createUserName()
-				.compose(snap.wrapFunction(name -> createPlayerData(account, client, userId, name, true, 0)))
-				.compose(snap.wrapFunction(PlayerNameManager.getInstance()::saveName2Id));
+	private PlayerData createNewPlayerSync(long userId, Account account, GameClient client) {
+		String name = PlayerNameManager.getInstance().createUserName();
+		PlayerData playerData = createPlayerDataSync(account, client, userId, name, true, 0);
+		return PlayerNameManager.getInstance().saveName2Id(playerData);
 	}
 
-	private Future<Player> handleExistingPlayer(PlayerData player, Account account, GameClient client) {
-		return loadPlayerFromDb(player, account, client);
-	}
-
-	private Future<Player> handlePlayerData(PlayerData playerData, Account account, GameClient client) {
-		cn.game.util.log.LogContext.Snapshot snap = cn.game.util.log.LogContext.capture();
+	private Player handlePlayerDataSync(PlayerData playerData, Account account, GameClient client) {
 		if (playerData.isNew()) {
 			Player player = PlayerHelper.createPlayer(playerData, account, client);
-			return PlayerHelper.initPlayerData(player)
-					.compose(snap.wrapFunction(PlayerHelper::savePlayerToDb))
-					.compose(snap.wrapFunction(PlayerHelper::saveSimplePlayer))
-					.compose(snap.wrapFunction(PlayerHelper::updateUserServer))
-					;
+			PlayerHelper.initPlayerDataSync(player);
+			PlayerHelper.savePlayerToDbSync(player);
+			PlayerHelper.saveSimplePlayerToRedisSync(player);
+			PlayerHelper.updateUserServerSync(player);
+			return player;
 		}
 		if (PlayerManager.getInstance().isForbidAccount(playerData.getPlayerId())) {
-			return Future.failedFuture(new LogicException(ErrorMsgEnum.login_forbidden)); 
+			throw new LogicException(ErrorMsgEnum.login_forbidden);
 		}
-		return handleExistingPlayer(playerData, account, client);
+		return PlayerHelper.startLoadPlayerFromDbSync(client, playerData, account);
 	}
 
-	private Future<LoginPlayerUidResponse_7d000019> checkPlayerUnlock(LoginPlayerUidResponse_7d000019 uidResponse) {
-		boolean checkUnlock = PlayerManager.getInstance().checkUnlock(uidResponse.getUid());
-		if (!checkUnlock) {
-			return Future.failedFuture(ErrorMsgEnum.login_forbidden.getId() + "");
-		}
-		return Future.succeededFuture(uidResponse);
-	}
-
-	/** 
-	 * 如果玩家在其他服务器，先通知其他服务器退出该玩家。 
-	 * @param playerId
-	 * @return
-	 */
-	private Future<Void> checkOtherServer(long playerId) {
+	private void checkOtherServerSync(long playerId) {
 		if (playerId <= 0) {
-			return Future.succeededFuture();
+			return;
 		}
-		cn.game.util.log.LogContext.Snapshot snap = cn.game.util.log.LogContext.capture();
-		return VxHolder.toVertxFuture(RedisUtil.<String>getAsync(CacheType.PLAYER_SERVER_ID.key(playerId)))
-				.compose(snap.wrapFunction(serverId -> {
-					if (serverId != null && !serverId.equalsIgnoreCase(ServerContext.getInstance().getServerId())) {
-						return notifyOtherServerLogout(serverId, playerId);
-					}
-					return Future.succeededFuture();
-				}));
-	}
-
-	private Future<Void> notifyOtherServerLogout(String serverId, long playerId) {
-		return VxHolder.requestRemoteServer(serverId, GamePlayerLogoutRequest_7d000101.newBuilder().setPlayerId(playerId).build()).mapEmpty();
-	}
-
-	private Future<Player> loadPlayerFromDb(PlayerData player, Account account, GameClient client) {
-		return PlayerHelper.startLoadPlayerFromDb(client, player, account);
+		String serverId = RedisUtil.get(CacheType.PLAYER_SERVER_ID.key(playerId));
+		if (serverId != null && !serverId.equalsIgnoreCase(ServerContext.getInstance().getServerId())) {
+			AsyncUtils.await(VxHolder.requestRemoteServer(serverId, GamePlayerLogoutRequest_7d000101.newBuilder().setPlayerId(playerId).build()));
+		}
 	}
 
 	private void handleLoginFailure(Throwable throwable, int errorCode, GameClient client, String passportSessionId) {
 
-		log.error("player session  " + cn.game.util.log.LogContext.maskSecret(passportSessionId) + " login error ", throwable);
-		// 没有手动指定错误码
+		log.error("player session {} login error ", cn.game.util.log.LogContext.maskSecret(passportSessionId), throwable);
 		if (errorCode <= 0) {
-			if (throwable instanceof LogicException) {
-				LogicException logicException = (LogicException) throwable;
-				errorCode = logicException.getErrorCode();
+			LogicException le = (throwable instanceof LogicException direct)
+					? direct
+					: cn.game.core.util.ExceptionHelper.findCause(throwable, LogicException.class);
+			if (le != null) {
+				errorCode = le.getErrorCode();
 			} else if (throwable != null && StringUtils.isNumeric(throwable.getMessage())) {
 				errorCode = Integer.parseInt(throwable.getMessage());
 			}
@@ -1182,10 +1094,11 @@ public class PlayerHandler extends GameBaseHandler {
 		GameClientManager.getInstance().removeGameClient((GameClient) client, LogoutType.ClientLoginFail);
 		if (client.getPlayerId() > 0) {
 			Player player = PlayerManager.getInstance().getPlayer(client.getPlayerId());
-			// 旧连接的失败回调不得清理新连接玩家；未知创建结果时也不能提前回收角色名。
 			if (player != null && player.getGameClient() == client && PlayerHelper.clearPlayer(player)) {
 				PlayerData data = player.getData();
-				if (data != null && data.isNew()) { PlayerNameManager.getInstance().removeName(data.getName()); }
+				if (data != null && data.isNew()) {
+					PlayerNameManager.getInstance().removeName(data.getName());
+				}
 			}
 		}
 	}
@@ -1203,55 +1116,27 @@ public class PlayerHandler extends GameBaseHandler {
 	}
 
 	protected void logout(NetClient client, Object message) {
-//		PlayerMsg.PlayerLogoutRequest_01000003 req = (PlayerLogoutRequest_01000003) message;
-//		Player player = PlayerManager.getInstance().getPlayer(client.getPlayerId());
-		// 保存数据
-		final cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
-		Future<?> logout = GameClientManager.getInstance().logout((GameClient) client, LogoutType.ClientRequest);
-		logout.onComplete(r -> {
-			try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
-				client.sendProtocol(PlayerLogoutResponse_01000004.getDefaultInstance());
-			}
-		});
+		try {
+			AsyncUtils.await(GameClientManager.getInstance().logout((GameClient) client, LogoutType.ClientRequest));
+		} catch (Exception e) {
+			log.error("Player logout persistence failed: playerId={}", client.getPlayerId(), e);
+		} finally {
+			client.sendProtocol(PlayerLogoutResponse_01000004.getDefaultInstance());
+		}
 		if (ServerContext.getInstance().getRunMode().isPressure()) {
-			log.warn(" client PlayerLogoutRequest_01000003 : " + client.getPlayerId());
+			log.warn(" client PlayerLogoutRequest_01000003 : {}", client.getPlayerId());
 		}
 	}
 
-	public Future<PlayerData> createPlayerData(Account account, NetClient client, long userId, String name, boolean isMan, int head) {
+	public PlayerData createPlayerDataSync(Account account, NetClient client, long userId, String name, boolean isMan, int head) {
 		PlayerData playerData = new PlayerData();
-
-		// 轻微阻塞
-//		long playerId = IdUtil.getIdByRedis(playerData.getServerId(), IdType.PLAYER);
 		long playerId = IdUtil.getIdBySegment(IdType.PLAYER);
-//		if (id == 0) {
-//			log.error("创建角色数量到达限制：" + passportSessionId);
-//			client.sendProtocol(PlayerErrorPush_01000099.getDefaultInstance(), ErrorMsgEnum.unknown.getId());
-//			return;
-//		}
-		// TODO check 敏感词
-		// if (!TreeWordFilter.check(create.getName())) {
-		// log.error("名字包含敏感词：" + create.getName());
-		// builder.setResult(false);
-		// client.sendProtocol(builder);
-		// return;
-		// }
-
-//		Player ofName = PlayerManager.getInstance().getOfName(create.getName());
-//		if (ofName != null) {
-//			log.error(" 名字重复了：" + create.getName());
-//			client.sendProtocol(builder, ErrorMsgEnum.player_name_repeat.getId());
-//			return;
-//		}
-		// player.getData().setSeq(seq) ;
-		// 这里先按照开服时间来设置区服，后续会改成按人数。
-		// 玩家选服了
 		if (!StringUtils.isEmpty(account.serverId)) {
 			playerData.setServerId(account.serverId);
-		}else {
+		} else {
 			if (ConfigUtil.getBooleanConfig("randomPlayerServer")) {
-				playerData.setServerId("server"+Rnd.get(1,40));
-			}else {
+				playerData.setServerId("server" + Rnd.get(1, 40));
+			} else {
 				playerData.setServerId(ServerHelper.getServerIdLatestAsync());
 			}
 		}
@@ -1259,40 +1144,25 @@ public class PlayerHandler extends GameBaseHandler {
 		playerData.setUid(userId);
 		playerData.setGender(isMan);
 		playerData.setCreateDate(DateUtil.getStringDate());
-//		player.getData().setName(create.getName());
-		// 随机一个名字
-//		name = randomName();
-//		if (StringUtils.isEmpty(name)) {
-//			playerData.setName(id + "");
-//		} else {
-//			playerData.setName(name);
-//		}
 		playerData.setName(name);
 		playerData.setAccountId(account.accountId);
 		playerData.setDeviceId(account.deviceId);
-//		playerData.setHead(Rnd.randomOne(HeadPortraitManager.instance().list()).ID);
-//		playerData.setHeadFrame(Rnd.randomOne(HeadBoxManager.instance().list()).ID);
-//		playerData.setImage(Rnd.randomOne(HeadBoxManager.instance().list()).ID);
 		playerData.setRegion(AddressUtil.getCityInfo(client.getIp()));
 		playerData.setLoginDate(DateUtil.getStringDate());
-		// 先设置一个下线时间，避免异常情况没有保存下线时间
-		playerData.setOfflineTime(System.currentTimeMillis());
-		playerData.setVipExpTotal(0);// 废弃待删除
-		playerData.setVipLevel(1); // 废弃待删除
+		playerData.setOfflineTime(DateUtil.currentTimeMillis());
+		playerData.setVipExpTotal(0);
+		playerData.setVipLevel(1);
 		playerData.setRefreshDay(DateUtil.getDay());
 		playerData.setRefreshFiveDay(DateUtil.getDayCustom());
 		playerData.setRefreshWeek(DateUtil.getWeek());
 		playerData.setRefreshMonth(DateUtil.getMonth());
 		playerData.setNew(true);
 		playerData.setModules(null);
+		return playerData;
+	}
 
-//		ObjUtil.setDefaultValue(playerData);
-		/*	
-		// 这里先不插入数据库，等完全初始化之后后再插入,防止初始化失败，造成数据不一致
-		Promise<PlayerData> promise = Promise.promise();
-			DAO.execute(PlayerDataMapper.class, MapperConstant.insert, playerData).onSuccess(r -> promise.complete(playerData)).onFailure(t -> promise.fail(t));
-				return promise.future();*/
-		return Future.succeededFuture(playerData);
+	public Future<PlayerData> createPlayerData(Account account, NetClient client, long userId, String name, boolean isMan, int head) {
+		return Future.succeededFuture(createPlayerDataSync(account, client, userId, name, isMan, head));
 	}
 
 	protected void title(NetClient client, Object message) {

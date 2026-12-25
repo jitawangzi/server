@@ -177,14 +177,11 @@ public class EquipTowerBattle extends XiYouBattleHandler {
         equiptowerHelp.setHelpPlayerId(player.getPlayerId());
         int deltime = (int) (DateUtil.nextDayStartTime(DateUtil.currentTimeMillis(), 1) / 1000);
         equiptowerHelp.setExpiredTime(deltime);
-        Future<@Nullable Object> insert =equiptowerHelp.insert();
-        insert.onFailure(t-> {
-            System.err.println(t);
-        });
-        GameLogger.equiptowerassist(player,floor,help);
-        // 通知在线玩家
+        equiptowerHelp.insert();
+        GameLogger.equiptowerassist(player, floor, help);
+        // 通知在线玩家（跨节点通过 objectId=0 节点代理单向入队目标玩家邮箱，避免跨玩家互锁）
         if (PlayerManager.getInstance().isOnline(help)) {
-            GameServerInterface gameServerInterface = GameServer.getInstance().getGameServerInterface(DistributedObjectType.PLAYER, help);
+            GameServerInterface gameServerInterface = cn.game.games.net.game.helper.ServerHelper.getPlayerNodeProxy(help);
             gameServerInterface.addEquipTowerHelp(help, equiptowerHelp);
         }
     }

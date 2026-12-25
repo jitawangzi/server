@@ -177,6 +177,11 @@ public class Quest implements Serializable, DbEntity {
 		return new Object[] { playerId, id };
 	}
 
+	@Override
+	public long ownerId() {
+		return playerId == null ? 0L : playerId;
+	}
+
 	@Deprecated
 	public void disable() {
 

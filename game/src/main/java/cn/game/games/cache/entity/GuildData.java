@@ -216,5 +216,10 @@ public class GuildData implements Serializable, DbEntity {
 		return id;
 	}
 
+	@Override
+	public long ownerId() {
+		return id;
+	}
+
 
 }

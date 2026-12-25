@@ -309,7 +309,7 @@ public class Guild {
 			// 删除公会名称 id 映射
 			delGuildNameIdRedisData();
 			// 删除公会 simple 对象
-			RedisLocalCache.getInstance().deleteAsync(CacheType.ZONG_MEN_SIMPLE_DATA.key(getId()));
+			RedisLocalCache.getInstance().delete(CacheType.ZONG_MEN_SIMPLE_DATA.key(getId()));
 			// 删除公会所在服务器映射
 			GuildManager.getInstance().clearGuildServerId(data.getId());
 		}
@@ -433,16 +433,19 @@ public class Guild {
 
 	// 踢人
 	public void kickMember(List<Long> targetPidListList, String playerName) {
-		PlayerManager.getInstance().batchGetSimplePlayerListFromRedisAsync(targetPidListList).onSuccess(res -> {
-			res.forEach(simplePlayer -> {
-				module.removeMember(simplePlayer.getId(),1);
+		try {
+			List<SimplePlayer> res = PlayerManager.getInstance().batchGetSimplePlayerListFromRedis(targetPidListList);
+			for (SimplePlayer simplePlayer : res) {
+				if (simplePlayer == null) {
+					continue;
+				}
+				module.removeMember(simplePlayer.getId(), 1);
 				handleEvent(GuildConstants.GuildEvenType.ZONG_MEN_KICK_MEMBER, playerName, simplePlayer.getName());
-			});
-			// 更新公会战斗力排行榜
+			}
 			GuildManager.getInstance().saveGuildTotalPowerRank(this);
-		}).onFailure(err -> {
-			err.printStackTrace();
-		});
+		} catch (Exception err) {
+			GuildManager.log.error("kickMember error, guildId={}", getId(), err);
+		}
 	}
 
 	/**

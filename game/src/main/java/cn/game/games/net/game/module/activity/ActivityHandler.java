@@ -718,11 +718,9 @@ public class ActivityHandler extends GameBaseHandler {
                 }
             }
         }
-        CompletionStage<RankInfo> rankInfo = RankHelper.getRankInfo(player, rankType, page, pageSize);
-        rankInfo.thenAccept(r -> {
-            resp.setRankInfo(r);
-            client.sendProtocol(resp.build());
-        }).exceptionally(player::handleFailFunction);
+        RankInfo rankInfo = RankHelper.getRankInfo(player, rankType, page, pageSize);
+        resp.setRankInfo(rankInfo);
+        client.sendProtocol(resp.build());
     }
 
     private void serverOpenRankReward(NetClient client, Object message) {

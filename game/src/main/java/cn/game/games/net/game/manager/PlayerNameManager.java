@@ -8,61 +8,54 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionStage;
-import java.util.concurrent.ThreadLocalRandom;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
+import org.redisson.api.RBatch;
 import org.redisson.api.RFuture;
 import org.redisson.api.RMap;
 import org.redisson.api.RSet;
-import org.redisson.api.RSetAsync;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import com.alibaba.druid.util.StringUtils;
 
-import cn.game.core.async.retry.AsyncRetry;
-import cn.game.core.async.retry.RetryConfig;
 import cn.game.core.cache.CacheType;
+import cn.game.core.util.AsyncUtils;
 import cn.game.games.cache.entity.PlayerData;
 import cn.game.protocol.generated.config.RandomNameConfig;
 import cn.game.protocol.generated.manager.RandomNameManager;
 import cn.game.util.RedisUtil;
 import cn.game.util.Rnd;
-import io.vertx.core.Future;
 
-
-/**    
- * 分布式环境下，借助redis实现用户名唯一。
- * 2024年8月30日 上午11:52:03
- * @author SYQ
+/**
+ * 分布式环境下借助 Redis 实现角色名唯一性校验、注册与随机查找（同步虚拟线程模型）。
  */
 public class PlayerNameManager {
-	private static Logger log = LoggerFactory.getLogger(PlayerNameManager.class);
+	private static final Logger log = LoggerFactory.getLogger(PlayerNameManager.class);
 
-	private static final int SHARD_COUNT = 16; // 使用16个分片
-	private static PlayerNameManager instance = new PlayerNameManager();
+	private static final int SHARD_COUNT = 16;
+	private static final PlayerNameManager INSTANCE = new PlayerNameManager();
 
 	private PlayerNameManager() {
-	};
-
+	}
 
 	public static PlayerNameManager getInstance() {
-		return instance;
+		return INSTANCE;
 	}
 
-	public RFuture<Boolean> isUsernameTaken(String username) {
+	public boolean isUsernameTaken(String username) {
+		AsyncUtils.checkEventLoop();
 		String key = getUsernameKey(username);
-		RSetAsync<String> set = RedisUtil.getRedis().getSet(key);
-		return set.containsAsync(username);
+		RSet<String> set = RedisUtil.getRedis().getSet(key);
+		return set.contains(username);
 	}
 
-	public RFuture<Boolean> tryCreateUser(String username) {
+	public boolean tryCreateUser(String username) {
+		AsyncUtils.checkEventLoop();
 		String key = getUsernameKey(username);
-		RSetAsync<String> set = RedisUtil.getRedis().getSet(key);
-		return set.addAsync(username);
+		RSet<String> set = RedisUtil.getRedis().getSet(key);
+		return set.add(username);
 	}
 
 	private String getUsernameKey(String username) {
@@ -76,257 +69,216 @@ public class PlayerNameManager {
 	}
 
 	public boolean addExistingUsername(String username) {
+		AsyncUtils.checkEventLoop();
 		String key = getUsernameKey(username);
 		RSet<String> set = RedisUtil.getRedis().getSet(key);
 		return set.add(username);
 	}
 
-	/** 
-	 * 用于初始化或迁移数据的方法
-	 * @param usernames
+	/**
+	 * 批量导入已有用户名（启动或数据迁移使用）。
+	 *
+	 * @param usernames 角色名集合
 	 */
 	public void addExistingUsernames(Collection<String> usernames) {
-		if (usernames.isEmpty()) {
+		if (usernames == null || usernames.isEmpty()) {
 			return;
 		}
-		// 按分片对用户名进行分组
+		AsyncUtils.checkEventLoop();
 		Map<String, List<String>> shardedUsernames = usernames.stream().collect(Collectors.groupingBy(this::getUsernameKey));
-
-		// 为每个分片创建一个异步添加操作
-		List<RFuture<Boolean>> futures = shardedUsernames.entrySet().stream().map(entry -> {
-			RSetAsync<String> set = RedisUtil.getRedis().getSet(entry.getKey());
-			return set.addAllAsync(entry.getValue());
-		}).collect(Collectors.toList());
-
-		// 等待所有异步操作完成
-		CompletableFuture<Void> allFutures = CompletableFuture.allOf(futures.toArray(new CompletableFuture[0]));
-		allFutures.join();
-	}
-
-	/** 
-	 * 创建一个用户名，如果重复了，最多重试3次，添加数字后缀，确保名字创建成功。 
-	 * @param username 想要创建的用户名
-	 * @return  创建成功的用户名
-	 */
-	public CompletionStage<String> createUserName(String username) {
-		return tryCreateUsername(username, 0);
-	}
-
-	private CompletionStage<String> tryCreateUsername(String baseUsername, int attempts) {
-		if (attempts >= 3) {
-			return CompletableFuture.failedFuture(new IllegalStateException("Failed to create unique username: " + baseUsername));
+		RBatch batch = RedisUtil.getRedis().createBatch();
+		for (Map.Entry<String, List<String>> entry : shardedUsernames.entrySet()) {
+			batch.getSet(entry.getKey()).addAllAsync(entry.getValue());
 		}
-		String attemptUsername = attempts == 0 ? baseUsername : baseUsername + ThreadLocalRandom.current().nextInt(10000);
-		String key = getUsernameKey(attemptUsername);
-		RSetAsync<String> set = RedisUtil.getRedis().getSet(key);
-
-		return set.addAsync(attemptUsername).thenComposeAsync(success -> {
-			if (success) {
-				return CompletableFuture.completedFuture(attemptUsername);
-			}
-			return tryCreateUsername(baseUsername, attempts + 1);
-		});
+		batch.execute();
 	}
 
-	public CompletionStage<String> createUserNameRetry(String username) {
-		RetryConfig config = new RetryConfig.Builder().maxAttempts(3)
-				.retryIf(success -> !((Boolean) success)) // 当添加失败时重试
-				.build();
-
-		return AsyncRetry.execute(attempt -> {
-			String attemptUsername = attempt == 0 ? username : username + ThreadLocalRandom.current().nextInt(10000);
+	/**
+	 * 同步创建一个唯一角色名；若重复则最多重试 3 次追加随机数字后缀。
+	 *
+	 * @param username 期望的基础角色名
+	 * @return 创建成功的唯一角色名
+	 */
+	public String createUserName(String username) {
+		AsyncUtils.checkEventLoop();
+		for (int attempts = 0; attempts < 3; attempts++) {
+			String attemptUsername = attempts == 0 ? username : username + Rnd.nextInt(10000);
 			String key = getUsernameKey(attemptUsername);
-			RSetAsync<String> set = RedisUtil.getRedis().getSet(key);
-			return set.addAsync(attemptUsername).thenApply(success -> success ? attemptUsername : null);
-		}, config).thenCompose(result -> {
-			if (result.isSuccess() && result.getData() != null) {
-				return CompletableFuture.completedFuture(result.getData());
+			RSet<String> set = RedisUtil.getRedis().getSet(key);
+			if (set.add(attemptUsername)) {
+				return attemptUsername;
 			}
-			return CompletableFuture.failedFuture(new IllegalStateException(
-					String.format("Failed to create unique username after %d attempts", result.getAttemptCount())));
-		});
+		}
+		throw new IllegalStateException("Failed to create unique username: " + username);
 	}
 
-	public Future<String> createUserName() {
-		return Future.fromCompletionStage(createUserName(randomName()));
+	/**
+	 * 随机生成并抢占一个唯一角色名。
+	 *
+	 * @return 创建成功的唯一角色名
+	 */
+	public String createUserName() {
+		return createUserName(randomName());
 	}
 
-	public Future<PlayerData> saveName2Id(PlayerData player) {
-		String key = getUsernameIdKey(player.getName());
-		RMap<String, Long> map = RedisUtil.getRedis().getMap(key);
-		RFuture<Long> putAsync = map.putAsync(player.getName(), player.getPlayerId());
-		return Future.fromCompletionStage(putAsync).map(r -> player);
+	/**
+	 * 同步保存角色名与 playerId 映射并返回原 {@link PlayerData}。
+	 *
+	 * @param player 角色数据
+	 * @return 原角色数据
+	 */
+	public PlayerData saveName2Id(PlayerData player) {
+		saveName2IdSync(player.getName(), player.getPlayerId());
+		return player;
 	}
 
-	public RFuture<Long> saveName2Id(String name, long playerId) {
-		String key = getUsernameIdKey(name);
-		RMap<String, Long> map = RedisUtil.getRedis().getMap(key);
-		RFuture<Long> putAsync = map.putAsync(name, playerId);
-		return putAsync;
+	/**
+	 * 同步保存角色名与 playerId 映射。
+	 *
+	 * @param name 角色名
+	 * @param playerId 角色 ID
+	 * @return 旧映射的角色 ID（若不存在则为 null）
+	 */
+	public Long saveName2Id(String name, long playerId) {
+		return saveName2IdSync(name, playerId);
 	}
 
 	public Long saveName2IdSync(String name, long playerId) {
+		AsyncUtils.checkEventLoop();
 		String key = getUsernameIdKey(name);
 		RMap<String, Long> map = RedisUtil.getRedis().getMap(key);
 		return map.put(name, playerId);
 	}
 
-	/** 
-	 * 删除某个存在的名字
-	 * @param name
-	 * @return
+	/**
+	 * 同步删除已存在的角色名与映射关系。
+	 *
+	 * @param name 待回收角色名
+	 * @return 被移除的角色 ID（若不存在或异常则返回 0L）
 	 */
-	public CompletionStage<Long> removeName(String name) {
+	public Long removeName(String name) {
+		if (StringUtils.isEmpty(name) || RedisUtil.getRedis() == null) {
+			return 0L;
+		}
+		AsyncUtils.checkEventLoop();
 		String key = getUsernameKey(name);
 		String keyId = getUsernameIdKey(name);
-
-		RSet<String> set = RedisUtil.getRedis().getSet(key);
-		RMap<String, Long> map = RedisUtil.getRedis().getMap(keyId);
-		
-		return set.removeAsync(name).thenCompose(r -> {
-			return map.removeAsync(name);
-		}).exceptionally(t -> {
-			log.error("removeName: " + name + "error", t);
+		try {
+			RSet<String> set = RedisUtil.getRedis().getSet(key);
+			RMap<String, Long> map = RedisUtil.getRedis().getMap(keyId);
+			set.remove(name);
+			Long removed = map.remove(name);
+			return removed == null ? 0L : removed;
+		} catch (Exception t) {
+			log.error("removeName error: name={}", name, t);
 			return 0L;
-		});
+		}
 	}
 
-	public Future<Long> getPlayerIdAsync(String name) {
-		if (StringUtils.isEmpty(name)) {
-			return Future.succeededFuture();
-		}
-		String key = getUsernameIdKey(name);
-		RMap<String, Long> map = RedisUtil.getRedis().getMap(key);
-		return Future.fromCompletionStage(map.getAsync(name));
-	}
 	public long getPlayerId(String name) {
 		if (StringUtils.isEmpty(name)) {
-			return 0;
+			return 0L;
 		}
+		AsyncUtils.checkEventLoop();
 		String key = getUsernameIdKey(name);
 		RMap<String, Long> map = RedisUtil.getRedis().getMap(key);
 		Long id = map.get(name);
-		return id == null ? 0 : id;
+		return id == null ? 0L : id;
 	}
 
-	public CompletableFuture<Map<String, Long>> getPlayerIds(Set<String> names) {
+	/**
+	 * 按分片使用 {@link RBatch} 单次往返批量查询角色名对应的 playerId 映射。
+	 *
+	 * @param names 角色名集合
+	 * @return 角色名 -> playerId 映射
+	 */
+	public Map<String, Long> getPlayerIds(Set<String> names) {
+		if (names == null || names.isEmpty()) {
+			return Collections.emptyMap();
+		}
+		AsyncUtils.checkEventLoop();
 		log.info("getPlayerIds names:{}", names);
-		// 按分片对用户名进行分组
 		Map<Integer, List<String>> shardToNames = names.stream().collect(Collectors.groupingBy(this::getShardIndex));
 
-		// 为每个分片创建一个异步任务
-		List<CompletableFuture<Map<String, Long>>> futures = new ArrayList<>();
+		RBatch batch = RedisUtil.getRedis().createBatch();
+		List<RFuture<Map<String, Long>>> futures = new ArrayList<>(shardToNames.size());
 		for (Map.Entry<Integer, List<String>> entry : shardToNames.entrySet()) {
-			int shard = entry.getKey();
-			List<String> shardNames = entry.getValue();
-			CompletableFuture<Map<String, Long>> future = getPlayerIdsFromShard(shard, new HashSet<>(shardNames));
-			futures.add(future);
+			String key = CacheType.MAP_PLAYER_NAME_ID.key(entry.getKey());
+			futures.add(batch.<String, Long>getMap(key).getAllAsync(new HashSet<>(entry.getValue())));
 		}
+		batch.execute();
 
-		// 等待所有异步任务完成并合并结果
-		return CompletableFuture
-				.allOf(futures.toArray(new CompletableFuture[0]))
-				.thenApply(v -> futures
-						.stream()
-						.map(CompletableFuture::join)
-						.flatMap(map -> map.entrySet().stream())
-						.collect(Collectors
-								.toMap(Map.Entry::getKey, Map.Entry::getValue, (v1, v2) -> v1, // 如果有重复键，保留第一个值
-										HashMap::new)));
-	}
-
-	private CompletableFuture<Map<String, Long>> getPlayerIdsFromShard(int shard, Set<String> names) {
-		String key = CacheType.MAP_PLAYER_NAME_ID.key(shard);
-		RMap<String, Long> map = RedisUtil.getRedis().getMap(key);
-		RFuture<Map<String, Long>> future = map.getAllAsync(names);
-		return future.toCompletableFuture();
+		Map<String, Long> result = new HashMap<>();
+		for (RFuture<Map<String, Long>> future : futures) {
+			Map<String, Long> part = future.getNow();
+			if (part != null) {
+				part.forEach(result::putIfAbsent);
+			}
+		}
+		return result;
 	}
 
 	private int getShardIndex(String username) {
 		return Math.abs(username.hashCode()) % SHARD_COUNT;
 	}
 
-//	public RFuture<Map<String, Long>> getPlayerIds(Set<String> names) {
-//		String key = getUsernameIdKey(player.getName());
-//		RMap<String, Long> map = RedisUtil.getRedis().getMap(key);
-//		return map.getAllAsync(names);
-//	}
-//
-//	public Future<Collection<Long>> getPlayerIdList(Set<String> names) {
-//		if (names == null || names.isEmpty()) {
-//			return Future.succeededFuture();
-//		}
-//		String key = getUsernameIdKey(player.getName());
-//		RMap<String, Long> map = RedisUtil.getRedis().getMap(key);
-//		return Future.fromCompletionStage(map.getAllAsync(names)).map(map2 -> map2.values());
-//	}
-
 	private String randomName() {
 		List<RandomNameConfig> list = RandomNameManager.instance().list();
 		RandomNameConfig randomOne = Rnd.randomElement(list);
 		String xing = randomOne.Familyname;
-		String name1;
-		String name2;
-		boolean isMan = Rnd.nextBoolean();
-		if (isMan) {
-			name1 = Rnd.randomElement(list).Name;
-//			name2 = Rnd.randomOne(list).MenName2;
-		} else {
-			name1 = Rnd.randomElement(list).Name;
-//			name2 = Rnd.randomOne(list).WomenName2;
-		}
+		String name1 = Rnd.randomElement(list).Name;
 		return xing + name1;
 	}
 
-	/** 
-	 * 从某个分片中随机几个用户名
-	 * @return
+	/**
+	 * 从随机单个分片中同步抽取若干角色名。
+	 *
+	 * @param count 期望数量
+	 * @return 角色名集合
 	 */
-	public RFuture<Set<String>> getRandomUsername(int count) {
-		int randomShard = ThreadLocalRandom.current().nextInt(SHARD_COUNT);
+	public Set<String> getRandomUsername(int count) {
+		AsyncUtils.checkEventLoop();
+		int randomShard = Rnd.nextInt(SHARD_COUNT);
 		String key = CacheType.SET_ALL_NAME.key(randomShard);
-		RSetAsync<String> set = RedisUtil.getRedis().getSet(key);
-		return set.randomAsync(count);
+		RSet<String> set = RedisUtil.getRedis().getSet(key);
+		return set.random(count);
 	}
-	/** 
-	 * 从所有分片中随机用户名
-	 * @param count
-	 * @return
+
+	/**
+	 * 跨分片随机抽取指定数量的角色名。
+	 *
+	 * @param count 期望数量
+	 * @return 角色名集合
 	 */
-	public CompletionStage<Set<String>> getRandomUsernameFromAll(int count) {
+	public Set<String> getRandomUsernameFromAll(int count) {
+		if (count <= 0) {
+			return Collections.emptySet();
+		}
+		AsyncUtils.checkEventLoop();
 		Set<String> result = new HashSet<>();
 		List<Integer> shards = IntStream.range(0, SHARD_COUNT).boxed().collect(Collectors.toList());
 		Collections.shuffle(shards);
 
-		return queryNextShard(shards, 0, count, result);
-	}
-
-	private CompletionStage<Set<String>> queryNextShard(List<Integer> shards, int index, int count, Set<String> result) {
-		if (result.size() >= count || index >= shards.size()) {
-			return CompletableFuture.completedFuture(result.stream().limit(count).collect(Collectors.toSet()));
+		for (int shard : shards) {
+			if (result.size() >= count) {
+				break;
+			}
+			String key = CacheType.SET_ALL_NAME.key(shard);
+			try {
+				RSet<String> set = RedisUtil.getRedis().getSet(key);
+				Set<String> randomElements = set.random(count - result.size());
+				if (randomElements != null) {
+					result.addAll(randomElements);
+				}
+			} catch (Exception e) {
+				log.error("Error fetching random usernames from shard {}", shard, e);
+			}
 		}
-
-		int shard = shards.get(index);
-		String key = CacheType.SET_ALL_NAME.key(shard);
-		RSetAsync<String> set = RedisUtil.getRedis().getSet(key);
-
-		return set.randomAsync(count - result.size()).thenCompose(randomElements -> {
-			result.addAll(randomElements);
-			return queryNextShard(shards, index + 1, count, result);
-		}).exceptionally(e -> {
-			log.error("Error fetching random usernames from shard " + shard, e);
-			// 直接返回当前结果
-			return result.stream().limit(count).collect(Collectors.toSet());
-		});
+		return result.stream().limit(count).collect(Collectors.toSet());
 	}
 
-	/** 
-	 * 获取所有用户名，只是测试用。 
-	 * @return
-	 */
 	public Set<String> testGetAllName() {
 		Set<String> result = new HashSet<>();
-
 		for (int i = 0; i < SHARD_COUNT; i++) {
 			String key = CacheType.SET_ALL_NAME.key(i);
 			RSet<String> set = RedisUtil.getRedis().getSet(key);
@@ -336,13 +288,8 @@ public class PlayerNameManager {
 		return result;
 	}
 
-	/** 
-	 * 获取所有用户id，只是测试用。 
-	 * @return
-	 */
 	public Set<Long> testGetAllPlayerId() {
 		Set<Long> result = new HashSet<>();
-		
 		for (int i = 0; i < SHARD_COUNT; i++) {
 			String key = CacheType.MAP_PLAYER_NAME_ID.key(i);
 			RMap<String, Long> map = RedisUtil.getRedis().getMap(key);
@@ -354,7 +301,6 @@ public class PlayerNameManager {
 
 	public Map<String, Long> testGetAllPlayerIdMap() {
 		Map<String, Long> ret = new HashMap<>();
-
 		for (int i = 0; i < SHARD_COUNT; i++) {
 			String key = CacheType.MAP_PLAYER_NAME_ID.key(i);
 			RMap<String, Long> map = RedisUtil.getRedis().getMap(key);
@@ -363,5 +309,4 @@ public class PlayerNameManager {
 		}
 		return ret;
 	}
-
 }

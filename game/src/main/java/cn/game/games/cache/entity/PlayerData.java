@@ -650,6 +650,11 @@ public class PlayerData implements Serializable, DbEntity {
 		return playerId;
 	}
 
+	@Override
+	public long ownerId() {
+		return playerId;
+	}
+
 	/** 是否是新注册的玩家 */
 	@JsonIgnore
 	private transient boolean isNew;

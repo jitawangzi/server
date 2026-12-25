@@ -1,24 +1,17 @@
 package cn.game.core.net.remote;
 
-import io.vertx.core.Future;
-
-/**    
- * Game服务器提供给其他服务器调用的远程接口
- * 这里的其他服务器，一般指没有直接依赖关系的两个服务。 
- * 对于Game来说，例如Login ,GMT(如果有的话)
- * 2024年11月4日 17:16:01
- * @author SYQ
+/**
+ * Game 服务器提供给其他服务器（如 Login、GMT）调用的基础远程接口。
  */
 public interface RemoteGameServerInterface extends RemoteServerInterface {
 
-	public Future<?> addResources(long playerId, int id, int value);
+	boolean addResources(long playerId, int id, int value);
 
-	public Future<?> delResources(long playerId, int id, int value);
+	boolean delResources(long playerId, int id, int value);
 
-	public boolean alive();
+	boolean alive();
 
-	public void shutdown();
+	void shutdown();
 
-	public ServerStatus status();
-
+	ServerStatus status();
 }

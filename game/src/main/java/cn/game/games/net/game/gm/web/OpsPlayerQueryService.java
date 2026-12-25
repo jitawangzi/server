@@ -294,10 +294,10 @@ public class OpsPlayerQueryService {
 			if (exists == null) {
 				return Map.of("ok", false, "message", "目标离线玩家不存在: " + playerId);
 			}
-			Future<Object> remoteFuture = MailHelper.sendMail(playerId, 0, null, "系统管理员", safeTitle, safeContent,
+			boolean delivered = MailHelper.sendMail(playerId, 0, null, "系统管理员", safeTitle, safeContent,
 					MailType.System.getValue(), attachmentList, true);
-			if (remoteFuture != null) {
-				remoteFuture.toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+			if (!delivered) {
+				return Map.of("ok", false, "message", "发送离线补偿邮件失败: 远端或落盘返回失败");
 			}
 			return Map.of("ok", true, "channel", "REMOTE_OFFLINE_MAIL", "playerId", playerId, "title", safeTitle);
 		} catch (Throwable t) {

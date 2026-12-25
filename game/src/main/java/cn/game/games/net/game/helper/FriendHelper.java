@@ -79,11 +79,11 @@ public class FriendHelper {
 			FriendModule friendModule = player.getModule(FriendModule.class);
 			boolean remove = friendModule.removeMyApplications(applyPlayerId);
 			if (remove) {
-				DAO.execute(FriendApplicationMapper.class,
+				DAO.execute(applyPlayerId, FriendApplicationMapper.class,
 						MapperConstant.deleteByPrimaryKey, new Object[] { applyPlayerId, playerId });
 			}
 		} else {
-			DAO.execute(FriendApplicationMapper.class, MapperConstant.deleteByPrimaryKey,
+			DAO.execute(applyPlayerId, FriendApplicationMapper.class, MapperConstant.deleteByPrimaryKey,
 					new Object[] { applyPlayerId, playerId });
 		}
 	}
@@ -101,12 +101,12 @@ public class FriendHelper {
 			FriendModule friendModule = player.getModule(FriendModule.class);
 			FriendApplication remove = friendModule.getAllApplications().remove(applyPlayerId);
 			if (remove != null) {
-				DAO.execute(FriendApplicationMapper.class,
+				DAO.execute(playerId, FriendApplicationMapper.class,
 						MapperConstant.deleteByPrimaryKey, new Object[] { playerId, applyPlayerId });
 			}
 
 		} else {
-			DAO.execute(FriendApplicationMapper.class, MapperConstant.deleteByPrimaryKey,
+			DAO.execute(playerId, FriendApplicationMapper.class, MapperConstant.deleteByPrimaryKey,
 					new Object[] { playerId, applyPlayerId });
 		}
 	}
@@ -163,7 +163,7 @@ public class FriendHelper {
 		delete(friend.getPlayerId(), friend.getFriendId());
 	}
 	public static void delete(long playerId, long friendId) {
-		DAO.execute(FriendMapper.class, MapperConstant.deleteByPrimaryKey, new Object[] {
+		DAO.execute(playerId, FriendMapper.class, MapperConstant.deleteByPrimaryKey, new Object[] {
 				playerId, friendId });
 	}
 

@@ -1,7 +1,5 @@
 package cn.game.games.net.game.module.rank;
 
-import java.util.concurrent.CompletionStage;
-
 import org.springframework.stereotype.Component;
 
 import cn.game.core.net.client.NetClient;
@@ -18,35 +16,32 @@ import cn.game.protocol.protobuf.RankMsg.RankListResponse_35000002;
 @Component
 public class RankHandler extends GameBaseHandler {
 
-    @Override
-    protected int getModule() {
-        return 0x35;
-    }
+	@Override
+	protected int getModule() {
+		return 0x35;
+	}
 
-    @Override
-    protected void inititialize() {
-        putInvoker(PbProtocol.RankListRequest_35000001, this::list);
-    }
+	@Override
+	protected void inititialize() {
+		putInvoker(PbProtocol.RankListRequest_35000001, this::list);
+	}
 
-    private void list(NetClient client, Object message) {
-        RankListRequest_35000001 req = (RankListRequest_35000001) message;
-        int type = req.getType();
-        int page = req.getPage();
-        int pageSize = req.getPageSize();
+	private void list(NetClient client, Object message) {
+		RankListRequest_35000001 req = (RankListRequest_35000001) message;
+		int type = req.getType();
+		int page = req.getPage();
+		int pageSize = req.getPageSize();
 
-        RankListResponse_35000002 defaultInstance = RankListResponse_35000002.getDefaultInstance();
+		RankListResponse_35000002 defaultInstance = RankListResponse_35000002.getDefaultInstance();
 		RankType rankType = RankType.get(type);
 		if (pageSize > 100) {
 			client.sendProtocol(defaultInstance, ErrorMsgEnum.request_parameter_error.ID);
 			return;
 		}
 		RankListResponse_35000002.Builder resp = RankListResponse_35000002.newBuilder();
-
 		Player player = PlayerManager.getInstance().getPlayer(client.getPlayerId());
-		CompletionStage<RankInfo> rankInfo = RankHelper.getRankInfo(player, rankType, page, pageSize);
-		rankInfo.thenAccept(r -> {
-			resp.setRankInfo(r);
-			client.sendProtocol(resp.build());
-		}).exceptionally(player::handleFailFunction);
-    }
+		RankInfo rankInfo = RankHelper.getRankInfo(player, rankType, page, pageSize);
+		resp.setRankInfo(rankInfo);
+		client.sendProtocol(resp.build());
+	}
 }

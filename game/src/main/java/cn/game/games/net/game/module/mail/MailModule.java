@@ -52,7 +52,7 @@ public class MailModule extends BasePlayerModule  {
 	public Future<@Nullable Object> sendOnline(Mail mail, boolean notify) {
 
 		Future<@Nullable Object> mailFuture = addMail(mail);
-		if (notify) {
+		if (notify && player.getGameClient() != null) {
 			MailInfo mailInfo = PbBuilder.buildMailInfo(mail);
 			player.getGameClient().sendProtocol(MailNewPush_12010001.newBuilder().setMail(mailInfo).build());
 		}

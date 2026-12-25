@@ -87,91 +87,72 @@ public class FriendHandler extends GameBaseHandler {
 	}
 
 	protected void list(NetClient client, Object message) {
-
-		FriendListRequest_30000001 req = (FriendListRequest_30000001) message;
-//		boolean local = req.getLocal();
-
 		FriendListResponse_30000002.Builder response = FriendListResponse_30000002.newBuilder();
 		Player player = PlayerManager.getInstance().getPlayer(client.getPlayerId());
 		FriendModule friendModule = player.getModule(FriendModule.class);
 		List<Friend> allFriends = friendModule.getAllFriends();
-		List<String> ids = allFriends.stream().map(r -> r.getFriendId()).map(r -> CacheType.PLAYER_SIMPLE.key(r)).collect(Collectors.toList());
-		Future<List<SimplePlayer>> multiGetAsync = RedisLocalCache.getInstance().multiGetAsync(ids);
-		multiGetAsync.map(result -> {
-			for (int i = 0; i < result.size(); i++) {
-				SimplePlayer simplePlayer = result.get(i);
-				FriendInfo.Builder friendBuilder = FriendInfo.newBuilder();
-				Friend friend = allFriends.get(i);
-				friendBuilder.setGift(friend.toFriendGiftInfo());
-				friendBuilder.setPlayer(simplePlayer.toSimplePlayerInfo());
-				response.addFriends(friendBuilder);
+		List<String> ids = allFriends.stream().map(Friend::getFriendId).map(CacheType.PLAYER_SIMPLE::key).collect(Collectors.toList());
+		List<SimplePlayer> result = RedisLocalCache.getInstance().multiGet(ids);
+		for (int i = 0; i < result.size(); i++) {
+			SimplePlayer simplePlayer = result.get(i);
+			if (simplePlayer == null) {
+				continue;
 			}
-			client.sendProtocol(response.build());
-			return null;
-		}).onFailure(player::handleFail);
+			FriendInfo.Builder friendBuilder = FriendInfo.newBuilder();
+			Friend friend = allFriends.get(i);
+			friendBuilder.setGift(friend.toFriendGiftInfo());
+			friendBuilder.setPlayer(simplePlayer.toSimplePlayerInfo());
+			response.addFriends(friendBuilder);
+		}
+		client.sendProtocol(response.build());
 	}
 
 	protected void blackList(NetClient client, Object message) {
-
 		FriendBlackListResponse_30000052.Builder resp = FriendBlackListResponse_30000052.newBuilder();
-
 		Player player = PlayerManager.getInstance().getPlayer(client.getPlayerId());
 		FriendModule friendModule = player.getModule(FriendModule.class);
 		List<Friend> allFriends = friendModule.getAllBlack();
-		List<String> ids = allFriends.stream().map(r -> r.getFriendId()).map(r -> CacheType.PLAYER_SIMPLE.key(r)).collect(Collectors.toList());
-		Future<List<SimplePlayer>> multiGetAsync = RedisLocalCache.getInstance().multiGetAsync(ids);
-		multiGetAsync.onSuccess(result -> {
-			for (int i = 0; i < result.size(); i++) {
-				SimplePlayer simplePlayer = result.get(i);
+		List<String> ids = allFriends.stream().map(Friend::getFriendId).map(CacheType.PLAYER_SIMPLE::key).collect(Collectors.toList());
+		List<SimplePlayer> result = RedisLocalCache.getInstance().multiGet(ids);
+		for (SimplePlayer simplePlayer : result) {
+			if (simplePlayer != null) {
 				resp.addPlayers(simplePlayer.toSimplePlayerInfo());
 			}
-			client.sendProtocol(resp.build());
-		}).onFailure(player::handleFail);
+		}
+		client.sendProtocol(resp.build());
 	}
 
 	protected void applyList(NetClient client, Object message) {
-
 		FriendApplyListResponse_30000054.Builder resp = FriendApplyListResponse_30000054.newBuilder();
-
 		Player player = PlayerManager.getInstance().getPlayer(client.getPlayerId());
 		FriendModule friendModule = player.getModule(FriendModule.class);
 		List<String> ids = friendModule
 				.getAllApplications()
 				.values()
 				.stream()
-				.map(r -> r.getApplyPlayerId())
-				.map(r -> CacheType.PLAYER_SIMPLE.key(r))
+				.map(FriendApplication::getApplyPlayerId)
+				.map(CacheType.PLAYER_SIMPLE::key)
 				.collect(Collectors.toList());
-		Future<List<SimplePlayer>> multiGetAsync = RedisLocalCache.getInstance().multiGetAsync(ids);
-		multiGetAsync.map(result -> {
-			resp.addAllPlayers(PbBuilder.buildSimplePlayerInfos(result));
-			client.sendProtocol(resp.build());
-			return null;
-		}).onFailure(player::handleFail);
+		List<SimplePlayer> result = RedisLocalCache.getInstance().multiGet(ids);
+		resp.addAllPlayers(PbBuilder.buildSimplePlayerInfos(result));
+		client.sendProtocol(resp.build());
 	}
 
 	protected void recommend(NetClient client, Object message) {
-		FriendRecommendRequest_30000003 req = (FriendRecommendRequest_30000003) message;
-//		boolean refresh = req.getRefresh();
 		FriendRecommendResponse_30000004.Builder resp = FriendRecommendResponse_30000004.newBuilder();
-
 		Player player = PlayerManager.getInstance().getPlayer(client.getPlayerId());
 		FriendModule friendModule = player.getModule(FriendModule.class);
-		Future<List<SimplePlayer>> playersFuture = null;
+		List<SimplePlayer> players;
 		if (friendModule.getRefreshCount() >= GlobalConst.FriendFresh) {
-			playersFuture = RedisLocalCache
-					.getInstance()
-					.multiGetAsync(CacheType.PLAYER_SIMPLE, friendModule.getLastRefreshPlayers().stream().map(String::valueOf).toArray(String[]::new));
+			players = RedisLocalCache.getInstance().multiGet(
+					CacheType.PLAYER_SIMPLE,
+					friendModule.getLastRefreshPlayers().stream().map(String::valueOf).toArray(String[]::new));
 		} else {
-			playersFuture = PlayerManager.getInstance().searchPlayersAsync(player);
+			players = PlayerManager.getInstance().searchPlayers(player);
 		}
 		friendModule.setRefreshCount(friendModule.getRefreshCount() + 1);
-		playersFuture.map(result -> {
-			resp.addAllPlayers(PbBuilder.buildSimplePlayerInfos(result));
-			client.sendProtocol(resp.build());
-			return null;
-		}).onFailure(player::handleFail);
-
+		resp.addAllPlayers(PbBuilder.buildSimplePlayerInfos(players));
+		client.sendProtocol(resp.build());
 	}
 	protected void apply(NetClient client, Object message) {
 		FriendApplyRequest_30000005 request = (FriendApplyRequest_30000005) message;
@@ -356,10 +337,10 @@ public class FriendHandler extends GameBaseHandler {
 //				Map<String, Object> map = new HashMap<String, Object>();
 //				map.put("gifted", true);
 //				DAO.execute(FriendMapper.class, MapperConstant.updateColumnsByPrimaryKey, playerId, friendId, map);
-				DAO.execute(() -> {
+				DAO.execute(playerId, () -> {
 					FriendMapper friendMapper = SpringContextLoader.getContext().getBean(FriendMapper.class);
 					return friendMapper.updateFriendGifted(playerId, friendId, true);
-				}).onFailure(player::handleFail);
+				});
 			}
 
 			friend.setGift(true);

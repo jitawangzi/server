@@ -242,12 +242,11 @@ public class RedisUtil {
 	}
 
 	/**
-	 * 设置成功后执行逻辑
-	 * @param <V>
-	 * @param key
-	 * @param value
-	 * @param consumer
+	 * 设置成功后在 Redisson Netty 线程执行回调（仅限非实体邮箱的遗留 EventLoop 链路，玩家虚拟线程业务请统一使用同步 {@link #set(String, Object)}）。
+	 *
+	 * @deprecated 玩家与跨服业务已在 JDK 25 虚拟线程内全面同步化，请使用 {@link #set(String, Object)}。
 	 */
+	@Deprecated
 	public static <V> void setAsyncAndRun(String key, V value, Consumer<Boolean> consumer) {
 		final LogContext.Snapshot logSnap = LogContext.capture();
 		RBucket<V> bucket = redis.getBucket(key);
@@ -263,9 +262,10 @@ public class RedisUtil {
 	}
 
 	/**
-	 * 同步设置值( 尽量用异步方法)
-	 * @param key
-	 * @param value
+	 * 同步设置值（虚拟线程业务首选）。
+	 *
+	 * @param key 缓存键
+	 * @param value 缓存值
 	 */
 	public static <V> void set(String key, V value) {
 		long startNs = System.nanoTime();
@@ -280,12 +280,13 @@ public class RedisUtil {
 		}
 	}
 	/**
-	 * 同步设置值,带过期时间(尽量用异步方法)
-	 * @param <V>
-	 * @param key
-	 * @param value
-	 * @param expire
-	 * @param timeUnit
+	 * 同步设置值，带过期时间（虚拟线程业务首选）。
+	 *
+	 * @param <V> 值类型
+	 * @param key 缓存键
+	 * @param value 缓存值
+	 * @param expire 过期数值
+	 * @param timeUnit 时间单位
 	 */
 	public static <V> void set(String key, V value, int expire, TimeUnit timeUnit) {
 		long startNs = System.nanoTime();
@@ -301,10 +302,11 @@ public class RedisUtil {
 	}
 
 	/**
-	 * 异步获取所有key后，执行业务,调用这个方法时，至少传入两个key
-	 * @param consumer
-	 * @param keys
+	 * 异步获取所有 key 后在 Netty 回调线程执行逻辑（至少传入两个 key）。
+	 *
+	 * @deprecated 玩家与跨服业务请改用同步 {@link #createBatch()} 或 {@link #get(String)}。
 	 */
+	@Deprecated
 	public static void getAndRunAsyncBatch(Consumer<List<?>> consumer, String... keys) {
 		final LogContext.Snapshot logSnap = LogContext.capture();
 		RFuture<BatchResult<?>> future = getAsyncFutureBatch(keys);
@@ -322,11 +324,11 @@ public class RedisUtil {
 		});
 	}
 	/**
-	 * 异步获取key后，执行业务
-	 * @param <V>
-	 * @param key
-	 * @param consumer
+	 * 异步获取 key 后在 Netty 回调线程执行逻辑。
+	 *
+	 * @deprecated 玩家与跨服业务请改用同步 {@link #get(String)}。
 	 */
+	@Deprecated
 	public static <V> void getAndRunAsync(String key, Consumer<V> consumer) {
 		final LogContext.Snapshot logSnap = LogContext.capture();
 		RFuture<V> future = getAsync(key);

@@ -181,6 +181,11 @@ public class Friend implements Serializable, DbEntity {
 		return new Object[] { playerId, friendId };
 	}
 
+	@Override
+	public long ownerId() {
+		return playerId;
+	}
+
 	/** 好友 */
 	public static final byte FRIEND = 0;
 	/** 特别关注 */

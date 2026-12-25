@@ -1,18 +1,13 @@
 package cn.game.core.cache;
 
-import java.util.AbstractMap;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.TimeUnit;
-import java.util.stream.Collectors;
 
-import org.redisson.api.BatchResult;
 import org.redisson.api.RBatch;
 import org.redisson.api.RBucket;
 import org.redisson.api.RFuture;
@@ -20,250 +15,173 @@ import org.redisson.api.RedissonClient;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import com.google.common.cache.Cache;
-import com.google.common.cache.CacheBuilder;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 
+import cn.game.core.util.AsyncUtils;
 import cn.game.util.RedisUtil;
-import io.vertx.core.Future;
-import io.vertx.core.Promise;
 
-/**    
- * redis本地缓存，加快redis访问速度，通常缓存一些显示用的数据。 
- * 一般按照时间自然过期，简单维持缓存数据一致性。 
- * 2024年9月4日 下午4:19:13
- * @author SYQ
+/**
+ * Redis 二级本地缓存（基于 Caffeine 同步缓存 + 虚拟线程阻塞回源），用于缓存玩家/公会简要展示信息等弱一致数据。
+ * <ul>
+ *   <li>通过 {@code cache.get(key, loader)} 天然实现同 key 并发回源合并（SingleFlight），消除手写 Future 映射竞争；</li>
+ *   <li>所有对外同步数据读写入口在查询本地缓存前均无条件执行 {@link AsyncUtils#checkEventLoop()}，确保热缓存与离线单测均能在第一时间暴露 EventLoop 误调。</li>
+ * </ul>
  */
 public class RedisLocalCache {
-	private static Logger log = LoggerFactory.getLogger(RedisLocalCache.class);
+	private static final Logger log = LoggerFactory.getLogger(RedisLocalCache.class);
 
-	private final long expirationTimeInMinutes = 10;
-	private final Cache<String, Object> cache = CacheBuilder.newBuilder().expireAfterWrite(expirationTimeInMinutes, TimeUnit.MINUTES).build();
-	private final RedissonClient redissonClient = RedisUtil.getRedis();
-	private final ConcurrentHashMap<String, Future<Object>> loadingFutures = new ConcurrentHashMap<>();;
-	private static RedisLocalCache instance = new RedisLocalCache();
+	private static final long EXPIRATION_MINUTES = 10L;
+	private static final RedisLocalCache INSTANCE = new RedisLocalCache();
+
+	private final Cache<String, Object> cache = Caffeine.newBuilder()
+			.expireAfterWrite(Duration.ofMinutes(EXPIRATION_MINUTES))
+			.build();
 
 	private RedisLocalCache() {
 	}
 
 	public static RedisLocalCache getInstance() {
-		return instance;
+		return INSTANCE;
 	}
 
-	/** 
-	 * 同步get方法
-	 * @param <T>
-	 * @param key
-	 * @return
+	private RedissonClient redisson() {
+		return RedisUtil.getRedis();
+	}
+
+	/**
+	 * 同步读取缓存，未命中时从 Redis 加载（非空值写入本地缓存）。
+	 *
+	 * @param key Redis 键
+	 * @param <T> 值类型
+	 * @return 缓存或远端值，不存在时返回 null
 	 */
 	public <T> T get(String key) {
 		return getOrDefault(key, null);
 	}
 
+	/**
+	 * 同步读取缓存，未命中时从 Redis 加载；仍为空时返回单次默认值（不将调用方默认值污染写入全局缓存）。
+	 *
+	 * @param key Redis 键
+	 * @param defaultValue 默认回退值
+	 * @param <T> 值类型
+	 * @return 缓存值或默认值
+	 */
+	@SuppressWarnings("unchecked")
 	public <T> T getOrDefault(String key, T defaultValue) {
-		T value = (T) cache.getIfPresent(key);
-		if (value != null) {
-			return value;
+		if (key == null) {
+			return defaultValue;
+		}
+		AsyncUtils.checkEventLoop();
+		Object cached = cache.getIfPresent(key);
+		if (cached != null) {
+			return (T) cached;
 		}
 		try {
-			return loadOrDefaultSync(key, defaultValue);
-		} catch (Exception e) {
-			throw new RuntimeException("Failed to get value for key: " + key, e);
-		}
-	}
-
-	/** 
-	 * 异步get方法
-	 * @param key
-	 * @return
-	 */
-	public <T> Future<T> getAsync(String key) {
-		return getOrDefaultAsync(key, null);
-	}
-
-	/** 
-	 * 异步get方法
-	 * @param key
-	 * @return
-	 */
-	public <T> Future<T> getOrDefaultAsync(String key, T defaultValue) {
-		T value = (T) cache.getIfPresent(key);
-		if (value != null) {
-			return Future.succeededFuture(value);
-		}
-		return loadOrDefaultAsync(key, defaultValue);
-	}
-
-	private <T> T loadOrDefaultSync(String key, T defaultValue) {
-		Future future = loadingFutures.computeIfAbsent(key, k -> {
-			Promise promise = Promise.promise();
-			T value = getFromRedis(key);
-			if (value == null && defaultValue != null) {
-				value = defaultValue;
+			Object loaded = cache.get(key, this::getFromRedis);
+			if (loaded != null) {
+				return (T) loaded;
 			}
-			if (value != null) {
-                cache.put(key, value);
-            }
-			promise.complete(value);
-			return promise.future();
-		});
-
-		try {
-			return (T) future.toCompletionStage().toCompletableFuture().get();
+			return defaultValue;
 		} catch (Exception e) {
 			throw new RuntimeException("Failed to get value for key: " + key, e);
-		} finally {
-			loadingFutures.remove(key);
-        }
-    }
-
-	private <T> Future<T> loadOrDefaultAsync(String key, T defaultValue) {
-		return (Future<T>) loadingFutures.computeIfAbsent(key, k -> {
-			Promise<T> promise = Promise.promise();
-			getFromRedisAsync(key).onComplete(ar -> {
-				if (ar.succeeded()) {
-					T value = (T) ar.result();
-					if (value == null && defaultValue != null) {
-						value = defaultValue;
-					}
-					if (value != null) {
-						cache.put(key, value);
-					}
-					promise.complete(value);
-				} else {
-					promise.fail(ar.cause());
-				}
-			});
-			return (Future<Object>) promise.future();
-		}).onComplete(x -> loadingFutures.remove(key));
+		}
 	}
 
 	private <T> T getFromRedis(String key) {
-		if (redissonClient == null) {
+		RedissonClient client = redisson();
+		if (client == null) {
 			return null;
 		}
-		RBucket<T> bucket = redissonClient.getBucket(key);
+		RBucket<T> bucket = client.getBucket(key);
 		return bucket.get();
 	}
 
-	private <T> Future<T> getFromRedisAsync(String key) {
-		if (redissonClient == null) {
-			return Future.succeededFuture(null);
-		}
-		RBucket<T> bucket = redissonClient.getBucket(key);
-		return Future.fromCompletionStage(bucket.getAsync());
-	}
-
-	/** 
-	 * 同步更新或添加缓存项
-	 * @param key
-	 * @param value
+	/**
+	 * 同步写回 Redis 并更新本地缓存（远端写入失败时立即失效本地旧值，避免残留脏缓存）。
+	 *
+	 * @param key Redis 键
+	 * @param value 缓存值
+	 * @param <T> 值类型
 	 */
 	public <T> void put(String key, T value) {
-		cache.put(key, value);
-		if (redissonClient != null) {
+		if (key == null) {
+			return;
+		}
+		AsyncUtils.checkEventLoop();
+		RedissonClient client = redisson();
+		if (client != null) {
 			try {
-				redissonClient.getBucket(key).set(value);
+				client.getBucket(key).set(value);
 			} catch (Exception e) {
+				cache.invalidate(key);
 				log.warn("put to Redis failed for key: {}", key, e);
+				return;
 			}
+		}
+		if (value != null) {
+			cache.put(key, value);
+		} else {
+			cache.invalidate(key);
 		}
 	}
 
-	/** 
-	 * 异步更新或添加缓存项
-	 * @param key
-	 * @param value
-	 * @return
-	 */
-	public <T> Future<Void> putAsync(String key, T value) {
-		Promise<Void> promise = Promise.promise();
-		cache.put(key, value);
-		redissonClient.getBucket(key).setAsync(value).whenComplete((result, throwable) -> {
-			if (throwable != null) {
-				promise.fail(throwable);
-			} else {
-				promise.complete();
-			}
-		});
-		return promise.future();
-	}
-
-	/** 
-	 * 失效缓存值
-	 * @param key
+	/**
+	 * 仅失效当前节点本地缓存（纯内存操作）。
+	 *
+	 * @param key Redis 键
 	 */
 	public void invalidate(String key) {
-		cache.invalidate(key);
+		if (key != null) {
+			cache.invalidate(key);
+		}
 	}
 
-	public RFuture<Boolean> deleteAsync(String key) {
+	/**
+	 * 失效本地缓存并同步删除远端 Redis 键。
+	 *
+	 * @param key Redis 键
+	 * @return true 表示远端键被成功删除
+	 */
+	public boolean delete(String key) {
+		if (key == null) {
+			return false;
+		}
+		AsyncUtils.checkEventLoop();
 		invalidate(key);
-		return RedisUtil.deleteAsync(key);
+		RedissonClient client = redisson();
+		if (client == null) {
+			return false;
+		}
+		return RedisUtil.delete(key);
 	}
 
-	/** 
-	 * 从Redis批量获取数据（同步）
-	 * @param keys
-	 * @return
-	 */
-	@Deprecated
-	private <T> Map<String, T> getMultiFromRedis(List<String> keys) {
-		return keys.stream().collect(Collectors.toMap(key -> key, key -> redissonClient.<T>getBucket(key).get(), (v1, v2) -> v1, LinkedHashMap::new));
-	}
-
-	/** 
-	 * 从Redis批量获取数据（异步）
-	 * @param keys
-	 * @return
-	 */
-	@Deprecated
-	public <T> Future<Map<String, T>> getMultiFromRedisAsync(List<String> keys) {
-		Promise<Map<String, T>> promise = Promise.promise();
-
-		List<Future<Map.Entry<String, T>>> futures = keys.stream().map(key -> {
-			Promise<Map.Entry<String, T>> p = Promise.promise();
-			redissonClient.<T>getBucket(key).getAsync().whenComplete((result, throwable) -> {
-				if (throwable != null) {
-					p.fail(throwable);
-				} else {
-					p.complete(new AbstractMap.SimpleEntry<>(key, result));
-				}
-			});
-			return p.future();
-		}).collect(Collectors.toList());
-
-		Future.all(new ArrayList<>(futures)).onComplete(ar -> {
-			if (ar.succeeded()) {
-				Map<String, T> result = futures
-						.stream()
-						.map(Future::result)
-						.collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue, (v1, v2) -> v1, LinkedHashMap::new));
-				promise.complete(result);
-			} else {
-				promise.fail(ar.cause());
-			}
-		});
-
-		return promise.future();
-	}
-
-	/** 
-	 * 可变参数的同步批量获取方法
-	 * @param keys
-	 * @return
+	/**
+	 * 可变参数同步批量获取。
+	 *
+	 * @param keys 完整 Redis 键数组
+	 * @param <T> 值类型
+	 * @return 与入参顺序一致的结果列表
 	 */
 	public <T> List<T> multiGet(String... keys) {
+		if (keys == null || keys.length == 0) {
+			return Collections.emptyList();
+		}
 		return multiGet(Arrays.asList(keys));
 	}
 
-	/** 
-	 * 可变参数的同步批量获取方法
-	 * @param keys
-	 * @return
+	/**
+	 * 指定缓存类型的可变参数同步批量获取。
+	 *
+	 * @param cacheType 缓存前缀类型
+	 * @param keys 业务子键数组
+	 * @param <T> 值类型
+	 * @return 与入参顺序一致的结果列表
 	 */
 	public <T> List<T> multiGet(CacheType cacheType, String... keys) {
 		if (keys == null || keys.length == 0) {
-			return Collections.EMPTY_LIST;
+			return Collections.emptyList();
 		}
 		List<String> list = new ArrayList<>(keys.length);
 		for (String key : keys) {
@@ -272,159 +190,126 @@ public class RedisLocalCache {
 		return multiGet(list);
 	}
 
-	/** 
-	 * 可变参数的异步批量获取方法
-	 * @param keys
-	 * @return
+	/**
+	 * 指定缓存类型的对象子键可变参数同步批量获取。
+	 *
+	 * @param cacheType 缓存前缀类型
+	 * @param keys 业务子键数组（如 Long[]）
+	 * @param <T> 值类型
+	 * @return 与入参顺序一致的结果列表
 	 */
-	public <T> Future<List<T>> multiGetAsync(String... keys) {
-		return multiGetAsync(Arrays.asList(keys));
-	}
-	public <T> Future<List<T>> multiGetAsync(CacheType cacheType, Object... keys) {
-//		log.info("multiGetAsync cacheType: {}, keys: {}", cacheType, Arrays.toString(keys));
-
+	public <T> List<T> multiGet(CacheType cacheType, Object... keys) {
+		if (keys == null || keys.length == 0) {
+			return Collections.emptyList();
+		}
 		List<String> list = new ArrayList<>(keys.length);
 		for (Object key : keys) {
 			list.add(cacheType.key(key));
 		}
-		return multiGetAsync(list);
+		return multiGet(list);
 	}
 
-	/** 
-	 * 同步批量获取方法
-	 * @param <T>
-	 * @param keys
-	 * @return
+	/**
+	 * 指定缓存类型的集合子键同步批量获取。
+	 *
+	 * @param cacheType 缓存前缀类型
+	 * @param keys 业务子键列表
+	 * @param <T> 值类型
+	 * @return 与入参顺序一致的结果列表
 	 */
+	public <T> List<T> multiGet(CacheType cacheType, List<?> keys) {
+		if (keys == null || keys.isEmpty()) {
+			return Collections.emptyList();
+		}
+		List<String> list = new ArrayList<>(keys.size());
+		for (Object key : keys) {
+			list.add(cacheType.key(key));
+		}
+		return multiGet(list);
+	}
+
+	/**
+	 * 同步批量获取（优先命中本地缓存，缺失键通过 Redisson {@link RBatch} 单次往返批量加载，并正确处理重复输入键）。
+	 *
+	 * @param keys 完整 Redis 键列表
+	 * @param <T> 值类型
+	 * @return 与入参顺序一致的结果列表
+	 */
+	@SuppressWarnings("unchecked")
 	public <T> List<T> multiGet(List<String> keys) {
 		if (keys == null || keys.isEmpty()) {
 			return Collections.emptyList();
 		}
+		AsyncUtils.checkEventLoop();
 		List<T> result = new ArrayList<>(Collections.nCopies(keys.size(), null));
-		List<String> missingKeys = new ArrayList<>();
-		Map<String, Integer> keyIndexMap = new HashMap<>();
+		Map<String, List<Integer>> missingKeyIndices = new LinkedHashMap<>();
 
-		// 先从本地缓存中获取
 		for (int i = 0; i < keys.size(); i++) {
 			String key = keys.get(i);
+			if (key == null) {
+				continue;
+			}
 			T value = (T) cache.getIfPresent(key);
 			if (value != null) {
 				result.set(i, value);
 			} else {
-				missingKeys.add(key);
-				keyIndexMap.put(key, i);
+				missingKeyIndices.computeIfAbsent(key, k -> new ArrayList<>(1)).add(i);
 			}
 		}
 
-		// 如果有未命中的键，从Redis批量获取
-		if (!missingKeys.isEmpty()) {
-			RBatch batch = redissonClient.createBatch();
-			Map<String, RFuture<T>> futures = new HashMap<>();
+		if (missingKeyIndices.isEmpty()) {
+			return result;
+		}
 
-			for (String key : missingKeys) {
-				futures.put(key, batch.<T>getBucket(key).getAsync());
-			}
+		RedissonClient client = redisson();
+		if (client == null) {
+			return result;
+		}
 
-			batch.execute();
+		RBatch batch = client.createBatch();
+		Map<String, RFuture<T>> futures = new LinkedHashMap<>();
+		for (String key : missingKeyIndices.keySet()) {
+			futures.put(key, batch.<T>getBucket(key).getAsync());
+		}
+		batch.execute();
 
-			for (Map.Entry<String, RFuture<T>> entry : futures.entrySet()) {
-				String key = entry.getKey();
-				try {
-					T value = entry.getValue().get();
-					int index = keyIndexMap.get(key);
-					result.set(index, value);
-					if (value != null) {
-						cache.put(key, value);
-					}
-				} catch (Exception e) {
-					throw new RuntimeException("Failed to get value for key: " + key, e);
+		for (Map.Entry<String, RFuture<T>> entry : futures.entrySet()) {
+			String key = entry.getKey();
+			try {
+				T value = entry.getValue().getNow();
+				if (value != null) {
+					cache.put(key, value);
 				}
+				for (int idx : missingKeyIndices.get(key)) {
+					result.set(idx, value);
+				}
+			} catch (Exception e) {
+				throw new RuntimeException("Failed to get value for key: " + key, e);
 			}
 		}
-
 		return result;
 	}
 
-	public <T> Future<List<T>> multiGetAsync(CacheType cacheType, List<String> keys) {
-		List<String> list = new ArrayList<>(keys.size());
-		for (String key : keys) {
-			list.add(cacheType.key(key));
-		}
-		return multiGetAsync(list);
-	}
-
-	/** 
-	 * 异步批量获取方法
-	 * @param <T>
-	 * @param keys
-	 * @return
-	 */
-	public <T> Future<List<T>> multiGetAsync(List<String> keys) {
-		Promise<List<T>> promise = Promise.promise();
-		if (keys == null || keys.isEmpty()) {
-			promise.complete(Collections.emptyList());
-			return promise.future();
-		}
-
-		List<T> result = new ArrayList<>(Collections.nCopies(keys.size(), null));
-		List<String> missingKeys = new ArrayList<>();
-		Map<String, Integer> keyIndexMap = new HashMap<>();
-
-		// 先从本地缓存中获取
-		for (int i = 0; i < keys.size(); i++) {
-			String key = keys.get(i);
-			T value = (T) cache.getIfPresent(key);
-			if (value != null) {
-				result.set(i, value);
-			} else {
-				missingKeys.add(key);
-				keyIndexMap.put(key, i);
-			}
-		}
-
-		// 如果所有键都在本地缓存中找到，直接返回结果
-		if (missingKeys.isEmpty()) {
-			return Future.succeededFuture(result);
-		}
-
-		// 异步从Redis批量获取未命中的键
-		RBatch batch = redissonClient.createBatch();
-		Map<String, RFuture<T>> futures = new HashMap<>();
-
-		for (String key : missingKeys) {
-			futures.put(key, batch.<T>getBucket(key).getAsync());
-		}
-
-		RFuture<BatchResult<?>> batchFuture = batch.executeAsync();
-		batchFuture.whenComplete((batchResult, throwable) -> {
-			if (throwable != null) {
-				promise.fail(throwable);
-			} else {
-				for (Map.Entry<String, RFuture<T>> entry : futures.entrySet()) {
-					String key = entry.getKey();
-					T value = entry.getValue().getNow();
-					int index = keyIndexMap.get(key);
-					result.set(index, value);
-					if (value != null) {
-						cache.put(key, value);
-					}
-				}
-				promise.complete(result);
-			}
-		});
-
-		return promise.future();
-	}
 	/**
-	 * 检查key是否存在
-	 * @param key Redis键
-	 * @return true表示存在，false表示不存在
+	 * 检查远端 Redis 键是否存在。
+	 *
+	 * @param key Redis 键
+	 * @return true 表示存在
 	 */
-	public  boolean exists(String key) {
+	public boolean exists(String key) {
+		if (key == null) {
+			return false;
+		}
+		AsyncUtils.checkEventLoop();
+		RedissonClient client = redisson();
+		if (client == null) {
+			return false;
+		}
 		try {
-			RBucket<Object> bucket = redissonClient.getBucket(key);
+			RBucket<Object> bucket = client.getBucket(key);
 			return bucket.isExists();
 		} catch (Exception e) {
+			log.warn("exists check failed for key: {}", key, e);
 			return false;
 		}
 	}

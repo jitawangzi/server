@@ -9,8 +9,6 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledFuture;
 import java.util.stream.Collectors;
@@ -35,40 +33,24 @@ import cn.game.games.net.game.helper.PlayerSaveCoordinator;
 import cn.game.games.net.game.module.friend.FriendModule;
 import cn.game.games.net.game.module.player.OfflineScheduleTask;
 import cn.game.games.util.DAO;
+import cn.game.util.DateUtil;
 import cn.game.util.ai.annotation.AiExport;
 import io.vertx.core.Future;
 
-//@Component
 public class PlayerManager {
 	private static final Logger log = LoggerFactory.getLogger(PlayerManager.class);
-	private static final Logger loginlog = LoggerFactory.getLogger("loginLog");
 
-	// playerId => Player,在线玩家
-	private ConcurrentHashMap<Long, Player> id_players = new ConcurrentHashMap<>();
+	private final ConcurrentHashMap<Long, Player> id_players = new ConcurrentHashMap<>();
+	private final ConcurrentHashMap<Long, ForbidAccount> forbidAccounts = new ConcurrentHashMap<>();
+	private final ConcurrentHashMap<Long, List<OfflineScheduleTask>> runOfflineTaskMap = new ConcurrentHashMap<>();
 
-//	/** 缓存玩家在哪个服务器 */
-//	private Cache<Long, String> playerServers = CacheBuilder.newBuilder().maximumSize(8192)
-//			.expireAfterWrite(10, TimeUnit.MINUTES)
-//			.build();
-	// playerId => ForbidAccount 封禁的账号
-	private ConcurrentHashMap<Long, ForbidAccount> forbidAccounts = new ConcurrentHashMap<>();
-
-	//正在进行中的离线任务
-	private ConcurrentHashMap<Long,List<OfflineScheduleTask>> runOfflineTaskMap =  new ConcurrentHashMap<>();
-	
-//	private static PlayerManager instance;
-	private static PlayerManager instance = new PlayerManager();
+	private static final PlayerManager instance = new PlayerManager();
 
 	public static PlayerManager getInstance() {
-		return instance ; 
+		return instance;
 	}
 
-//	@PostConstruct
-//	private void init() {
-//		instance = this; // 静态代理初始化
-//	}
-
-	/** 初始化一些数据 */
+	/** 初始化封禁数据。 */
 	public void init2() {
 		initForbidAccount();
 	}
@@ -76,6 +58,7 @@ public class PlayerManager {
 	public void online(long playerId, String serverId) {
 		IdCache.getManager(DistributedObjectType.PLAYER).setServerId(playerId, serverId);
 	}
+
 	public void offline(long playerId) {
 		IdCache.getManager(DistributedObjectType.PLAYER).setServerId(playerId, "");
 	}
@@ -84,11 +67,6 @@ public class PlayerManager {
 		IdCache.getManager(DistributedObjectType.PLAYER).invalidateServerId(playerId);
 	}
 
-	/** 
-	 * 某玩家是否在线(全服范围内)
-	 * @param playerId
-	 * @return
-	 */
 	public boolean isOnline(long playerId) {
 		if (isOnlineInCurrentServer(playerId)) {
 			return true;
@@ -97,11 +75,6 @@ public class PlayerManager {
 		return !StringUtils.isEmpty(serverId);
 	}
 
-	/** 
-	 * 某玩家是否在其他服务器在线。 
-	 * @param playerId
-	 * @return
-	 */
 	public boolean isOnlineOtherServer(long playerId) {
 		if (isOnlineInCurrentServer(playerId)) {
 			return false;
@@ -110,120 +83,104 @@ public class PlayerManager {
 		return !StringUtils.isEmpty(serverId);
 	}
 
-	/** 
-	 * 当前服务器是否在线
-	 * @param playerId
-	 * @return 
-	 */
 	public boolean isOnlineInCurrentServer(long playerId) {
 		return getPlayer(playerId) != null;
 	}
 
-	/** 
-	 * 获取玩家当前所在服务器id，如果玩家不在线返回空字符串
-	 * @param playerId
-	 * @return
-	 */
 	public String getServerId(long playerId) {
 		return IdCache.getPlayerServerId(playerId);
 	}
 
-  public Future<SimplePlayer> getSimplePlayerFromRedisAsync(long playerId) {
-		return RedisLocalCache.getInstance().getAsync(CacheType.PLAYER_SIMPLE.key(playerId));
-  }
-
-	public Future<List<SimplePlayer>> batchGetSimplePlayerListFromRedisAsync(
-			List<Long> playerIdList) {
-		return  RedisLocalCache.getInstance().multiGetAsync(CacheType.PLAYER_SIMPLE, playerIdList.toArray(new Long[0]));
+	/**
+	 * 同步从二级缓存 / Redis 读取玩家简要信息。
+	 *
+	 * @param playerId 玩家 ID
+	 * @return 简要信息（不存在时为 null）
+	 */
+	public SimplePlayer getSimplePlayerFromRedis(long playerId) {
+		return RedisLocalCache.getInstance().get(CacheType.PLAYER_SIMPLE.key(playerId));
 	}
-  public CompletionStage<Map<Long, SimplePlayer>> batchGetSimplePlayerFromRedisAsync(
-      List<Long> playerIdList) {
-    List<String> pidKeys = new ArrayList<>();
-    playerIdList.forEach(
-        pid -> {
-          pidKeys.add(CacheType.PLAYER_SIMPLE.key(pid));
-        });
-	CompletableFuture<Map<Long, SimplePlayer>> future  = new CompletableFuture<>();
-    RedisLocalCache.getInstance()
-        .multiGetAsync(pidKeys.toArray(new String[0]))
-        .onSuccess(
-            list -> {
-              Map<Long, SimplePlayer> result = new HashMap<>();
-              list.forEach(
-                  data -> {
-                    SimplePlayer simplePlayer = (SimplePlayer) data;
-                    result.put(simplePlayer.id, simplePlayer);
-                  });
-			  future.complete(result);
-            })
-        .onFailure(
-            err -> {
-              err.printStackTrace();
-			  future.completeExceptionally(err);
-            });
-    return future;
-  }
+
+	/**
+	 * 同步批量读取玩家简要信息列表（保持与入参 ID 顺序一一对应）。
+	 *
+	 * @param playerIdList 玩家 ID 列表
+	 * @return 简要信息列表
+	 */
+	public List<SimplePlayer> batchGetSimplePlayerListFromRedis(List<Long> playerIdList) {
+		if (playerIdList == null || playerIdList.isEmpty()) {
+			return Collections.emptyList();
+		}
+		return RedisLocalCache.getInstance().multiGet(CacheType.PLAYER_SIMPLE, playerIdList);
+	}
+
+	/**
+	 * 同步批量读取玩家简要信息映射。
+	 *
+	 * @param playerIdList 玩家 ID 列表
+	 * @return playerId -> SimplePlayer 映射
+	 */
+	public Map<Long, SimplePlayer> batchGetSimplePlayerFromRedis(List<Long> playerIdList) {
+		List<SimplePlayer> list = batchGetSimplePlayerListFromRedis(playerIdList);
+		if (list.isEmpty()) {
+			return Collections.emptyMap();
+		}
+		Map<Long, SimplePlayer> result = new HashMap<>(list.size());
+		for (SimplePlayer simplePlayer : list) {
+			if (simplePlayer != null) {
+				result.put(simplePlayer.id, simplePlayer);
+			}
+		}
+		return result;
+	}
 
 	/** @param p 权威玩家；旧对象仍驻留时不得以新对象覆盖未决保存状态 */
 	public void initAdd(Player p) {
 		PlayerSaveCoordinator.shared().register(p.getPlayerId(), p, () -> {
 			Player previous = id_players.putIfAbsent(p.getPlayerId(), p);
-			if (previous != null && previous != p) { throw new IllegalStateException("玩家对象已存在: " + p.getPlayerId()); }
+			if (previous != null && previous != p) {
+				throw new IllegalStateException("玩家对象已存在: " + p.getPlayerId());
+			}
 		});
-		//取消玩家离线推送微信任务
 		delOfflineScheduleTask(p.getPlayerId());
 	}
 
-	/**
-	 * 获取指定角色id的角色数据
-	 * @param playerId
-	 * @return
-	 */
 	@AiExport
 	public Player getPlayer(long playerId) {
 		return id_players.get(playerId);
 	}
 
-	/**
-	 * 获取指定角色id的角色数据
-	 * 如果角色不在线，则从数据库中加载
-	 * @param playerId
-	 * @return
-	 */
 	public Future<Player> getPlayerAsync(long playerId) {
 		Player player = getPlayer(playerId);
 		if (player != null) {
 			return Future.succeededFuture(player);
 		}
-		// TODO 从数据库加载,后续清理
 		return PlayerHelper.loadPlayerFromDb(playerId);
 	}
-	/**
-	 * 判断某玩家在服务器是否有缓存数据
-	 * @param playerId
-	 * @return
-	 */
-	public boolean hasCache(long playerId) {
 
+	public boolean hasCache(long playerId) {
 		return getPlayer(playerId) != null;
 	}
 
-	/**
-	 * 获取在线角色人数
-	 */
 	public int getOnlineCount() {
 		return id_players.size();
 	}
 
 	/** @param id 玩家 ID，异步调用者必须改用带原对象身份的重载 @return 实际删除对象，保留时返回 null */
-	public Player deletePlayer(long id) { return deletePlayer(id_players.get(id)); }
+	public Player deletePlayer(long id) {
+		return deletePlayer(id_players.get(id));
+	}
 
 	/** @param expected 原玩家身份 @return 仅无未决或已观察脏状态且身份一致时删除 */
 	public Player deletePlayer(Player expected) {
-		if (expected == null) { return null; }
+		if (expected == null) {
+			return null;
+		}
 		boolean removed = PlayerSaveCoordinator.shared().release(expected.getPlayerId(), expected,
 				() -> id_players.remove(expected.getPlayerId(), expected));
-		if (!removed) { log.warn("保留玩家缓存：保存未决、已观察未保存状态或身份已变化 playerId={}", expected.getPlayerId()); }
+		if (!removed) {
+			log.warn("保留玩家缓存：保存未决、已观察未保存状态或身份已变化 playerId={}", expected.getPlayerId());
+		}
 		return removed ? expected : null;
 	}
 
@@ -235,94 +192,80 @@ public class PlayerManager {
 					|| player.getGameClient().getChannel() == null || player.getGameClient().getChannel().isClosed());
 		});
 	}
-	
+
 	@AiExport
 	public ConcurrentHashMap<Long, Player> getAllPlayer() {
-
 		return this.id_players;
 	}
 
-	public Future<List<SimplePlayer>> searchPlayersAsync(Player player) {
+	/**
+	 * 同步随机搜索推荐好友列表（在玩家虚拟线程中直接调用）。
+	 *
+	 * @param player 当前请求玩家
+	 * @return 过滤黑名单/已有好友并按最近离线排序后的最多 8 名推荐玩家
+	 */
+	public List<SimplePlayer> searchPlayers(Player player) {
 		FriendModule friendModule = player.getModule(FriendModule.class);
 		Set<Long> excludeIds = friendModule.excludeIds();
-		CompletionStage<Map<String, Long>> stage = PlayerNameManager
-				.getInstance()
-				.getRandomUsernameFromAll(20)
-				.thenCompose(names -> PlayerNameManager.getInstance().getPlayerIds(names));
-		Future<Map<String, Long>> future = Future.fromCompletionStage(stage);
-		Future<List<SimplePlayer>> playersFuture = future
-				.map(r -> r.values().stream().map(String::valueOf).toArray(String[]::new))
-				.compose(r -> RedisLocalCache.getInstance().multiGetAsync(CacheType.PLAYER_SIMPLE, r));
-		return playersFuture.map(r -> {
-			List<SimplePlayer> ret = new ArrayList<>();
+		Set<String> names = PlayerNameManager.getInstance().getRandomUsernameFromAll(20);
+		Map<String, Long> nameIdMap = PlayerNameManager.getInstance().getPlayerIds(names);
+		String[] idKeys = nameIdMap.values().stream().map(String::valueOf).toArray(String[]::new);
+		List<SimplePlayer> loaded = RedisLocalCache.getInstance().multiGet(CacheType.PLAYER_SIMPLE, idKeys);
 
-			for (SimplePlayer simplePlayer : r) {
-				if (simplePlayer == null) {
-					continue;
-				}
-				if (excludeIds.contains(simplePlayer.getId())) {
-					continue;
-				}
-				if (simplePlayer.getId() == player.getPlayerId()) {
-					continue;
-				}
-				ret.add(simplePlayer);
+		List<SimplePlayer> ret = new ArrayList<>();
+		for (SimplePlayer simplePlayer : loaded) {
+			if (simplePlayer == null) {
+				continue;
 			}
-			Collections.sort(ret, (a, b) -> {
-				return (int) (b.offlineTime - a.offlineTime);
-			});
-			List<SimplePlayer> subList = ret.subList(0, Math.min(ret.size(), 8));
-			// 设置本次刷新的记录
-			List<Long> idList = subList.stream().map(p -> p.getId()).collect(Collectors.toList());
-			friendModule.setLastRefreshPlayers(idList);
-			return subList;
-		});
+			if (excludeIds.contains(simplePlayer.getId())) {
+				continue;
+			}
+			if (simplePlayer.getId() == player.getPlayerId()) {
+				continue;
+			}
+			ret.add(simplePlayer);
+		}
+		ret.sort((a, b) -> Long.compare(b.offlineTime, a.offlineTime));
+		List<SimplePlayer> subList = new ArrayList<>(ret.subList(0, Math.min(ret.size(), 8)));
+		List<Long> idList = subList.stream().map(SimplePlayer::getId).collect(Collectors.toList());
+		friendModule.setLastRefreshPlayers(idList);
+		return subList;
 	}
-	
-	/**
-	 * 账号是否被封禁
-	 * @param playerId
-	 * @return
-	 */
+
 	public boolean isForbidAccount(long playerId) {
 		ForbidAccount forbidAccount = forbidAccounts.get(playerId);
-		return forbidAccount != null && forbidAccount.getUnblockTime().getTime() > System.currentTimeMillis() &&  ForbidAccount.isForbidLogin(forbidAccount.getType());
+		return forbidAccount != null
+				&& forbidAccount.getUnblockTime().getTime() > DateUtil.currentTimeMillis()
+				&& ForbidAccount.isForbidLogin(forbidAccount.getType());
 	}
 
-	public boolean isForbidChat(long pid){
+	public boolean isForbidChat(long pid) {
 		ForbidAccount forbidAccount = forbidAccounts.get(pid);
-		return forbidAccount != null && forbidAccount.getUnblockTime().getTime() > System.currentTimeMillis() &&  ForbidAccount.isForbidChat(forbidAccount.getType());
+		return forbidAccount != null
+				&& forbidAccount.getUnblockTime().getTime() > DateUtil.currentTimeMillis()
+				&& ForbidAccount.isForbidChat(forbidAccount.getType());
 	}
 
-	
-	/***
-	 * 初始化被封禁的账号
-	 */
+	@SuppressWarnings("unchecked")
 	private void initForbidAccount() {
-		// 查询所有封禁账号
-		List<ForbidAccount> forbidAccounts = (List<ForbidAccount>) DAO.executeSync(ForbidAccountMapper.class,
-				MapperConstant.selectAll);
-		
-		if (forbidAccounts == null) {
+		List<ForbidAccount> list = (List<ForbidAccount>) DAO.executeSync(ForbidAccountMapper.class, MapperConstant.selectAll);
+		if (list == null) {
 			return;
 		}
-		for (ForbidAccount account : forbidAccounts) {
+		for (ForbidAccount account : list) {
 			this.forbidAccounts.put(account.getPlayerId(), account);
 		}
 	}
 
-	/** 查询封号 */
 	public List<ForbidAccount> getForbidAccount() {
 		List<ForbidAccount> res = new ArrayList<>();
-		Date now = new Date();
-		Date unblockTime = null;
+		Date now = DateUtil.nowDateObj();
 		Iterator<Map.Entry<Long, ForbidAccount>> it = this.forbidAccounts.entrySet().iterator();
 
 		while (it.hasNext()) {
 			Map.Entry<Long, ForbidAccount> entry = it.next();
 			ForbidAccount account = entry.getValue();
-			unblockTime = account.getUnblockTime();
-			// 未到解封时间
+			Date unblockTime = account.getUnblockTime();
 			if (now.before(unblockTime)) {
 				res.add(account);
 				continue;
@@ -330,25 +273,15 @@ public class PlayerManager {
 			it.remove();
 			DAO.delete(account);
 		}
-		
 		return res;
 	}
 
-	/**
-	 * 封号
-	 * @param playerId
-	 * @param reason
-	 * @param unblockTime
-	 * @return 
-	 */
-	public ForbidAccount forbidAccount(long playerId, String reason, String unblockTime,int type) {
-		Date now = new Date();
+	public ForbidAccount forbidAccount(long playerId, String reason, String unblockTime, int type) {
+		Date now = DateUtil.nowDateObj();
 		Date unblock = new Date(Long.parseLong(unblockTime));
-		// 解封时间不合法
 		if (unblock.before(now)) {
 			return null;
 		}
-		// 本来已经封号
 		if (isForbidAccount(playerId)) {
 			ForbidAccount account = forbidAccounts.get(playerId);
 			account.setReason(reason);
@@ -357,19 +290,17 @@ public class PlayerManager {
 			account.update();
 			return account;
 		}
-		// 玩家在线
 		if (hasCache(playerId)) {
 			Player player = id_players.get(playerId);
 			PlayerHelper.submitRecovery(playerId, () -> GameClientManager.getInstance().logout(playerId, LogoutType.ForbidAccount))
-                    .onFailure(failure -> log.warn("封号退出保存失败 playerId={}", playerId, failure));
+					.onFailure(failure -> log.warn("封号退出保存失败 playerId={}", playerId, failure));
 			ForbidAccount insert = ForbidAccount.valueOf(player, reason, unblock);
 			insert.updateType(type);
 			DAO.insert(insert);
 			this.forbidAccounts.put(playerId, insert);
 			return insert;
 		}
-		
-		// 玩家不在线
+
 		try {
 			SimplePlayer p = RedisLocalCache.getInstance().get(CacheType.PLAYER_SIMPLE.key(playerId));
 			if (p == null) {
@@ -379,20 +310,13 @@ public class PlayerManager {
 			insert.updateType(type);
 			DAO.insert(insert);
 			this.forbidAccounts.put(playerId, insert);
-
 			return insert;
-
 		} catch (Exception e) {
-			e.printStackTrace();
+			log.error("forbidAccount offline load SimplePlayer error: playerId={}", playerId, e);
 			return null;
 		}
 	}
 
-	/**
-	 * 解封账号
-	 * @param playerId
-	 * @return
-	 */
 	public int unblockAccount(long playerId) {
 		ForbidAccount remove = this.forbidAccounts.remove(playerId);
 		if (remove != null) {
@@ -400,20 +324,11 @@ public class PlayerManager {
 		}
 		return 0;
 	}
-	
-	/**
-	 * 检查账号解封
-	 * 
-	 * @param playerId
-	 * @return 没有被封/到期解封成功 true ;被封且没有到解封时间  false 
-	 */
+
 	public boolean checkUnlock(long playerId) {
 		return !isForbidAccount(playerId);
-
 	}
-	/** 
-	 * 延长 player id锁
-	 */
+
 	@Deprecated
 	public void setPlayerServerId() {
 		Collection<Player> values = this.id_players.values();
@@ -421,28 +336,21 @@ public class PlayerManager {
 			RFuture<Void> setServerId = PlayerHelper.setServerId(player.getPlayerId());
 			setServerId.onComplete((v, throwable) -> {
 				if (throwable != null) {
-					log.error(player.getPlayerId() + " setServerId error ", throwable);
+					log.error("{} setServerId error ", player.getPlayerId(), throwable);
 				}
 			});
 		}
 	}
 
-	public void addOfflineScheduleTask(long pid,ScheduledFuture<?> task){
-		final List<OfflineScheduleTask> list;
-		if (runOfflineTaskMap.containsKey(pid)){
-			list = runOfflineTaskMap.get(pid);
-		} else {
-			list = new ArrayList<>();
-			runOfflineTaskMap.put(pid,list);
-		}
+	public void addOfflineScheduleTask(long pid, ScheduledFuture<?> task) {
+		List<OfflineScheduleTask> list = runOfflineTaskMap.computeIfAbsent(pid, k -> new ArrayList<>());
 		list.add(new OfflineScheduleTask(task));
 	}
 
-	public void delOfflineScheduleTask(long pid){
+	public void delOfflineScheduleTask(long pid) {
 		List<OfflineScheduleTask> taskList = runOfflineTaskMap.remove(pid);
-		if (taskList != null){
-			taskList.forEach(task ->{task.cancelTask();});
+		if (taskList != null) {
+			taskList.forEach(OfflineScheduleTask::cancelTask);
 		}
 	}
-
 }

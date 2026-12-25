@@ -380,17 +380,34 @@ public class RankService {
 	               .thenApply(entries -> convertToRankEntriesByStartRank(entries, startRank));
 	}
 	/**
-	 * 同步获取指定排名的玩家信息。
+	 * 按 1-based 名次同步获取指定排名的玩家信息，显式消除与按 {@code long playerId} 查询的重载歧义。
 	 *
-	 * @param serverId 服务器ID
+	 * @param serverId 服务器 ID
 	 * @param type 排行榜类型
-	 * @param rankId 排名
-	 * @return 玩家信息
+	 * @param rankId 排名（>= 1）
+	 * @return 排行条目，超界或为空时返回 null
+	 */
+	public RankEntry getRankEntryByRank(String serverId, RankType type, int rankId) {
+		return getRankEntry(serverId, type, rankId);
+	}
+
+	/**
+	 * 同步获取指定排名的玩家信息（1-based 排名，不存在时返回 null）。
+	 *
+	 * @param serverId 服务器 ID
+	 * @param type 排行榜类型
+	 * @param rankId 排名（>= 1）
+	 * @return 排行条目，超界或为空时返回 null
 	 */
 	public RankEntry getRankEntry(String serverId, RankType type, int rankId) {
+		if (rankId < 1) {
+			return null;
+		}
 		RScoredSortedSet<Long> rank = getRankSet(serverId, type);
-		return convertToRankEntries(rank.entryRangeReversed(rankId-1, rankId-1) , 1, 1).get(0);
+		List<RankEntry> list = convertToRankEntries(rank.entryRangeReversed(rankId - 1, rankId - 1), rankId);
+		return list.isEmpty() ? null : list.get(0);
 	}
+
 	/**
 	 * 异步获取指定排名的玩家信息。
 	 *
@@ -399,28 +416,40 @@ public class RankService {
 	 * @param rankId 排名
 	 * @return 异步操作的Future，包含指定排名的玩家信息
 	 */
-	public CompletionStage <RankEntry> getRankEntryAsync(String serverId, RankType type, int rankId) {
+	public CompletionStage<RankEntry> getRankEntryAsync(String serverId, RankType type, int rankId) {
 		RScoredSortedSet<Long> rank = getRankSet(serverId, type);
-		return rank.entryRangeReversedAsync(rankId-1, rankId-1).thenApply(
-				entrys ->
-						convertToRankEntries(entrys , rankId)).thenApply(
-								list -> list.get(0));
+		return rank.entryRangeReversedAsync(rankId - 1, rankId - 1)
+				.thenApply(entrys -> convertToRankEntries(entrys, rankId))
+				.thenApply(list -> list.isEmpty() ? null : list.get(0));
 	}
+
 	/**
-	 * 同步获取排行榜的最后一个玩家信息。
+	 * 同步获取排行榜末尾最多 N 名玩家信息（保持真实名次）。
 	 *
-	 * @param serverId 服务器ID
+	 * @param serverId 服务器 ID
 	 * @param type 排行榜类型
-	 * @return 最后一个玩家信息
+	 * @param n 期望数量
+	 * @return 末尾排行条目列表
 	 */
-	public List<RankEntry> getLastN(String serverId, RankType type,int n) {
+	public List<RankEntry> getLastN(String serverId, RankType type, int n) {
+		if (n <= 0) {
+			return Collections.emptyList();
+		}
 		RScoredSortedSet<Long> rank = getRankSet(serverId, type);
 		int size = rank.size();
-		if(size<=n) {
-			n=size  ;
+		if (size <= 0) {
+			return Collections.emptyList();
 		}
-		Collection<ScoredEntry<Long>> entrys = rank.entryRangeReversed(size-n-1,  size-1);
-		return convertToRankEntries(entrys, 1, n);
+		int actualN = Math.min(n, size);
+		int startIndex = size - actualN;
+		int endIndex = size - 1;
+		Collection<ScoredEntry<Long>> entries = rank.entryRangeReversed(startIndex, endIndex);
+		List<RankEntry> rankEntries = new ArrayList<>(entries.size());
+		int rankBegin = startIndex + 1;
+		for (ScoredEntry<Long> entry : entries) {
+			rankEntries.add(new RankEntry(rankBegin++, entry.getValue(), (long) entry.getScore().doubleValue()));
+		}
+		return rankEntries;
 	}
 	/**
 	 * 异步获取排行榜的最后N个玩家信息（排名最低的玩家）。
@@ -468,22 +497,33 @@ public class RankService {
 	 * @return 指定页面的玩家排行信息列表
 	 */
 	public List<RankEntry> getPage(String serverId, RankType rankType, int page, int pageSize) {
-		RScoredSortedSet<Long> rank = getRankSet(serverId,rankType);
+		return getPage(getKey(serverId, rankType), page, pageSize);
+	}
+
+	public List<RankEntry> getPage(String rankKey, int page, int pageSize) {
+		RScoredSortedSet<Long> rank = getRankSet(rankKey);
 		int start = (page - 1) * pageSize;
 		int end = start + pageSize - 1;
 		Collection<ScoredEntry<Long>> players = rank.entryRangeReversed(start, end);
 		return convertToRankEntries(players, page, pageSize);
 	}
 
-
+	/**
+	 * 同步获取排行榜总条目数。
+	 *
+	 * @param serverId 服务器 ID
+	 * @param type 排行榜类型
+	 * @return 条目总数
+	 */
+	public int getRankSize(String serverId, RankType type) {
+		RScoredSortedSet<Long> rank = getRankSet(serverId, type);
+		return rank.size();
+	}
 
 	/**
-	 * 获取排行榜的总数据量
-	 * @param serverId 服务器ID
-	 * @param type 排行榜类型
-	 * @return 排行榜数据量
+	 * 异步获取排行榜总条目数。
 	 */
-	public CompletionStage<Integer> getRankSizeAsync(String serverId, RankType type){
+	public CompletionStage<Integer> getRankSizeAsync(String serverId, RankType type) {
 		RScoredSortedSet<Long> rank = getRankSet(serverId, type);
 		return rank.sizeAsync();
 	}
@@ -491,23 +531,15 @@ public class RankService {
 	private RScoredSortedSet<Long> getRankSet(String serverId, RankType type) {
 		return getRankSet(getKey(serverId, type));
 	}
+
 	private RScoredSortedSet<Long> getRankSet(String rankKey) {
-		RScoredSortedSet<Long> rank = RedisUtil.getRedis().getScoredSortedSet(rankKey, LongCodec.INSTANCE);
-		return rank;
+		return RedisUtil.getRedis().getScoredSortedSet(rankKey, LongCodec.INSTANCE);
 	}
 
-	/**
-	 * 异步获取排行榜的指定页面。
-	 *
-	 * @param serverId 服务器ID
-	 * @param type 排行榜类型
-	 * @param page 页码
-	 * @param pageSize 每页大小
-	 * @return 异步操作的Future，包含指定页面的玩家RankEntry集合
-	 */
 	public CompletionStage<List<RankEntry>> getPageAsync(String serverId, RankType type, int page, int pageSize) {
 		return getPageAsync(getKey(serverId, type), page, pageSize);
 	}
+
 	public CompletionStage<List<RankEntry>> getPageAsync(String rankKey, int page, int pageSize) {
 		RScoredSortedSet<Long> rank = getRankSet(rankKey);
 		int start = (page - 1) * pageSize;
@@ -515,114 +547,76 @@ public class RankService {
 		return rank.entryRangeReversedAsync(start, end).thenApply(players -> convertToRankEntries(players, page, pageSize));
 	}
 
-	/**
-	 * 同步获取玩家在排行榜中的排名。
-	 *
-	 * @param serverId 服务器ID
-	 * @param type 排行榜类型
-	 * @param playerId 玩家ID
-	 * @return 玩家的排名，如果不在排行榜中返回-1
-	 */
 	public int getRank(String serverId, RankType type, long playerId) {
-		RScoredSortedSet<Long> rank = getRankSet(serverId, type);
+		return getRank(getKey(serverId, type), playerId);
+	}
+
+	public int getRank(String rankKey, long playerId) {
+		RScoredSortedSet<Long> rank = getRankSet(rankKey);
 		Integer playerRank = rank.revRank(playerId);
 		return playerRank != null ? playerRank + 1 : -1;
 	}
 
-	/**
-	 * 异步获取玩家在排行榜中的排名。
-	 *
-	 * @param serverId 服务器ID
-	 * @param type 排行榜类型
-	 * @param playerId 玩家ID
-	 * @return 异步操作的Future，包含玩家的排名
-	 */
 	public CompletionStage<Integer> getRankAsync(String serverId, RankType type, long playerId) {
-		return getRankAsync(getKey(serverId, type), playerId); 
+		return getRankAsync(getKey(serverId, type), playerId);
 	}
+
 	public CompletionStage<Integer> getRankAsync(String rankKey, long playerId) {
 		RScoredSortedSet<Long> rank = getRankSet(rankKey);
 		return rank.revRankAsync(playerId).thenApply(r -> r != null ? r + 1 : -1);
 	}
 
-	/**
-	 * 异步获取某人的当前排行分数
-	 * @param serverId
-	 * @param type
-	 * @param playerId
-	 * @return
-	 */
 	public CompletionStage<Long> getScoreAsync(String serverId, RankType type, long playerId) {
-		return getScoreAsync(getKey(serverId, type), playerId); 
+		return getScoreAsync(getKey(serverId, type), playerId);
 	}
+
 	public CompletionStage<Long> getScoreAsync(String rankKey, long playerId) {
 		RScoredSortedSet<Long> rank = getRankSet(rankKey);
 		return rank.getScoreAsync(playerId).thenApply(score -> score == null ? 0 : (long) score.doubleValue());
 	}
 
-	/**
-	 * 获取某人的当前排行分数
-	 * @param serverId
-	 * @param type
-	 * @param playerId
-	 * @return
-	 */
 	public long getScore(String serverId, RankType type, long playerId) {
-		RScoredSortedSet<Long> rank = getRankSet(serverId, type);
-		Double score = rank.getScore(playerId);
-		return score != null ? score.longValue() : 0;
+		return getScore(getKey(serverId, type), playerId);
 	}
 
-	/**
-	 * 异步获取某人的当前排行数据
-	 * @param serverId
-	 * @param type
-	 * @param playerId
-	 * @return
-	 */
-	public CompletionStage<RankEntry> getRankEntryAsync(String serverId, RankType type, long playerId) {
-		return getRankEntryAsync(getKey(serverId, type), playerId); 
+	public long getScore(String rankKey, long playerId) {
+		RScoredSortedSet<Long> rank = getRankSet(rankKey);
+		Double score = rank.getScore(playerId);
+		return score != null ? score.longValue() : 0L;
 	}
+
+	public CompletionStage<RankEntry> getRankEntryAsync(String serverId, RankType type, long playerId) {
+		return getRankEntryAsync(getKey(serverId, type), playerId);
+	}
+
 	public CompletionStage<RankEntry> getRankEntryAsync(String rankKey, long playerId) {
 		CompletionStage<Long> scoreAsync = getScoreAsync(rankKey, playerId);
 		CompletionStage<Integer> rankAsync = getRankAsync(rankKey, playerId);
 		return scoreAsync.thenCombine(rankAsync, (score, rank) -> new RankEntry(rank, playerId, score));
 	}
 
-	/**
-	 * 获取某人的当前排行分数
-	 * @param serverId
-	 * @param type
-	 * @param playerId
-	 * @return
-	 */
 	public RankEntry getRankEntry(String serverId, RankType type, long playerId) {
-		long score = getScore(serverId, type, playerId);
-		int rank = getRank(serverId, type, playerId);
+		return getRankEntry(getKey(serverId, type), playerId);
+	}
+
+	public RankEntry getRankEntry(String rankKey, long playerId) {
+		long score = getScore(rankKey, playerId);
+		int rank = getRank(rankKey, playerId);
 		return new RankEntry(rank, playerId, score);
 	}
 
-	/**
-	 * 删除某个排行榜
-	 *
-	 * @param type 排行榜类型
-	 * @return 异步操作的Future
-	 */
 	public void removeRank(RankType type) {
 		String[] serverIds = ServerHelper.getServerIds();
-		for (int i = 0; i < serverIds.length; i++) {
-			String serverId = serverIds[i];
-			String key = getKey(serverId, type);
-			RedisUtil.delete(key);
+		for (String serverId : serverIds) {
+			RedisUtil.delete(getKey(serverId, type));
 		}
 	}
 
-	/**
-	 * 异步删除某个排行榜
-	 *
-	 * @param type 排行榜类型
-	 * @return 异步操作的Future
-	 */
+	public boolean removeRank(RankType type, String serverId, long targetId) {
+		RScoredSortedSet<Long> rank = getRankSet(serverId, type);
+		return rank.remove(targetId);
+	}
+
 	public CompletableFuture<Void> removeRankAsync(RankType type) {
 		String[] serverIds = ServerHelper.getServerIds();
 		CompletableFuture<Boolean>[] futures = new CompletableFuture[serverIds.length];
@@ -635,141 +629,98 @@ public class RankService {
 
 	public CompletableFuture<Boolean> removeRankAsync(RankType type, String serverId) {
 		String key = getKey(serverId, type);
-
 		RFuture<Boolean> rank = RedisUtil.deleteAsync(key);
 		return rank.toCompletableFuture();
 	}
 
-	/**
-	 * 异步从排行榜中移除玩家。
-	 * @param type 排行榜类型
-	 * @param serverId 服务器ID 
-	 * @param targetId 目标ID
-	 * @return
-	 */
 	public RFuture<Boolean> removeRankAsync(RankType type, String serverId, long targetId) {
 		RScoredSortedSet<Long> rank = getRankSet(serverId, type);
 		return rank.removeAsync(targetId);
 	}
 
-	/**
-	 * 把一个玩家从所有排行榜中移除
-	 * @param playerId
-	 * @return
-	 */
-	public void removeRankAsync(long playerId) {
-		PlayerHelper.getServerIdAsync(playerId).map(serverId -> {
-			for (RankType rankType : RankType.values()) {
-				removeRankAsync(rankType, serverId, playerId);
+	public void removeRank(long playerId) {
+		try {
+			String serverId = PlayerHelper.getServerId(playerId);
+			if (serverId == null) {
+				return;
 			}
-			return null;
-		}).onFailure(e -> {
-			log.error("removeRankAsync error " + playerId, e);
-		});
+			for (RankType rankType : RankType.values()) {
+				removeRank(rankType, serverId, playerId);
+			}
+		} catch (Exception e) {
+			log.error("removeRank error playerId={}", playerId, e);
+		}
 	}
 
-	/**
-	 * 转成自定义的RankEntry对象,不包含排名。
-	 * @param entrys 排行数据
-	 * @return 自定义的RankEntry
-	 */
+	public void removeRankAsync(long playerId) {
+		removeRank(playerId);
+	}
+
 	public List<RankEntry> convertToRankEntriesWithoutRank(Collection<ScoredEntry<Long>> entrys) {
 		return entrys.stream().map(entry -> new RankEntry(0, entry.getValue(), (long) entry.getScore().doubleValue())).collect(Collectors.toList());
 	}
 
-	/**
-	 * 转成自定义的RankEntry对象
-	 * @param entrys
-	 * @param page
-	 * @param pageSize
-	 * @return
-	 */
 	public List<RankEntry> convertToRankEntries(Collection<ScoredEntry<Long>> entrys, int page, int pageSize) {
-		int rankOffset = (page - 1) * pageSize; // 计算当前页的排名偏移
+		int rankOffset = (page - 1) * pageSize;
 		List<RankEntry> rankEntries = new ArrayList<>();
-		int rank = rankOffset + 1; // 从当前页的起始排名开始
+		int rank = rankOffset + 1;
 		for (ScoredEntry<Long> entry : entrys) {
 			rankEntries.add(new RankEntry(rank++, entry.getValue(), (long) entry.getScore().doubleValue()));
 		}
 		return rankEntries;
 	}
-	/**
-	 * 转成自定义 制定名次的的RankEntry对象
-	 * @param entrys
-	 */
-	public List<RankEntry> convertToRankEntries(Collection<ScoredEntry<Long>> entrys,int rankId) {
+
+	public List<RankEntry> convertToRankEntries(Collection<ScoredEntry<Long>> entrys, int rankId) {
 		List<RankEntry> rankEntries = new ArrayList<>();
 		for (ScoredEntry<Long> entry : entrys) {
 			rankEntries.add(new RankEntry(rankId, entry.getValue(), (long) entry.getScore().doubleValue()));
 		}
 		return rankEntries;
 	}
-	/**
-	 * RankEntry 类型转成PlayerRank类型
-	 * @param entryAsync
-	 * @return
-	 */
-	public CompletionStage<List<PlayerRank>> convertToPlayerRankEntries(CompletionStage<List<RankEntry>> entryAsync) {
-		CompletionStage<List<PlayerRank>> playerRankAsync = entryAsync.thenCompose(rankEntries -> {
-			String[] playerIds = rankEntries.stream().map(RankEntry::getId).map(String::valueOf).toArray(String[]::new);
-			Future<List<SimplePlayer>> ret = RedisLocalCache.getInstance().multiGetAsync(CacheType.PLAYER_SIMPLE, playerIds);
-			return ret.toCompletionStage().thenApply(simplePlayers -> {
-				List<PlayerRank> retList = new ArrayList<>();
-				for (int i = 0; i < rankEntries.size(); i++) {
-					RankEntry rankEntry = rankEntries.get(i);
-					SimplePlayer simplePlayer = simplePlayers.get(i);
-					retList.add(new PlayerRank(rankEntry, simplePlayer));
-				}
-				return retList;
-			});
-		});
-		return playerRankAsync;
-	}
-	public CompletionStage<List<GuildRank>> convertToGuildRankEntries(CompletionStage<List<RankEntry>> entryAsync) {
-		CompletionStage<List<GuildRank>> rankAsync = entryAsync.thenCompose(rankEntries -> {
-			String[] ids = rankEntries.stream().map(RankEntry::getId).map(String::valueOf).toArray(String[]::new);
-			Future<List<SimpleGuild>> ret = RedisLocalCache.getInstance().multiGetAsync(CacheType.ZONG_MEN_SIMPLE_DATA, ids);
-			return ret.toCompletionStage().thenApply(simpleGuilds -> {
-				List<GuildRank> retList = new ArrayList<>();
-				for (int i = 0; i < rankEntries.size(); i++) {
-					RankEntry rankEntry = rankEntries.get(i);
-					SimpleGuild simpleGuild = simpleGuilds.get(i);
-					retList.add(new GuildRank(rankEntry, simpleGuild));
-				}
-				return retList;
-			});
-		});
-		return rankAsync;
-	}
-	public CompletionStage<PlayerRank> convertToPlayerRankEntry(CompletionStage<RankEntry> entryAsync) {
-		CompletionStage<PlayerRank> playerRankAsync = entryAsync.thenCompose(rankEntry -> {
-			Future<SimplePlayer> ret = RedisLocalCache.getInstance().getAsync(CacheType.PLAYER_SIMPLE.key(rankEntry.getId()));
-			return ret.toCompletionStage().thenApply(simplePlayer -> {
-				return new PlayerRank(rankEntry, simplePlayer); 
-			});
-		});
-		return playerRankAsync;
-	}
-	public CompletionStage<GuildRank> convertToGuildRankEntry(CompletionStage<RankEntry> entryAsync) {
-		CompletionStage<GuildRank> rankAsync = entryAsync.thenCompose(rankEntry -> {
-			Future<SimpleGuild> ret = RedisLocalCache.getInstance().getAsync(CacheType.ZONG_MEN_SIMPLE_DATA.key(rankEntry.getId()));
-			return ret.toCompletionStage().thenApply(simpleGuild -> {
-				return new GuildRank(rankEntry, simpleGuild); 
-			});
-		});
-		return rankAsync;
+
+	public List<PlayerRank> convertToPlayerRankEntries(List<RankEntry> rankEntries) {
+		if (rankEntries == null || rankEntries.isEmpty()) {
+			return Collections.emptyList();
+		}
+		String[] playerIds = rankEntries.stream().map(RankEntry::getId).map(String::valueOf).toArray(String[]::new);
+		List<SimplePlayer> simplePlayers = RedisLocalCache.getInstance().multiGet(CacheType.PLAYER_SIMPLE, playerIds);
+		List<PlayerRank> retList = new ArrayList<>(rankEntries.size());
+		for (int i = 0; i < rankEntries.size(); i++) {
+			SimplePlayer sp = i < simplePlayers.size() ? simplePlayers.get(i) : null;
+			retList.add(new PlayerRank(rankEntries.get(i), sp));
+		}
+		return retList;
 	}
 
-	/**
-	 *
-	 * 根据分数查找符合条件的玩家id
-	 * @param serverId
-	 * @param type
-	 * @param scoreStart
-	 * @param scoreEnd
-	 * @param count 查找数量
-	 * @return
-	 */
+	public List<GuildRank> convertToGuildRankEntries(List<RankEntry> rankEntries) {
+		if (rankEntries == null || rankEntries.isEmpty()) {
+			return Collections.emptyList();
+		}
+		String[] ids = rankEntries.stream().map(RankEntry::getId).map(String::valueOf).toArray(String[]::new);
+		List<SimpleGuild> simpleGuilds = RedisLocalCache.getInstance().multiGet(CacheType.ZONG_MEN_SIMPLE_DATA, ids);
+		List<GuildRank> retList = new ArrayList<>(rankEntries.size());
+		for (int i = 0; i < rankEntries.size(); i++) {
+			SimpleGuild sg = i < simpleGuilds.size() ? simpleGuilds.get(i) : null;
+			retList.add(new GuildRank(rankEntries.get(i), sg));
+		}
+		return retList;
+	}
+
+	public PlayerRank convertToPlayerRankEntry(RankEntry rankEntry) {
+		SimplePlayer simplePlayer = RedisLocalCache.getInstance().get(CacheType.PLAYER_SIMPLE.key(rankEntry.getId()));
+		return new PlayerRank(rankEntry, simplePlayer);
+	}
+
+	public GuildRank convertToGuildRankEntry(RankEntry rankEntry) {
+		SimpleGuild simpleGuild = RedisLocalCache.getInstance().get(CacheType.ZONG_MEN_SIMPLE_DATA.key(rankEntry.getId()));
+		return new GuildRank(rankEntry, simpleGuild);
+	}
+
+	public Collection<Long> searchRankEntryByScore(String serverId, RankType type, long scoreStart, long scoreEnd, int count) {
+		RScoredSortedSet<Long> scoredSortedSet = getRankSet(serverId, type);
+		return scoredSortedSet.valueRange(scoreStart, true, scoreEnd, true, 0, count);
+	}
+
 	public CompletionStage<Collection<Long>> searchRankEntryByScoreAsync(String serverId, RankType type, long scoreStart, long scoreEnd, int count) {
 		RScoredSortedSet<Long> scoredSortedSet = getRankSet(serverId, type);
 		return scoredSortedSet.valueRangeAsync(scoreStart, true, scoreEnd, true, 0, count);
@@ -861,26 +812,21 @@ public class RankService {
 				long start=DateUtil.currentTimeMillis();
 				long end = DateUtil.addWeekBeginTimer(1);
 				for (String serverId : serverIds) {
-					List<MailRankInfo> playerRank = new ArrayList<>();
-					CompletionStage<List<BaseMsg.PlayerRankInfo>> rankPagePlayerInfos = RankHelper.getRankPagePlayerInfos(serverId, RankType.DaShengLeiTaiSeason, 1, 5);
-
-					rankPagePlayerInfos.thenCompose(r -> {
-						r.forEach(p -> {
+					try {
+						List<MailRankInfo> playerRank = new ArrayList<>();
+						List<BaseMsg.PlayerRankInfo> rankPagePlayerInfos = RankHelper.getRankPagePlayerInfos(serverId, RankType.DaShengLeiTaiSeason, 1, 5);
+						for (BaseMsg.PlayerRankInfo p : rankPagePlayerInfos) {
 							playerRank.add(new MailRankInfo(p.getPlayer().getName(), p.getRank(), p.getPlayer().getFigure(), p.getPlayer().getId()));
-						});
+						}
 						String content = JsonUtil.toJsonStringWithType(playerRank);
 						MailHelper.addGlobalGmMail(content, serverId, start, end, (byte) MailType.DASHENG_XUN_SHAN.getValue());
 						log.info("removeRank1 serverId:{}", serverId);
-						CompletableFuture<Void> removeRankFuture = removeRankAsync(RankType.DaShengLeiTaiSeason,serverId)
-								.thenCompose(v -> {return removeRankAsync(RankType.DaShengLeiTaiDay,serverId);}).thenCompose(
-										v -> {return setNpcToRankTest(serverId);}
-								);
-						return removeRankFuture;
-					}).exceptionally(t -> {
-						log.error("setNpcToRankTest failed: serverId={}, rankType={}", serverId, rankType);
-						log.error("e:" ,t);
-						return null;
-					});
+						RedisUtil.delete(getKey(serverId, RankType.DaShengLeiTaiSeason));
+						RedisUtil.delete(getKey(serverId, RankType.DaShengLeiTaiDay));
+						setNpcToRankTest(serverId).toCompletableFuture().join();
+					} catch (Throwable t) {
+						log.error("setNpcToRankTest failed: serverId={}, rankType={}", serverId, rankType, t);
+					}
 				}
 			}else {
 				removeRank(rankType);
@@ -1002,12 +948,13 @@ public class RankService {
 					rankContent.append(rankEntry.getId()).append(",");
 					scoreContent.append(rankEntry.getScore()).append(",");
 					List<Goods> goods = PlayerHelper.randomReward(rankStageConfig.Reward);
-					return MailHelper.sendMail(rankEntry.getId(), rankConfig.RewardMailId, goods, false).onSuccess(v -> {
+					if (MailHelper.sendMail(rankEntry.getId(), rankConfig.RewardMailId, goods, false)) {
 						totalProcessCount.incrementAndGet();
-					}).onFailure(e -> {
+					} else {
 						log.error("serverId[{}]rankId[{}] playerId[{}]rank[{}] rank reward mail error", serverId, rankId,
-								rankEntry.getId(), rankEntry.getRank(), e);
-					}).toCompletionStage().toCompletableFuture();
+								rankEntry.getId(), rankEntry.getRank());
+					}
+					return CompletableFuture.completedFuture(null);
 				}, true).onFailure(e -> {
 					log.error("processBatchAsync rank reward error serverId[{}]rankId[{}] exception[{}]", serverId, rankId, e);
 				}).onComplete(v -> {

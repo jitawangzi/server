@@ -1,13 +1,10 @@
 package cn.game.games.net.game.module.guild;
 
-import cn.game.core.util.AsyncUtils;
 import cn.game.games.net.cross.guild.dto.GuildSettingRequest;
 import cn.game.games.net.game.helper.PlayerWriteGuard;
 import cn.game.util.DateUtil;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionStage;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.apache.commons.lang3.StringUtils;
@@ -396,8 +393,7 @@ public class GuildHandler extends GameBaseHandler {
         }
         // 非法字符串检测
         for (String str : checkStrs) {
-            Boolean ok = AsyncUtils.await(PlayerHelper.checkContextData(player, str));
-            if (Boolean.FALSE.equals(ok)) {
+            if (!PlayerHelper.checkContextDataSync(player, str)) {
                 client.sendProtocol(res.build(), ErrorMsgEnum.we_chat_context_check_fail.ID);
                 return;
             }
@@ -452,7 +448,7 @@ public class GuildHandler extends GameBaseHandler {
             module.setDisbandCount(module.getDisbandCount() + 1);
             // 第二次及后续解散时，宗主需要1小时才可加入其它公会（GuildSuzerainCD）；
             if (module.getDisbandCount() > 1) {
-                module.setNextJoinTimer(System.currentTimeMillis() + GlobalConst.GuildSuzerainCD * 1000);
+                module.setNextJoinTimer(DateUtil.currentTimeMillis() + GlobalConst.GuildSuzerainCD * 1000L);
             }
             GameLogger.guildDisband(player, guildId, guildName);
             client.sendProtocol(res.build());
@@ -536,8 +532,7 @@ public class GuildHandler extends GameBaseHandler {
 
         // 非法字符串检测
         for (String str : checkStrs) {
-            Boolean ok = AsyncUtils.await(PlayerHelper.checkContextData(player, str));
-            if (Boolean.FALSE.equals(ok)) {
+            if (!PlayerHelper.checkContextDataSync(player, str)) {
                 client.sendProtocol(res.build(), ErrorMsgEnum.we_chat_context_check_fail.ID);
                 return;
             }
@@ -585,42 +580,32 @@ public class GuildHandler extends GameBaseHandler {
         Player player = PlayerManager.getInstance().getPlayer(client.getPlayerId());
         RankType rankType = RankType.Guild;
         res.setPage(page);
-        // 公会总数
-        CompletionStage<Integer> rankSizeStage = RankService.getInstance().getRankSizeAsync(player.getServerId(), rankType);
-        // 查询指定页码的战斗力公会数据
-        CompletionStage<List<RankEntry>> guildListStage = RankService.getInstance().getTopNAsync(player.getServerId(), rankType, 30);
-        // 获取公会 simpleGuild 列表
-        guildListStage.thenCombine(rankSizeStage, (guildRankList, rankSize) -> {
+        try {
+            int rankSize = RankService.getInstance().getRankSize(player.getServerId(), rankType);
+            List<RankEntry> guildRankList = RankService.getInstance().getTopN(player.getServerId(), rankType, 30);
             List<Long> guildIdList = guildRankList.stream().map(RankEntry::getId).collect(Collectors.toList());
-            GuildHelper.getSimpleGuildListAsync(guildIdList).thenAccept(list -> {
-                int readRankSize = rankSize;
-                if (list != null) {
-                    int i = 0;
-                    for (Object simpleGuild : list) {
-                        if (simpleGuild != null) {
-                            i++;
-                            res.addGuildList(((SimpleGuild) simpleGuild).toProto());
-                        } else {
-                            readRankSize--;
-                        }
-                        if (i >= 20) {
-                            break;
-                        }
+            List<SimpleGuild> list = GuildHelper.getSimpleGuildList(guildIdList);
+            int readRankSize = rankSize;
+            if (list != null) {
+                int i = 0;
+                for (SimpleGuild simpleGuild : list) {
+                    if (simpleGuild != null) {
+                        i++;
+                        res.addGuildList(simpleGuild.toProto());
+                    } else {
+                        readRankSize--;
+                    }
+                    if (i >= 20) {
+                        break;
                     }
                 }
-                res.setTotal(readRankSize);
-                client.sendProtocol(res.build());
-            }).exceptionally(err -> {
-                client.sendProtocol(res.build(), ErrorMsgEnum.unknown.getId());
-                err.printStackTrace();
-                return null;
-            });
-            return null;
-        }).exceptionally(err -> {
+            }
+            res.setTotal(readRankSize);
+            client.sendProtocol(res.build());
+        } catch (Exception err) {
+            log.error("guildList query failed: playerId={}", player.getPlayerId(), err);
             client.sendProtocol(res.build(), ErrorMsgEnum.unknown.getId());
-            err.printStackTrace();
-            return null;
-        });
+        }
     }
 
     /**
@@ -755,11 +740,9 @@ public class GuildHandler extends GameBaseHandler {
             client.sendProtocol(defaultInstance, ErrorMsgEnum.request_parameter_error.ID);
             return;
         }
-        CompletionStage<GuildRankList> rankInfo = RankHelper.getGuildRankList(player, page, pageSize);
-        rankInfo.thenAccept(r -> {
-            resp.setRankList(r);
-            client.sendProtocol(resp.build());
-        }).exceptionally(player::handleFailFunction);
+        GuildRankList rankInfo = RankHelper.getGuildRankList(player, page, pageSize);
+        resp.setRankList(rankInfo);
+        client.sendProtocol(resp.build());
     }
 
     public static Future<GuildCallbackMsg> sendMsgToGuildServer(long guildId, Player player, Message req, String... params) {

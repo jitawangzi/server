@@ -1,20 +1,23 @@
 package cn.game.games.net.game.remote;
 
-import cn.game.games.net.game.helper.PlayerWriteGuard;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionStage;
 
-import cn.game.games.core.log.GameSSLogger;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
+
+import com.fasterxml.jackson.core.type.TypeReference;
 
 import cn.game.core.base.ServerContext;
 import cn.game.core.cache.id.DistributedObjectType;
 import cn.game.core.cache.id.IdCache;
 import cn.game.core.exception.LogicException;
+import cn.game.core.execute.MailboxProcessor;
 import cn.game.core.net.remote.ServerStatus;
+import cn.game.core.util.AsyncUtils;
 import cn.game.games.cache.entity.EquiptowerHelp;
 import cn.game.games.cache.entity.Friend;
 import cn.game.games.cache.entity.Item;
@@ -22,13 +25,14 @@ import cn.game.games.cache.entity.Mail;
 import cn.game.games.cache.entity.Player;
 import cn.game.games.core.GoodsModule;
 import cn.game.games.core.SimplePlayer;
+import cn.game.games.core.log.GameSSLogger;
 import cn.game.games.net.game.gm.hotupdate.CodeHotUpdateManager;
 import cn.game.games.net.game.gm.repair.patch.HotRepairPatchBundle;
 import cn.game.games.net.game.gm.repair.patch.HotRepairPatchRegistry;
-import com.fasterxml.jackson.core.type.TypeReference;
 import cn.game.games.net.game.helper.FriendHelper;
 import cn.game.games.net.game.helper.MailHelper;
 import cn.game.games.net.game.helper.PlayerHelper;
+import cn.game.games.net.game.helper.PlayerWriteGuard;
 import cn.game.games.net.game.manager.GameClientManager;
 import cn.game.games.net.game.manager.PlayerManager;
 import cn.game.games.net.game.manager.PlayerNameManager;
@@ -39,39 +43,54 @@ import cn.game.protocol.manual.DungeonTypeEnum;
 import cn.game.protocol.manual.ErrorMsgEnum;
 import cn.game.protocol.manual.OpType;
 import cn.game.util.JsonUtil;
-import io.vertx.codegen.annotations.Nullable;
 import io.vertx.core.Future;
 import io.vertx.core.Promise;
 
 @Component
 public class GameServerImpl implements GameServerInterface {
+	private static final Logger log = LoggerFactory.getLogger(GameServerImpl.class);
 
 	@Override
 	public boolean addFriend(long playerId, long friendId, String serverId) {
-
-        Player player = PlayerManager.getInstance().getPlayer(playerId);
-        java.util.function.Supplier<Boolean> apply = () -> {
-        boolean ret = FriendHelper.addFriend(playerId, friendId, serverId, Friend.FRIEND);
-
-		FriendHelper.removeMyApplication(playerId, friendId);
-		FriendHelper.removeApplication(playerId, friendId);
-		return ret;
-        };
-        return player == null ? apply.get() : PlayerWriteGuard.call(player, apply);
+		Player player = PlayerManager.getInstance().getPlayer(playerId);
+		java.util.function.Supplier<Boolean> apply = () -> {
+			boolean ret = FriendHelper.addFriend(playerId, friendId, serverId, Friend.FRIEND);
+			FriendHelper.removeMyApplication(playerId, friendId);
+			FriendHelper.removeApplication(playerId, friendId);
+			return ret;
+		};
+		if (player == null) {
+			return apply.get();
+		}
+		if (PlayerWriteGuard.isInPlayerMailbox(playerId)) {
+			return PlayerWriteGuard.call(player, apply);
+		}
+		if (PlayerWriteGuard.isInOtherPlayerMailbox(playerId)) {
+			// 跨玩家同进程调用：异步投递进目标玩家邮箱，绝不双向阻塞玩家邮箱造成 A<->B 死锁
+			PlayerWriteGuard.submit(player, apply::get)
+					.onFailure(err -> log.warn("异步投递添加好友失败 playerId={}, friendId={}", playerId, friendId, err));
+			return true;
+		}
+		return PlayerWriteGuard.callInPlayerMailbox(player, apply);
 	}
 
 	@Override
-	public Future<?> addResources(long playerId, int id, int value) {
-		return PlayerHelper.modifyPlayer(playerId, player -> {
+	public boolean addResources(long playerId, int id, int value) {
+		Player online = PlayerManager.getInstance().getPlayer(playerId);
+		if (online != null && PlayerWriteGuard.isInPlayerMailbox(playerId)) {
+			PlayerWriteGuard.run(online, () -> PlayerHelper.addResources(online, id, value, OpType.GM));
+			return true;
+		}
+		AsyncUtils.await(PlayerHelper.modifyPlayer(playerId, player -> {
 			PlayerHelper.addResources(player, id, value, OpType.GM);
 			return true;
-		});
+		}));
+		return true;
 	}
 
 	@Override
-	public Future<?> delResources(long playerId, int itemId, int count) {
-
-		return PlayerHelper.modifyPlayer(playerId, player -> {
+	public boolean delResources(long playerId, int itemId, int count) {
+		java.util.function.Function<Player, Boolean> mutator = player -> {
 			if (itemId > 0) {
 				GoodsModule<? extends Item> goodsModule = player.getGoodsModule(itemId);
 				long totalCount = goodsModule.getCount(itemId);
@@ -85,7 +104,13 @@ public class GameServerImpl implements GameServerInterface {
 				player.getItemModule().getId_items().clear();
 			}
 			return true;
-		});
+		};
+		Player online = PlayerManager.getInstance().getPlayer(playerId);
+		if (online != null && PlayerWriteGuard.isInPlayerMailbox(playerId)) {
+			return PlayerWriteGuard.call(online, () -> mutator.apply(online));
+		}
+		AsyncUtils.await(PlayerHelper.modifyPlayer(playerId, mutator));
+		return true;
 	}
 
 	@Override
@@ -95,9 +120,7 @@ public class GameServerImpl implements GameServerInterface {
 
 	@Override
 	public void shutdown() {
-		CompletableFuture.runAsync(() -> {
-			System.exit(0);
-		});
+		CompletableFuture.runAsync(() -> System.exit(0));
 	}
 
 	@Override
@@ -108,22 +131,36 @@ public class GameServerImpl implements GameServerInterface {
 	}
 
 	@Override
-	public Future<@Nullable Object> addMail(long receiverId, int mailId, Object[] contentArguments, String sender, String title,
+	public boolean addMail(long receiverId, int mailId, Object[] contentArguments, String sender, String title,
 			String content, int type, List<Goods> attachmentList, boolean notify) {
 		Mail mail = Mail.valueOf(receiverId, mailId, contentArguments, sender, title, content, type, attachmentList);
-		if (PlayerManager.getInstance().hasCache(receiverId)) { // 在线，或者服务器中还有玩家缓存
-			Player player = PlayerManager.getInstance().getPlayer(receiverId);
-			MailModule mailModule = player.getMailModule();
-			return PlayerWriteGuard.call(player, () -> mailModule.sendOnline(mail, notify));
+		Player player = PlayerManager.getInstance().getPlayer(receiverId);
+		if (player != null && player.isOnline() && !player.isIslogouting()) {
+			java.util.concurrent.atomic.AtomicBoolean persisted = new java.util.concurrent.atomic.AtomicBoolean(false);
+			PlayerWriteGuard.runOrSubmitAsync(player, () -> {
+				persisted.set(true);
+				if (PlayerManager.getInstance().getPlayer(receiverId) == player && !player.isIslogouting()) {
+					player.getMailModule().sendOnline(mail, notify);
+				} else {
+					mail.insert();
+				}
+			}).onFailure(err -> {
+				if (persisted.compareAndSet(false, true)) {
+					log.warn("在线投递邮件入箱被拒，回退至该玩家有序异步写库通道 receiverId={}, mailId={}", receiverId, mailId, err);
+					mail.insert();
+				} else {
+					log.warn("在线投递邮件已完成写库入队，推送阶段发生非致命异常 receiverId={}, mailId={}", receiverId, mailId, err);
+				}
+			});
+			return true;
 		}
-		return mail.insert();
+		AsyncUtils.await(mail.insert());
+		return true;
 	}
 
 	@Override
 	public void notifyAddForbidAccount(List<Long> pids, String reason, String timer) {
-		pids.forEach(pid -> {
-			PlayerManager.getInstance().forbidAccount(pid, reason, timer + "", 0);
-		});
+		pids.forEach(pid -> PlayerManager.getInstance().forbidAccount(pid, reason, timer + "", 0));
 	}
 
 	@Override
@@ -138,10 +175,7 @@ public class GameServerImpl implements GameServerInterface {
 
 	@Override
 	public void notifyDelForbidAccount(List<Long> pids) {
-		pids.forEach(pid -> {
-			PlayerManager.getInstance().unblockAccount(pid);
-		});
-
+		pids.forEach(pid -> PlayerManager.getInstance().unblockAccount(pid));
 	}
 
 	@Override
@@ -150,48 +184,62 @@ public class GameServerImpl implements GameServerInterface {
 	}
 
 	@Override
-	public Future<?> rename(long playerId, String newName) {
-        return PlayerManager.getInstance().getPlayerAsync(playerId).compose(player ->
-                PlayerWriteGuard.submitValue(player, () -> {
-                    // 同一玩家邮箱内等待外部校验；外部回调不再直接修改玩家字段。
-                    String oldName = player.getData().getName();
-                    if (!cn.game.core.util.AsyncUtils.await(PlayerHelper.checkContextData(player, newName))) {
-                        throw new LogicException(ErrorMsgEnum.player_name_illegal.ID);
-                    }
-                    if (!cn.game.core.util.AsyncUtils.await(Future.fromCompletionStage(PlayerNameManager.getInstance().tryCreateUser(newName)))) {
-                        throw new LogicException(ErrorMsgEnum.player_name_repeat.ID);
-                    }
-                    cn.game.core.util.AsyncUtils.await(Future.fromCompletionStage(PlayerNameManager.getInstance().saveName2Id(newName, playerId)));
-                    cn.game.core.util.AsyncUtils.await(Future.fromCompletionStage(PlayerNameManager.getInstance().removeName(oldName)));
-                    player.getData().setName(newName);
-                    cn.game.core.util.AsyncUtils.await(PlayerHelper.saveSimplePlayer(player));
-                    GameSSLogger.getInstance().logrolename(player, newName);
-                    return null;
-                }));
-	}
-
-	@Override
-	public Future<Void> addEquipTowerHelp(long playerId, EquiptowerHelp help) {
-		Player player = PlayerManager.getInstance().getPlayer(playerId);
-		EquipTowerBattle equipTower = player.getBattleModule().getBattle(DungeonTypeEnum.EquipTower);
-        return PlayerWriteGuard.submit(player, () -> equipTower.addHelpReward_onLine(help));
-
-	}
-
-	@Override
-	public Future<SimplePlayer> getSimplePlayer(long playerId) {
-		Player player = PlayerManager.getInstance().getPlayer(playerId); 
-		if (player == null) {
-			return Future.failedFuture(ErrorMsgEnum.player_data_not_found.ID + "");
+	public boolean rename(long playerId, String newName) {
+		java.util.function.Function<Player, Boolean> doRename = player -> {
+			String oldName = player.getData().getName();
+			if (!PlayerHelper.checkContextDataSync(player, newName)) {
+				throw new LogicException(ErrorMsgEnum.player_name_illegal.ID);
+			}
+			if (!PlayerNameManager.getInstance().tryCreateUser(newName)) {
+				throw new LogicException(ErrorMsgEnum.player_name_repeat.ID);
+			}
+			try {
+				PlayerNameManager.getInstance().saveName2Id(newName, playerId);
+				PlayerNameManager.getInstance().removeName(oldName);
+				player.getData().setName(newName);
+			} catch (Throwable t) {
+				PlayerNameManager.getInstance().removeName(newName);
+				throw t;
+			}
+			PlayerHelper.saveSimplePlayerToRedisSync(player);
+			GameSSLogger.getInstance().logrolename(player, newName);
+			return true;
+		};
+		Player online = PlayerManager.getInstance().getPlayer(playerId);
+		if (online != null) {
+			return PlayerWriteGuard.callInPlayerMailbox(online, () -> doRename.apply(online));
 		}
-		return Future.succeededFuture(new SimplePlayer(player));
+		AsyncUtils.await(PlayerHelper.modifyPlayer(playerId, doRename));
+		return true;
+	}
+
+	@Override
+	public void addEquipTowerHelp(long playerId, EquiptowerHelp help) {
+		Player player = PlayerManager.getInstance().getPlayer(playerId);
+		if (player == null) {
+			return;
+		}
+		PlayerWriteGuard.runOrSubmitAsync(player, () -> {
+			EquipTowerBattle equipTower = player.getBattleModule().getBattle(DungeonTypeEnum.EquipTower);
+			if (equipTower != null) {
+				equipTower.addHelpReward_onLine(help);
+			}
+		}).onFailure(err -> log.warn("投递装备塔助战在线通知失败 playerId={}", playerId, err));
+	}
+
+	@Override
+	public SimplePlayer getSimplePlayer(long playerId) {
+		Player player = PlayerManager.getInstance().getPlayer(playerId);
+		if (player == null) {
+			throw new LogicException(ErrorMsgEnum.player_data_not_found.ID);
+		}
+		return new SimplePlayer(player);
 	}
 
 	@Override
 	public Future<String> executeOpsRepair(String repairId, long playerId, String paramsJson, String reason,
 			boolean dryRun, String operator, boolean kickAfterRepair, String traceId) {
 		Promise<String> promise = Promise.promise();
-		// 毫秒级切出 0 号邮箱，防止万级内置算子跨服转发阻塞目标服 0 号邮箱
 		Thread.ofVirtual()
 				.name("ops-repair-remote-exec-" + playerId)
 				.start(() -> {
@@ -234,7 +282,6 @@ public class GameServerImpl implements GameServerInterface {
 	@Override
 	public Future<String> loadOpsRepairPatch(String jarFileName, String expectedSha256, String operator, String traceId) {
 		Promise<String> promise = Promise.promise();
-		// 严格移出 0 号邮箱：在独立虚拟线程中执行本地磁盘 I/O、SHA-256 校验、JAR 预扫描与隔离加载
 		Thread.ofVirtual()
 				.name("ops-patch-remote-load-" + (jarFileName != null ? jarFileName : "unknown"))
 				.start(() -> {
@@ -297,7 +344,6 @@ public class GameServerImpl implements GameServerInterface {
 	@Override
 	public Future<String> screenOnlinePlayers(String filterJson, String traceId) {
 		Promise<String> promise = Promise.promise();
-		// 毫秒级切出 0 号邮箱，只读扫描本服在线内存玩家轻量摘要
 		Thread.ofVirtual()
 				.name("ops-screening-remote-" + (traceId != null ? traceId : "0"))
 				.start(() -> {
@@ -325,7 +371,6 @@ public class GameServerImpl implements GameServerInterface {
 			String operator,
 			String traceId) {
 		Promise<String> promise = Promise.promise();
-		// 毫秒级切出 0 号邮箱，在独立虚拟线程拉取 Redis 制品槽并执行内存隔离加载
 		Thread.ofVirtual()
 				.name("ops-patch-remote-artifact-" + (artifactName != null ? artifactName : "unknown"))
 				.start(() -> {
@@ -348,7 +393,6 @@ public class GameServerImpl implements GameServerInterface {
 	@Override
 	public Future<String> dryRunCodeHotUpdate(String requestJson) {
 		Promise<String> promise = Promise.promise();
-		// 严格毫秒级切出 0 号邮箱，避免磁盘 IO / ASM 预检 / retransform 阻塞 VertxRPCService
 		Thread.ofVirtual()
 				.name("gm-hotupdate-rpc-", 0)
 				.start(() -> {
@@ -438,7 +482,8 @@ public class GameServerImpl implements GameServerInterface {
 		if (requestJson == null || requestJson.isBlank()) {
 			return new LinkedHashMap<>();
 		}
-		Map<String, Object> parsed = JsonUtil.parseObject(requestJson, new TypeReference<Map<String, Object>>() {});
+		Map<String, Object> parsed = JsonUtil.parseObject(requestJson, new TypeReference<Map<String, Object>>() {
+		});
 		return parsed != null ? parsed : new LinkedHashMap<>();
 	}
 

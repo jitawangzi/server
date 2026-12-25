@@ -1,6 +1,17 @@
 package cn.game.games.net.game.module.pvp;
 
-import cn.game.games.net.game.helper.PlayerWriteGuard;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+import org.apache.commons.lang.math.RandomUtils;
+
+import com.fasterxml.jackson.annotation.JsonIgnore;
+
 import cn.game.games.core.BasePlayerModule;
 import cn.game.games.core.SimplePlayer;
 import cn.game.games.core.event.EventTypeEnum;
@@ -9,7 +20,9 @@ import cn.game.games.net.game.helper.PlayerHelper;
 import cn.game.games.net.game.manager.PlayerManager;
 import cn.game.games.net.game.module.rank.RankEntry;
 import cn.game.games.net.game.module.rank.RankService;
-import cn.game.protocol.generated.config.*;
+import cn.game.protocol.generated.config.GlobalConst;
+import cn.game.protocol.generated.config.NPCConfig;
+import cn.game.protocol.generated.config.RankConfig;
 import cn.game.protocol.generated.enume.InitialUI;
 import cn.game.protocol.generated.enume.RankType;
 import cn.game.protocol.generated.manager.NPCManager;
@@ -18,540 +31,413 @@ import cn.game.protocol.manual.OpType;
 import cn.game.protocol.protobuf.BattleMsg;
 import cn.game.protocol.protobuf.PlayerMsg;
 import cn.game.util.DateUtil;
-import com.fasterxml.jackson.annotation.JsonIgnore;
-import io.vertx.core.Future;
-import io.vertx.core.Promise;
-import org.apache.commons.lang.math.RandomUtils;
-import org.apache.poi.ss.formula.functions.Rank;
-
-import java.util.*;
-import java.util.concurrent.*;
 
 /**
- * @ClassName OfflineBattleModule
- *
- * @description: 大道争锋
- * @author: ly
- * @create: 2024-09-07 13:58 @Version 1.0
+ * 大道争锋离线 PVP 模块（单玩家虚拟线程内全同步执行）。
  */
 public class OfflineBattleModule extends BasePlayerModule {
-  /** 本次刷新 已经刷出来过的 用户id集合 */
-  @JsonIgnore final List<Long> usedPidList = new ArrayList<>();
+	/** 本次刷新已经刷出来过的用户 ID 集合。 */
+	@JsonIgnore
+	final List<Long> usedPidList = new ArrayList<>();
 
-  /** 今天挑战次数 */
-  int playNum;
+	/** 今天挑战次数。 */
+	int playNum;
 
-  /** 购买的次数 */
-  int buyNum;
+	/** 购买的次数。 */
+	int buyNum;
 
-  long nextSeasonTimer;
-  /**
-   * 领取免费挑战券的时间戳
-   */
-  long lastRewardTickerTimer;
+	long nextSeasonTimer;
 
-  /**
-   * 免费刷新次数
-   */
-  int freeRefreshNum;
-  /**
-   * 付费刷新次数
-   */
-  int costRefreshNUm;
-  /*
-   * 本次挑战刷新出来的5个对手 PId
-   */
-  List<Long> matchRefreshTargetList = new ArrayList<>();
+	/** 领取免费挑战券的时间戳。 */
+	long lastRewardTickerTimer;
 
+	/** 免费刷新次数。 */
+	int freeRefreshNum;
 
-  /** 本次挑战刷新出来的5个对手 */
-  @JsonIgnore List<SimplePlayer> tempRefreshList = new ArrayList<>();
+	/** 付费刷新次数。 */
+	int costRefreshNUm;
 
-  /** 正在挑战中用户 断线重连 则重置 */
-  @JsonIgnore SimplePlayer inBattlePlayer;
+	/** 本次挑战刷新出来的 5 个对手 PId。 */
+	List<Long> matchRefreshTargetList = new ArrayList<>();
 
-  @Override
-  public void buildPlayerAllInfo(PlayerMsg.PlayerAllInfo.Builder builder) {}
+	/** 本次挑战刷新出来的 5 个对手快照。 */
+	@JsonIgnore
+	List<SimplePlayer> tempRefreshList = new ArrayList<>();
 
-  @Override
-  public void initFromDbAfter() {
-    clear();
-  }
+	/** 正在挑战中的对手快照，断线重连则重置。 */
+	@JsonIgnore
+	SimplePlayer inBattlePlayer;
 
-  @Override
-  public EventTypeEnum[] getEventTypes() {
-    return new EventTypeEnum[] {EventTypeEnum.NewDay, EventTypeEnum.LoginSuccess,EventTypeEnum.FuncOpen};
-  }
+	@Override
+	public void buildPlayerAllInfo(PlayerMsg.PlayerAllInfo.Builder builder) {
+	}
 
-  @Override
-  public void handleEvent(PlayerEvent event) {
-    switch (event.getType()) {
-      case NewDay -> {
-        clear();
-        clearRefreshNum();
-        matchRefreshTargetList.clear();
-        if (isJoin()){
-          checkAndAddTicker();
-          tryResetSeasonData();
-        }
-        break;
-      }
-      case LoginSuccess -> {
-        clearTempTarget();
-        checkAndAddTicker();
-        break;
-      }
-      case FuncOpen -> {
-        InitialUI openFucntion = (InitialUI) event.getParameter(0);
-        if (openFucntion ==  InitialUI.AvenueBattle) {
-          checkAndInit();
-        }
-        break;
-      }
-    }
-  }
+	@Override
+	public void initFromDbAfter() {
+		clear();
+	}
 
-  private void checkAndAddTicker() {
-    if (!isJoin()){
-      return;
-    }
-    long now = System.currentTimeMillis();
-    if (!DateUtil.isSameDay(now, lastRewardTickerTimer)){
-      PlayerHelper.addResources(player, OfflineBattleHandler.DA_DAO_TICK_ITEM_ID, GlobalConst.DaDaoFreeCnt, OpType.DA_DAO_FREE_ADD,true);
-      lastRewardTickerTimer = now;
-    }
-  }
+	@Override
+	public EventTypeEnum[] getEventTypes() {
+		return new EventTypeEnum[] { EventTypeEnum.NewDay, EventTypeEnum.LoginSuccess, EventTypeEnum.FuncOpen };
+	}
 
-  public int getPlayNum() {
-    return playNum;
-  }
+	@Override
+	public void handleEvent(PlayerEvent event) {
+		switch (event.getType()) {
+		case NewDay -> {
+			clear();
+			clearRefreshNum();
+			matchRefreshTargetList.clear();
+			if (isJoin()) {
+				checkAndAddTicker();
+				tryResetSeasonData();
+			}
+		}
+		case LoginSuccess -> {
+			clearTempTarget();
+			checkAndAddTicker();
+		}
+		case FuncOpen -> {
+			InitialUI openFunction = (InitialUI) event.getParameter(0);
+			if (openFunction == InitialUI.AvenueBattle) {
+				checkAndInit();
+			}
+		}
+		default -> {
+		}
+		}
+	}
 
-  public void setPlayNum(int playNum) {
-    this.playNum = playNum;
-  }
+	private void checkAndAddTicker() {
+		if (!isJoin()) {
+			return;
+		}
+		long now = DateUtil.currentTimeMillis();
+		if (!DateUtil.isSameDay(now, lastRewardTickerTimer)) {
+			PlayerHelper.addResources(player, OfflineBattleHandler.DA_DAO_TICK_ITEM_ID, GlobalConst.DaDaoFreeCnt, OpType.DA_DAO_FREE_ADD, true);
+			lastRewardTickerTimer = now;
+		}
+	}
 
+	public int getPlayNum() {
+		return playNum;
+	}
 
-  public long getDaySettlementTimer() {
-    RankConfig config = RankManager.instance().get(9);
-    int hour = 23, minute =40;
-    if (config != null && config.RewardTime1.length > 2){
-      hour = config.RewardTime1[0];
-      minute = config.RewardTime1[1];
-    }
-    return DateUtil.getDayTimeBySet(hour, minute, 0);
-  }
+	public void setPlayNum(int playNum) {
+		this.playNum = playNum;
+	}
 
-  public long getSeasonSettlementTimer() {
-    long weekEndTimer = nextSeasonTimer - 1000L;
-    return DateUtil.getTimeBySet(weekEndTimer, 22, 0, 0);
-  }
+	public long getDaySettlementTimer() {
+		RankConfig config = RankManager.instance().get(9);
+		int hour = 23;
+		int minute = 40;
+		if (config != null && config.RewardTime1.length > 2) {
+			hour = config.RewardTime1[0];
+			minute = config.RewardTime1[1];
+		}
+		return DateUtil.getDayTimeBySet(hour, minute, 0);
+	}
 
-  public CompletionStage<Double> addDayRankScore(long pid, String serverId, int score) {
-    return RankService.getInstance()
-        .updateScoreAsync(serverId, RankType.DaDaoZhengFengDay, pid, score);
-  }
+	public long getSeasonSettlementTimer() {
+		long weekEndTimer = nextSeasonTimer - 1000L;
+		return DateUtil.getTimeBySet(weekEndTimer, 22, 0, 0);
+	}
 
-  public CompletionStage<Double> addSeasonRankScore(long pid, String serverId, int score) {
-    return RankService.getInstance()
-        .updateScoreAsync(serverId, RankType.DaDaoZhengFengSeason, pid, score);
-  }
+	public double addDayRankScore(long pid, String serverId, int score) {
+		return RankService.getInstance().updateScore(serverId, RankType.DaDaoZhengFengDay, pid, score);
+	}
 
-  public void joinPlay() {
-    tryResetSeasonData();
-  }
+	public double addSeasonRankScore(long pid, String serverId, int score) {
+		return RankService.getInstance().updateScore(serverId, RankType.DaDaoZhengFengSeason, pid, score);
+	}
 
-  private void tryResetSeasonData() {
-    long now = System.currentTimeMillis();
-    if (now > nextSeasonTimer) {
-      clear();
-      nextSeasonTimer = DateUtil.addWeekBeginTimer(1);
-      addDayRankScore(player.getPlayerId(), player.getServerId(), GlobalConst.DaDaoStartupPoint);
-      addSeasonRankScore(player.getPlayerId(), player.getServerId(), GlobalConst.DaDaoStartupPoint);
-      log.info(String.format("tryResetSeasonData pid:%s",player.getPlayerId()));
-    }
-  }
+	public void joinPlay() {
+		tryResetSeasonData();
+	}
 
-  public boolean isJoin() {
-    return System.currentTimeMillis() < nextSeasonTimer;
-  }
+	private void tryResetSeasonData() {
+		long now = DateUtil.currentTimeMillis();
+		if (now > nextSeasonTimer) {
+			clear();
+			nextSeasonTimer = DateUtil.addWeekBeginTimer(1);
+			addDayRankScore(player.getPlayerId(), player.getServerId(), GlobalConst.DaDaoStartupPoint);
+			addSeasonRankScore(player.getPlayerId(), player.getServerId(), GlobalConst.DaDaoStartupPoint);
+			log.info("tryResetSeasonData pid:{}", player.getPlayerId());
+		}
+	}
 
-  public void checkAndInit(){
-    if (!isJoin()){
-      joinPlay();
-      checkAndAddTicker();
-    }
-  }
+	public boolean isJoin() {
+		return DateUtil.currentTimeMillis() < nextSeasonTimer;
+	}
 
-  private void clear() {
-    playNum = 0;
-    buyNum = 0;
-    clearTempTarget();
-  }
+	public void checkAndInit() {
+		if (!isJoin()) {
+			joinPlay();
+			checkAndAddTicker();
+		}
+	}
 
-  private void clearTempTarget() {
-    tempRefreshList.clear();
-    setInBattlePlayer(null);
-  }
+	private void clear() {
+		playNum = 0;
+		buyNum = 0;
+		clearTempTarget();
+	}
 
-  public SimplePlayer getInBattlePlayer() {
-    return inBattlePlayer;
-  }
+	private void clearTempTarget() {
+		tempRefreshList.clear();
+		setInBattlePlayer(null);
+	}
 
-  public void setInBattlePlayer(SimplePlayer inBattlePlayer) {
-    this.inBattlePlayer = inBattlePlayer;
-  }
+	public SimplePlayer getInBattlePlayer() {
+		return inBattlePlayer;
+	}
 
-  public boolean isPlay() {
-    long now = System.currentTimeMillis();
-    long nextDay = DateUtil.nextDayStartTime(1);
-    boolean play = now >= getDaySettlementTimer() && now <= nextDay;
-    return !play;
-  }
+	public void setInBattlePlayer(SimplePlayer inBattlePlayer) {
+		this.inBattlePlayer = inBattlePlayer;
+	}
 
-  public Future<List<SimplePlayer>> searchTargetList(boolean refreshFlag, List<Integer> scoreList) {
+	public boolean isPlay() {
+		long now = DateUtil.currentTimeMillis();
+		long nextDay = DateUtil.nextDayStartTime(1);
+		boolean settling = now >= getDaySettlementTimer() && now <= nextDay;
+		return !settling;
+	}
 
-    if (refreshFlag) {
-      usedPidList.clear();
-    }
-    tempRefreshList.clear();
-    matchRefreshTargetList.clear();
-    setInBattlePlayer(null);
-    Promise<List<SimplePlayer>> promise = Promise.promise();
-    List<SimplePlayer> resultList = new ArrayList<>();
-    CompletionStage<RankEntry> selfRankInfo = getSelfRankInfo();
-    selfRankInfo
-        .thenCompose(
-            rankEntry -> {
-              int rank = 0;
-              int score = GlobalConst.DaDaoStartupPoint;
-              if (rankEntry != null) {
-                rank = rankEntry.getRank();
-                score = (int) rankEntry.getScore() == 0 ? GlobalConst.DaDaoStartupPoint : (int) rankEntry.getScore();
-              }
-              int[][] scoreRange = getScoreRange(rank);
-              final int finalScore = score;
-              return getMatchPidMapFuture(scoreRange, finalScore);
-            })
-        .thenCompose(mapResult -> PlayerWriteGuard.submit(player,
-            () -> processMatchResults(mapResult, resultList, promise)).toCompletionStage())
-        .thenCompose(
-            msg -> {
-               return  getSerachTargetScoreList(resultList, scoreList);
-            })
-        .thenCompose(action -> PlayerWriteGuard.submit(player, () -> {
-              if (resultList.size() >= GlobalConst.DaDaoOpponentPicking.length) {
-                tempRefreshList.addAll(resultList);
-              }
-              promise.tryComplete(resultList);
-            }).toCompletionStage())
-        .exceptionally(
-            err -> {
-              err.printStackTrace();
-              promise.fail(err);
-              return null;
-            });
-    return promise.future();
-  }
+	/**
+	 * 同步搜索刷新对手列表及其积分。
+	 *
+	 * @param refreshFlag 是否清空已匹配过的历史列表
+	 * @param scoreList 输出与对手一一对应的当前积分
+	 * @return 匹配出的对手列表
+	 */
+	public List<SimplePlayer> searchTargetList(boolean refreshFlag, List<Integer> scoreList) {
+		if (refreshFlag) {
+			usedPidList.clear();
+		}
+		tempRefreshList.clear();
+		matchRefreshTargetList.clear();
+		setInBattlePlayer(null);
 
-   CompletionStage<Void> getSerachTargetScoreList(
-      List<SimplePlayer> resultList, List<Integer> scoreList) {
-    CompletableFuture completableFuture = new CompletableFuture<>();
-    List<CompletableFuture<Long>> futureList = new ArrayList<>();
-    resultList.forEach(
-        targetPlayer -> {
-          NPCConfig npcConfig = NPCManager.instance().getNullable((int) targetPlayer.getId());
-          if (npcConfig != null) {
-            scoreList.add(npcConfig.Integral);
-          } else {
-            scoreList.add(0);
-            final int index = scoreList.size() - 1;
-            CompletableFuture<Long> scoreFindFuture =
-                RankService.getInstance()
-                    .getScoreAsync(
-                        player.getServerId(), RankType.DaDaoZhengFengDay, targetPlayer.getId())
-                    .toCompletableFuture();
-            futureList.add(scoreFindFuture);
-            scoreFindFuture.thenAccept(
-                score -> {
-                  scoreList.set(index, score.intValue());
-                });
-          }
-        });
-    CompletableFuture.allOf(futureList.toArray(new CompletableFuture[0]))
-        .whenComplete(
-            (action, err) -> {
-              if (err != null) {
-                err.printStackTrace();
-                completableFuture.completeExceptionally(err);
-                return;
-              }
-              completableFuture.complete(null);
-            });
-    return completableFuture;
-  }
+		RankEntry rankEntry = getSelfRankInfo();
+		int rank = 0;
+		int score = GlobalConst.DaDaoStartupPoint;
+		if (rankEntry != null) {
+			rank = rankEntry.getRank();
+			score = (int) rankEntry.getScore() == 0 ? GlobalConst.DaDaoStartupPoint : (int) rankEntry.getScore();
+		}
+		int[][] scoreRange = getScoreRange(rank);
+		Map<Integer, SimplePlayer> mapResult = getMatchPidMap(scoreRange, score);
 
-  private void processMatchResults(
-      Map<Integer, SimplePlayer> mapResult,
-      List<SimplePlayer> resultList,
-      Promise<List<SimplePlayer>> promise) {
-    for (int i = 0; i < GlobalConst.DaDaoOpponentPicking.length; i++) {
-      SimplePlayer simplePlayer = mapResult.get(i);
-      if (simplePlayer != null) {
-        addFindPlayer(resultList, simplePlayer);
-      } else {
-        matchNpcPlayer(resultList, promise);
-      }
-    }
-  }
+		List<SimplePlayer> resultList = new ArrayList<>();
+		processMatchResults(mapResult, resultList);
+		fillSearchTargetScoreList(resultList, scoreList);
+		if (resultList.size() >= GlobalConst.DaDaoOpponentPicking.length) {
+			tempRefreshList.addAll(resultList);
+		}
+		return resultList;
+	}
 
-  private void matchNpcPlayer(List<SimplePlayer> resultList, Promise<List<SimplePlayer>> promise) {
-    NPCManager.instance().list().stream()
-        .filter(config -> !usedPidList.contains((long) config.ID))
-        .findAny()
-        .ifPresent(
-            npcConfig -> {
-              SimplePlayer npcPlayer = SimplePlayer.makeByNpcConfig(npcConfig);
-              addFindPlayer(resultList, npcPlayer);
-            });
-  }
+	void fillSearchTargetScoreList(List<SimplePlayer> resultList, List<Integer> scoreList) {
+		for (SimplePlayer targetPlayer : resultList) {
+			NPCConfig npcConfig = NPCManager.instance().getNullable((int) targetPlayer.getId());
+			if (npcConfig != null) {
+				scoreList.add(npcConfig.Integral);
+			} else {
+				long targetScore = RankService.getInstance()
+						.getScore(player.getServerId(), RankType.DaDaoZhengFengDay, targetPlayer.getId());
+				scoreList.add((int) targetScore);
+			}
+		}
+	}
 
-  private CompletableFuture<Map<Integer, SimplePlayer>> getMatchPidMapFuture(
-      int[][] scoreRange, int fianlScore) {
-    List<List<Long>> matchList = new CopyOnWriteArrayList<>(new ArrayList<>(scoreRange.length));
-    List<CompletableFuture<Collection<Long>>> futureList = new ArrayList<>();
-    for (int i = 0; i < scoreRange.length; i++) {
-      matchList.add(new ArrayList<>());
-      int minScore = fianlScore * scoreRange[i][0] / 10000;
-      int maxScore = fianlScore * scoreRange[i][1] / 10000;
-      futureList.add(getTargetIdByScore(minScore, maxScore, i, matchList).toCompletableFuture());
-      log.info(String.format("getMatchPidMapFuture selfScore:%d,  minScore:%d, maxScore:%d scoreRange:[%d:%d]", fianlScore,minScore,maxScore, scoreRange[i][0], scoreRange[i][1]));
-    }
-    return CompletableFuture.allOf(futureList.toArray(new CompletableFuture[0]))
-        .thenCompose(
-            v -> {
-              return processMatchList(matchList);
-            });
-  }
+	private void processMatchResults(Map<Integer, SimplePlayer> mapResult, List<SimplePlayer> resultList) {
+		for (int i = 0; i < GlobalConst.DaDaoOpponentPicking.length; i++) {
+			SimplePlayer simplePlayer = mapResult.get(i);
+			if (simplePlayer != null) {
+				addFindPlayer(resultList, simplePlayer);
+			} else {
+				matchNpcPlayer(resultList);
+			}
+		}
+	}
 
-  private CompletionStage<Map<Integer, SimplePlayer>> processMatchList(
-      List<List<Long>> matchList) {
-    List<Long> finalPidList = new ArrayList<>();
-    matchList.forEach(
-        list -> {
-          Optional<Long> findPid = list.stream().filter(pid -> !usedPidList.contains(pid) && pid != playerId).findAny();
-          finalPidList.add(findPid.isPresent() ? findPid.get() : 0L);
-        });
-    CompletableFuture<Map<Integer, SimplePlayer>> completableFuture = new CompletableFuture<>();
-    PlayerManager.getInstance().batchGetSimplePlayerListFromRedisAsync(finalPidList).onSuccess(
-            list ->{
-              Map<Integer,SimplePlayer> map = new HashMap<>();
-              for(int i = 0; i < list.size(); i++) {
-                SimplePlayer simplePlayer = list.get(i);
-                if (simplePlayer != null){
-                  map.put( finalPidList.indexOf(simplePlayer.id),simplePlayer);
-                } else {
-                  map.put(i,null);
-                }
-              }
-              completableFuture.complete(map);
-            }
-    ).onFailure( err ->{
-      completableFuture.completeExceptionally(err);
-    });
-    return completableFuture;
+	private void matchNpcPlayer(List<SimplePlayer> resultList) {
+		NPCManager.instance().list().stream()
+				.filter(config -> !usedPidList.contains((long) config.ID))
+				.findAny()
+				.ifPresent(npcConfig -> {
+					SimplePlayer npcPlayer = SimplePlayer.makeByNpcConfig(npcConfig);
+					addFindPlayer(resultList, npcPlayer);
+				});
+	}
 
-  }
+	private Map<Integer, SimplePlayer> getMatchPidMap(int[][] scoreRange, int finalScore) {
+		List<List<Long>> matchList = new ArrayList<>(scoreRange.length);
+		for (int i = 0; i < scoreRange.length; i++) {
+			int minScore = finalScore * scoreRange[i][0] / 10000;
+			int maxScore = finalScore * scoreRange[i][1] / 10000;
+			Collection<Long> rankPids = RankService.getInstance()
+					.searchRankEntryByScore(player.getServerId(), RankType.DaDaoZhengFengDay, minScore, maxScore, 10);
+			List<Long> bucket = new ArrayList<>();
+			if (rankPids != null && !rankPids.isEmpty()) {
+				bucket.addAll(rankPids);
+			}
+			matchList.add(bucket);
+			log.info("getMatchPidMap selfScore:{}, minScore:{}, maxScore:{} scoreRange:[{}:{}]",
+					finalScore, minScore, maxScore, scoreRange[i][0], scoreRange[i][1]);
+		}
+		return processMatchList(matchList);
+	}
 
-  private CompletionStage<RankEntry> getSelfRankInfo() {
-    return RankService.getInstance()
-        .getRankEntryAsync(player.getServerId(), RankType.DaDaoZhengFengDay, playerId);
-  }
+	private Map<Integer, SimplePlayer> processMatchList(List<List<Long>> matchList) {
+		List<Long> finalPidList = new ArrayList<>(matchList.size());
+		for (List<Long> list : matchList) {
+			Optional<Long> findPid = list.stream().filter(pid -> !usedPidList.contains(pid) && pid != playerId).findAny();
+			finalPidList.add(findPid.orElse(0L));
+		}
+		List<SimplePlayer> loaded = PlayerManager.getInstance().batchGetSimplePlayerListFromRedis(finalPidList);
+		Map<Integer, SimplePlayer> map = new HashMap<>();
+		for (int i = 0; i < loaded.size(); i++) {
+			SimplePlayer simplePlayer = loaded.get(i);
+			if (simplePlayer != null) {
+				map.put(finalPidList.indexOf(simplePlayer.id), simplePlayer);
+			} else {
+				map.put(i, null);
+			}
+		}
+		return map;
+	}
 
-  private void addFindPlayer(List<SimplePlayer> resultList, SimplePlayer simplePlayer) {
-    resultList.add(simplePlayer);
-    matchRefreshTargetList.add(simplePlayer.id);
-    usedPidList.add(simplePlayer.id);
-  }
+	private RankEntry getSelfRankInfo() {
+		return RankService.getInstance().getRankEntry(player.getServerId(), RankType.DaDaoZhengFengDay, playerId);
+	}
 
-  private int[][] getScoreRange(Integer rank) {
-    if (rank > 5 || rank == -1) {
-      return GlobalConst.DaDaoOpponentPicking;
-    }
-    int[][] outRangeScoreArr = new int[5][2];
-    if (rank == 1) {
-      for (int i = 0; i < outRangeScoreArr.length; i++) {
-        int[] randomArr =
-            RandomUtils.nextBoolean()
-                ? GlobalConst.DaDaoOpponentPicking[3]
-                : GlobalConst.DaDaoOpponentPicking[4];
-        outRangeScoreArr[i][0] = randomArr[0];
-        outRangeScoreArr[i][1] = randomArr[1];
-      }
-    } else if (rank == 2) {
-      outRangeScoreArr[0][0] = GlobalConst.DaDaoOpponentPicking[2][0];
-      outRangeScoreArr[0][1] = GlobalConst.DaDaoOpponentPicking[0][1];
-      for (int i = 1; i < outRangeScoreArr.length; i++) {
-        int[] randomArr =
-            RandomUtils.nextBoolean()
-                ? GlobalConst.DaDaoOpponentPicking[3]
-                : GlobalConst.DaDaoOpponentPicking[4];
-        outRangeScoreArr[i][0] = randomArr[0];
-        outRangeScoreArr[i][1] = randomArr[1];
-      }
-    } else if (rank == 3) {
-      outRangeScoreArr[0] = GlobalConst.DaDaoOpponentPicking[0];
-      outRangeScoreArr[1] = GlobalConst.DaDaoOpponentPicking[1];
-      for (int i = 2; i < outRangeScoreArr.length; i++) {
-        int[] randomArr =
-            RandomUtils.nextBoolean()
-                ? GlobalConst.DaDaoOpponentPicking[3]
-                : GlobalConst.DaDaoOpponentPicking[4];
-        outRangeScoreArr[i][0] = randomArr[0];
-        outRangeScoreArr[i][1] = randomArr[1];
-      }
-    } else if (rank == 4 || rank == 5) {
-      outRangeScoreArr[0] = GlobalConst.DaDaoOpponentPicking[0];
-      outRangeScoreArr[1] = GlobalConst.DaDaoOpponentPicking[1];
-      outRangeScoreArr[2] = GlobalConst.DaDaoOpponentPicking[2];
-      for (int i = 3; i < outRangeScoreArr.length; i++) {
-        int[] randomArr =
-            RandomUtils.nextBoolean()
-                ? GlobalConst.DaDaoOpponentPicking[3]
-                : GlobalConst.DaDaoOpponentPicking[4];
-        outRangeScoreArr[i][0] = randomArr[0];
-        outRangeScoreArr[i][1] = randomArr[1];
-      }
-    }
-    return outRangeScoreArr;
-  }
+	private void addFindPlayer(List<SimplePlayer> resultList, SimplePlayer simplePlayer) {
+		resultList.add(simplePlayer);
+		matchRefreshTargetList.add(simplePlayer.id);
+		usedPidList.add(simplePlayer.id);
+	}
 
-  private CompletionStage<Collection<Long>> getTargetIdByScore(
-      int minScore, int maxScore, int index, List<List<Long>> matchList) {
-    return RankService.getInstance()
-        .searchRankEntryByScoreAsync(
-            player.getServerId(), RankType.DaDaoZhengFengDay, minScore, maxScore, 10)
-        .thenApply(
-            (rankPids) -> {
-              if (rankPids != null && !rankPids.isEmpty()) {
-                matchList.get(index).addAll(rankPids);
-              }
-              return rankPids;
-            });
-  }
+	private int[][] getScoreRange(Integer rank) {
+		if (rank > 5 || rank == -1) {
+			return GlobalConst.DaDaoOpponentPicking;
+		}
+		int[][] outRangeScoreArr = new int[5][2];
+		if (rank == 1) {
+			for (int i = 0; i < outRangeScoreArr.length; i++) {
+				int[] randomArr = RandomUtils.nextBoolean()
+						? GlobalConst.DaDaoOpponentPicking[3]
+						: GlobalConst.DaDaoOpponentPicking[4];
+				outRangeScoreArr[i][0] = randomArr[0];
+				outRangeScoreArr[i][1] = randomArr[1];
+			}
+		} else if (rank == 2) {
+			outRangeScoreArr[0][0] = GlobalConst.DaDaoOpponentPicking[2][0];
+			outRangeScoreArr[0][1] = GlobalConst.DaDaoOpponentPicking[0][1];
+			for (int i = 1; i < outRangeScoreArr.length; i++) {
+				int[] randomArr = RandomUtils.nextBoolean()
+						? GlobalConst.DaDaoOpponentPicking[3]
+						: GlobalConst.DaDaoOpponentPicking[4];
+				outRangeScoreArr[i][0] = randomArr[0];
+				outRangeScoreArr[i][1] = randomArr[1];
+			}
+		} else if (rank == 3) {
+			outRangeScoreArr[0] = GlobalConst.DaDaoOpponentPicking[0];
+			outRangeScoreArr[1] = GlobalConst.DaDaoOpponentPicking[1];
+			for (int i = 2; i < outRangeScoreArr.length; i++) {
+				int[] randomArr = RandomUtils.nextBoolean()
+						? GlobalConst.DaDaoOpponentPicking[3]
+						: GlobalConst.DaDaoOpponentPicking[4];
+				outRangeScoreArr[i][0] = randomArr[0];
+				outRangeScoreArr[i][1] = randomArr[1];
+			}
+		} else if (rank == 4 || rank == 5) {
+			outRangeScoreArr[0] = GlobalConst.DaDaoOpponentPicking[0];
+			outRangeScoreArr[1] = GlobalConst.DaDaoOpponentPicking[1];
+			outRangeScoreArr[2] = GlobalConst.DaDaoOpponentPicking[2];
+			for (int i = 3; i < outRangeScoreArr.length; i++) {
+				int[] randomArr = RandomUtils.nextBoolean()
+						? GlobalConst.DaDaoOpponentPicking[3]
+						: GlobalConst.DaDaoOpponentPicking[4];
+				outRangeScoreArr[i][0] = randomArr[0];
+				outRangeScoreArr[i][1] = randomArr[1];
+			}
+		}
+		return outRangeScoreArr;
+	}
 
-  private CompletionStage<Long> getSelfScore() {
-    return RankService.getInstance()
-        .getScoreAsync(player.getServerId(), RankType.DaDaoZhengFengDay, player.getPlayerId());
-  }
+	public SimplePlayer getTargetPlayer(long targetId) {
+		NPCConfig npcConfig = NPCManager.instance().getNullable((int) targetId);
+		if (npcConfig != null) {
+			return null;
+		}
+		SimplePlayer battleTargetPlayer = null;
+		for (SimplePlayer simplePlayer : tempRefreshList) {
+			if (simplePlayer.id == targetId) {
+				battleTargetPlayer = simplePlayer;
+				break;
+			}
+		}
+		if (battleTargetPlayer == null) {
+			battleTargetPlayer = PlayerManager.getInstance().getSimplePlayerFromRedis(targetId);
+		}
+		if (battleTargetPlayer != null) {
+			setInBattlePlayer(battleTargetPlayer);
+		}
+		return battleTargetPlayer;
+	}
 
-  public  Future<SimplePlayer> getTargetPlayer(long targetId) {
-    NPCConfig npcConfig = NPCManager.instance().getNullable((int) targetId);
-    Promise<SimplePlayer> promise = Promise.promise();
-    SimplePlayer battleTargetPlayer = null;
-    for (SimplePlayer simplePlayer : tempRefreshList) {
-      if (simplePlayer.id == targetId) {
-        battleTargetPlayer = simplePlayer;
-        break;
-      }
-    }
-    if (npcConfig != null) {
-      promise.complete(null);
-      return null;
-    }
-    if (battleTargetPlayer == null){//未找到 从redis 加载
-      PlayerManager.getInstance().getSimplePlayerFromRedisAsync(targetId).onSuccess(
-              findPlayer ->{
-                if (findPlayer != null) {
-                  setInBattlePlayer(findPlayer);
-                }
-                promise.complete(findPlayer);
-              }
-      ).onFailure(err ->{
-        err.printStackTrace();
-        promise.complete(null);
-      });
-    } else {//直接用本地缓存
-      setInBattlePlayer(battleTargetPlayer);
-      promise.complete(battleTargetPlayer);
-    }
-    return promise.future();
-  }
+	public SimplePlayer getTargetPlayer(String targetId) {
+		if (inBattlePlayer != null) {
+			return inBattlePlayer;
+		}
+		NPCConfig npcConfig = NPCManager.instance().get(Integer.parseInt(targetId));
+		return SimplePlayer.makeByNpcConfig(npcConfig);
+	}
 
-  public SimplePlayer getTargetPlayer(String targetId) {
-    if (inBattlePlayer != null) {
-      return inBattlePlayer;
-    } else {
-      NPCConfig npcConfig = NPCManager.instance().get(Integer.parseInt(targetId));
-      return SimplePlayer.makeByNpcConfig(npcConfig);
-    }
-    }
+	public void updateScore(boolean win, long targetId, BattleMsg.BattlePvPEndResponse_13000116.Builder res) {
+		clearRefreshNum();
+		int selfAddScore;
+		int targetAddScore;
+		int targetIndex = 4;
+		NPCConfig npcConfig = null;
+		for (int i = 0; i < tempRefreshList.size(); i++) {
+			if (tempRefreshList.get(i).id == targetId) {
+				targetIndex = i;
+				npcConfig = NPCManager.instance().getNullable((int) targetId);
+				break;
+			}
+		}
+		if (win) {
+			selfAddScore = GlobalConst.DaDaoActiveChallenge[targetIndex][0];
+			targetAddScore = GlobalConst.DaDaoPassiveChallenge[targetIndex][1];
+		} else {
+			targetAddScore = GlobalConst.DaDaoPassiveChallenge[targetIndex][0];
+			selfAddScore = GlobalConst.DaDaoActiveChallenge[targetIndex][1];
+		}
+		addSeasonRankScore(player.getPlayerId(), player.getServerId(), selfAddScore);
+		double selfScore = addDayRankScore(player.getPlayerId(), player.getServerId(), selfAddScore);
+		double targetScore = 0.0;
+		if (npcConfig == null && inBattlePlayer != null) {
+			targetScore = addDayRankScore(inBattlePlayer.id, player.getServerId(), targetAddScore);
+			addSeasonRankScore(inBattlePlayer.id, player.getServerId(), targetAddScore);
+		}
+		res.setSelfScore((int) selfScore);
+		res.setTargetScore((int) targetScore);
+	}
 
-  public Future<Void> updateScore(
-      boolean win, long targetId, BattleMsg.BattlePvPEndResponse_13000116.Builder res) {
-//    matchRefreshTargetList.clear();
-//    tempRefreshList.clear();
-    clearRefreshNum();
-    int selfAddScore = 0, targetAddScore = 0;
-    int targetIndex = 4;
-    NPCConfig npcConfig = null;
-    for (int i = 0; i < tempRefreshList.size(); i++) {
-      if (tempRefreshList.get(i).id == targetId) {
-        targetIndex = i;
-        npcConfig = NPCManager.instance().getNullable((int) targetId);
-        break;
-      }
-    }
-    if (win) {
-      selfAddScore = GlobalConst.DaDaoActiveChallenge[targetIndex][0];
-      targetAddScore = GlobalConst.DaDaoPassiveChallenge[targetIndex][1];
-    } else {
-      targetAddScore = GlobalConst.DaDaoPassiveChallenge[targetIndex][0];
-      selfAddScore = GlobalConst.DaDaoActiveChallenge[targetIndex][1];
-    }
-    // 修改自己的积分
-    addSeasonRankScore(player.getPlayerId(), player.getServerId(), selfAddScore);
-    CompletionStage<Double> selfStage =
-        addDayRankScore(player.getPlayerId(), player.getServerId(), selfAddScore);
-    // 修改对方的积分
-    CompletionStage<Double> targetStage = getDoubleCompletionStage();
-    if (npcConfig == null && inBattlePlayer != null) {
-      targetStage = addDayRankScore(inBattlePlayer.id, player.getServerId(), targetAddScore);
-      addSeasonRankScore(inBattlePlayer.id, player.getServerId(), targetAddScore);
-    }
+	public List<Integer> getRankList(long selfPid, long targetPid) {
+		int selfRank = RankService.getInstance().getRank(player.getServerId(), RankType.DaDaoZhengFengDay, selfPid);
+		int targetRank = RankService.getInstance().getRank(player.getServerId(), RankType.DaDaoZhengFengDay, targetPid);
+		List<Integer> rankList = new ArrayList<>(2);
+		rankList.add(selfRank);
+		rankList.add(targetRank);
+		return rankList;
+	}
 
-    Promise<Void> promise = Promise.promise();
-    selfStage.thenCombine(
-        targetStage,
-        (selfScore, targetScore) -> {
-          res.setSelfScore(selfScore.intValue());
-          if (targetScore != null) {
-            res.setTargetScore(targetScore.intValue());
-          }
-          promise.complete();
-          return null;
-        });
-    return promise.future();
-  }
-
-  private CompletionStage<Double> getDoubleCompletionStage() {
-    Promise<Double> targetVoidPromise = Promise.promise();
-    targetVoidPromise.complete(0.0);
-    return targetVoidPromise.future().toCompletionStage();
-  }
-
-  public CompletableFuture<List<Integer>> getRankList(long selfPid, long targetPid){
-    CompletableFuture<Integer> selfRankFuture = RankService.getInstance().getRankAsync(player.getServerId(), RankType.DaDaoZhengFengDay, selfPid).toCompletableFuture();
-    CompletableFuture<Integer> targetRankFuture = RankService.getInstance().getRankAsync(player.getServerId(), RankType.DaDaoZhengFengDay, targetPid).toCompletableFuture();
-    return targetRankFuture.thenCombine(selfRankFuture, (targetRank, selfRank) -> {
-      List<Integer> rankList = new ArrayList<>();
-      rankList.add(selfRank);
-      rankList.add(targetRank);
-      return rankList;
-    });
-  }
-
-  void clearRefreshNum(){
-    freeRefreshNum = 0;
-    costRefreshNUm = 0;
-  }
+	void clearRefreshNum() {
+		freeRefreshNum = 0;
+		costRefreshNUm = 0;
+	}
 }

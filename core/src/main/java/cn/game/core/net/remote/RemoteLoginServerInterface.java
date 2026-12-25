@@ -1,33 +1,37 @@
 package cn.game.core.net.remote;
 
-import io.vertx.core.Future;
-
-/**    
- * Login服务器提供给其他服务器调用的远程接口
- * 这里的其他服务器，一般指没有直接依赖关系的两个服务。 
- * 对于Login来说，一般是Game
- * 2024年11月5日 10:16:01
- * @author SYQ
+/**
+ * Login 服务器提供给其他服务器（如 Game）调用的远程同步接口。
  */
 public interface RemoteLoginServerInterface extends RemoteProxy {
-	public boolean isAvailable();
+
+	boolean isAvailable();
 
 	/**
-	 * 检查sessionId是否有效
-	 * @param passportSessionId
-	 * @return 有效的uid
+	 * 检查 sessionId 是否有效。
+	 *
+	 * @param passportSessionId 登录会话标识
+	 * @return 有效的 uid
 	 */
-	public long getUid(String passportSessionId);
-
-	public Future<Long> getUid2(String passportSessionId);
+	long getUid(String passportSessionId);
 
 	/**
-	 * 测试使用，获取uid，没有则添加
-	 * @param name
-	 * @return
+	 * 测试使用，获取 uid，没有则添加。
+	 *
+	 * @param name 账号名
+	 * @return 账号 uid
 	 */
-	public long getUidByName(String name);
+	long getUidByName(String name);
 
-	public Future<Void> updateUserServer(String serverId, long userId,long playerId,String name,int level);
-
+	/**
+	 * 同步更新玩家最近登录区服角色摘要。
+	 *
+	 * @param serverId 逻辑区服 ID
+	 * @param userId 账号 UID
+	 * @param playerId 角色 ID
+	 * @param name 角色名
+	 * @param level 角色等级
+	 * @return true 表示更新成功
+	 */
+	boolean updateUserServer(String serverId, long userId, long playerId, String name, int level);
 }

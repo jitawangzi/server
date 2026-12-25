@@ -19,6 +19,7 @@ import cn.game.core.id.IdUtil;
 import cn.game.core.net.client.LogoutType;
 import cn.game.core.net.client.NetClient;
 import cn.game.core.net.vertx.VxHolder;
+import cn.game.core.util.AsyncUtils;
 import cn.game.games.cache.entity.ForbidAccount;
 import cn.game.games.cache.entity.GmMail;
 import cn.game.games.cache.entity.Player;
@@ -30,6 +31,7 @@ import cn.game.games.net.game.handler.GameBaseHandler;
 import cn.game.games.net.game.handler.GmBaseHandler;
 import cn.game.games.net.game.helper.MailHelper;
 import cn.game.games.net.game.helper.PlayerHelper;
+import cn.game.games.net.game.helper.ServerHelper;
 import cn.game.games.net.game.helper.TestHelper;
 import cn.game.games.net.game.manager.GameClientManager;
 import cn.game.games.net.game.manager.PlayerManager;
@@ -167,19 +169,18 @@ public class GmHandler extends GmBaseHandler {
 			return;
 		}
 		Player me = PlayerManager.getInstance().getPlayer(client.getPlayerId());
-		GameServerInterface gameServerInterface = GameServer.getInstance().getGameServerInterface(DistributedObjectType.PLAYER, playerId);
-		Future<?> renameFuture = gameServerInterface.rename(playerId, newName);
-		renameFuture.onSuccess(r -> {
+		GameServerInterface gameServerInterface = ServerHelper.getPlayerNodeProxy(playerId);
+		try {
+			gameServerInterface.rename(playerId, newName);
 			client.sendProtocol(resp);
-
-		}).onFailure(e -> {
+		} catch (Throwable e) {
 			if (me != null) {
 				me.handleFail(e);
 			} else {
 				log.warn("0x77 rename 失败且无操作者玩家上下文: playerId={}", playerId, e);
 				client.sendProtocol(resp, ErrorMsgEnum.unknown.getId());
 			}
-		});
+		}
 	}
 
 	private void serverStatus(NetClient client, Object o) {
@@ -263,12 +264,13 @@ public class GmHandler extends GmBaseHandler {
 			gmMail.setMailopttype((byte) 0);
 			gmMail.setPids(req.getPlayerIdsList().toString());
 		}
-		DAO.insert(gmMail).onSuccess(r -> {
+		try {
+			AsyncUtils.await(DAO.insert(gmMail));
 			sendAndRecordOpt(client, req, res.build(), "发送邮件");
-		}).onFailure(e -> {
-			e.printStackTrace();
+		} catch (Exception e) {
+			log.error("0x77 gmSendMail 发送邮件失败", e);
 			sendAndRecordOpt(client, req, res.build(), ErrorMsgEnum.unknown, "发送邮件");
-		});
+		}
 	}
 
 	private void selectGmMailList(NetClient client, Object o) {
@@ -287,24 +289,25 @@ public class GmHandler extends GmBaseHandler {
 								: 1), req.getTitle() == null ? null : req.getTitle(),
 				req.getContent() == null ? null : req.getContent(), req.getStatus() == 0 ? null : (req.getStatus() == 1 ? 0 : 2),
 				(page - 1) * size, size };
-		DAO.execute(GmMailMapper.class, "selectGmMailList", params).onSuccess(result -> {
-			List<GmMail> list = (List<GmMail>) result;
+		try {
+			@SuppressWarnings("unchecked")
+			List<GmMail> list = (List<GmMail>) DAO.executeSync(GmMailMapper.class, "selectGmMailList", params);
 			if (list != null) {
-				list.forEach(gmMail -> {
+				for (GmMail gmMail : list) {
 					try {
 						if (gmMail.getMailopttype() <= 2) {
 							res.addMails(GmHelper.toGmMailPb(gmMail));
 						}
 					} catch (ParseException e) {
-						e.printStackTrace();
+						log.warn("0x77 selectGmMailList 解析邮件时间失败 mailId={}", gmMail.getId(), e);
 					}
-				});
+				}
 			}
 			sendAndRecordOpt(client, req, res.build(), "查询邮件");
-		}).onFailure(e -> {
-			e.printStackTrace();
+		} catch (Exception e) {
+			log.error("0x77 selectGmMailList 查询邮件失败", e);
 			sendAndRecordOpt(client, req, res.build(), ErrorMsgEnum.unknown, "查询邮件");
-		});
+		}
 	}
 
 	private void checkMail(NetClient client, Object o) {
@@ -314,12 +317,12 @@ public class GmHandler extends GmBaseHandler {
 			sendAndRecordOpt(client, req, res.build(), ErrorMsgEnum.request_parameter_null, "审核邮件");
 			return;
 		}
-		req.getUidList().forEach(mailId -> {
-			DAO.execute(GmMailMapper.class, MapperConstant.selectByPrimaryKey, Long.parseLong(mailId)).onSuccess(r -> {
-				if (r == null) {
-					return;
+		for (String mailId : req.getUidList()) {
+			try {
+				GmMail gmMail = (GmMail) DAO.executeSync(GmMailMapper.class, MapperConstant.selectByPrimaryKey, Long.parseLong(mailId));
+				if (gmMail == null) {
+					continue;
 				}
-				GmMail gmMail = (GmMail) r;
 				if (gmMail.getApprovalTimer() != null) {
 					sendAndRecordOpt(client, req, res.build(), ErrorMsgEnum.request_parameter_null, "审核邮件");
 					return;
@@ -327,28 +330,30 @@ public class GmHandler extends GmBaseHandler {
 				gmMail.setApprovalTimer(DateUtil.getStringDate());
 				gmMail.setOptFlag((byte) 1);
 				List<Goods> attachment = GmHelper.getAttachment(gmMail);
-				DAO.update(gmMail);
+				AsyncUtils.await(DAO.update(gmMail));
 
 				// 个人邮件
 				if (gmMail.getPids() != null) {
 					String[] pids = gmMail.getPids().replace("[", "").replace("]", "").trim().split(",");
 					for (String pid : pids) {
-						MailHelper.sendMail(Long.parseLong(pid.trim()), 0, null, "系统管理员", gmMail.getTitle(), gmMail.getContext(),
-								MailType.System.getValue(), attachment, true);
+						if (!StringUtils.isEmpty(pid.trim())) {
+							MailHelper.sendMail(Long.parseLong(pid.trim()), 0, null, "系统管理员", gmMail.getTitle(), gmMail.getContext(),
+									MailType.System.getValue(), attachment, true);
+						}
 					}
 				} else { // 全服邮件
 					MailHelper.addGlobalMail(gmMail);
 					// 通知其他节点 添加新的全服邮件
 					VxHolder.broadcastRemoteServer(ServerType.Game,
 							ServerMsg.NotifyAddGlobalGmMailRequest_7d000060.newBuilder().setAddGmMailId(gmMail.getId()).build());
-//                            GameServer.getInstance().getCrossGameServerInterfaceSync().notifyBroadcastAddGlobalGmMail(gmMail.getId());
 				}
-				sendAndRecordOpt(client, req, res.build(), "审核邮件");
-			}).onFailure(e -> {
-				e.printStackTrace();
+			} catch (Exception e) {
+				log.error("0x77 checkMail 审核邮件失败 mailId={}", mailId, e);
 				sendAndRecordOpt(client, req, res.build(), ErrorMsgEnum.unknown, "审核邮件");
-			});
-		});
+				return;
+			}
+		}
+		sendAndRecordOpt(client, req, res.build(), "审核邮件");
 	}
 
 	private void delGmMail(NetClient client, Object o) {
@@ -372,23 +377,20 @@ public class GmHandler extends GmBaseHandler {
 				return;
 			}
 		}
-		List<Future<?>> futures = new ArrayList<>(mailIds.size());
-		for (long mailId : mailIds) {
-			Future<?> future = DAO.execute(GmMailMapper.class, MapperConstant.deleteByPrimaryKey, mailId).onSuccess(r -> {
+		try {
+			for (long mailId : mailIds) {
+				Object r = DAO.executeSync(GmMailMapper.class, MapperConstant.deleteByPrimaryKey, mailId);
 				if (r != null && MailHelper.removeGlobalMail(mailId)) {
 					// 该邮件是全服邮件, 通知其他节点删除该邮件
 					VxHolder.broadcastRemoteServer(ServerType.Game,
 							ServerMsg.NotifyDelGlobalGmMailRequest_7d000062.newBuilder().setDelGmMailId(mailId).build());
 				}
-			});
-			futures.add(future);
+			}
+			sendAndRecordOpt(client, req, res.build(), "删除邮件");
+		} catch (Exception e) {
+			log.error("0x77 delGmMail 删除邮件失败: mailIds={}", mailIds, e);
+			sendAndRecordOpt(client, req, res.build(), ErrorMsgEnum.unknown, "删除邮件");
 		}
-		Future.all(futures)
-				.onSuccess(v -> sendAndRecordOpt(client, req, res.build(), "删除邮件"))
-				.onFailure(e -> {
-					log.error("0x77 delGmMail 删除邮件失败: mailIds={}", mailIds, e);
-					sendAndRecordOpt(client, req, res.build(), ErrorMsgEnum.unknown, "删除邮件");
-				});
 	}
 
 	protected void playerInfo(NetClient client, Object message) {

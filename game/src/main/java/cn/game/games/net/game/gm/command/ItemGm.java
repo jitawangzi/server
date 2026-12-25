@@ -62,15 +62,14 @@ public class ItemGm extends AbstractGm {
 			@GmParam(description = "道具或资源ID", required = false, defaultValue = "0") int id,
 			@GmParam(description = "扣除数量", required = false, defaultValue = "0") int count) {
 		long pid = targetPlayerId == 0 ? player.getPlayerId() : targetPlayerId;
-		GameServerInterface playerProxy = ServerHelper.getPlayerProxy(pid);
-		Future<?> future = playerProxy.delResources(pid, id, count);
-		if (future != null) {
-			try {
-				future.toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
-			} catch (Exception e) {
-				log.warn("等待 item.itemdel 远端扣除结果异常: playerId={}, itemId={}, count={}", pid, id, count, e);
-				throw new LogicException(ErrorMsgEnum.unknown.ID, "扣除资源失败: " + e.getMessage());
-			}
+		GameServerInterface playerProxy = ServerHelper.getPlayerNodeProxy(pid);
+		try {
+			playerProxy.delResources(pid, id, count);
+		} catch (LogicException le) {
+			throw le;
+		} catch (Exception e) {
+			log.warn("等待 item.itemdel 远端扣除结果异常: playerId={}, itemId={}, count={}", pid, id, count, e);
+			throw new LogicException(ErrorMsgEnum.unknown.ID, "扣除资源失败: " + e.getMessage());
 		}
 	}
 

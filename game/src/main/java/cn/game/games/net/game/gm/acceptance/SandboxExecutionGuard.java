@@ -181,8 +181,7 @@ public class SandboxExecutionGuard {
                 String redisKey = cn.game.core.cache.id.IdCache.generateRedisKey(cn.game.core.cache.id.DistributedObjectType.PLAYER, pid);
                 cn.game.util.RedisUtil.delete(redisKey);
                 String simpleKey = cn.game.core.cache.CacheType.PLAYER_SIMPLE.key(pid);
-                cn.game.core.cache.RedisLocalCache.getInstance().deleteAsync(simpleKey);
-                cn.game.util.RedisUtil.delete(simpleKey);
+                cn.game.core.cache.RedisLocalCache.getInstance().delete(simpleKey);
             }
         } catch (Throwable t) {
             log.warn("清理沙盒玩家跨服路由缓存失败: playerId={}", pid, t);

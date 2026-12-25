@@ -115,10 +115,15 @@ public class GameClientManager {
 
 	/**
 	 * 玩家退出，清除缓存，保存数据
-	 * @param gameClient
-	 * @return 
+	 * @param gameClient 客户端连接
+	 * @param logoutType 登出原因
+	 * @return 落库清理终态凭证
 	 */
 	public Future<?> logout(GameClient gameClient, LogoutType logoutType) {
+		return logout(gameClient, logoutType, 0L, null);
+	}
+
+	public Future<?> logout(GameClient gameClient, LogoutType logoutType, long saveTimeout, TimeUnit timeoutUnit) {
 		long playerId = gameClient.getPlayerId();
 		log.info("GameClient[{}]start logout", gameClient.toDetailString());
 		Player player = PlayerManager.getInstance().getPlayer(playerId);
@@ -127,18 +132,28 @@ public class GameClientManager {
 		}
 		removeGameClient(gameClient, logoutType);
 		broadcastOnlineToOtherServer(playerId, false, null);
-		return PlayerHelper.logout(playerId);
+		return PlayerHelper.logout(playerId, saveTimeout, timeoutUnit);
 	}
 
 	/**
-	 * 玩家退出
-	 * @param playerId
-	 * @return 
+	 * 玩家退出（即使网络连接已先一步断开移除，只要玩家实例仍驻留内存，仍须走完整落盘与独立表排空清理，防止跨节点迁移读旧库）。
+	 * @param playerId 玩家 ID
+	 * @return 落盘与清理完成凭证
 	 */
 	public Future<?> logout(long playerId, LogoutType logoutType) {
+		return logout(playerId, logoutType, 0L, null);
+	}
+
+	public Future<?> logout(long playerId, LogoutType logoutType, long saveTimeout, TimeUnit timeoutUnit) {
 		GameClient gameClient = getGameClientByPlayer(playerId);
 		if (gameClient != null) {
-			return logout(gameClient, logoutType);
+			return logout(gameClient, logoutType, saveTimeout, timeoutUnit);
+		}
+		Player resident = PlayerManager.getInstance().getPlayer(playerId);
+		if (resident != null) {
+			resident.setIslogouting(true);
+			broadcastOnlineToOtherServer(playerId, false, null);
+			return PlayerHelper.logout(playerId, saveTimeout, timeoutUnit);
 		}
 		return Future.succeededFuture();
 	}
@@ -178,13 +193,25 @@ public class GameClientManager {
 	}
 
 	/**
-	 * 同步持久化所有玩家的数据，一般用在服务器关闭时
+	 * 同步持久化所有活跃及断线驻留玩家的数据，一般用在服务器关闭时。
+	 * 合并在线连接表与 {@link PlayerManager} 驻留对象集合（排除沙盒玩家），通过异步恢复通道并行推进并严格执行单玩家超时释放许可。
 	 */
 	public void storeAllPlayers() {
-		final long perLogoutTimeoutSec = Math.min(10, Config.shutdownWaitTimeSeconds / 10);
+		final long perLogoutTimeoutSec = Math.max(1L, Math.min(10L, Config.shutdownWaitTimeSeconds / 10L));
 		final long overallTimeoutSec = Config.shutdownWaitTimeSeconds;
 
-		final List<GameClient> snapshot = new ArrayList<>(players.values());
+		java.util.LinkedHashSet<Long> targetPlayerIds = new java.util.LinkedHashSet<>();
+		for (Long pid : players.keySet()) {
+			if (pid != null && pid > 0L && !cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(pid)) {
+				targetPlayerIds.add(pid);
+			}
+		}
+		for (Long pid : PlayerManager.getInstance().getAllPlayer().keySet()) {
+			if (pid != null && pid > 0L && !cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(pid)) {
+				targetPlayerIds.add(pid);
+			}
+		}
+		final List<Long> snapshot = new ArrayList<>(targetPlayerIds);
 		final int total = snapshot.size();
 
 		StopWatch watch = new StopWatch();
@@ -195,8 +222,7 @@ public class GameClientManager {
 			return;
 		}
 
-		// ===== 限制并发数 =====
-		final int maxConcurrent = 8; //
+		final int maxConcurrent = 8;
 		final Semaphore semaphore = new Semaphore(maxConcurrent);
 
 		AtomicInteger finished = new AtomicInteger(0);
@@ -206,50 +232,47 @@ public class GameClientManager {
 
 		Promise<Void> allDone = Promise.promise();
 
-		for (GameClient gc : snapshot) {
-			long pid = gc.getPlayerId();
+		for (long pid : snapshot) {
 			try {
-				// 获取许可，阻塞直到有空位
 				semaphore.acquire();
-				
-				ServerContext.getInstance().getProcessor().process(pid, () -> {
-					Future<?> f = logout(gc, LogoutType.ServerClose).timeout(perLogoutTimeoutSec, TimeUnit.SECONDS);
 
-					f.onComplete(ar -> {
-						// ===== 完成后释放许可 =====
-						semaphore.release();
-						
-						int done = finished.incrementAndGet();
-						if (ar.succeeded()) {
-							succeeded.incrementAndGet();
+				Future<?> f = PlayerHelper.submitRecovery(
+						pid,
+						() -> logout(pid, LogoutType.ServerClose, perLogoutTimeoutSec, TimeUnit.SECONDS))
+						.timeout(perLogoutTimeoutSec + 2L, TimeUnit.SECONDS);
+
+				f.onComplete(ar -> {
+					semaphore.release();
+
+					int done = finished.incrementAndGet();
+					if (ar.succeeded()) {
+						succeeded.incrementAndGet();
+					} else {
+						if (ar.cause() instanceof java.util.concurrent.TimeoutException) {
+							timeouts.incrementAndGet();
+							log.warn("storeAllPlayers: logout timeout for player {}", pid);
 						} else {
-							if (ar.cause() instanceof java.util.concurrent.TimeoutException) {
-								timeouts.incrementAndGet();
-								log.warn("storeAllPlayers: logout timeout for player {}", pid);
-							} else {
-								failed.incrementAndGet();
-								log.warn("storeAllPlayers: logout failed for player {}", pid, ar.cause());
-							}
+							failed.incrementAndGet();
+							log.warn("storeAllPlayers: logout failed for player {}", pid, ar.cause());
 						}
+					}
 
-						if (done % 50 == 0 || done == total) {
-							log.info("storeAllPlayers progress {}/{}", done, total);
-						}
+					if (done % 50 == 0 || done == total) {
+						log.info("storeAllPlayers progress {}/{}", done, total);
+					}
 
-						if (done == total && !allDone.future().isComplete()) {
-							allDone.complete();
-						}
-					});
+					if (done == total && !allDone.future().isComplete()) {
+						allDone.tryComplete();
+					}
 				});
 			} catch (Throwable t) {
-				// 提交失败也要释放许可
 				semaphore.release();
-				
+
 				int done = finished.incrementAndGet();
 				failed.incrementAndGet();
 				log.warn("storeAllPlayers: schedule logout failed for player {}", pid, t);
 				if (done == total && !allDone.future().isComplete()) {
-					allDone.complete();
+					allDone.tryComplete();
 				}
 			}
 		}
