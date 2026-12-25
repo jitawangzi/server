@@ -112,6 +112,14 @@ final class PlayerDataSnapshot {
                         PaymentCapacityMonitor.bytes(modules));
             }
         } catch (Throwable failure) {
+            cn.game.core.guard.ArchitectureInvariantError invariant =
+                    cn.game.core.guard.ArchitectureInvariantError.findInChain(failure);
+            if (invariant != null) {
+                org.slf4j.LoggerFactory.getLogger(PlayerDataSnapshot.class)
+                        .error("保存快照容量采样触发架构不变量违背 playerId={} code={}",
+                                source.getPlayerId(), invariant.getInvariantCode(), invariant);
+                throw invariant;
+            }
             PaymentCapacityMonitor.reportFailure(failure);
         }
 

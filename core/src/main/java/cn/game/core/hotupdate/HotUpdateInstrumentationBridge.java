@@ -329,12 +329,16 @@ public final class HotUpdateInstrumentationBridge implements ClassRedefiner {
 		}
 		int prevDepth = active.getOrDefault(targetClass, 0);
 		boolean transformerAdded = false;
+		Throwable primary = null;
 		active.put(targetClass, prevDepth + 1);
 		try {
 			inst.addTransformer(transformer, true);
 			transformerAdded = true;
-			inst.retransformClasses(targetClass);
 			retransformAttempted.set(true);
+			inst.retransformClasses(targetClass);
+		} catch (Throwable t) {
+			primary = t;
+			throw t;
 		} finally {
 			if (transformerAdded) {
 				inst.removeTransformer(transformer);
@@ -348,7 +352,7 @@ public final class HotUpdateInstrumentationBridge implements ClassRedefiner {
 			if (active.isEmpty()) {
 				CAPTURING_RAW_BYTECODE.remove();
 			}
-			// 退出当前目标类最外层原始字节码抓取且回调已触发或首次 retransform 完成后，立即触发守卫重织
+			// 退出当前目标类最外层原始字节码抓取且回调已触发或首次 retransform 已发起后，立即触发守卫重织
 			if (remaining <= 0 && retransformAttempted.get()) {
 				java.util.function.Predicate<Class<?>> predicate = postCaptureRetransformPredicate;
 				if (predicate != null && predicate.test(targetClass)) {
@@ -359,6 +363,9 @@ public final class HotUpdateInstrumentationBridge implements ClassRedefiner {
 								cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
 						if (invariant != null) {
 							log.error("热更新抓取原始字节码后恢复守卫触发架构不变量违背 class={}", targetClass.getName(), invariant);
+							if (primary != null && primary != invariant) {
+								invariant.addSuppressed(primary);
+							}
 							throw invariant;
 						}
 						log.warn("热更新抓取原始字节码后恢复串行域守卫重转换失败 class={}", targetClass.getName(), t);

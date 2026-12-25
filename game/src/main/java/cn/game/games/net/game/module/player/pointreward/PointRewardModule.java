@@ -109,6 +109,10 @@ public class PointRewardModule extends BasePlayerModule {
 		List<RewardInfo> totalRewards = new ArrayList<>();
 
 		if (index[0] == -1) {
+			if (randomRewardStage == null && fixRewardStage == null) {
+				throw new IllegalArgumentException(
+						MessageFormat.format("Invalid reward type,type[{}]subType[{}]index[{}]", type, subType, index));
+			}
 			for (int i = 0; i < conditionStage.length; i++) {
 				if (activeRewardList.contains(i)) {
 					continue;
@@ -125,11 +129,8 @@ public class PointRewardModule extends BasePlayerModule {
 					List<RewardInfo> reward;
 					if (randomRewardStage != null) {
 						reward = PlayerHelper.addReward(player, randomRewardStage[i], welfareValue, opType);
-					} else if (fixRewardStage != null) {
-						reward = PlayerHelper.addResources(player, GameUtil.arrayAddition(fixRewardStage[i], welfareValue), opType);
 					} else {
-						throw new IllegalArgumentException(
-								MessageFormat.format("Invalid reward type,type[{}]subType[{}]index[{}]", type, subType, index));
+						reward = PlayerHelper.addResources(player, GameUtil.arrayAddition(fixRewardStage[i], welfareValue), opType);
 					}
 					totalRewards.addAll(reward);
 					activeRewardList.add(i);
@@ -200,7 +201,8 @@ public class PointRewardModule extends BasePlayerModule {
 				}
 				long point = count > 0 ? count : player.getCurrencyModule().getCount(pointType);
 				int needPoint = conditionStage[i];
-				if (!isLocalPoint || point >= needPoint) {
+				// 与 addReward(-1) 保持严格同口径：避免 isLocalPoint=false 且 count=0 时预检放行但实际返回空奖励
+				if (point >= needPoint) {
 					hasClaimable = true;
 					break;
 				}

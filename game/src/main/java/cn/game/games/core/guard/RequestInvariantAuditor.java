@@ -266,7 +266,16 @@ public final class RequestInvariantAuditor {
 		if (inherited.closed) {
 			log.warn("异步 DAO.execute(Callable) 执行时调用方请求审计会话已关闭，请勿在 DAO.execute(Callable) 内包裹同步请求的独立表写入 msgId={}, playerId={}",
 					HexUtil.toHexString(inherited.msgId), inherited.player.getPlayerId());
-			return action.call();
+			// 隔离当前复用线程可能承载的其他活跃请求会话，防止晚到回调污染他人账本/写意图
+			RequestAuditSession previous = ACTIVE_SESSION.get();
+			ACTIVE_SESSION.remove();
+			try {
+				return action.call();
+			} finally {
+				if (previous != null) {
+					ACTIVE_SESSION.set(previous);
+				}
+			}
 		}
 		RequestAuditSession previous = ACTIVE_SESSION.get();
 		ACTIVE_SESSION.set(inherited);

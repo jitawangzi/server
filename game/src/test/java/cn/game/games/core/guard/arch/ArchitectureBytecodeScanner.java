@@ -215,6 +215,11 @@ public final class ArchitectureBytecodeScanner {
 			"Ljava/util/concurrent/atomic/AtomicInteger;",
 			"Ljava/util/concurrent/atomic/AtomicLong;",
 			"Ljava/util/concurrent/atomic/AtomicReference;",
+			"Ljava/util/concurrent/atomic/AtomicIntegerArray;",
+			"Ljava/util/concurrent/atomic/AtomicLongArray;",
+			"Ljava/util/concurrent/atomic/AtomicReferenceArray;",
+			"Ljava/util/concurrent/atomic/AtomicStampedReference;",
+			"Ljava/util/concurrent/atomic/AtomicMarkableReference;",
 			"Ljava/util/concurrent/atomic/LongAdder;",
 			"Ljava/util/concurrent/atomic/DoubleAdder;",
 			"Lcom/google/common/collect/Multimap;",
@@ -545,7 +550,7 @@ public final class ArchitectureBytecodeScanner {
 			boolean unregistered = !approvedExemptRules.containsKey(allowKey);
 			Set<String> approvedRules = approvedExemptRules.get(allowKey);
 			boolean unapprovedRule = false;
-			if (!badRules && !unknownRule && !unregistered && approvedRules != null && !approvedRules.isEmpty()) {
+			if (!badRules && !unknownRule && !unregistered && approvedRules != null) {
 				for (String r : rules) {
 					if (!approvedRules.contains(r.trim())) {
 						unapprovedRule = true;

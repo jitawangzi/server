@@ -1986,20 +1986,26 @@ public class ArchitectureGuardSuiteTest {
 				"cn.game.games.net.game.module.sample.R16CrossEnumAndNestedCaller", "InlineSandboxProcessor", ""),
 				"生产代码引用禁止测试/沙盒类的公开嵌套类必须拦截");
 
-		// Round 17: FrozenBaselineStore 拒绝 entries '|' 与 approvedExempts 重复 rules
+		// Round 17/18: FrozenBaselineStore 拒绝 entries '|' 与 approvedExempts 重复 rules（补齐 schemaVersion 并断言具体错误消息防假绿）
 		try {
 			Path tmpDir = Files.createTempDirectory("agp-r17-baseline");
 			try {
 				Path badEntryPipe = tmpDir.resolve("bad-entry-pipe.json");
 				Files.writeString(badEntryPipe,
-						"{\"entries\":[{\"ruleId\":\"ARCH_FORBIDDEN_API\",\"ownerClass\":\"a|b\",\"memberSignature\":\"m()V\",\"targetSymbol\":\"t\",\"maxAllowedCount\":1,\"reason\":\"valid reason for test\"}],\"approvedExempts\":[]}");
-				Assertions.assertThrows(IllegalStateException.class, () -> FrozenBaselineStore.load(badEntryPipe),
+						"{\"schemaVersion\":\"1.0\",\"entries\":[{\"ruleId\":\"ARCH_FORBIDDEN_API\",\"ownerClass\":\"a|b\",\"memberSignature\":\"m()V\",\"targetSymbol\":\"t\",\"maxAllowedCount\":1,\"reason\":\"valid reason for test\"}],\"approvedExempts\":[]}");
+				IllegalStateException pipeErr = Assertions.assertThrows(IllegalStateException.class,
+						() -> FrozenBaselineStore.load(badEntryPipe),
 						"entries 键字段包含 '|' 必须拒绝");
+				Assertions.assertTrue(pipeErr.getMessage().contains("|"),
+						"异常消息必须命中 '|' 分隔符校验，实际: " + pipeErr.getMessage());
 				Path dupRule = tmpDir.resolve("dup-rule.json");
 				Files.writeString(dupRule,
-						"{\"entries\":[],\"approvedExempts\":[{\"ownerClass\":\"a.B\",\"memberSignature\":\"<class>\",\"rules\":[\"ARCH_FORBIDDEN_API\",\"ARCH_FORBIDDEN_API\"],\"reason\":\"valid reason for test\"}]}");
-				Assertions.assertThrows(IllegalStateException.class, () -> FrozenBaselineStore.load(dupRule),
+						"{\"schemaVersion\":\"1.0\",\"entries\":[],\"approvedExempts\":[{\"ownerClass\":\"a.B\",\"memberSignature\":\"<class>\",\"rules\":[\"ARCH_FORBIDDEN_API\",\"ARCH_FORBIDDEN_API\"],\"reason\":\"valid reason for test\"}]}");
+				IllegalStateException dupErr = Assertions.assertThrows(IllegalStateException.class,
+						() -> FrozenBaselineStore.load(dupRule),
 						"approvedExempts.rules 包含重复项必须拒绝");
+				Assertions.assertTrue(dupErr.getMessage().contains("重复项"),
+						"异常消息必须命中重复项校验，实际: " + dupErr.getMessage());
 			} finally {
 				deleteDirectoryRecursively(tmpDir);
 			}

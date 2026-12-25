@@ -29,9 +29,8 @@ public final class MailboxExecutionScope {
 				cn.game.core.base.ServerContext.getInstance().getRunMode()) != GuardEnforcementMode.DISABLED;
 	}
 
-	private static boolean shouldShortCircuit() {
-		// 仅在非生产守卫关闭且当前线程无残留 ScopedValue 绑定时短路，兼顾生产零开销与单测运行期切模式干净解绑
-		return !isActive() && !CURRENT_ENTITY_ID.isBound() && !ACTIVE_EXEMPTION.isBound();
+	private static boolean hasResidualBinding() {
+		return CURRENT_ENTITY_ID.isBound() || ACTIVE_EXEMPTION.isBound();
 	}
 
 	/**
@@ -44,8 +43,13 @@ public final class MailboxExecutionScope {
 		if (action == null) {
 			return;
 		}
-		if (shouldShortCircuit()) {
-			action.run();
+		if (!isActive()) {
+			if (!hasResidualBinding()) {
+				action.run();
+			} else {
+				// 运行期切回 PRODUCTION/PRESSURE 时若仍有残留绑定，统一干净解绑而非写入新 entityId
+				ScopedValue.where(CURRENT_ENTITY_ID, null).where(ACTIVE_EXEMPTION, null).run(action);
+			}
 			return;
 		}
 		if (entityId <= 0L) {
@@ -70,8 +74,11 @@ public final class MailboxExecutionScope {
 		if (action == null) {
 			return null;
 		}
-		if (shouldShortCircuit()) {
-			return action.call();
+		if (!isActive()) {
+			if (!hasResidualBinding()) {
+				return action.call();
+			}
+			return ScopedValue.where(CURRENT_ENTITY_ID, null).where(ACTIVE_EXEMPTION, null).call(action::call);
 		}
 		if (entityId <= 0L) {
 			return ScopedValue.where(CURRENT_ENTITY_ID, null).where(ACTIVE_EXEMPTION, null).call(action::call);
@@ -91,7 +98,7 @@ public final class MailboxExecutionScope {
 		if (action == null) {
 			return null;
 		}
-		if (shouldShortCircuit()) {
+		if (!isActive() && !hasResidualBinding()) {
 			return action.get();
 		}
 		// 同步解除实体绑定与框架豁免，防止与外层 INIT_AND_LOAD 组合后放行越界写入
@@ -108,7 +115,15 @@ public final class MailboxExecutionScope {
 		if (action == null) {
 			return;
 		}
-		if (reason == null || shouldShortCircuit()) {
+		if (!isActive()) {
+			if (!hasResidualBinding()) {
+				action.run();
+			} else {
+				ScopedValue.where(CURRENT_ENTITY_ID, null).where(ACTIVE_EXEMPTION, null).run(action);
+			}
+			return;
+		}
+		if (reason == null) {
 			action.run();
 			return;
 		}
@@ -128,7 +143,13 @@ public final class MailboxExecutionScope {
 		if (action == null) {
 			return null;
 		}
-		if (reason == null || shouldShortCircuit()) {
+		if (!isActive()) {
+			if (!hasResidualBinding()) {
+				return action.call();
+			}
+			return ScopedValue.where(CURRENT_ENTITY_ID, null).where(ACTIVE_EXEMPTION, null).call(action::call);
+		}
+		if (reason == null) {
 			return action.call();
 		}
 		return ScopedValue.where(ACTIVE_EXEMPTION, reason).call(action::call);

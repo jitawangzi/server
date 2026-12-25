@@ -384,7 +384,15 @@ public final class PersistenceAuditSnapshotter {
 			return atomicBoolean.get();
 		}
 		if (value instanceof AtomicReference<?> atomicRef) {
-			return toDeterministicSnapshot(atomicRef.get(), depth + 1, activeAncestors);
+			if (activeAncestors.containsKey(atomicRef)) {
+				return "<circular:AtomicReference>";
+			}
+			activeAncestors.put(atomicRef, Boolean.TRUE);
+			try {
+				return toDeterministicSnapshot(atomicRef.get(), depth + 1, activeAncestors);
+			} finally {
+				activeAncestors.remove(atomicRef);
+			}
 		}
 		if (value instanceof java.util.concurrent.atomic.AtomicIntegerArray intArr) {
 			int[] copy = new int[intArr.length()];
@@ -490,7 +498,7 @@ public final class PersistenceAuditSnapshotter {
 		}
 		if (truncated) {
 			result.put("_truncated", true);
-			result.put("_totalSize", map.size());
+			result.put("_totalSize", count);
 			result.put("_digest", Long.toUnsignedString(digest, 16));
 		}
 		return result;
@@ -598,7 +606,7 @@ public final class PersistenceAuditSnapshotter {
 			count++;
 		}
 		if (truncated) {
-			result.add(Map.of("_truncated", true, "_totalSize", collection.size(),
+			result.add(Map.of("_truncated", true, "_totalSize", count,
 					"_digest", Long.toUnsignedString(digest, 16)));
 		}
 		return result;
@@ -757,7 +765,15 @@ public final class PersistenceAuditSnapshotter {
 			return mixLong(mixLong(hash, DIGEST_TAG_BOOL), ab.get() ? 1L : 0L);
 		}
 		if (value instanceof AtomicReference<?> atomicRef) {
-			return mixObjectDigest(hash, atomicRef.get(), depth + 1, activeAncestors);
+			if (activeAncestors.containsKey(atomicRef)) {
+				return mixDigest(hash, "<circular:AtomicReference>");
+			}
+			activeAncestors.put(atomicRef, Boolean.TRUE);
+			try {
+				return mixObjectDigest(hash, atomicRef.get(), depth + 1, activeAncestors);
+			} finally {
+				activeAncestors.remove(atomicRef);
+			}
 		}
 		if (value instanceof java.util.concurrent.atomic.AtomicIntegerArray intArr) {
 			int len = intArr.length();
@@ -902,6 +918,7 @@ public final class PersistenceAuditSnapshotter {
 		int fieldCount = 0;
 		long digest = 1469598103934665603L;
 		boolean truncated = false;
+		Set<String> seenFieldNames = new java.util.HashSet<>();
 		for (Class<?> cursor = pojo.getClass(); cursor != null && cursor != Object.class; cursor = cursor.getSuperclass()) {
 			if (isOpaquePackageType(cursor)) {
 				break;
@@ -917,9 +934,9 @@ public final class PersistenceAuditSnapshotter {
 					continue;
 				}
 				String name = field.getName();
-				String snapshotKey = result.containsKey(name)
-						? cursor.getSimpleName() + "#" + name
-						: name;
+				String snapshotKey = seenFieldNames.add(name)
+						? name
+						: cursor.getSimpleName() + "#" + name;
 				Object fieldSnap;
 				try {
 					fieldSnap = toDeterministicSnapshot(field.get(pojo), depth + 1, activeAncestors);

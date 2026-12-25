@@ -393,7 +393,8 @@ public class GameClient extends AbstractNetClient {
 
 	@Override
 	public boolean needProcess(IProtocol<?> protocol) {
-		if (!ServerContext.getInstance().getRunMode().isProduction()) {
+		cn.game.core.base.RunMode runMode = ServerContext.getInstance().getRunMode();
+		if (!runMode.isProduction() && !runMode.isPressure()) {
 			ProtocolCaptureSession session = ACTIVE_CAPTURE.get();
 			if (session != null && session.matchesClient(this)) {
 				return true;

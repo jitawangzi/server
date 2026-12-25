@@ -60,6 +60,7 @@ public abstract class GameBaseHandler extends BaseHandler {
         cn.game.games.core.guard.RequestInvariantAuditor.RequestAuditSession auditSession = null;
         int errCode = 0;
         Throwable thrown = null;
+        Throwable activeFailure = null;
         try (LogContext.Scope logScope = LogContext.push(
                 playerId > 0 ? Long.toString(playerId) : null,
                 accountId,
@@ -85,6 +86,7 @@ public abstract class GameBaseHandler extends BaseHandler {
                 super.dispatch(client, protocol);
             } catch (Throwable t) {
                 thrown = t;
+                activeFailure = t;
                 if (trace != null) {
                     trace.recordException(t);
                 } else if (hasExistingTrace) {
@@ -122,18 +124,22 @@ public abstract class GameBaseHandler extends BaseHandler {
                             boolean thrownIsInvariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(thrown) != null;
                             if (verifyIsInvariant && !thrownIsInvariant) {
                                 verifyError.addSuppressed(thrown);
+                                activeFailure = verifyError;
                                 throw verifyError;
                             }
                             if (thrown instanceof RuntimeException re) {
                                 re.addSuppressed(verifyError);
+                                activeFailure = re;
                                 throw re;
                             }
                             if (thrown instanceof Error err) {
                                 err.addSuppressed(verifyError);
+                                activeFailure = err;
                                 throw err;
                             }
                             verifyError.addSuppressed(thrown);
                         }
+                        activeFailure = verifyError;
                         throw verifyError;
                     }
                 } finally {
@@ -161,8 +167,8 @@ public abstract class GameBaseHandler extends BaseHandler {
                                 }
                             }
                             if (firstInvariant != null) {
-                                if (thrown != null && thrown != firstInvariant) {
-                                    firstInvariant.addSuppressed(thrown);
+                                if (activeFailure != null && activeFailure != firstInvariant) {
+                                    firstInvariant.addSuppressed(activeFailure);
                                 }
                                 throw firstInvariant;
                             }

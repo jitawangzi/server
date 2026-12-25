@@ -244,10 +244,17 @@ public class RuntimeArchitectureGuardTest {
 		DateUtil.setTimeOffsetMillis(originalTimeOffsetMillis);
 		GameClient.endThreadLocalCapture();
 		RequestInvariantAuditor.RequestAuditSession leftover = RequestInvariantAuditor.currentSession();
-		if (leftover != null) {
-			RequestInvariantAuditor.endRequestAndVerify(leftover, new RuntimeException("test teardown cleanup"));
+		try {
+			if (leftover != null) {
+				try {
+					RequestInvariantAuditor.endRequestAndVerify(leftover, new RuntimeException("test teardown cleanup"));
+				} catch (Throwable cleanupErr) {
+					log.warn("tearDown 清理残留审计会话时触发异常（不覆盖主断言失败）", cleanupErr);
+				}
+			}
+		} finally {
+			SandboxExecutionGuard.setSandboxThreadMuted(false);
 		}
-		SandboxExecutionGuard.setSandboxThreadMuted(false);
 	}
 
 	/**
@@ -1799,16 +1806,34 @@ public class RuntimeArchitectureGuardTest {
 				&& ModuleMailboxGuardInstaller.isBytecodeGuardInstrumented(),
 				"字节码守卫必须处于激活就绪状态");
 
-		// 1) nanoTime 分桶限频初始值不得为 0L，且在 DEV WARN_ONLY 下独立 invariantCode 首次告警必须立即触发并写入时间戳
+		// 1) nanoTime 分桶限频初始值不得为 0L，且在 DEV WARN_ONLY 下独立 read/invariantCode 首次告警必须立即触发并写入时间戳
 		Field bucketsField = ModuleFieldAccessGuard.class.getDeclaredField("DEV_READ_LOG_BUCKETS");
 		bucketsField.setAccessible(true);
 		@SuppressWarnings("unchecked")
 		Map<String, ?> readLogBuckets = (Map<String, ?>) bucketsField.get(null);
-		for (Object bucket : readLogBuckets.values()) {
-			Field lastNanosField = bucket.getClass().getDeclaredField("lastLogNanos");
-			lastNanosField.setAccessible(true);
-			AtomicLong bucketLastNanos = (AtomicLong) lastNanosField.get(bucket);
-			Assertions.assertNotEquals(0L, bucketLastNanos.get(), "DEV 分桶限频时间戳不得硬编码初始化为 0L");
+		String uniqueReadField = "auditReadField_" + System.nanoTime();
+		String uniqueReadBucketKey = "TestOwner#" + uniqueReadField;
+		try {
+			java.lang.reflect.Method logReadMethod = ModuleFieldAccessGuard.class.getDeclaredMethod(
+					"logRateLimitedReadViolation", long.class, String.class, String.class, Long.class);
+			logReadMethod.setAccessible(true);
+			long beforeReadNanos = System.nanoTime();
+			logReadMethod.invoke(null, GUARD_TEST_PLAYER_ID, "TestOwner", uniqueReadField, null);
+			Object createdReadBucket = readLogBuckets.get(uniqueReadBucketKey);
+			Assertions.assertNotNull(createdReadBucket, "DEV 首次读越界告警必须立即登记 DEV_READ_LOG_BUCKETS 分桶");
+			Field readLastNanosField = createdReadBucket.getClass().getDeclaredField("lastLogNanos");
+			readLastNanosField.setAccessible(true);
+			AtomicLong readLastNanos = (AtomicLong) readLastNanosField.get(createdReadBucket);
+			Assertions.assertTrue(readLastNanos.get() >= beforeReadNanos,
+					"DEV 首次读越界告警必须立即更新时间戳而非被 0L 初始化吞掉");
+			for (Object bucket : readLogBuckets.values()) {
+				Field lastNanosField = bucket.getClass().getDeclaredField("lastLogNanos");
+				lastNanosField.setAccessible(true);
+				AtomicLong bucketLastNanos = (AtomicLong) lastNanosField.get(bucket);
+				Assertions.assertNotEquals(0L, bucketLastNanos.get(), "DEV 分桶限频时间戳不得硬编码初始化为 0L");
+			}
+		} finally {
+			readLogBuckets.remove(uniqueReadBucketKey);
 		}
 		{
 			Field mapField = RequestInvariantAuditor.class.getDeclaredField("DEV_LOG_BUCKETS");
@@ -2630,6 +2655,7 @@ public class RuntimeArchitectureGuardTest {
 					cn.game.core.hotupdate.HotUpdateInstrumentationBridge.setPostCaptureRetransformPredicate(
 							clazz -> ModuleMailboxGuardInstaller.isBytecodeGuardInstrumented()
 									&& clazz != null
+									&& clazz != BasePlayerModule.class
 									&& clazz.getName().startsWith("cn.game.games.")
 									&& !ModuleFieldAccessTransformer.isProductionGuardClass(clazz.getName().replace('.', '/')));
 				}
@@ -2674,6 +2700,7 @@ public class RuntimeArchitectureGuardTest {
 					cn.game.core.hotupdate.HotUpdateInstrumentationBridge.setPostCaptureRetransformPredicate(
 							clazz -> ModuleMailboxGuardInstaller.isBytecodeGuardInstrumented()
 									&& clazz != null
+									&& clazz != BasePlayerModule.class
 									&& clazz.getName().startsWith("cn.game.games.")
 									&& !ModuleFieldAccessTransformer.isProductionGuardClass(clazz.getName().replace('.', '/')));
 				}
@@ -2809,11 +2836,12 @@ public class RuntimeArchitectureGuardTest {
 				}
 			}
 
-			// RewardLedgerNormalizer.hasAnyRewardInfoField 重复查询缓存结果一致
+			// RewardLedgerNormalizer.hasAnyRewardInfoField 重复查询缓存结果一致且心跳无奖励字段
 			com.google.protobuf.Descriptors.Descriptor hbDesc = PlayerHeartbeatRequest_01000005.getDescriptor();
-			Assertions.assertEquals(
-					RewardLedgerNormalizer.hasAnyRewardInfoField(hbDesc),
-					RewardLedgerNormalizer.hasAnyRewardInfoField(hbDesc));
+			Assertions.assertFalse(RewardLedgerNormalizer.hasAnyRewardInfoField(hbDesc),
+					"心跳协议不得包含 RewardInfo 字段");
+			Assertions.assertFalse(RewardLedgerNormalizer.hasAnyRewardInfoField(hbDesc),
+					"心跳协议缓存重复查询结果必须仍为 false");
 			com.google.protobuf.Descriptors.Descriptor rewardPushDesc = cn.game.protocol.protobuf.RewardMsg.RewardPush_55000501.getDescriptor();
 			Assertions.assertTrue(RewardLedgerNormalizer.hasAnyRewardInfoField(rewardPushDesc));
 			Assertions.assertTrue(RewardLedgerNormalizer.hasAnyRewardInfoField(rewardPushDesc));
@@ -3350,5 +3378,44 @@ public class RuntimeArchitectureGuardTest {
 				com.google.protobuf.ByteString.copyFromUtf8("abc"), 0, new java.util.IdentityHashMap<>());
 		Assertions.assertTrue(String.valueOf(bsSnap).startsWith("ByteString:"),
 				"ByteString 必须作为不可变字节叶子节点处理避免惰性 hash 字段误报");
+
+		// 17) Round 18: MailboxExecutionScope 运行期切至 PRODUCTION 若有残留绑定必须干净解绑；
+		//     formatTypedSetKey 同值异类区分；mixObjectDigest 尾部 ByteString；SandboxExecutionGuard 未知 DAO 方法 Fail-Safe 旁路
+		MailboxExecutionScope.runWithEntity(GUARD_TEST_PLAYER_ID + 15, () -> {
+			RunMode prevMode = ServerContext.getInstance().getRunMode();
+			try {
+				switchRunMode(RunMode.PRODUCTION);
+				MailboxExecutionScope.runWithEntity(GUARD_TEST_PLAYER_ID + 99, () ->
+						Assertions.assertNull(MailboxExecutionScope.currentEntityId(),
+								"运行期切回 PRODUCTION 后若外层有残留绑定必须干净解绑而非写入新 entityId"));
+			} finally {
+				switchRunMode(prevMode);
+			}
+		});
+		java.util.Set<Object> numA = new java.util.LinkedHashSet<>(List.of(1L, java.math.BigDecimal.ONE));
+		java.util.Set<Object> numB = new java.util.LinkedHashSet<>(List.of(java.math.BigDecimal.ONE, 1L));
+		Assertions.assertEquals(
+				PersistenceAuditSnapshotter.toDeterministicSnapshot(numA, 0, new java.util.IdentityHashMap<>()),
+				PersistenceAuditSnapshotter.toDeterministicSnapshot(numB, 0, new java.util.IdentityHashMap<>()),
+				"异构 Set(Long(1) 与 BigDecimal(1)) 必须按数值子类型名稳定排序");
+		List<Object> tailBsA = new ArrayList<>();
+		List<Object> tailBsB = new ArrayList<>();
+		for (int i = 0; i < 205; i++) {
+			tailBsA.add("x" + i);
+			tailBsB.add("x" + i);
+		}
+		tailBsA.add(com.google.protobuf.ByteString.copyFromUtf8("alpha"));
+		tailBsB.add(com.google.protobuf.ByteString.copyFromUtf8("beta"));
+		Assertions.assertNotEquals(
+				PersistenceAuditSnapshotter.toDeterministicSnapshot(tailBsA, 0, new java.util.IdentityHashMap<>()),
+				PersistenceAuditSnapshotter.toDeterministicSnapshot(tailBsB, 0, new java.util.IdentityHashMap<>()),
+				"超过 MAX_ELEMENTS 尾部的 ByteString 变更必须通过 mixObjectDigest 检出");
+		Assertions.assertTrue(SandboxExecutionGuard.shouldBypassDaoMethod("customUnknownOp", GUARD_TEST_PLAYER_ID + 15),
+				"未识别 DAO 方法在沙盒内必须维持 Fail-Safe 旁路防误写生产库");
+		java.util.concurrent.atomic.AtomicReference<Object> selfCycle = new java.util.concurrent.atomic.AtomicReference<>();
+		selfCycle.set(selfCycle);
+		Assertions.assertEquals("<circular:AtomicReference>",
+				PersistenceAuditSnapshotter.toDeterministicSnapshot(selfCycle, 0, new java.util.IdentityHashMap<>()),
+				"AtomicReference 自环必须直接命中 <circular:AtomicReference>");
 	}
 }
