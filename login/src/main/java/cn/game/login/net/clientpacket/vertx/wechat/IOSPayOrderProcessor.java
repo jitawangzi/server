@@ -220,8 +220,10 @@ public class IOSPayOrderProcessor extends BasePayOrderProcessor {
 	static String jsapiTicketUrl = "https://api.weixin.qq.com/cgi-bin/ticket/getticket?access_token=%s&type=jsapi";
 
 	private static volatile Thread refreshAccessTokenThread;
+	private static volatile boolean refreshTaskStopped = false;
 
 	public static void stopRefreshAccessTokenTask() {
+		refreshTaskStopped = true;
 		Thread t = refreshAccessTokenThread;
 		if (t != null) {
 			t.interrupt();
@@ -239,6 +241,9 @@ public class IOSPayOrderProcessor extends BasePayOrderProcessor {
 		if (ServerContext.getInstance().getServerType() != ServerType.Login) {
 			return;
 		}
+		if (refreshTaskStopped) {
+			return;
+		}
 		try {
 			refreshOnceAccessToken(System.currentTimeMillis());
 		} catch (Exception e) {
@@ -246,10 +251,13 @@ public class IOSPayOrderProcessor extends BasePayOrderProcessor {
 					cn.game.util.log.LogContext.maskSensitiveText(e.getMessage()),
 					cn.game.util.log.LogContext.formatMaskedThrowable(e));
 		}
+		if (refreshTaskStopped) {
+			return;
+		}
 		Thread refreshThread = new Thread(() -> {
 			long lastRefreshTimer = 0;
 
-			while (!Thread.currentThread().isInterrupted()) {
+			while (!refreshTaskStopped && !Thread.currentThread().isInterrupted()) {
 				try {
 					long now = System.currentTimeMillis();
 					long difTimer = 2 * DateUtil.MINUTE_MILLIS;
@@ -272,6 +280,10 @@ public class IOSPayOrderProcessor extends BasePayOrderProcessor {
 		}, "wx-access-token-refresh");
 		refreshThread.setDaemon(true);
 		refreshAccessTokenThread = refreshThread;
+		if (refreshTaskStopped) {
+			refreshThread.interrupt();
+			return;
+		}
 		refreshThread.start();
 	}
 

@@ -19,12 +19,19 @@ public class HttpHelp {
 	private static volatile Vertx vertx;
 	private static volatile WebClient sharedClient;
 	private static volatile WebClient sharedNoKeepAliveClient;
+	private static volatile boolean shuttingDown = false;
 	private static final Object CLIENT_LOCK = new Object();
 
 	private static Vertx getVertx() {
+		if (shuttingDown) {
+			throw new IllegalStateException("HttpHelp is shutting down");
+		}
 		Vertx v = vertx;
 		if (v == null) {
 			synchronized (CLIENT_LOCK) {
+				if (shuttingDown) {
+					throw new IllegalStateException("HttpHelp is shutting down");
+				}
 				v = vertx;
 				if (v == null) {
 					v = Vertx.vertx();
@@ -36,9 +43,15 @@ public class HttpHelp {
 	}
 
 	private static WebClient getSharedClient() {
+		if (shuttingDown) {
+			throw new IllegalStateException("HttpHelp is shutting down");
+		}
 		WebClient c = sharedClient;
 		if (c == null) {
 			synchronized (CLIENT_LOCK) {
+				if (shuttingDown) {
+					throw new IllegalStateException("HttpHelp is shutting down");
+				}
 				c = sharedClient;
 				if (c == null) {
 					c = WebClient.create(getVertx());
@@ -50,9 +63,15 @@ public class HttpHelp {
 	}
 
 	private static WebClient getNoKeepAliveClient() {
+		if (shuttingDown) {
+			throw new IllegalStateException("HttpHelp is shutting down");
+		}
 		WebClient c = sharedNoKeepAliveClient;
 		if (c == null) {
 			synchronized (CLIENT_LOCK) {
+				if (shuttingDown) {
+					throw new IllegalStateException("HttpHelp is shutting down");
+				}
 				c = sharedNoKeepAliveClient;
 				if (c == null) {
 					WebClientOptions options = new WebClientOptions().setUserAgent("My-App/1.2.3").setKeepAlive(false);
@@ -127,6 +146,7 @@ public class HttpHelp {
 		WebClient c2;
 		Vertx v;
 		synchronized (CLIENT_LOCK) {
+			shuttingDown = true;
 			c1 = sharedClient;
 			c2 = sharedNoKeepAliveClient;
 			v = vertx;

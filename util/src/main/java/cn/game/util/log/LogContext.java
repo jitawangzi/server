@@ -53,7 +53,7 @@ public final class LogContext {
 	// 无引号值在 %26 处截断以兼容嵌套二次编码 query 参数分隔，同时在 %22/%27/%2522/%2527 处截断保留编码闭合引号，仅首字符排除 [ 以保留未闭合数组结构而不截断正文内 [。
 
 	private static final Pattern SECRET_PEM_KEY_PATTERN = Pattern.compile("(?is)(-----BEGIN [A-Z0-9 _-]{0,64}?PRIVATE KEY(?: BLOCK)?-----)[\\s\\S]*?(-----END [A-Z0-9 _-]{0,64}?PRIVATE KEY(?: BLOCK)?-----|\\r?\\n$|$)");
-	private static final Pattern SECRET_URL_USERINFO_PATTERN = Pattern.compile("(?i)([a-z][a-z0-9+.-]{0,15}:(?:\\\\{0,7}/\\\\{0,7}/)(?:[^/ \\t\\r\\n\\f\\x0b:@\"'\\\\]{0,256}:|(?:gh[pousr]_|github_pat_|glpat-|xox[baprs]-|AKIA|AIza|sk-)))(?:[^/?# \\t\\r\\n\\f\\x0b,\"'\\\\&]+(@)|(?:[^/?# \\t\\r\\n\\f\\x0b,\"'\\\\&%]|(?:%[^4\\r\\n]|%4[^0\\r\\n]))+(%(?:25)?40))");
+	private static final Pattern SECRET_URL_USERINFO_PATTERN = Pattern.compile("(?i)([a-z][a-z0-9+.-]{0,15}:(?:\\\\{0,7}/\\\\{0,7}/)(?:[^/ \\t\\r\\n\\f\\x0b:@\"'\\\\]{0,256}:|(?:gh[pousr]_|github_pat_|glpat-|xox[baprs]-|AKIA|AIza|sk-)))[^/?# \\t\\r\\n\\f\\x0b,\"'\\\\&]+(@|%(?:25)?40)");
 	private static final Pattern SECRET_ENCODED_URL_USERINFO_SINGLE_PATTERN = Pattern.compile("(?i)([a-z][a-z0-9+.-]{0,15}(?::|%(?:25)?3a)(?:\\\\{0,7}(?:/|%2f)){2}[^/ \\t\\r\\n\\f\\x0b:@\"'\\\\&%]{0,256}(?:(?:%[^234 \\t\\r\\n\\f\\x0b&]|%2[^36f \\t\\r\\n\\f\\x0b&]|%3[^af \\t\\r\\n\\f\\x0b&]|%4[^0 \\t\\r\\n\\f\\x0b&])[^/ \\t\\r\\n\\f\\x0b:@\"'\\\\&%]{0,64}){0,16}(?::|%(?:25)?3a))(?:[^/?# \\t\\r\\n\\f\\x0b,\"'\\\\&%]+(?:(?:%[^234 \\t\\r\\n\\f\\x0b&]|%2[^36f \\t\\r\\n\\f\\x0b&]|%3[^f \\t\\r\\n\\f\\x0b&]|%4[^0 \\t\\r\\n\\f\\x0b&])[^/?# \\t\\r\\n\\f\\x0b,\"'\\\\&%]*){0,128}|(?:(?:%[^234 \\t\\r\\n\\f\\x0b&]|%2[^36f \\t\\r\\n\\f\\x0b&]|%3[^f \\t\\r\\n\\f\\x0b&]|%4[^0 \\t\\r\\n\\f\\x0b&])[^/?# \\t\\r\\n\\f\\x0b,\"'\\\\&%]*){1,128})(@|%(?:25)?40)");
 	private static final Pattern SECRET_ENCODED_URL_USERINFO_DOUBLE_PATTERN = Pattern.compile("(?i)([a-z][a-z0-9+.-]{0,15}(?::|%(?:25)?3a)(?:%252f){2}[^/ \\t\\r\\n\\f\\x0b:@\"'\\\\&%]{0,256}(?:(?:%[^234 \\t\\r\\n\\f\\x0b&]|%2[^356f \\t\\r\\n\\f\\x0b&]|%3[^af \\t\\r\\n\\f\\x0b&]|%4[^0 \\t\\r\\n\\f\\x0b&]|%25[^234 \\t\\r\\n\\f\\x0b&]|%252[^36f \\t\\r\\n\\f\\x0b&]|%253[^af \\t\\r\\n\\f\\x0b&]|%254[^0 \\t\\r\\n\\f\\x0b&])[^/ \\t\\r\\n\\f\\x0b:@\"'\\\\&%]{0,64}){0,16}(?::|%(?:25)?3a))(?:[^/?# \\t\\r\\n\\f\\x0b,\"'\\\\&%]+(?:(?:%[^2 \\t\\r\\n\\f\\x0b&]|%2[^5 \\t\\r\\n\\f\\x0b&]|%25[^234 \\t\\r\\n\\f\\x0b&]|%252[^36f \\t\\r\\n\\f\\x0b&]|%253[^f \\t\\r\\n\\f\\x0b&]|%254[^0 \\t\\r\\n\\f\\x0b&])[^/?# \\t\\r\\n\\f\\x0b,\"'\\\\&%]*){0,128}|(?:(?:%[^2 \\t\\r\\n\\f\\x0b&]|%2[^5 \\t\\r\\n\\f\\x0b&]|%25[^234 \\t\\r\\n\\f\\x0b&]|%252[^36f \\t\\r\\n\\f\\x0b&]|%253[^f \\t\\r\\n\\f\\x0b&]|%254[^0 \\t\\r\\n\\f\\x0b&])[^/?# \\t\\r\\n\\f\\x0b,\"'\\\\&%]*){1,128})(@|%(?:25)?40)");
 	private static final Pattern SECRET_QUOTED_LIST_VALUE_PATTERN = Pattern.compile("(?i)((?:\\\\?[\"']|%(?:25)?2[27])?(?:passwords?|passwd|pwd|passphrase|jwt|tokens?|access[-_]?token|refresh[-_]?token|access[-_]?keys?(?:[-_]?id)?|secrets?|secret[-_]?access[-_]?key|secret[-_]?keys?|app[-_]?secret|mch[-_]?key|partner[-_]?key|x[-_]?api[-_]?key|api[-_]?keys?|api[-_]?v3[-_]?key|private[-_]?keys?|encoding[-_]?aes[-_]?key|aes[-_]?key|rsa[-_]?key|signing[-_]?keys?|authorized[-_]?keys?|master[-_]?keys?|encryption[-_]?keys?|pay[-_]?sig(?:n)?|session[-_]?keys?|passport[-_]?session[-_]?id|session[-_]?ids?|js[-_]?code|jsapi[-_]?tickets?|ticket|receipt(?:[-_]?data)?|credentials?|authorization|(?:set[-_]?)?cookies?)(?:(?:\\\\?\\[|%(?:25)?5[bB])(?:\\\\?[\"']|%(?:25)?2[27])?[A-Za-z0-9_. -]{0,64}(?:\\\\?[\"']|%(?:25)?2[27])?(?:\\\\?\\]|%(?:25)?5[dD]))?(?:\\\\?[\"']|%(?:25)?2[27])?(?:\\\\?\\]|%(?:25)?5[dD])?(?:[ \\t\\f\\x0b]|%(?:25)?(?:20|09))*(?:[:=]|%(?:25)?3[aAdD]|\\\\{1,2}u003[aAdD])(?:[ \\t\\f\\x0b]|%(?:25)?(?:20|09))*(?:\\\\?\\[|%5[bB]|\\\\{1,2}u005[bB])[ \\t\\r\\n]*(?:\"|\\\\{1,2}u0022))[^\"\\\\\\r\\n]*(?:(?:\\\\[^u\\r\\n]|\\\\u[^0\\r\\n]|\\\\u0[^0\\r\\n]|\\\\u00[^2\\r\\n]|\\\\u002[^2\\r\\n])[^\"\\\\\\r\\n]*){0,64}+(?:(?:\"|\\\\{1,2}u0022)[ \\t\\r\\n]*,[ \\t\\r\\n]*(?:\"|\\\\{1,2}u0022)[^\"\\\\\\r\\n]*(?:(?:\\\\[^u\\r\\n]|\\\\u[^0\\r\\n]|\\\\u0[^0\\r\\n]|\\\\u00[^2\\r\\n]|\\\\u002[^2\\r\\n])[^\"\\\\\\r\\n]*){0,64}+){0,2048}+((?:\"|\\\\{1,2}u0022)[ \\t\\r\\n]*(?:,[ \\t\\r\\n]*)?(?:\\\\?\\]|%5[dD]|\\\\{1,2}u005[dD]))");
@@ -315,7 +315,7 @@ public final class LogContext {
 		}
 		try {
 			String masked = SECRET_PEM_KEY_PATTERN.matcher(text).replaceAll("$1***$2");
-		masked = SECRET_URL_USERINFO_PATTERN.matcher(masked).replaceAll("$1***$2$3");
+		masked = SECRET_URL_USERINFO_PATTERN.matcher(masked).replaceAll("$1***$2");
 		masked = SECRET_ENCODED_URL_USERINFO_SINGLE_PATTERN.matcher(masked).replaceAll("$1***$2");
 		masked = SECRET_ENCODED_URL_USERINFO_DOUBLE_PATTERN.matcher(masked).replaceAll("$1***$2");
 		masked = SECRET_QUOTED_LIST_VALUE_PATTERN.matcher(masked).replaceAll("$1***$2");
@@ -458,10 +458,16 @@ public final class LogContext {
 	}
 
 	private static final Pattern TRAILING_TRUNCATED_URL_USERINFO_PATTERN = Pattern.compile(
-			"(?i)([a-z][a-z0-9+.-]{0,15}:(?:\\\\{0,7}/\\\\{0,7}/)(?:[^/ \\t\\r\\n\\f\\x0b:@\"'\\\\]{0,256}:|(?:gh[pousr]_|github_pat_|glpat-|xox[baprs]-|AKIA|AIza|sk-)))[^/?# \\t\\r\\n\\f\\x0b,\"'\\\\&@]+$");
+			"(?i)([a-z][a-z0-9+.-]{0,15}:(?:\\\\{0,7}/\\\\{0,7}/)(?:[^/ \\t\\r\\n\\f\\x0b:@\"'\\\\]{0,256}:(?!\\d{1,5}$)|(?:gh[pousr]_|github_pat_|glpat-|xox[baprs]-|AKIA|AIza|sk-)))[^/?# \\t\\r\\n\\f\\x0b,\"'\\\\&@]+$");
+	private static final Pattern TRAILING_TRUNCATED_ENCODED_URL_USERINFO_PATTERN = Pattern.compile(
+			"(?i)([a-z][a-z0-9+.-]{0,15}(?::|%(?:25)?3a)(?:\\\\{0,7}(?:/|%(?:25)?2f)){2}(?:[^/ \\t\\r\\n\\f\\x0b:@\"'\\\\&%]|%(?!(?:25)?(?:2[36fF]|3[aAfF]|40))){0,256}+(?::|%(?:25)?3a)(?!\\d{1,5}$))(?:[^/?# \\t\\r\\n\\f\\x0b,\"'\\\\&@%]|%(?!(?:25)?(?:2[36fF]|3[fF]|40)))++$");
 
 	private static String maskTrailingTruncatedUrlUserinfo(String text) {
-		return TRAILING_TRUNCATED_URL_USERINFO_PATTERN.matcher(text).replaceFirst("$1***");
+		String masked = TRAILING_TRUNCATED_URL_USERINFO_PATTERN.matcher(text).replaceFirst("$1***");
+		if (masked.indexOf('%') >= 0) {
+			masked = TRAILING_TRUNCATED_ENCODED_URL_USERINFO_PATTERN.matcher(masked).replaceFirst("$1***");
+		}
+		return masked;
 	}
 
 	static boolean mayContainSensitiveData(String text) {

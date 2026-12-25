@@ -1517,4 +1517,32 @@ public class LogContextAndJsonLayoutTest {
 		Assertions.assertTrue(maskedStack.contains("https://admin:***"), "expected truncated URL userinfo masked");
 		Assertions.assertFalse(maskedStack.contains("SUPERSECRET"), "leaked truncated URL password");
 	}
+
+	@Test
+	public void testRound41UrlMultiPct40AndTruncatedUrlHostPortGuard() {
+		// P1 #1: Rule 2 无字面量 @ 的多 %40 / %40+%2540 / 多 %2540 贪婪截断到最后分隔符
+		Assertions.assertEquals("https://user:***%40host.com/api", LogContext.maskSensitiveText("https://user:a%40b%40c%40host.com/api"));
+		Assertions.assertEquals("https://user:***%2540host.com/api", LogContext.maskSensitiveText("https://user:abc%40def%2540host.com/api"));
+		Assertions.assertEquals("https://user:***%2540host.com/api", LogContext.maskSensitiveText("https://user:a%2540b%2540host.com/api"));
+		Assertions.assertEquals("https://user:***@host.com/api", LogContext.maskSensitiveText("https://user:pass%40word@host.com/api"));
+		Assertions.assertEquals("https://example.com:8080/api?email=a%40b.com", LogContext.maskSensitiveText("https://example.com:8080/api?email=a%40b.com"));
+
+		// P2 #4: 截断堆栈尾部无路径 host:port 保留不误伤，编码态截断 URL userinfo 正确脱敏
+		String padPort = "x".repeat(15819);
+		String hostPortStack = LogContext.formatMaskedThrowable(new RuntimeException(padPort + " https://example.com:8080\nmore"));
+		Assertions.assertTrue(hostPortStack.endsWith("https://example.com:8080\n... (truncated)"),
+				"host:port should not be redacted: " + hostPortStack.substring(Math.max(0, hostPortStack.length() - 80)));
+
+		String padIpPort = "x".repeat(15822);
+		String ipPortStack = LogContext.formatMaskedThrowable(new RuntimeException(padIpPort + " http://127.0.0.1:9428\nmore"));
+		Assertions.assertTrue(ipPortStack.endsWith("http://127.0.0.1:9428\n... (truncated)"),
+				"ip:port should not be redacted: " + ipPortStack.substring(Math.max(0, ipPortStack.length() - 80)));
+
+		String padEnc = "x".repeat(15820);
+		String encStack = LogContext.formatMaskedThrowable(
+				new RuntimeException(padEnc + " redis%3A%2F%2Fuser%3ASUPERSECRETPASS" + "Z".repeat(20000) + "%40redis.internal/0"));
+		Assertions.assertTrue(encStack.endsWith("redis%3A%2F%2Fuser%3A***\n... (truncated)"),
+				"expected truncated encoded URL userinfo masked: " + encStack.substring(Math.max(0, encStack.length() - 80)));
+		Assertions.assertFalse(encStack.contains("SUPERSECRET"), "leaked truncated encoded URL password");
+	}
 }

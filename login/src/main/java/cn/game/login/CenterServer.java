@@ -32,6 +32,7 @@ public class CenterServer {
 	}
 
 	private String serverId;
+	private volatile String restVerticleId;
 
 	public void start(String[] args) throws Exception {
 		long start = System.currentTimeMillis();
@@ -61,7 +62,7 @@ public class CenterServer {
 		
 		DeploymentOptions options = new DeploymentOptions();
 		options.setInstances(4);
-		VxHolder.deployVerticleSync(CenterRestServer.class, options);
+		restVerticleId = VxHolder.deployVerticleSync(CenterRestServer.class, options);
 
 		System.gc();
 
@@ -114,6 +115,16 @@ public class CenterServer {
 				cn.game.util.log.Log4j2ApolloLoader.prepareShutdown();
 			} catch (Throwable e) {
 				logger().error("Center Server Log4j2ApolloLoader prepareShutdown error", e);
+			}
+			try {
+				if (VxHolder.vertx != null && restVerticleId != null) {
+					long remSec = Math.min(5L, remainingShutdownSeconds(shutdownDeadlineNs));
+					if (remSec > 0L) {
+						cn.game.core.util.AsyncUtils.await(VxHolder.vertx.undeploy(restVerticleId), remSec, java.util.concurrent.TimeUnit.SECONDS);
+					}
+				}
+			} catch (Throwable e) {
+				logger().error("Center Server undeploy CenterRestServer error", e);
 			}
 			try {
 				SpringContextLoader.close();
