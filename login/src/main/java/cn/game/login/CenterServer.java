@@ -107,7 +107,12 @@ public class CenterServer {
 		}
 	}
 
+	private final java.util.concurrent.atomic.AtomicBoolean shuttingDown = new java.util.concurrent.atomic.AtomicBoolean(false);
+
 	public void shutdown() {
+		if (!shuttingDown.compareAndSet(false, true)) {
+			return;
+		}
 		final long shutdownDeadlineNs = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(50);
 		try {
 			logger().info("Center Server Shutdown...");
@@ -158,7 +163,7 @@ public class CenterServer {
 
 	private static long remainingShutdownSeconds(long deadlineNs) {
 		long remNs = deadlineNs - System.nanoTime();
-		return remNs <= 0L ? 0L : java.util.concurrent.TimeUnit.NANOSECONDS.toSeconds(remNs);
+		return remNs <= 0L ? 0L : Math.max(1L, java.util.concurrent.TimeUnit.NANOSECONDS.toSeconds(remNs));
 	}
 
 	private String parseServerId(String[] args, ServerType serverType) {

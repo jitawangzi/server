@@ -167,9 +167,15 @@ public class VxContextRegistry {
 
 		for (Context ctx : contexts) {
 			if (ctx != null) {
-				ctx.runOnContext(v -> {
+				try {
+					ctx.runOnContext(v -> {
+						latch.countDown();
+					});
+				} catch (Throwable e) {
+					log.warn("Failed to submit drain barrier to eventloop context: {}",
+							cn.game.util.log.LogContext.maskSensitiveText(e.getMessage()));
 					latch.countDown();
-				});
+				}
 			} else {
 				latch.countDown();
 			}

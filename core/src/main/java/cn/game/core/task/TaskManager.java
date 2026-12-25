@@ -390,12 +390,11 @@ public class TaskManager {
 	 * @return
 	 */
 	public ScheduledFuture<?> scheduleGeneralAtFixedRate(Runnable command, long initialDelay, long period) {
-		final LogContext.Snapshot logSnap = LogContext.capture();
 		try {
 			period = validateDelay(period);
 			initialDelay = validateDelay(initialDelay);
 			return scheduledThreadPool.scheduleAtFixedRate(() -> {
-				try (LogContext.Scope s = logSnap.attach()) {
+				try (LogContext.Scope s = LogContext.emptySnapshot().attach()) {
 					command.run();
 				}
 			}, initialDelay, period, TimeUnit.MILLISECONDS);
@@ -438,9 +437,9 @@ public class TaskManager {
 			return;
 		}
 		long deadlineNs = System.nanoTime() + TimeUnit.SECONDS.toNanos(maxTotalWaitSeconds);
-		shutdownPoolBounded(mainExecutor, deadlineNs, 5L);
-		shutdownPoolBounded(workerExecutor, deadlineNs, 5L);
-		shutdownPoolBounded(asyncExecutor, deadlineNs, 5L);
+		shutdownPoolBounded(mainExecutor, deadlineNs, 4L);
+		shutdownPoolBounded(workerExecutor, deadlineNs, 4L);
+		shutdownPoolBounded(asyncExecutor, deadlineNs, 4L);
 		shutdownPoolBounded(scheduledThreadPool, deadlineNs, 3L);
 //		shutdownPlayerExecutors();
 	}
@@ -476,7 +475,8 @@ public class TaskManager {
 		try {
 			latch.await(600, TimeUnit.SECONDS);
 		} catch (InterruptedException e) {
-			e.printStackTrace();
+			Thread.currentThread().interrupt();
+			log.warn("shutdownPlayerExecutors interrupted: {}", cn.game.util.log.LogContext.maskSensitiveText(e.getMessage()));
 		}
 	}
 

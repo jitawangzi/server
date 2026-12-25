@@ -466,7 +466,12 @@ public class GameServer implements GameServerMBean {
 		}
 	}
 
+	private final java.util.concurrent.atomic.AtomicBoolean shuttingDown = new java.util.concurrent.atomic.AtomicBoolean(false);
+
 	public void shutdown() {
+		if (!shuttingDown.compareAndSet(false, true)) {
+			return;
+		}
 		final long shutdownDeadlineNs = System.nanoTime() + TimeUnit.SECONDS.toNanos(50); // 预留 10s 给 finally 刷盘，避免触发外部 SHUTDOWN_TIMEOUT_SEC(60s) SIGKILL
 		StopWatch stopWatch = new StopWatch();
 		stopWatch.start();

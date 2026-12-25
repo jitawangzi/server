@@ -1545,4 +1545,48 @@ public class LogContextAndJsonLayoutTest {
 				"expected truncated encoded URL userinfo masked: " + encStack.substring(Math.max(0, encStack.length() - 80)));
 		Assertions.assertFalse(encStack.contains("SUPERSECRET"), "leaked truncated encoded URL password");
 	}
+
+	@Test
+	public void testRound42SoeRegexAndEncodedUrlFixes() {
+		// P1 #1: Cookie JSON 超长转义字符串（8KB）在 Java 端不触发 StackOverflowError 且正确脱敏
+		String bigCookieEsc = "Cookie: {\\\"sid\\\":\\\"" + "a".repeat(8000) + "\\\"}";
+		String cookieOut = LogContext.maskSensitiveText(bigCookieEsc);
+		Assertions.assertEquals("Cookie: ***", cookieOut);
+
+		// P1 #2: 嵌套列表 250 项不触发 StackOverflowError 且正确脱敏
+		StringBuilder nested250 = new StringBuilder("tokens=[");
+		for (int i = 0; i < 250; i++) {
+			if (i > 0) {
+				nested250.append(",");
+			}
+			nested250.append("[\"a\"]");
+		}
+		nested250.append("]");
+		Assertions.assertEquals("tokens=[***]", LogContext.maskSensitiveText(nested250.toString()));
+
+		// P1 #3 + P2 #2: Rule #3/#4 单双层编码 URL 多 %40/%2540 与 token-only 前缀
+		Assertions.assertEquals("https%3A%2F%2Fuser%3A***%40host.com",
+				LogContext.maskSensitiveText("https%3A%2F%2Fuser%3AA%40B%40host.com"));
+		Assertions.assertEquals("https%253A%252F%252Fuser%253A***%2540host.com",
+				LogContext.maskSensitiveText("https%253A%252F%252Fuser%253AA%2540B%2540host.com"));
+		Assertions.assertEquals("https%3A%2F%2Fghp_***%40github.com%2Forg",
+				LogContext.maskSensitiveText("https%3A%2F%2Fghp_SUPERSECRET12345%40github.com%2Forg"));
+		Assertions.assertEquals("https%253A%252F%252Fsk-***%2540api.example.com",
+				LogContext.maskSensitiveText("https%253A%252F%252Fsk-SUPERSECRET12345%2540api.example.com"));
+
+		// P2 #1: Rule #33 Bearer%3A%20
+		Assertions.assertEquals("Bearer%3A%20***", LogContext.maskSensitiveText("Bearer%3A%20SUPERSECRET123"));
+
+		// P1 #6: 编码态截断 URL token-only 前缀兜底
+		Assertions.assertEquals("https%3A%2F%2Fghp_***",
+				LogContext.maskTrailingTruncatedUrlUserinfo("https%3A%2F%2Fghp_SUPERSECRET123456"));
+		Assertions.assertEquals("https://user:***",
+				LogContext.maskTrailingTruncatedUrlUserinfo("https://user:SECRET"));
+		Assertions.assertEquals("https://example.com:8080",
+				LogContext.maskTrailingTruncatedUrlUserinfo("https://example.com:8080"));
+
+		// P2 #3: RedisUtil.maskKey 覆盖 signing_key / authorized_key
+		Assertions.assertFalse(cn.game.util.RedisUtil.maskKey("signing_key:TOPSECRET123456").contains("TOPSECRET"));
+		Assertions.assertFalse(cn.game.util.RedisUtil.maskKey("authorized_keys_TOPSECRET123456").contains("TOPSECRET"));
+	}
 }

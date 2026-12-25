@@ -155,7 +155,12 @@ public class CrossServer {
 		}
 	}
 
+	private final java.util.concurrent.atomic.AtomicBoolean shuttingDown = new java.util.concurrent.atomic.AtomicBoolean(false);
+
 	private void shutdown() {
+		if (!shuttingDown.compareAndSet(false, true)) {
+			return;
+		}
 		StopWatch stopWatch = new StopWatch();
 		stopWatch.start();
 		try {

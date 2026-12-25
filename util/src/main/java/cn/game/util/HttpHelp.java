@@ -135,6 +135,9 @@ public class HttpHelp {
 				}
 			}
 		}
+		if (cut >= 0) {
+			base = LogContext.maskTrailingTruncatedUrlUserinfo(base);
+		}
 		return LogContext.maskSensitiveText(base);
 	}
 
