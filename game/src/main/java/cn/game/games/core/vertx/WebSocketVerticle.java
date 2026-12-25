@@ -60,8 +60,9 @@ public class WebSocketVerticle extends AbstractVerticle {
 						int seq = buffer.getInt(4);
 						int msgID = buffer.getInt(8);
 						Message message = parseMessage(buffer, msgID);
+						String msgName = message != null ? message.getClass().getSimpleName() : "null";
 						cn.game.util.log.LogContext.updateMessage(HexUtil.toHexString(msgID),
-								message != null ? message.getClass().getSimpleName() : null);
+								message != null ? msgName : null);
 
 						String connectionId = ws.binaryHandlerID();
 						GameClient client = GameClientManager.getInstance().getGameClientByConnection(connectionId);
@@ -82,7 +83,7 @@ public class WebSocketVerticle extends AbstractVerticle {
 							cn.game.util.log.LogContext.updatePlayer(client.getPlayerId(), null, null);
 						}
 						if (ServerContext.getInstance().getRunMode().isPressure() && ServerContext.getInstance().isPressureDev()) {
-							client.sendMessages.putIfAbsent(seq, Pair.of(message.getClass().getSimpleName(), System.nanoTime()));
+							client.sendMessages.putIfAbsent(seq, Pair.of(msgName, System.nanoTime()));
 						}
 
 						if (msgID != PbProtocol.PlayerHeartbeatRequest_01000005) {
@@ -96,7 +97,7 @@ public class WebSocketVerticle extends AbstractVerticle {
 									msgLogValue = cn.game.util.log.LogContext.maskSensitiveText(String.valueOf(msgLogValue));
 								}
 								LoggerType.Net.logger.info("opType[recv]{}msgId[{}]msgName[{}]msgValue[{}]seq[{}]", client,
-										HexUtil.toHexString(msgID), message.getClass().getSimpleName(), msgLogValue, seq);
+										HexUtil.toHexString(msgID), msgName, msgLogValue, seq);
 							}
 						}
 
@@ -117,12 +118,20 @@ public class WebSocketVerticle extends AbstractVerticle {
 					if (r == null) {
 						preview = "null";
 					} else {
-						String input = r.length() > 32768 ? r.substring(0, 32768) : r;
+						int inputEnd = Math.min(r.length(), 32768);
+						if (inputEnd < r.length() && Character.isHighSurrogate(r.charAt(inputEnd - 1))) {
+							inputEnd--;
+						}
+						String input = inputEnd < r.length() ? r.substring(0, inputEnd) : r;
 						String masked = cn.game.util.log.LogContext.maskSensitiveText(input);
 						if (masked.length() > 256) {
-							preview = masked.substring(0, 256) + "...";
-						} else if (r.length() > 32768) {
-							preview = masked + "...";
+							int cut = 256;
+							if (Character.isHighSurrogate(masked.charAt(cut - 1))) {
+								cut--;
+							}
+							preview = cn.game.util.log.LogContext.maskTrailingTruncatedUrlUserinfo(masked.substring(0, cut)) + "...";
+						} else if (inputEnd < r.length()) {
+							preview = cn.game.util.log.LogContext.maskTrailingTruncatedUrlUserinfo(masked) + "...";
 						} else {
 							preview = masked;
 						}

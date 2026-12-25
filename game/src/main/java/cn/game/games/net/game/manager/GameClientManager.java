@@ -310,7 +310,8 @@ public class GameClientManager {
 		long remainingMs = TimeUnit.NANOSECONDS.toMillis(overallDeadlineNs - System.nanoTime());
 		if (remainingMs > 0L && !allDone.future().isComplete()) {
 			try {
-				AsyncUtils.await(allDone.future().timeout(remainingMs, TimeUnit.MILLISECONDS));
+				AsyncUtils.await(allDone.future().timeout(remainingMs, TimeUnit.MILLISECONDS),
+						remainingMs + 1000L, TimeUnit.MILLISECONDS);
 			} catch (Exception e) {
 				log.warn("storeAllPlayers overall wait ended with {}: finished={}/{} (ok={}, timeout={}, fail={})",
 						e.getClass().getSimpleName(), finished.get(), total, succeeded.get(), timeouts.get(), failed.get());

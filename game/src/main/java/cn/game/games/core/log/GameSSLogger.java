@@ -256,7 +256,8 @@ public class GameSSLogger extends DeprecatedLogger {
      * @param event
      */
     private void uploadTEEvent(long roleId, String distinctId, Map<String, Object> event) {
-        if (te == null || event == null) {
+        TDAnalytics client = this.te;
+        if (client == null || event == null) {
             return;
         }
         try {
@@ -264,14 +265,15 @@ public class GameSSLogger extends DeprecatedLogger {
             if (rawName == null) {
                 return;
             }
-            te.track(String.valueOf(roleId), distinctId, rawName.toString(), event);
+            client.track(String.valueOf(roleId), distinctId, rawName.toString(), event);
         } catch (Exception e) {
             SystemLogger.error("[SSLobbyLog][uploadTEEvent]track Error", e);
         }
     }
 
     private void uploadTEEvent(String roleId, String distinctId, Map<String, Object> event) {
-        if (te == null || event == null) {
+        TDAnalytics client = this.te;
+        if (client == null || event == null) {
             return;
         }
         try {
@@ -279,7 +281,7 @@ public class GameSSLogger extends DeprecatedLogger {
             if (rawName == null) {
                 return;
             }
-            te.track(roleId, distinctId, rawName.toString(), event);
+            client.track(roleId, distinctId, rawName.toString(), event);
         } catch (Exception e) {
             SystemLogger.error("[SSLobbyLog][uploadTEEvent]track Error", e);
         }
@@ -293,22 +295,24 @@ public class GameSSLogger extends DeprecatedLogger {
      * @param userSet
      */
     private void uploadTEUserSet(String roleId, String distinctId, Map<String, Object> userSet) {
-        if (te == null) {
+        TDAnalytics client = this.te;
+        if (client == null) {
             return;
         }
         try {
-            te.userSet(roleId, distinctId, userSet);
+            client.userSet(roleId, distinctId, userSet);
         } catch (Exception e) {
             SystemLogger.error("[SSLobbyLog][uploadTEUserSet]userSet Error", e);
         }
     }
 
     private void uploadTEUserSet(long roleId, String distinctId, Map<String, Object> userSet) {
-        if (te == null) {
+        TDAnalytics client = this.te;
+        if (client == null) {
             return;
         }
         try {
-            te.userSet(String.valueOf(roleId), distinctId, userSet);
+            client.userSet(String.valueOf(roleId), distinctId, userSet);
         } catch (Exception e) {
             SystemLogger.error("[SSLobbyLog][uploadTEUserSet]userSet Error", e);
         }
@@ -322,11 +326,12 @@ public class GameSSLogger extends DeprecatedLogger {
      * @param userSetOnce
      */
     private void uploadTEUserSetOnce(String roleId, String distinctId, Map<String, Object> userSetOnce) {
-        if (te == null) {
+        TDAnalytics client = this.te;
+        if (client == null) {
             return;
         }
         try {
-            te.userSetOnce(roleId, distinctId, userSetOnce);
+            client.userSetOnce(roleId, distinctId, userSetOnce);
         } catch (Exception e) {
             SystemLogger.error("[SSLobbyLog][uploadTEUserSetOnce]userSetOnce Error", e);
         }
@@ -459,7 +464,6 @@ public class GameSSLogger extends DeprecatedLogger {
         userSet.put("server_id", getServerId());
         userSet.put("device_id", getDeviceId( player));
         userSet.put("appkey", getAppkey( ));
-        userSet.put("userid",getUserId(player));
         userSet.put("userid",getUserId(player));
         uploadTEUserSet(getRoleID(player), teDistinctId(player), userSet);
     }

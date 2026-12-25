@@ -303,17 +303,38 @@ public class IOSPayOrderProcessor extends BasePayOrderProcessor {
 			String result = HttpUtil.get(url);
 			if (result != null) {
 				JsonObject jsonObject = JsonUtil.parserJson(result);
+				if (jsonObject == null
+						|| !jsonObject.has("access_token") || jsonObject.get("access_token").isJsonNull()
+						|| !jsonObject.has("expires_in") || jsonObject.get("expires_in").isJsonNull()) {
+					String rawErrMsg = jsonObject != null && jsonObject.has("errmsg") && !jsonObject.get("errmsg").isJsonNull()
+							? jsonObject.get("errmsg").getAsString() : null;
+					log.warn("startRefreshAccessTokenTask invalid access_token response errcode={}, errmsg={}",
+							jsonObject != null && jsonObject.has("errcode") ? jsonObject.get("errcode") : null,
+							rawErrMsg != null ? cn.game.util.log.LogContext.maskSensitiveText(rawErrMsg) : null);
+					return false;
+				}
 				String accessToken = jsonObject.get("access_token").getAsString();
 				String expires_in = jsonObject.get("expires_in").getAsString();
+				// 注意：WechatHandler (/wechat/getWxAccessToken) 返回的 expires_in 字段已是绝对毫秒时间戳（WeiXinParamManager.accessTokenExpiresTimer）
 				updateAccessToken(accessToken, Long.parseLong(expires_in));
 				// 获取 jsapi_ticket jsapi_ticket是公众号用于调用微信JS接口的临时票据
 				url = String.format(jsapiTicketUrl, accessToken);
 				result = HttpUtil.get(url);
 				if (result != null) {
 					jsonObject = JsonUtil.parserJson(result);
-					String jsapiTicket = jsonObject.get("ticket").getAsString();
-					expires_in = jsonObject.get("expires_in").getAsString();
-					updateJsapiTicket(jsapiTicket, now + Long.parseLong(expires_in) * DateUtil.SECOND_MILLIS);
+					if (jsonObject == null
+							|| !jsonObject.has("ticket") || jsonObject.get("ticket").isJsonNull()
+							|| !jsonObject.has("expires_in") || jsonObject.get("expires_in").isJsonNull()) {
+						String rawErrMsg = jsonObject != null && jsonObject.has("errmsg") && !jsonObject.get("errmsg").isJsonNull()
+								? jsonObject.get("errmsg").getAsString() : null;
+						log.warn("startRefreshAccessTokenTask invalid jsapi_ticket response errcode={}, errmsg={}",
+								jsonObject != null && jsonObject.has("errcode") ? jsonObject.get("errcode") : null,
+								rawErrMsg != null ? cn.game.util.log.LogContext.maskSensitiveText(rawErrMsg) : null);
+					} else {
+						String jsapiTicket = jsonObject.get("ticket").getAsString();
+						expires_in = jsonObject.get("expires_in").getAsString();
+						updateJsapiTicket(jsapiTicket, now + Long.parseLong(expires_in) * DateUtil.SECOND_MILLIS);
+					}
 				}
 
 				// 通知其他节点
@@ -340,6 +361,9 @@ public class IOSPayOrderProcessor extends BasePayOrderProcessor {
 
 	public static void updateJsapiTicket(String jsapiTicket, long l) {
 		if (java.util.Objects.equals(IOSPayOrderProcessor.jsapiTicket, jsapiTicket)) {
+			if (l > IOSPayOrderProcessor.jsapiTicketExpiresTimer) {
+				IOSPayOrderProcessor.jsapiTicketExpiresTimer = l;
+			}
 			return;
 		}
 		IOSPayOrderProcessor.jsapiTicket = jsapiTicket;
@@ -351,6 +375,9 @@ public class IOSPayOrderProcessor extends BasePayOrderProcessor {
 
 	public static void updateAccessToken(String accessToken, long accessTokenExpiresTimer) {
 		if (java.util.Objects.equals(IOSPayOrderProcessor.accessToken, accessToken)) {
+			if (accessTokenExpiresTimer > IOSPayOrderProcessor.accessTokenExpiresTimer) {
+				IOSPayOrderProcessor.accessTokenExpiresTimer = accessTokenExpiresTimer;
+			}
 			return;
 		}
 		IOSPayOrderProcessor.accessToken = accessToken;

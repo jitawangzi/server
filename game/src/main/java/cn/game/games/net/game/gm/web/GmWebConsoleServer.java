@@ -1055,7 +1055,7 @@ public class GmWebConsoleServer {
 			try {
 				playerId = Long.parseLong(ctx.pathParam("playerId"));
 			} catch (Exception e) {
-				log.warn("玩家详单接口 playerId 非法: {}", ctx.pathParam("playerId"), e);
+				log.warn("玩家详单接口 playerId 非法: {}", sanitizeForLog(ctx.pathParam("playerId")), e);
 				ctx.response().setStatusCode(400);
 				sendJson(ctx, GmResult.fail(ErrorMsgEnum.request_parameter_error, "playerId 必须为整数"));
 				return;
@@ -1081,7 +1081,7 @@ public class GmWebConsoleServer {
 			try {
 				playerId = Long.parseLong(ctx.pathParam("playerId"));
 			} catch (Exception e) {
-				log.warn("运维补偿邮件接口 playerId 非法: {}", ctx.pathParam("playerId"), e);
+				log.warn("运维补偿邮件接口 playerId 非法: {}", sanitizeForLog(ctx.pathParam("playerId")), e);
 				ctx.response().setStatusCode(400);
 				sendJson(ctx, GmResult.fail(ErrorMsgEnum.request_parameter_error, "playerId 必须为整数"));
 				return;

@@ -111,34 +111,7 @@ public class HttpHelp {
 		if (url == null || url.isEmpty()) {
 			return "";
 		}
-		int qIdx = url.indexOf('?');
-		int fIdx = url.indexOf('#');
-		int cut = (qIdx >= 0 && fIdx >= 0) ? Math.min(qIdx, fIdx) : Math.max(qIdx, fIdx);
-		String base = cut >= 0 ? url.substring(0, cut) : url;
-		int schemeEnd = base.indexOf("://");
-		if (schemeEnd >= 0) {
-			int authStart = schemeEnd + 3;
-			int pathStart = base.indexOf('/', authStart);
-			int authEnd = pathStart >= 0 ? pathStart : base.length();
-			String auth = base.substring(authStart, authEnd);
-			int atIdx = auth.lastIndexOf('@');
-			if (atIdx >= 0) {
-				base = base.substring(0, authStart) + "***@" + auth.substring(atIdx + 1) + base.substring(authEnd);
-			} else {
-				String lowerAuth = auth.toLowerCase(java.util.Locale.ROOT);
-				int pct2540 = lowerAuth.lastIndexOf("%2540");
-				int pct40 = lowerAuth.lastIndexOf("%40");
-				if (pct2540 >= 0 && pct2540 >= pct40) {
-					base = base.substring(0, authStart) + "***" + auth.substring(pct2540) + base.substring(authEnd);
-				} else if (pct40 >= 0) {
-					base = base.substring(0, authStart) + "***" + auth.substring(pct40) + base.substring(authEnd);
-				}
-			}
-		}
-		if (cut >= 0) {
-			base = LogContext.maskTrailingTruncatedUrlUserinfo(base);
-		}
-		return LogContext.maskSensitiveText(base);
+		return LogContext.sanitizeUrlForLog(url);
 	}
 
 	/**
@@ -210,8 +183,9 @@ public class HttpHelp {
 		} catch (Exception e) {
 			log.error("HTTP postJSonUrl failed url={} err={}\n{}", sanitizeUrlForLog(url),
 					LogContext.maskSensitiveText(e.getMessage()), LogContext.formatMaskedThrowable(e));
-			if (failFun != null){
+			if (failFun != null) {
 				failFun.accept(e);
+				return;
 			}
 			throw e;
 		}

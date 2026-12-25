@@ -266,7 +266,7 @@ public class GmHandler extends GmBaseHandler {
 		DAO.insert(gmMail).onSuccess(r -> {
 			sendAndRecordOpt(client, req, res.build(), "发送邮件");
 		}).onFailure(e -> {
-			e.printStackTrace();
+			log.error("0x77 发送GM邮件写入失败", e);
 			sendAndRecordOpt(client, req, res.build(), ErrorMsgEnum.unknown, "发送邮件");
 		});
 	}
@@ -296,13 +296,13 @@ public class GmHandler extends GmBaseHandler {
 							res.addMails(GmHelper.toGmMailPb(gmMail));
 						}
 					} catch (ParseException e) {
-						e.printStackTrace();
+						log.error("0x77 转换GM邮件时间格式失败: mailId={}", gmMail.getId(), e);
 					}
 				});
 			}
 			sendAndRecordOpt(client, req, res.build(), "查询邮件");
 		}).onFailure(e -> {
-			e.printStackTrace();
+			log.error("0x77 查询GM邮件列表失败: page={}, size={}", page, size, e);
 			sendAndRecordOpt(client, req, res.build(), ErrorMsgEnum.unknown, "查询邮件");
 		});
 	}
@@ -345,7 +345,7 @@ public class GmHandler extends GmBaseHandler {
 				}
 				sendAndRecordOpt(client, req, res.build(), "审核邮件");
 			}).onFailure(e -> {
-				e.printStackTrace();
+				log.error("0x77 审核GM邮件失败: mailId={}", mailId, e);
 				sendAndRecordOpt(client, req, res.build(), ErrorMsgEnum.unknown, "审核邮件");
 			});
 		});

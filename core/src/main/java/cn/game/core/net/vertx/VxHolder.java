@@ -520,35 +520,13 @@ public class VxHolder {
 	}
 
 	/**
-	 * 剥离请求 URI 中的 query/fragment 与内嵌凭据，防止敏感参数明文落盘。
+	 * 剥离请求 URI 中的 query/fragment 与明文/编码内嵌凭据，防止敏感参数明文落盘。
 	 *
 	 * @param requestURI 原始请求地址
 	 * @return 脱敏后的基础 URI
 	 */
 	public static String sanitizeRequestUri(String requestURI) {
-		if (requestURI == null || requestURI.isEmpty()) {
-			return requestURI;
-		}
-		int cut = requestURI.indexOf('?');
-		int hash = requestURI.indexOf('#');
-		if (hash >= 0 && (cut < 0 || hash < cut)) {
-			cut = hash;
-		}
-		String base = cut >= 0 ? requestURI.substring(0, cut) : requestURI;
-		int schemeEnd = base.indexOf("://");
-		if (schemeEnd >= 0) {
-			int authStart = schemeEnd + 3;
-			int pathStart = base.indexOf('/', authStart);
-			int authorityEnd = pathStart >= 0 ? pathStart : base.length();
-			int atIdx = base.lastIndexOf('@', authorityEnd - 1);
-			if (atIdx >= authStart) {
-				base = base.substring(0, authStart) + "***@" + base.substring(atIdx + 1);
-			}
-		}
-		if (cut >= 0) {
-			base = LogContext.maskTrailingTruncatedUrlUserinfo(base);
-		}
-		return LogContext.maskSensitiveText(base);
+		return LogContext.sanitizeUrlForLog(requestURI);
 	}
 
 	public static ZookeeperClusterManager getZookeeperClusterManager() {

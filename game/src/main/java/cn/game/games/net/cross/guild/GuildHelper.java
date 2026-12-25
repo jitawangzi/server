@@ -122,8 +122,9 @@ public class GuildHelper {
 		VxHolder.vertx.executeBlocking(() -> {
 			try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
 				String serverId = IdCache.getPlayerServerId(playerId);
-				GuildManager.log
-						.info("notifyMsgToPlayer playerId : " + playerId + " serverId : " + serverId + " msgId : " + msgId + " msg : " + msg);
+				String msgType = msg != null ? msg.getClass().getSimpleName() : "null";
+				GuildManager.log.info("notifyMsgToPlayer playerId={} serverId={} msgId={} msgType={}",
+						playerId, serverId, msgId, msgType);
 				if (org.apache.commons.lang3.StringUtils.isEmpty(serverId)) {
 					VxHolder.sendRemoteServer(ServerType.Game, builder.build());
 				} else {
@@ -147,7 +148,7 @@ public class GuildHelper {
 		if (notifyPlayerId.size() == 0)
 			return;
 		Set<String> serverIdList = new HashSet<>();
-		StringBuffer pidSb = new StringBuffer("pid:");
+		StringBuilder pidSb = new StringBuilder("pid:[");
 		for (long playerId : notifyPlayerId) {
 			builder.addPlayerId(playerId);
 			String serverId = IdCache.getPlayerServerId(playerId);
@@ -157,9 +158,13 @@ public class GuildHelper {
 			serverIdList.add(serverId);
 			pidSb.append(playerId).append(",");
 		}
-		pidSb.deleteCharAt(pidSb.length() - 1).append("]");
-		GuildManager.log
-				.info("notifyMsgToPlayer msgId : " + msgId + " msg : " + msg + " serverIdList : " + serverIdList + " pidSb : " + pidSb);
+		if (pidSb.charAt(pidSb.length() - 1) == ',') {
+			pidSb.deleteCharAt(pidSb.length() - 1);
+		}
+		pidSb.append("]");
+		String msgType = msg != null ? msg.getClass().getSimpleName() : "null";
+		GuildManager.log.info("notifyMsgToPlayer msgId={} msgType={} serverIdList={} pidSb={}",
+				msgId, msgType, serverIdList, pidSb);
 		ServerMsg.NotifyGuildMsgToGame_7d000047 req = builder.build();
 		serverIdList.forEach(serverId -> {
 			VxHolder.sendRemoteServer(serverId, req);

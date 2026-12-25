@@ -1682,4 +1682,50 @@ public class LogContextAndJsonLayoutTest {
 			Assertions.assertEquals("PlayerLoginRequest_01000001", LogContext.currentMsgName());
 		}
 	}
+
+	@Test
+	public void testRound45ZeroLookaheadAuthCommaPemIpv6AndSanitizeUrl() {
+		// P1-1: 零前瞻三端严格对齐（Unicode 引号数组/KV、3 反斜杠转义引号数组不吞后续字段）
+		Assertions.assertEquals("tokens=[***], other=[\\\\u0022v1\\\\u0022] playerId=1",
+				LogContext.maskSensitiveText("tokens=[\\\\u0022s1\\\\u0022], other=[\\\\u0022v1\\\\u0022] playerId=1"));
+		Assertions.assertEquals("tokens=[\\\\\\\"***\\\\\\\"], other=[\\\\\\\"v1\\\\\\\"] playerId=1",
+				LogContext.maskSensitiveText("tokens=[\\\\\\\"s1\\\\\\\"], other=[\\\\\\\"v1\\\\\\\"] playerId=1"));
+		Assertions.assertEquals("token:***, playerId=123",
+				LogContext.maskSensitiveText("token:\\\\u0022secret123\\\\u0022, playerId=123"));
+
+		// P2-1: Rule #14 逗号续接白名单不吞业务字段
+		Assertions.assertEquals("Authorization: Digest ***, playerId=10086, trace_id=tr123",
+				LogContext.maskSensitiveText("Authorization: Digest username=\"u\", response=\"r\", playerId=10086, trace_id=tr123"));
+		Assertions.assertEquals("Authorization: AWS4-HMAC-SHA256 ***, playerId=42",
+				LogContext.maskSensitiveText("Authorization: AWS4-HMAC-SHA256 Credential=AKIA/2026/s3, SignedHeaders=host;x-amz-date, Signature=abcdef1234, playerId=42"));
+
+		// P2-2: maskTrailingTruncatedUrlUserinfo 不误改写 IPv6 URL
+		Assertions.assertEquals("http://[::1]:8080", LogContext.maskTrailingTruncatedUrlUserinfo("http://[::1]:8080"));
+		Assertions.assertEquals("http://[2001:db8::1]:8080", LogContext.maskTrailingTruncatedUrlUserinfo("http://[2001:db8::1]:8080"));
+		Assertions.assertEquals("http://user:***", LogContext.maskTrailingTruncatedUrlUserinfo("http://user:s3cr3tPass"));
+
+		// P2-3: 未闭合 PEM 不吞掉后续排障字段，闭合态保持原口径
+		Assertions.assertEquals("-----BEGIN PRIVATE KEY-----***\nplayerId=10086",
+				LogContext.maskSensitiveText("-----BEGIN PRIVATE KEY-----\nMIIEvQIBADAN\nplayerId=10086"));
+		Assertions.assertEquals("-----BEGIN PRIVATE KEY-----*** playerId=10086",
+				LogContext.maskSensitiveText("-----BEGIN PRIVATE KEY----- MIIEvQIBADAN playerId=10086"));
+		Assertions.assertEquals("-----BEGIN PRIVATE KEY-----***-----END PRIVATE KEY-----\nplayerId=10086",
+				LogContext.maskSensitiveText("-----BEGIN PRIVATE KEY-----\nMIIEvQIBADAN\n-----END PRIVATE KEY-----\nplayerId=10086"));
+
+		// P2-8: LogContext.sanitizeUrlForLog 剥离 query/fragment 与明文/编码型 @ / %40 / %2540 userinfo
+		Assertions.assertEquals("https://***@example.com/api",
+				LogContext.sanitizeUrlForLog("https://user:pass@example.com/api?access_token=SECRET123"));
+		Assertions.assertEquals("https://***%40example.com/api",
+				LogContext.sanitizeUrlForLog("https://user:p%40ss%40example.com/api?js_code=ABC"));
+		Assertions.assertEquals("https://***%2540example.com/api",
+				LogContext.sanitizeUrlForLog("https://user:pass%2540example.com/api#frag"));
+		Assertions.assertEquals("http://[::1]:8080/health",
+				LogContext.sanitizeUrlForLog("http://[::1]:8080/health?token=SECRET"));
+
+		// P2-4: Java 占有量词 16KB 压力验证不触发 StackOverflowError
+		String bigAuth = "Authorization: Digest username=\"u\", response=\"" + "a".repeat(16000) + "\"";
+		String maskedBigAuth = LogContext.maskSensitiveText(bigAuth);
+		Assertions.assertFalse(maskedBigAuth.contains("<redacted:regex-overflow>"));
+		Assertions.assertEquals("Authorization: Digest ***", maskedBigAuth);
+	}
 }

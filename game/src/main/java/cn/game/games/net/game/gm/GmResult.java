@@ -50,12 +50,26 @@ public class GmResult {
 		return fail(effective.getId(), effective.name(), msg);
 	}
 
+	private static final int MAX_FAIL_SUMMARY_CHARS = 2048;
+
 	public static GmResult fail(int errorCode, String errorName, String summary) {
 		GmResult r = new GmResult();
 		r.ok = false;
 		r.errorCode = errorCode;
 		r.errorName = errorName != null ? errorName : String.valueOf(errorCode);
-		r.summary = summary != null ? summary : "failed";
+		if (summary == null) {
+			r.summary = "failed";
+		} else {
+			String masked = cn.game.util.log.LogContext.maskSensitiveText(summary);
+			if (masked.length() > MAX_FAIL_SUMMARY_CHARS) {
+				int cut = MAX_FAIL_SUMMARY_CHARS;
+				if (Character.isHighSurrogate(masked.charAt(cut - 1))) {
+					cut--;
+				}
+				masked = cn.game.util.log.LogContext.maskTrailingTruncatedUrlUserinfo(masked.substring(0, cut)) + "...";
+			}
+			r.summary = masked;
+		}
 		return r;
 	}
 

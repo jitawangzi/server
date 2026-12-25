@@ -173,7 +173,10 @@ public class WeChatCustomerServiceReq implements BaseVertxHandler {
                 if (content == null || "".equals(content)) {
                     return;
                 }
-                lock =  tryLockOrderData(openId);
+                lock = tryLockOrderData(openId);
+                if (lock == null) {
+                    return;
+                }
                 JsonObject jsonObject = JsonUtil.parserJson(content);
                 isOrder = jsonObject.has("orderId");
                 if (isOrder) {
