@@ -115,6 +115,9 @@ public final class ArchitectureBytecodeScanner {
 			"Ljava/util/ArrayDeque;",
 			"Ljava/util/PriorityQueue;",
 			"Ljava/util/BitSet;",
+			"Ljava/util/Properties;",
+			"Ljava/util/Vector;",
+			"Ljava/util/Stack;",
 			"Ljava/text/SimpleDateFormat;",
 			"Ljava/text/DecimalFormat;",
 			"Ljava/util/Date;",
@@ -125,6 +128,10 @@ public final class ArchitectureBytecodeScanner {
 			"Lcom/google/common/collect/HashMultimap;",
 			"Lcom/google/common/collect/LinkedHashMultimap;",
 			"Lcom/google/common/collect/TreeMultimap;",
+			"Lcom/google/common/collect/HashMultiset;",
+			"Lcom/google/common/collect/LinkedHashMultiset;",
+			"Lcom/google/common/collect/TreeMultiset;",
+			"Lcom/google/common/collect/EnumMultiset;",
 			"Lcom/google/common/collect/HashBiMap;",
 			"Lcom/google/common/collect/EnumHashBiMap;",
 			"Lcom/google/common/collect/HashBasedTable;",
@@ -694,10 +701,10 @@ public final class ArchitectureBytecodeScanner {
 					GuardRuleId.ARCH_FORBIDDEN_API, ownerClass, memberSig, target,
 					"禁止直接调用 RandomGenerator.getDefault()/of()，请改用 cn.game.util.Rnd"));
 		} else if ("java/util/random/RandomGeneratorFactory".equals(targetOwner)
-				&& ("of".equals(name) || "getDefault".equals(name)) && !isRnd) {
+				&& ("of".equals(name) || "getDefault".equals(name) || "all".equals(name)) && !isRnd) {
 			violations.add(new ArchViolation(
 					GuardRuleId.ARCH_FORBIDDEN_API, ownerClass, memberSig, target,
-					"禁止直接调用 RandomGeneratorFactory.of()/getDefault()，请改用 cn.game.util.Rnd"));
+					"禁止直接调用 RandomGeneratorFactory.of()/getDefault()/all()，请改用 cn.game.util.Rnd"));
 		} else if (("java/lang/Math".equals(targetOwner) || "java/lang/StrictMath".equals(targetOwner))
 				&& "random".equals(name) && !isRnd) {
 			violations.add(new ArchViolation(
@@ -719,6 +726,10 @@ public final class ArchitectureBytecodeScanner {
 			violations.add(new ArchViolation(
 					GuardRuleId.ARCH_FORBIDDEN_API, ownerClass, memberSig, target,
 					"禁止业务层调用 parallelStream()（隐式投递 ForkJoinPool.commonPool），请保持邮箱单线程顺序执行"));
+		} else if (!isThreadInfra && "parallel".equals(name) && isStreamParallelTarget(targetOwner, desc)) {
+			violations.add(new ArchViolation(
+					GuardRuleId.ARCH_FORBIDDEN_API, ownerClass, memberSig, target,
+					"禁止业务层调用 Stream/BaseStream.parallel()（隐式投递 ForkJoinPool.commonPool），请保持邮箱单线程顺序执行"));
 		} else if (!isThreadInfra
 				&& "java/util/concurrent/CompletableFuture".equals(targetOwner)
 				&& ("delayedExecutor".equals(name) || "orTimeout".equals(name) || "completeOnTimeout".equals(name))) {
@@ -735,6 +746,14 @@ public final class ArchitectureBytecodeScanner {
 		}
 	}
 
+	private static boolean isStreamParallelTarget(String targetOwner, String desc) {
+		return ("java/util/stream/BaseStream".equals(targetOwner) && "()Ljava/util/stream/BaseStream;".equals(desc))
+				|| ("java/util/stream/Stream".equals(targetOwner) && "()Ljava/util/stream/Stream;".equals(desc))
+				|| ("java/util/stream/IntStream".equals(targetOwner) && "()Ljava/util/stream/IntStream;".equals(desc))
+				|| ("java/util/stream/LongStream".equals(targetOwner) && "()Ljava/util/stream/LongStream;".equals(desc))
+				|| ("java/util/stream/DoubleStream".equals(targetOwner) && "()Ljava/util/stream/DoubleStream;".equals(desc));
+	}
+
 	private static void checkStatelessSingleton(
 			ClassModel model,
 			String internalName,
@@ -747,9 +766,6 @@ public final class ArchitectureBytecodeScanner {
 		if (ownerClass.startsWith("cn.game.protocol.generated.")) {
 			return;
 		}
-		if (isExempted(effectiveExemptRules, ownerClass, "<class>", GuardRuleId.ARCH_STATELESS_SINGLETON)) {
-			return;
-		}
 		int classFlags = model.flags().flagsMask();
 		if ((classFlags & ClassFile.ACC_INTERFACE) != 0) {
 			return;
@@ -759,7 +775,10 @@ public final class ArchitectureBytecodeScanner {
 		if (!isHandler && !isSingletonManagerOrService) {
 			return;
 		}
-		checkStatelessFieldsOnClass(model, internalName, ownerClass, index, effectiveExemptRules, violations);
+		// 子类自身类级豁免仅豁免其直接声明字段，不连带短路未豁免抽象父类的可变字段检查
+		if (!isExempted(effectiveExemptRules, ownerClass, "<class>", GuardRuleId.ARCH_STATELESS_SINGLETON)) {
+			checkStatelessFieldsOnClass(model, internalName, ownerClass, index, effectiveExemptRules, violations);
+		}
 		// 沿继承链向上排查项目内抽象父类的可变字段（按声明父类去重报告，避免在数十个子类中重复刷屏）
 		String cursor = model.superclass().map(ClassEntry::asInternalName).orElse(null);
 		Set<String> visitedParents = new HashSet<>();
@@ -1206,10 +1225,18 @@ public final class ArchitectureBytecodeScanner {
 				return -1;
 			}
 			Instruction inst = instructions.get(k);
-			if (inst instanceof StoreInstruction st
-					&& (refStore ? isReferenceStore(st) : isIntStore(st))
-					&& st.slot() == slot) {
-				return k;
+			if (inst instanceof StoreInstruction st) {
+				boolean sameKind = refStore ? isReferenceStore(st) : isIntStore(st);
+				if (sameKind && st.slot() == slot) {
+					return k;
+				}
+				// 若同一槽位被异类 Store 覆盖，或被紧邻前一位的宽类型（LSTORE/DSTORE）占用高半槽，则支配存储失效需退回全路径判定
+				boolean dualSlotOverwrite = (st.typeKind() == java.lang.classfile.TypeKind.LONG
+						|| st.typeKind() == java.lang.classfile.TypeKind.DOUBLE)
+						&& st.slot() == slot - 1;
+				if (st.slot() == slot || dualSlotOverwrite) {
+					return -1;
+				}
 			}
 			if (inst instanceof BranchInstruction
 					|| inst instanceof TableSwitchInstruction
@@ -1617,7 +1644,7 @@ public final class ArchitectureBytecodeScanner {
 		}
 		int flags = target.flags().flagsMask();
 		if ((flags & ClassFile.ACC_INTERFACE) != 0) {
-			return !hasMutableStaticState(target);
+			return !hasMutableStaticStateInInterfaceHierarchy(targetInternal, index);
 		}
 		if ((flags & ClassFile.ACC_ENUM) != 0) {
 			return !hasMutableEnumOrStaticState(target);
@@ -1625,7 +1652,7 @@ public final class ArchitectureBytecodeScanner {
 		if (isHandlerType(targetInternal, index)) {
 			return false;
 		}
-		// 沿父类继承链向上排查 Spring 单例注解、可变静态状态与自引用 Holder（含 Record，防 @Service record 或子类套壳绕过跨服边界）
+		// 沿父类继承链及所实现父接口向上排查 Spring 单例注解、可变静态状态与自引用 Holder（含 Record，防 @Service record 或接口/子类套壳绕过跨服边界）
 		String cursor = targetInternal;
 		Set<String> visited = new HashSet<>();
 		while (cursor != null && !"java/lang/Object".equals(cursor) && !"java/lang/Record".equals(cursor) && visited.add(cursor)) {
@@ -1645,9 +1672,37 @@ public final class ArchitectureBytecodeScanner {
 			if (hasZeroArgStaticSingletonGetter(current, cursor)) {
 				return false;
 			}
+			for (ClassEntry iface : current.interfaces()) {
+				if (hasMutableStaticStateInInterfaceHierarchy(iface.asInternalName(), index)) {
+					return false;
+				}
+			}
 			cursor = current.superclass().map(ClassEntry::asInternalName).orElse(null);
 		}
 		return true;
+	}
+
+	private static boolean hasMutableStaticStateInInterfaceHierarchy(String interfaceInternal, Map<String, ClassModel> index) {
+		java.util.ArrayDeque<String> queue = new java.util.ArrayDeque<>();
+		Set<String> visited = new HashSet<>();
+		queue.add(interfaceInternal);
+		while (!queue.isEmpty()) {
+			String cur = queue.poll();
+			if (cur == null || !visited.add(cur)) {
+				continue;
+			}
+			ClassModel model = index.get(cur);
+			if (model == null) {
+				continue;
+			}
+			if (hasMutableStaticState(model)) {
+				return true;
+			}
+			for (ClassEntry superIface : model.interfaces()) {
+				queue.add(superIface.asInternalName());
+			}
+		}
+		return false;
 	}
 
 	private static boolean isMutableContainerOrStateType(String desc) {
@@ -1838,7 +1893,7 @@ public final class ArchitectureBytecodeScanner {
 					if (entityMapper == null) {
 						continue;
 					}
-					if (matchAllEntities || targetMappers.contains(entityMapper)) {
+					if (matchAllEntities || WILDCARD_MAPPER.equals(entityMapper) || targetMappers.contains(entityMapper)) {
 						violations.add(new ArchViolation(
 								GuardRuleId.ARCH_PERSISTENCE_WIRING,
 								ownerClass,
@@ -1902,22 +1957,16 @@ public final class ArchitectureBytecodeScanner {
 			if (method == null || isConstantNullReturnMethod(method)) {
 				continue;
 			}
-			// 优先从 LDC Class 字面量提取返回目标，避免先命中其他名字以 Mapper 结尾的辅助调用
+			// 仅当 getMapperClass() 流入 ARETURN 的 *Mapper 字面量唯一时才精确绑定；
+			// 若为 0 或 ≥2 个不同目标返回 null，写入 WILDCARD_MAPPER 触发独立表隔离 Fail-Safe，禁止错绑首个引用 Mapper
 			String ldcMapper = extractReturnedMapperClass(method);
-			if (ldcMapper != null) {
-				result.put(internalName, ldcMapper);
-				continue;
-			}
-			Set<String> refs = extractReferencedClasses(method);
-			for (String ref : refs) {
-				if (ref.endsWith("Mapper")) {
-					result.put(internalName, ref);
-					break;
-				}
-			}
+			result.put(internalName, ldcMapper != null ? ldcMapper : WILDCARD_MAPPER);
 		}
 		return result;
 	}
+
+	/** 当 DbEntity#getMapperClass() 返回多个或动态目标无法唯一绑定时使用的 Fail-Safe 哨兵 */
+	private static final String WILDCARD_MAPPER = "<WILDCARD_MAPPER>";
 
 	/**
 	 * 提取 {@code defaultDbMapperClass()} 引用的全部 Mapper 类，若子类通过 {@code INVOKESPECIAL} 调用父类实现则递归合并。
@@ -1927,6 +1976,7 @@ public final class ArchitectureBytecodeScanner {
 			Map<String, ClassModel> index,
 			Map<String, String> dbEntityToMapper) {
 		Set<String> knownMappers = new HashSet<>(dbEntityToMapper.values());
+		knownMappers.remove(WILDCARD_MAPPER);
 		Set<String> merged = new LinkedHashSet<>();
 		String cursor = startInternal;
 		Set<String> visited = new HashSet<>();

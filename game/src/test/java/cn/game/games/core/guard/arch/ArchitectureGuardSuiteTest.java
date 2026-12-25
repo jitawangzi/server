@@ -1852,6 +1852,87 @@ public class ArchitectureGuardSuiteTest {
 		Assertions.assertThrows(IllegalArgumentException.class,
 				() -> ArchitectureBytecodeScanner.main(new String[] { "--export=target/tmp.json", "--allow-expnd" }),
 				"未知 CLI 参数必须 Fail-Closed 抛出 IllegalArgumentException");
+
+		// Round 15: P1-4 子类类级豁免不短路未豁免抽象父类；P1-5 Stream.parallel() 与 RandomGeneratorFactory.all()；
+		// P2-8a Properties/Vector/Stack/HashMultiset；P2-8b 跨服父接口可变静态字段
+		Map<String, byte[]> r15Samples = new LinkedHashMap<>();
+		ClassDesc r15AbsMgr = ClassDesc.of("cn.game.games.net.game.manager.sample.R15AbstractManager");
+		ClassDesc r15ExemptSub = ClassDesc.of("cn.game.games.net.game.manager.sample.R15ExemptSubManager");
+		r15Samples.put("cn/game/games/net/game/manager/sample/R15AbstractManager", CF.build(r15AbsMgr, cb -> {
+			cb.withFlags(ClassFile.ACC_PUBLIC | ClassFile.ACC_ABSTRACT);
+			cb.withField("parentMutable", ClassDesc.ofDescriptor("I"), ClassFile.ACC_PRIVATE);
+		}));
+		r15Samples.put("cn/game/games/net/game/manager/sample/R15ExemptSubManager", CF.build(r15ExemptSub, cb -> {
+			cb.withFlags(ClassFile.ACC_PUBLIC);
+			cb.withSuperclass(r15AbsMgr);
+			cb.with(RuntimeVisibleAnnotationsAttribute.of(
+					Annotation.of(ClassDesc.of("cn.game.core.guard.ArchitectureGuardExempt"), List.of(
+							AnnotationElement.ofArray("rules", AnnotationValue.ofString("ARCH_STATELESS_SINGLETON")),
+							AnnotationElement.ofString("reason", "test"),
+							AnnotationElement.ofString("owner", "qa"),
+							AnnotationElement.ofString("expireDate", "2099-01-01")))));
+			cb.withMethodBody("getInstance", MethodTypeDesc.of(r15ExemptSub), ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC,
+					code -> code.aconst_null().areturn());
+		}));
+		r15Samples.put("cn/game/games/net/game/module/sample/R15BadApis",
+				CF.build(ClassDesc.of("cn.game.games.net.game.module.sample.R15BadApis"), cb -> {
+					cb.withFlags(ClassFile.ACC_PUBLIC);
+					cb.withMethodBody("bad", MethodTypeDesc.ofDescriptor("()V"), ClassFile.ACC_PUBLIC, code -> {
+						code.invokestatic(ClassDesc.of("java.util.random.RandomGeneratorFactory"), "all",
+								MethodTypeDesc.ofDescriptor("()Ljava/util/stream/Stream;"));
+						code.invokeinterface(ClassDesc.of("java.util.stream.Stream"), "parallel",
+								MethodTypeDesc.ofDescriptor("()Ljava/util/stream/Stream;"));
+						code.pop();
+						code.return_();
+					});
+				}));
+		r15Samples.put("cn/game/games/net/game/manager/sample/R15BadContainersManager",
+				CF.build(ClassDesc.of("cn.game.games.net.game.manager.sample.R15BadContainersManager"), cb -> {
+					cb.withFlags(ClassFile.ACC_PUBLIC);
+					cb.withField("props", ClassDesc.of("java.util.Properties"), ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+					cb.withField("vec", ClassDesc.of("java.util.Vector"), ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+					cb.withField("stk", ClassDesc.of("java.util.Stack"), ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+					cb.withField("ms", ClassDesc.of("com.google.common.collect.HashMultiset"), ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+					cb.withMethodBody("getInstance",
+							MethodTypeDesc.of(ClassDesc.of("cn.game.games.net.game.manager.sample.R15BadContainersManager")),
+							ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC, code -> code.aconst_null().areturn());
+				}));
+		ClassDesc r15SuperIface = ClassDesc.of("cn.game.games.net.cross.R15MutableSuperIface");
+		ClassDesc r15SubIface = ClassDesc.of("cn.game.games.net.cross.R15SubIface");
+		r15Samples.put("cn/game/games/net/cross/R15MutableSuperIface", CF.build(r15SuperIface, cb -> {
+			cb.withFlags(ClassFile.ACC_PUBLIC | ClassFile.ACC_INTERFACE | ClassFile.ACC_ABSTRACT);
+			cb.withField("SHARED_ARR", ClassDesc.ofDescriptor("[Ljava/lang/String;"),
+					ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC | ClassFile.ACC_FINAL);
+		}));
+		r15Samples.put("cn/game/games/net/cross/R15SubIface", CF.build(r15SubIface, cb -> {
+			cb.withFlags(ClassFile.ACC_PUBLIC | ClassFile.ACC_INTERFACE | ClassFile.ACC_ABSTRACT);
+			cb.withInterfaceSymbols(r15SuperIface);
+		}));
+		r15Samples.put("cn/game/games/net/game/module/sample/R15CrossIfaceCaller",
+				CF.build(ClassDesc.of("cn.game.games.net.game.module.sample.R15CrossIfaceCaller"), cb -> {
+					cb.withFlags(ClassFile.ACC_PUBLIC);
+					cb.withField("ref", r15SubIface, ClassFile.ACC_PRIVATE);
+				}));
+		Map<String, Set<String>> r15Approved = Map.of(
+				"cn.game.games.net.game.manager.sample.R15ExemptSubManager|<class>", Set.of("ARCH_STATELESS_SINGLETON"));
+		List<ArchViolation> r15Violations = ArchitectureBytecodeScanner.scanInMemory(r15Samples, r15Approved);
+		Assertions.assertTrue(hasRuleTarget(r15Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+				"cn.game.games.net.game.manager.sample.R15AbstractManager", "parentMutable", ""),
+				"子类类级豁免不得短路未豁免抽象父类的可变字段检查");
+		Assertions.assertTrue(hasRuleTarget(r15Violations, GuardRuleId.ARCH_FORBIDDEN_API,
+				"cn.game.games.net.game.module.sample.R15BadApis", "RandomGeneratorFactory", "all"),
+				"必须拦截 RandomGeneratorFactory.all()");
+		Assertions.assertTrue(hasRuleTarget(r15Violations, GuardRuleId.ARCH_FORBIDDEN_API,
+				"cn.game.games.net.game.module.sample.R15BadApis", "Stream", "parallel"),
+				"必须拦截 Stream.parallel()");
+		for (String fieldName : List.of("props", "vec", "stk", "ms")) {
+			Assertions.assertTrue(hasRuleTarget(r15Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+					"cn.game.games.net.game.manager.sample.R15BadContainersManager", fieldName, ""),
+					"必须拦截单例上的非线程安全容器字段: " + fieldName);
+		}
+		Assertions.assertTrue(hasRuleTarget(r15Violations, GuardRuleId.ARCH_CROSS_BOUNDARY,
+				"cn.game.games.net.game.module.sample.R15CrossIfaceCaller", "R15SubIface", ""),
+				"跨服目标父接口包含可变静态数组时必须拦截");
 	}
 
 	private static boolean hasRuleTarget(

@@ -89,9 +89,8 @@ public class SandboxExecutionGuard {
         if (method == null) {
             return false;
         }
-        String lower = method.toLowerCase();
-        // 允许只读查询，阻断所有插入/更新/删除操作
-        boolean isWriteMethod = !lower.startsWith("select") && !lower.startsWith("get") && !lower.startsWith("find") && !lower.startsWith("count");
+        // 复用审计器的只读前缀定义，避免 query/list/load/exists/has/check/search 被误判为写操作静默旁路
+        boolean isWriteMethod = !cn.game.games.core.guard.RequestInvariantAuditor.isKnownReadDaoMethod(method);
         if (!isWriteMethod) {
             return false;
         }

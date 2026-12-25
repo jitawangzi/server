@@ -239,7 +239,8 @@ public class ModuleAcceptanceEngine {
         SandboxExecutionGuard.setSandboxThreadMuted(true);
         try {
             final long sandboxPid = sandboxPlayer.getPlayerId();
-            if (cn.game.core.guard.MailboxExecutionScope.currentEntityId() == null) {
+            Long currentEntityId = cn.game.core.guard.MailboxExecutionScope.currentEntityId();
+            if (currentEntityId == null || currentEntityId.longValue() != sandboxPid) {
                 return cn.game.core.guard.MailboxExecutionScope.callWithEntity(
                         sandboxPid,
                         () -> executeSuiteWithContext(suite, moduleId, effectiveMode, caseId, maxMatrixRows, sandboxPlayer, topology, missingTypes));

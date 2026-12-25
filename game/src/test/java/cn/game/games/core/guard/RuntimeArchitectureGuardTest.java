@@ -201,15 +201,10 @@ public class RuntimeArchitectureGuardTest {
 	 */
 	@BeforeAll
 	public static void beforeAll() {
-		try {
-			ClassManager.getInstance().init();
-			ManagerHelper.init();
-			if (ServerContext.getInstance().getEventBus() == null) {
-				ServerContext.getInstance().setEventBus(ServerEventBus.getInstance());
-			}
-		} catch (Throwable t) {
-			// 单测环境缺少完整 Spring/网络容器时记录告警后继续走内联沙盒链路
-			log.warn("运行时架构守卫测试初始化全局依赖告警", t);
+		ClassManager.getInstance().init();
+		ManagerHelper.init();
+		if (ServerContext.getInstance().getEventBus() == null) {
+			ServerContext.getInstance().setEventBus(ServerEventBus.getInstance());
 		}
 	}
 
@@ -3257,5 +3252,79 @@ public class RuntimeArchitectureGuardTest {
 		Assertions.assertEquals(List.of("HEAD:-1=-1", "HERO_SKIN:-2=-2", "HEAD_PORTRAIT:-3=-3",
 				"FIGURE:-4=-4", "TITLE:-5=-5", "CHAT_BOX:-6=-6"), negKeys,
 				"全部 6 个标量 int32 奖励 ID 为负数时必须回调 negativeHandler");
+
+		// 11) Round 15: P1-6 runWithEntity(>0) 必须同步清除外层框架豁免，退出后恢复
+		MailboxExecutionScope.runWithExemption(ExemptionReason.INIT_AND_LOAD, () -> {
+			MailboxExecutionScope.runWithEntity(GUARD_TEST_PLAYER_ID + 13, () ->
+					Assertions.assertNull(MailboxExecutionScope.currentExemption(),
+							"runWithEntity(>0) 必须清除外层框架豁免防止污染业务写检查"));
+			Assertions.assertEquals(ExemptionReason.INIT_AND_LOAD, MailboxExecutionScope.currentExemption(),
+					"退出 runWithEntity(>0) 后外层框架豁免必须恢复");
+		});
+
+		// 12) Round 15: P1-9 SandboxExecutionGuard 与审计器共享只读前缀，searchSummaryFuzzy 等查询不被误判为写旁路
+		Assertions.assertFalse(SandboxExecutionGuard.shouldBypassDaoMethod("searchSummaryFuzzy", GUARD_TEST_PLAYER_ID + 13),
+				"searchSummaryFuzzy 属只读查询，不得被沙盒误判为写操作旁路");
+		Assertions.assertFalse(SandboxExecutionGuard.shouldBypassDaoMethod("queryRecentLogs", GUARD_TEST_PLAYER_ID + 13),
+				"query* 属只读查询，不得被沙盒误判为写操作旁路");
+
+		// 13) Round 15: P1-1 thrown != null 且已入账时仍须触发 FAILED_REQUEST_PARTIAL_CREDIT
+		Player player3 = SandboxExecutionGuard.acquireSandboxPlayer(GUARD_TEST_PLAYER_ID + 14, 0x0b);
+		try {
+			IProtocol<?> bizProto3 = new ProtobufProtocol(PbProtocol.ItemUseRequest_0b000003,
+					ItemUseRequest_0b000003.getDefaultInstance(), 14);
+			RequestInvariantAuditor.RequestAuditSession sThrown =
+					RequestInvariantAuditor.beginRequest(shopHandler2, player3, bizProto3);
+			RequestInvariantAuditor.markInvokerEntered(true);
+			RewardInfo credited = RewardInfo.newBuilder()
+					.setAsset(AssetInfo.newBuilder().setId(Asset.gold.ID).setCount(10).build()).build();
+			RequestInvariantAuditor.recordCreditedRewards(player3.getPlayerId(), List.of(credited), OpType.None, false);
+			ArchitectureInvariantError partialErr = Assertions.assertThrows(ArchitectureInvariantError.class,
+					() -> RequestInvariantAuditor.endRequestAndVerify(sThrown, new RuntimeException("boom")));
+			Assertions.assertEquals(RequestInvariantAuditor.CODE_FAILED_REQUEST_PARTIAL_CREDIT, partialErr.getInvariantCode(),
+					"Handler 抛异常但前半段已入账时必须触发 FAILED_REQUEST_PARTIAL_CREDIT");
+
+			// 14) Round 15: P2-7 双方均超过 Long.MAX_VALUE 时仍须靠 BigInteger 精确检测出真实超发
+			RequestInvariantAuditor.RequestAuditSession sOverflow =
+					RequestInvariantAuditor.beginRequest(shopHandler2, player3, bizProto3);
+			RequestInvariantAuditor.markInvokerEntered(true);
+			RewardInfo bigHalf = RewardInfo.newBuilder()
+					.setAsset(AssetInfo.newBuilder().setId(Asset.gold.ID).setCount(Long.MAX_VALUE - 5L).build()).build();
+			RewardInfo smallCred = RewardInfo.newBuilder()
+					.setAsset(AssetInfo.newBuilder().setId(Asset.gold.ID).setCount(10L).build()).build();
+			RewardInfo bigPush = RewardInfo.newBuilder()
+					.setAsset(AssetInfo.newBuilder().setId(Asset.gold.ID).setCount(20L).build()).build();
+			RequestInvariantAuditor.recordCreditedRewards(player3.getPlayerId(), List.of(bigHalf, smallCred), OpType.None, false);
+			byte[] push1 = cn.game.protocol.protobuf.RewardMsg.RewardPush_55000501.newBuilder().addRewards(bigHalf).build().toByteArray();
+			byte[] push2 = cn.game.protocol.protobuf.RewardMsg.RewardPush_55000501.newBuilder().addRewards(bigPush).build().toByteArray();
+			RequestInvariantAuditor.recordOutboundPacket(player3.getPlayerId(), PbProtocol.RewardPush_55000501, 0, push1, 0);
+			RequestInvariantAuditor.recordOutboundPacket(player3.getPlayerId(), PbProtocol.RewardPush_55000501, 0, push2, 0);
+			ArchitectureInvariantError overflowErr = Assertions.assertThrows(ArchitectureInvariantError.class,
+					() -> RequestInvariantAuditor.endRequestAndVerify(sOverflow, null));
+			Assertions.assertEquals(RequestInvariantAuditor.CODE_REWARD_EXCEEDS_LEDGER, overflowErr.getInvariantCode(),
+					"入账与出站同时饱和 Long.MAX_VALUE 时仍须精确检测真实超发");
+		} finally {
+			SandboxExecutionGuard.releaseSandboxPlayer(player3);
+		}
+
+		// 15) Round 15: P1-7 值类型不再折叠为 <opaque:...> & OPT-2 原始数组快速通道确定性快照
+		Object durA = PersistenceAuditSnapshotter.toDeterministicSnapshot(
+				java.time.Duration.ofSeconds(10), 0, new java.util.IdentityHashMap<>());
+		Object durB = PersistenceAuditSnapshotter.toDeterministicSnapshot(
+				java.time.Duration.ofSeconds(20), 0, new java.util.IdentityHashMap<>());
+		Assertions.assertNotEquals(durA, durB, "Duration 快照不得折叠为同一 <opaque>");
+		java.util.BitSet bs = new java.util.BitSet();
+		bs.set(3);
+		Assertions.assertFalse(String.valueOf(PersistenceAuditSnapshotter.toDeterministicSnapshot(
+				bs, 0, new java.util.IdentityHashMap<>())).contains("<opaque:"),
+				"BitSet 快照不得折叠为 <opaque>");
+		int[] bigIntArr = new int[260];
+		bigIntArr[250] = 42;
+		int[] bigIntArr2 = bigIntArr.clone();
+		bigIntArr2[250] = 99;
+		Assertions.assertNotEquals(
+				PersistenceAuditSnapshotter.toDeterministicSnapshot(bigIntArr, 0, new java.util.IdentityHashMap<>()),
+				PersistenceAuditSnapshotter.toDeterministicSnapshot(bigIntArr2, 0, new java.util.IdentityHashMap<>()),
+				"原始数组超过 MAX_ELEMENTS 的尾部变更必须通过确定性摘要检出");
 	}
 }

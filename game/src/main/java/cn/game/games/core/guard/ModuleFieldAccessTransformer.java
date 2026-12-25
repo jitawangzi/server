@@ -136,6 +136,11 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 		return installModuleFailureClasses.size() + installOtherFailureClasses.size();
 	}
 
+	/** 获取本轮安装周期内发生异常的 BasePlayerModule 子类类名快照（供熔断日志定位根因） */
+	Set<String> getInstallModuleFailureClasses() {
+		return Collections.unmodifiableSet(new HashSet<>(installModuleFailureClasses));
+	}
+
 	@Override
 	public byte[] transform(
 			ClassLoader loader,
@@ -143,7 +148,12 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 			Class<?> classBeingRedefined,
 			ProtectionDomain protectionDomain,
 			byte[] classfileBuffer) {
-		if (GuardEnforcementMode.resolveWriteMode(ServerContext.getInstance().getRunMode()) == GuardEnforcementMode.DISABLED) {
+		try {
+			if (GuardEnforcementMode.resolveWriteMode(ServerContext.getInstance().getRunMode()) == GuardEnforcementMode.DISABLED) {
+				return null;
+			}
+		} catch (Throwable t) {
+			log.warn("字节码守卫读取运行模式失败，已跳过 class={}", className, t);
 			return null;
 		}
 		// 热更新 captureCurrentBytecode 抓取原始字节码期间仅对目标类本身临时绕过织入，避免脏字节码污染基线且不影响同线程其他类
@@ -440,7 +450,7 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 		});
 		if (clearAllSubclassCache[0]) {
 			subclassCache(loader).clear();
-			CLASS_FILE_BY_LOADER.remove(loader);
+			CLASS_FILE_BY_LOADER.remove(loader != null ? loader : BOOTSTRAP_SENTINEL);
 		} else if (invalidateSubclassCache[0]) {
 			subclassCache(loader).values().removeIf(Boolean.FALSE::equals);
 		}

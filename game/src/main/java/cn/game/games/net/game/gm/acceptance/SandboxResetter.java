@@ -32,7 +32,8 @@ public class SandboxResetter {
         if (player == null) {
             return;
         }
-        if (cn.game.core.guard.MailboxExecutionScope.currentEntityId() == null) {
+        Long currentEntityId = cn.game.core.guard.MailboxExecutionScope.currentEntityId();
+        if (currentEntityId == null || currentEntityId.longValue() != player.getPlayerId()) {
             cn.game.core.guard.MailboxExecutionScope.runWithEntity(player.getPlayerId(), () -> resetModulesInternal(player, moduleNames));
             return;
         }

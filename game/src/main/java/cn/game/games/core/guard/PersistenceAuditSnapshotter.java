@@ -367,8 +367,41 @@ public final class PersistenceAuditSnapshotter {
 		if (value instanceof TemporalAccessor temporal) {
 			return value.getClass().getSimpleName() + ":" + temporal;
 		}
+		if (value instanceof java.time.temporal.TemporalAmount amount) {
+			return value.getClass().getSimpleName() + ":" + amount;
+		}
+		if (value instanceof java.util.BitSet bitSet) {
+			return "BitSet:" + Arrays.toString(bitSet.toLongArray());
+		}
 		if (value instanceof AtomicBoolean atomicBoolean) {
 			return atomicBoolean.get();
+		}
+		if (value instanceof AtomicReference<?> atomicRef) {
+			return toDeterministicSnapshot(atomicRef.get(), depth + 1, activeAncestors);
+		}
+		if (value instanceof java.util.concurrent.atomic.AtomicIntegerArray intArr) {
+			int[] copy = new int[intArr.length()];
+			for (int i = 0; i < copy.length; i++) {
+				copy[i] = intArr.get(i);
+			}
+			return convertArray(copy, depth + 1, activeAncestors);
+		}
+		if (value instanceof java.util.concurrent.atomic.AtomicLongArray longArr) {
+			long[] copy = new long[longArr.length()];
+			for (int i = 0; i < copy.length; i++) {
+				copy[i] = longArr.get(i);
+			}
+			return convertArray(copy, depth + 1, activeAncestors);
+		}
+		if (value instanceof java.util.concurrent.atomic.AtomicReferenceArray<?> refArr) {
+			Object[] copy = new Object[refArr.length()];
+			for (int i = 0; i < copy.length; i++) {
+				copy[i] = refArr.get(i);
+			}
+			return convertArray(copy, depth + 1, activeAncestors);
+		}
+		if (value instanceof StringBuilder || value instanceof StringBuffer) {
+			return value.getClass().getSimpleName() + ":" + value;
 		}
 		if (value instanceof Optional<?> optional) {
 			return optional.isPresent() ? toDeterministicSnapshot(optional.get(), depth + 1, activeAncestors) : null;
@@ -545,14 +578,57 @@ public final class PersistenceAuditSnapshotter {
 		int limit = Math.min(length, MAX_ELEMENTS);
 		List<Object> result = new ArrayList<>(limit + (length > MAX_ELEMENTS ? 1 : 0));
 		long digest = 1469598103934665603L;
-		for (int i = 0; i < length; i++) {
-			Object element = Array.get(array, i);
-			if (i < limit) {
-				Object snap = toDeterministicSnapshot(element, depth + 1, activeAncestors);
-				digest = mixDigest(digest, String.valueOf(snap));
-				result.add(snap);
-			} else {
-				digest = mixObjectDigest(digest, element, depth + 1, activeAncestors);
+		// 对常见原始类型数组走无装箱快速通道，降低大数组快照与尾部摘要开销
+		if (array instanceof int[] arr) {
+			for (int i = 0; i < length; i++) {
+				int v = arr[i];
+				if (i < limit) {
+					digest = mixDigest(digest, String.valueOf(v));
+					result.add(v);
+				} else {
+					digest = mixLong(mixLong(digest, DIGEST_TAG_INT), v);
+				}
+			}
+		} else if (array instanceof long[] arr) {
+			for (int i = 0; i < length; i++) {
+				long v = arr[i];
+				if (i < limit) {
+					digest = mixDigest(digest, String.valueOf(v));
+					result.add(v);
+				} else {
+					digest = mixLong(mixLong(digest, DIGEST_TAG_INT), v);
+				}
+			}
+		} else if (array instanceof byte[] arr) {
+			for (int i = 0; i < length; i++) {
+				byte v = arr[i];
+				if (i < limit) {
+					digest = mixDigest(digest, String.valueOf(v));
+					result.add(v);
+				} else {
+					digest = mixLong(mixLong(digest, DIGEST_TAG_INT), v);
+				}
+			}
+		} else if (array instanceof double[] arr) {
+			for (int i = 0; i < length; i++) {
+				double v = arr[i] == 0.0d ? 0.0d : arr[i];
+				if (i < limit) {
+					digest = mixDigest(digest, String.valueOf(v));
+					result.add(v);
+				} else {
+					digest = mixLong(mixLong(digest, DIGEST_TAG_FLOAT), Double.doubleToLongBits(v));
+				}
+			}
+		} else {
+			for (int i = 0; i < length; i++) {
+				Object element = Array.get(array, i);
+				if (i < limit) {
+					Object snap = toDeterministicSnapshot(element, depth + 1, activeAncestors);
+					digest = mixDigest(digest, String.valueOf(snap));
+					result.add(snap);
+				} else {
+					digest = mixObjectDigest(digest, element, depth + 1, activeAncestors);
+				}
 			}
 		}
 		if (length > MAX_ELEMENTS) {
@@ -635,8 +711,49 @@ public final class PersistenceAuditSnapshotter {
 		if (value instanceof TemporalAccessor temporal) {
 			return mixDigest(mixDigest(hash, value.getClass().getSimpleName()), temporal.toString());
 		}
+		if (value instanceof java.time.temporal.TemporalAmount amount) {
+			return mixDigest(mixDigest(hash, value.getClass().getSimpleName()), amount.toString());
+		}
+		if (value instanceof java.util.BitSet bitSet) {
+			long[] words = bitSet.toLongArray();
+			long h = mixLong(mixDigest(hash, "BitSet"), words.length);
+			for (long w : words) {
+				h = mixLong(h, w);
+			}
+			return h;
+		}
 		if (value instanceof AtomicBoolean ab) {
 			return mixLong(mixLong(hash, DIGEST_TAG_BOOL), ab.get() ? 1L : 0L);
+		}
+		if (value instanceof AtomicReference<?> atomicRef) {
+			return mixObjectDigest(hash, atomicRef.get(), depth + 1, activeAncestors);
+		}
+		if (value instanceof java.util.concurrent.atomic.AtomicIntegerArray intArr) {
+			int len = intArr.length();
+			long h = mixLong(hash, len);
+			for (int i = 0; i < len; i++) {
+				h = mixLong(mixLong(h, DIGEST_TAG_INT), intArr.get(i));
+			}
+			return h;
+		}
+		if (value instanceof java.util.concurrent.atomic.AtomicLongArray longArr) {
+			int len = longArr.length();
+			long h = mixLong(hash, len);
+			for (int i = 0; i < len; i++) {
+				h = mixLong(mixLong(h, DIGEST_TAG_INT), longArr.get(i));
+			}
+			return h;
+		}
+		if (value instanceof java.util.concurrent.atomic.AtomicReferenceArray<?> refArr) {
+			int len = refArr.length();
+			long h = mixLong(hash, len);
+			for (int i = 0; i < len; i++) {
+				h = mixObjectDigest(h, refArr.get(i), depth + 1, activeAncestors);
+			}
+			return h;
+		}
+		if (value instanceof StringBuilder || value instanceof StringBuffer) {
+			return mixDigest(mixDigest(hash, value.getClass().getSimpleName()), value.toString());
 		}
 		if (value instanceof Optional<?> opt) {
 			return opt.isPresent() ? mixObjectDigest(hash, opt.get(), depth + 1, activeAncestors) : mixLong(hash, DIGEST_TAG_NULL);

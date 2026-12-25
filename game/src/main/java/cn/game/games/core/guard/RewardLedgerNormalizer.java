@@ -117,13 +117,13 @@ public final class RewardLedgerNormalizer {
 		}
 		if (info.getHead() > 0) {
 			add(targetLedger, "HEAD:" + info.getHead(), 1L, negativeHandler);
-		} else if (info.getHead() < 0 && negativeHandler != null) {
-			negativeHandler.accept("HEAD:" + info.getHead(), (long) info.getHead());
+		} else if (info.getHead() < 0) {
+			reportNegative(negativeHandler, "HEAD:" + info.getHead(), info.getHead());
 		}
 		if (info.getHeroSkin() > 0) {
 			add(targetLedger, "HERO_SKIN:" + info.getHeroSkin(), 1L, negativeHandler);
-		} else if (info.getHeroSkin() < 0 && negativeHandler != null) {
-			negativeHandler.accept("HERO_SKIN:" + info.getHeroSkin(), (long) info.getHeroSkin());
+		} else if (info.getHeroSkin() < 0) {
+			reportNegative(negativeHandler, "HERO_SKIN:" + info.getHeroSkin(), info.getHeroSkin());
 		}
 		if (info.hasPet()) {
 			add(targetLedger, "PET:" + info.getPet().getId(), 1L, negativeHandler);
@@ -133,26 +133,34 @@ public final class RewardLedgerNormalizer {
 		}
 		if (info.getHeadPortrait() > 0) {
 			add(targetLedger, "HEAD_PORTRAIT:" + info.getHeadPortrait(), 1L, negativeHandler);
-		} else if (info.getHeadPortrait() < 0 && negativeHandler != null) {
-			negativeHandler.accept("HEAD_PORTRAIT:" + info.getHeadPortrait(), (long) info.getHeadPortrait());
+		} else if (info.getHeadPortrait() < 0) {
+			reportNegative(negativeHandler, "HEAD_PORTRAIT:" + info.getHeadPortrait(), info.getHeadPortrait());
 		}
 		if (info.getFigure() > 0) {
 			add(targetLedger, "FIGURE:" + info.getFigure(), 1L, negativeHandler);
-		} else if (info.getFigure() < 0 && negativeHandler != null) {
-			negativeHandler.accept("FIGURE:" + info.getFigure(), (long) info.getFigure());
+		} else if (info.getFigure() < 0) {
+			reportNegative(negativeHandler, "FIGURE:" + info.getFigure(), info.getFigure());
 		}
 		if (info.hasDefenceSkin()) {
 			add(targetLedger, "DEFENCE_SKIN:" + info.getDefenceSkin().getConfigId(), 1L, negativeHandler);
 		}
 		if (info.getTitle() > 0) {
 			add(targetLedger, "TITLE:" + info.getTitle(), 1L, negativeHandler);
-		} else if (info.getTitle() < 0 && negativeHandler != null) {
-			negativeHandler.accept("TITLE:" + info.getTitle(), (long) info.getTitle());
+		} else if (info.getTitle() < 0) {
+			reportNegative(negativeHandler, "TITLE:" + info.getTitle(), info.getTitle());
 		}
 		if (info.getChatBox() > 0) {
 			add(targetLedger, "CHAT_BOX:" + info.getChatBox(), 1L, negativeHandler);
-		} else if (info.getChatBox() < 0 && negativeHandler != null) {
-			negativeHandler.accept("CHAT_BOX:" + info.getChatBox(), (long) info.getChatBox());
+		} else if (info.getChatBox() < 0) {
+			reportNegative(negativeHandler, "CHAT_BOX:" + info.getChatBox(), info.getChatBox());
+		}
+	}
+
+	private static void reportNegative(BiConsumer<String, Long> negativeHandler, String key, long count) {
+		if (negativeHandler != null) {
+			negativeHandler.accept(key, count);
+		} else {
+			log.warn("奖励标量 ID 为负数但未绑定违规回调，已忽略 rewardKey={}, count={}", key, count);
 		}
 	}
 
@@ -306,6 +314,164 @@ public final class RewardLedgerNormalizer {
 			return Long.MIN_VALUE;
 		}
 		return a + b;
+	}
+
+	/**
+	 * 精确累加奖励账本：常规非溢出路径零额外分配；一旦某键发生 {@code long} 上溢，
+	 * 将精确值写入 {@code overflowExact} 供守恒校验器避免 {@code Long.MAX_VALUE} 钳制掩盖真实超发。
+	 *
+	 * @param ledger 目标饱和长整型账本
+	 * @param overflowExact 仅在溢出时写入的精确 BigInteger 映射
+	 * @param key 奖励归一化键
+	 * @param delta 非负增量
+	 */
+	public static void mergeExact(
+			Map<String, Long> ledger,
+			Map<String, java.math.BigInteger> overflowExact,
+			String key,
+			long delta) {
+		if (ledger == null || key == null || delta <= 0L) {
+			return;
+		}
+		java.math.BigInteger existingExact = overflowExact != null ? overflowExact.get(key) : null;
+		if (existingExact != null) {
+			overflowExact.put(key, existingExact.add(java.math.BigInteger.valueOf(delta)));
+			ledger.put(key, Long.MAX_VALUE);
+			return;
+		}
+		Long prevObj = ledger.get(key);
+		long prev = prevObj != null ? prevObj : 0L;
+		if (prev > 0L && delta > Long.MAX_VALUE - prev) {
+			if (overflowExact != null) {
+				overflowExact.put(key, java.math.BigInteger.valueOf(prev).add(java.math.BigInteger.valueOf(delta)));
+			}
+			ledger.put(key, Long.MAX_VALUE);
+		} else {
+			ledger.put(key, prev + delta);
+		}
+	}
+
+	/**
+	 * 累加一组 {@link RewardInfo} 至目标账本，并在发生 {@code long} 上溢时维护精确 {@link java.math.BigInteger} 账本。
+	 *
+	 * @param rewards 待归一化奖励列表
+	 * @param targetLedger 目标长整型账本
+	 * @param overflowExact 仅在溢出时写入的精确映射
+	 * @param negativeHandler 负数回调
+	 */
+	public static void accumulateWithExact(
+			Collection<RewardInfo> rewards,
+			Map<String, Long> targetLedger,
+			Map<String, java.math.BigInteger> overflowExact,
+			BiConsumer<String, Long> negativeHandler) {
+		if (rewards == null || rewards.isEmpty() || targetLedger == null) {
+			return;
+		}
+		for (RewardInfo info : rewards) {
+			accumulateSingleInternal(info, targetLedger, overflowExact, negativeHandler);
+		}
+	}
+
+	private static void accumulateSingleInternal(
+			RewardInfo info,
+			Map<String, Long> targetLedger,
+			Map<String, java.math.BigInteger> overflowExact,
+			BiConsumer<String, Long> negativeHandler) {
+		if (info == null || targetLedger == null) {
+			return;
+		}
+		if (info.hasAsset()) {
+			addExact(targetLedger, overflowExact, "ASSET:" + info.getAsset().getId(), info.getAsset().getCount(), negativeHandler);
+		}
+		if (info.hasItem()) {
+			addExact(targetLedger, overflowExact, "ITEM:" + info.getItem().getId(), info.getItem().getCount(), negativeHandler);
+		}
+		if (info.hasRole()) {
+			addExact(targetLedger, overflowExact, "ROLE:" + info.getRole().getConfigId(), 1L, negativeHandler);
+		}
+		if (info.hasEquip()) {
+			addExact(targetLedger, overflowExact, "EQUIP:" + info.getEquip().getConfigId(), 1L, negativeHandler);
+		}
+		if (info.hasFashion()) {
+			addExact(targetLedger, overflowExact, "FASHION:" + info.getFashion().getConfigId(), 1L, negativeHandler);
+		}
+		if (info.hasGem()) {
+			addExact(targetLedger, overflowExact, "GEM:" + info.getGem().getConfigId(), 1L, negativeHandler);
+		}
+		if (info.hasDragon()) {
+			addExact(targetLedger, overflowExact, "DRAGON:" + info.getDragon().getId(), 1L, negativeHandler);
+		}
+		if (info.hasDragonSkill()) {
+			addExact(targetLedger, overflowExact, "DRAGON_SKILL:" + info.getDragonSkill().getId(), 1L, negativeHandler);
+		}
+		if (info.hasSword()) {
+			addExact(targetLedger, overflowExact, "SWORD:" + info.getSword().getConfigId(), 1L, negativeHandler);
+		}
+		if (info.hasMergeEquip()) {
+			addExact(targetLedger, overflowExact, "MERGE_EQUIP:" + info.getMergeEquip().getId(), 1L, negativeHandler);
+		}
+		if (info.hasHcHero()) {
+			addExact(targetLedger, overflowExact, "HC_HERO:" + info.getHcHero().getConfigId(), 1L, negativeHandler);
+		}
+		if (info.getHead() > 0) {
+			addExact(targetLedger, overflowExact, "HEAD:" + info.getHead(), 1L, negativeHandler);
+		} else if (info.getHead() < 0) {
+			reportNegative(negativeHandler, "HEAD:" + info.getHead(), info.getHead());
+		}
+		if (info.getHeroSkin() > 0) {
+			addExact(targetLedger, overflowExact, "HERO_SKIN:" + info.getHeroSkin(), 1L, negativeHandler);
+		} else if (info.getHeroSkin() < 0) {
+			reportNegative(negativeHandler, "HERO_SKIN:" + info.getHeroSkin(), info.getHeroSkin());
+		}
+		if (info.hasPet()) {
+			addExact(targetLedger, overflowExact, "PET:" + info.getPet().getId(), 1L, negativeHandler);
+		}
+		if (info.hasSecretscript()) {
+			addExact(targetLedger, overflowExact, "SECRETSCRIPT:" + info.getSecretscript().getId(), 1L, negativeHandler);
+		}
+		if (info.getHeadPortrait() > 0) {
+			addExact(targetLedger, overflowExact, "HEAD_PORTRAIT:" + info.getHeadPortrait(), 1L, negativeHandler);
+		} else if (info.getHeadPortrait() < 0) {
+			reportNegative(negativeHandler, "HEAD_PORTRAIT:" + info.getHeadPortrait(), info.getHeadPortrait());
+		}
+		if (info.getFigure() > 0) {
+			addExact(targetLedger, overflowExact, "FIGURE:" + info.getFigure(), 1L, negativeHandler);
+		} else if (info.getFigure() < 0) {
+			reportNegative(negativeHandler, "FIGURE:" + info.getFigure(), info.getFigure());
+		}
+		if (info.hasDefenceSkin()) {
+			addExact(targetLedger, overflowExact, "DEFENCE_SKIN:" + info.getDefenceSkin().getConfigId(), 1L, negativeHandler);
+		}
+		if (info.getTitle() > 0) {
+			addExact(targetLedger, overflowExact, "TITLE:" + info.getTitle(), 1L, negativeHandler);
+		} else if (info.getTitle() < 0) {
+			reportNegative(negativeHandler, "TITLE:" + info.getTitle(), info.getTitle());
+		}
+		if (info.getChatBox() > 0) {
+			addExact(targetLedger, overflowExact, "CHAT_BOX:" + info.getChatBox(), 1L, negativeHandler);
+		} else if (info.getChatBox() < 0) {
+			reportNegative(negativeHandler, "CHAT_BOX:" + info.getChatBox(), info.getChatBox());
+		}
+	}
+
+	private static void addExact(
+			Map<String, Long> ledger,
+			Map<String, java.math.BigInteger> overflowExact,
+			String key,
+			long count,
+			BiConsumer<String, Long> negativeHandler) {
+		if (count == 0L) {
+			return;
+		}
+		if (count < 0L) {
+			if (negativeHandler != null) {
+				negativeHandler.accept(key, count);
+			} else {
+				log.warn("奖励数量为负数但未绑定违规回调，已忽略 rewardKey={}, count={}", key, count);
+			}
+			return;
+		}
+		mergeExact(ledger, overflowExact, key, count);
 	}
 
 	private static void add(

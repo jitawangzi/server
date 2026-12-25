@@ -121,6 +121,7 @@ public final class ModuleMailboxGuardInstaller {
 				int moduleWovenCount;
 				int moduleFailureCount;
 				int otherFailureCount;
+				java.util.Set<String> moduleFailureClasses;
 				transformer.beginInstallTracking();
 				try {
 					result = retransformLoadedModuleSubclasses(inst);
@@ -129,6 +130,7 @@ public final class ModuleMailboxGuardInstaller {
 					moduleWovenCount = transformer.getInstallModuleWovenCount();
 					moduleFailureCount = transformer.getInstallModuleFailureCount();
 					otherFailureCount = transformer.getInstallOtherFailureCount();
+					moduleFailureClasses = transformer.getInstallModuleFailureClasses();
 					transformer.endInstallTracking();
 				}
 				int transformFailureCount = moduleFailureCount + otherFailureCount;
@@ -141,8 +143,8 @@ public final class ModuleMailboxGuardInstaller {
 					inst.removeTransformer(transformer);
 					registeredTransformer = null;
 					HotUpdateInstrumentationBridge.setPostCaptureRetransformPredicate(null);
-					log.warn("模块串行域字节码守卫重转换全部失败，已移除转换器 candidates={} succeeded={} failed={} woven={} moduleWoven={} moduleFailures={} otherFailures={}",
-							result.candidateCount, result.succeededCount, result.failedCount, wovenCount, moduleWovenCount, moduleFailureCount, otherFailureCount);
+					log.warn("模块串行域字节码守卫重转换全部失败，已移除转换器 candidates={} succeeded={} failed={} woven={} moduleWoven={} moduleFailures={} moduleFailureClasses={} otherFailures={}",
+							result.candidateCount, result.succeededCount, result.failedCount, wovenCount, moduleWovenCount, moduleFailureCount, moduleFailureClasses, otherFailureCount);
 					return false;
 				}
 				instrumented = true;

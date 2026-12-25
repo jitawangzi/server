@@ -1,5 +1,6 @@
 package cn.game.games.core.guard;
 
+import java.math.BigInteger;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -232,9 +233,10 @@ public final class RequestInvariantAuditor {
 			if (session.closed || !session.invokerEntered) {
 				return;
 			}
-			RewardLedgerNormalizer.accumulate(
+			RewardLedgerNormalizer.accumulateWithExact(
 					rewards,
 					session.totalCreditedLedger,
+					session.creditedOverflowExact,
 					(key, count) -> handleViolation(
 							session,
 							CODE_REWARD_NEGATIVE_COUNT,
@@ -292,20 +294,35 @@ public final class RequestInvariantAuditor {
 		if (session == null || session.closed || mapperClass == null || method == null) {
 			return;
 		}
-		boolean entered;
-		synchronized (session) {
-			entered = !session.closed && session.invokerEntered;
-		}
-		if (!entered) {
-			return;
-		}
 		String lower = method.toLowerCase(Locale.ROOT);
-		if (matchesAnyPrefix(lower, DAO_WRITE_METHOD_PREFIXES)) {
-			session.recordedWriteMappers.add(mapperClass);
-		} else if (!matchesAnyPrefix(lower, DAO_READ_METHOD_PREFIXES)) {
+		boolean isWrite = matchesAnyPrefix(lower, DAO_WRITE_METHOD_PREFIXES);
+		boolean isRead = !isWrite && isKnownReadDaoMethod(method);
+		if (!isWrite && !isRead) {
 			log.warn("未识别的 DAO Mapper 方法命名，按只读处理避免误放行独立表写校验 mapper={} method={}",
 					mapperClass.getName(), method);
 		}
+		// 将 closed/invokerEntered 判定与 recordedWriteMappers.add 合并至同一锁区间，关闭并发 check-then-act 窗口
+		synchronized (session) {
+			if (session.closed || !session.invokerEntered) {
+				return;
+			}
+			if (isWrite) {
+				session.recordedWriteMappers.add(mapperClass);
+			}
+		}
+	}
+
+	/**
+	 * 检查 Mapper 方法名是否命中已知只读前缀白名单（供 {@code SandboxExecutionGuard} 等组件共享单一语义源）。
+	 *
+	 * @param methodName Mapper 接口方法名
+	 * @return true 表示明确属于只读查询方法
+	 */
+	public static boolean isKnownReadDaoMethod(String methodName) {
+		if (methodName == null || methodName.isBlank()) {
+			return false;
+		}
+		return matchesAnyPrefix(methodName.toLowerCase(Locale.ROOT), DAO_READ_METHOD_PREFIXES);
 	}
 
 	private static boolean matchesAnyPrefix(String lowerMethod, String[] prefixes) {
@@ -350,8 +367,8 @@ public final class RequestInvariantAuditor {
 										"source=ERROR_RESPONSE, msg=" + HexUtil.toHexString(msgId)
 												+ ", errorCode=" + errorCode + ", rewardKey=" + key + ", count=" + count));
 						for (Map.Entry<String, Long> entry : errRewards.entrySet()) {
-							session.totalOutboundNotifiedLedger.merge(
-									entry.getKey(), entry.getValue(), RewardLedgerNormalizer::saturatedSum);
+							RewardLedgerNormalizer.mergeExact(
+									session.totalOutboundNotifiedLedger, session.outboundOverflowExact, entry.getKey(), entry.getValue());
 						}
 					}
 				}
@@ -373,10 +390,10 @@ public final class RequestInvariantAuditor {
 										CODE_REWARD_NEGATIVE_COUNT,
 										"source=REWARD_PUSH, msg=" + HexUtil.toHexString(msgId)
 												+ ", rewardKey=" + key + ", count=" + count));
-						// 推送奖励一律计入出站通知总额，拦截伪造推送或与 Response 双重发奖（使用饱和加法防溢出回绕）
+						// 推送奖励一律计入出站通知总额，拦截伪造推送或与 Response 双重发奖（使用精确溢出跟踪防钳制掩盖超发）
 						for (Map.Entry<String, Long> entry : pushed.entrySet()) {
-							session.totalOutboundNotifiedLedger.merge(
-									entry.getKey(), entry.getValue(), RewardLedgerNormalizer::saturatedSum);
+							RewardLedgerNormalizer.mergeExact(
+									session.totalOutboundNotifiedLedger, session.outboundOverflowExact, entry.getKey(), entry.getValue());
 						}
 						// 仅在事件传播深度为 0 时允许推送抵扣主链路账本，防止事件衍生推送掩盖主响应漏填
 						if (session.eventDispatchDepth == 0) {
@@ -399,8 +416,8 @@ public final class RequestInvariantAuditor {
 										"source=CUSTOM_PUSH, msg=" + msgName + "(" + HexUtil.toHexString(msgId) + ")"
 												+ ", rewardKey=" + key + ", count=" + count));
 						for (Map.Entry<String, Long> entry : pushed.entrySet()) {
-							session.totalOutboundNotifiedLedger.merge(
-									entry.getKey(), entry.getValue(), RewardLedgerNormalizer::saturatedSum);
+							RewardLedgerNormalizer.mergeExact(
+									session.totalOutboundNotifiedLedger, session.outboundOverflowExact, entry.getKey(), entry.getValue());
 						}
 						if (session.eventDispatchDepth == 0) {
 							RewardLedgerNormalizer.deduct(session.unnotifiedDirectLedger, pushed);
@@ -432,8 +449,8 @@ public final class RequestInvariantAuditor {
 					for (Map.Entry<String, Long> entry : respLedger.entrySet()) {
 						session.responseRewardLedger.merge(
 								entry.getKey(), entry.getValue(), RewardLedgerNormalizer::saturatedSum);
-						session.totalOutboundNotifiedLedger.merge(
-								entry.getKey(), entry.getValue(), RewardLedgerNormalizer::saturatedSum);
+						RewardLedgerNormalizer.mergeExact(
+								session.totalOutboundNotifiedLedger, session.outboundOverflowExact, entry.getKey(), entry.getValue());
 					}
 				}
 			}
@@ -454,19 +471,22 @@ public final class RequestInvariantAuditor {
 		try {
 			synchronized (session) {
 				session.closed = true;
-				if (thrown != null || !session.invokerEntered) {
+				if (!session.invokerEntered) {
 					return;
 				}
-				if (session.lastErrorCode != 0) {
+				// 无论是抛出异常还是发送了非零错误码，均须校验半截事务发奖与出站奖励不得突破入账上限
+				if (thrown != null || session.lastErrorCode != 0) {
 					if (!session.totalCreditedLedger.isEmpty()) {
+						String reason = thrown != null
+								? "thrown=" + thrown.getClass().getSimpleName()
+								: "errorCode=" + session.lastErrorCode;
 						handleViolation(
 								session,
 								CODE_FAILED_REQUEST_PARTIAL_CREDIT,
 								"msg=" + HexUtil.toHexString(session.msgId)
-										+ ", errorCode=" + session.lastErrorCode
+										+ ", " + reason
 										+ ", creditedLedger=" + session.totalCreditedLedger);
 					}
-					// 即使请求以非零错误码结束，仍须校验伪造/超发奖励推送不得突破入账总额
 					verifyOutboundNotExceedCredited(session);
 					return;
 				}
@@ -691,7 +711,16 @@ public final class RequestInvariantAuditor {
 			String key = entry.getKey();
 			long notifiedCount = entry.getValue() != null ? entry.getValue() : 0L;
 			long creditedCount = session.totalCreditedLedger.getOrDefault(key, 0L);
-			if (notifiedCount > creditedCount) {
+			boolean exceeded;
+			if (notifiedCount == Long.MAX_VALUE || creditedCount == Long.MAX_VALUE) {
+				// 饱和区间改用精确 BigInteger 对比，避免双方同时钳制在 Long.MAX_VALUE 时掩盖真实超发
+				BigInteger exactNotified = session.exactOutboundOrDefault(key, notifiedCount);
+				BigInteger exactCredited = session.exactCreditedOrDefault(key, creditedCount);
+				exceeded = exactNotified.compareTo(exactCredited) > 0;
+			} else {
+				exceeded = notifiedCount > creditedCount;
+			}
+			if (exceeded) {
 				String msgInfo = session.responseCaptured
 						? String.join(",", session.responseMsgLabels)
 						: HexUtil.toHexString(session.msgId);
@@ -700,9 +729,9 @@ public final class RequestInvariantAuditor {
 						CODE_REWARD_EXCEEDS_LEDGER,
 						"msg=" + msgInfo
 								+ ", rewardKey=" + key
-								+ ", outboundNotifiedCount=" + notifiedCount
+								+ ", outboundNotifiedCount=" + session.exactOutboundOrDefault(key, notifiedCount)
 								+ ", responseCount=" + session.responseRewardLedger.getOrDefault(key, 0L)
-								+ ", creditedCount=" + creditedCount);
+								+ ", creditedCount=" + session.exactCreditedOrDefault(key, creditedCount));
 			}
 		}
 	}
@@ -744,7 +773,7 @@ public final class RequestInvariantAuditor {
 		}
 		String lower = methodName.toLowerCase(Locale.ROOT);
 		return matchesAnyPrefix(lower, DAO_WRITE_METHOD_PREFIXES)
-				|| matchesAnyPrefix(lower, DAO_READ_METHOD_PREFIXES);
+				|| isKnownReadDaoMethod(methodName);
 	}
 
 	private static Message parseMessage(int msgId, byte[] data) {
@@ -815,12 +844,16 @@ public final class RequestInvariantAuditor {
 		private boolean anyResponseHasRewardField;
 		/** 本次请求全部权威入账奖励总量 */
 		private final Map<String, Long> totalCreditedLedger = new LinkedHashMap<>();
+		/** 仅在权威入账发生 long 上溢时记录精确 BigInteger 总量 */
+		private final Map<String, BigInteger> creditedOverflowExact = new HashMap<>();
 		/** 主链路未通过推送通知的直接奖励账本 */
 		private final Map<String, Long> unnotifiedDirectLedger = new LinkedHashMap<>();
 		/** 业务回包响应中携带的奖励账本 */
 		private final Map<String, Long> responseRewardLedger = new LinkedHashMap<>();
 		/** 本次请求全部出站通知奖励总量（Response + RewardPush/RewardShowPush，用于防伪造推送与双重发奖） */
 		private final Map<String, Long> totalOutboundNotifiedLedger = new LinkedHashMap<>();
+		/** 仅在出站通知发生 long 上溢时记录精确 BigInteger 总量 */
+		private final Map<String, BigInteger> outboundOverflowExact = new HashMap<>();
 		/** 本次请求登记的独立表写意图 Mapper 集合（支持 Worker 线程继承写入） */
 		private final Set<Class<?>> recordedWriteMappers = ConcurrentHashMap.newKeySet();
 		/** 请求前各模块主表 CBOR 域快照 */
@@ -875,6 +908,16 @@ public final class RequestInvariantAuditor {
 		 */
 		public int getEventDispatchDepth() {
 			return eventDispatchDepth;
+		}
+
+		private BigInteger exactCreditedOrDefault(String key, long fallback) {
+			BigInteger exact = creditedOverflowExact.get(key);
+			return exact != null ? exact : BigInteger.valueOf(fallback);
+		}
+
+		private BigInteger exactOutboundOrDefault(String key, long fallback) {
+			BigInteger exact = outboundOverflowExact.get(key);
+			return exact != null ? exact : BigInteger.valueOf(fallback);
 		}
 	}
 }

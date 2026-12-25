@@ -597,6 +597,8 @@ public class GmDispatcher implements ApplicationContextAware, SmartInitializingS
 			log.warn("GM参数绑定失败 cmd={}, traceId={}", action.schema.getId(), traceId, e);
 			return finalizeResult(toErrorResult(e), traceId, startNanos, dryRun);
 		} catch (Throwable e) {
+			rethrowIfInvariant(e, "bindMethodArguments cmd=" + action.schema.getId() + ", traceId=" + traceId,
+					targetPlayer != null ? targetPlayer.getPlayerId() : playerId);
 			log.warn("GM参数解析异常 cmd={}, traceId={}", action.schema.getId(), traceId, e);
 			return finalizeResult(GmResult.fail(ErrorMsgEnum.gm_cmd_param, "参数解析失败: " + e.getMessage()), traceId, startNanos, dryRun);
 		}
@@ -630,7 +632,17 @@ public class GmDispatcher implements ApplicationContextAware, SmartInitializingS
 		return finalizeResult(result, traceId, startNanos, dryRun);
 	}
 
+	private void rethrowIfInvariant(Throwable t, String stage, long targetId) {
+		cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
+		if (invariant != null) {
+			log.error("GM执行链触发架构不变量违背 stage={}, playerId={}, code={}",
+					stage, targetId, invariant.getInvariantCode(), invariant);
+			throw invariant;
+		}
+	}
+
 	private GmResult failFromDispatchException(String actionId, long targetId, String traceId, Throwable e) {
+		rethrowIfInvariant(e, "failFromDispatchException cmd=" + actionId + ", traceId=" + traceId, targetId);
 		Throwable root = unwrapRootCause(e);
 		String detail = e.getMessage();
 		if (root != e) {
@@ -678,6 +690,8 @@ public class GmDispatcher implements ApplicationContextAware, SmartInitializingS
 			return GmResult.success("ok", ret);
 		} catch (InvocationTargetException e) {
 			Throwable target = e.getTargetException() != null ? e.getTargetException() : e;
+			rethrowIfInvariant(target, "invokeSafely.target cmd=" + action.schema.getId() + ", traceId=" + context.getTraceId(),
+					context.getPlayerId());
 			if (target instanceof LogicException logicEx) {
 				log.warn("GM指令业务拒绝 cmd={}, playerId={}, traceId={}, code={}",
 						action.schema.getId(), context.getPlayerId(), context.getTraceId(), logicEx.getErrorCode(), logicEx);
@@ -691,6 +705,8 @@ public class GmDispatcher implements ApplicationContextAware, SmartInitializingS
 					action.schema.getId(), context.getPlayerId(), context.getTraceId(), e);
 			return toErrorResult(e);
 		} catch (Throwable e) {
+			rethrowIfInvariant(e, "invokeSafely cmd=" + action.schema.getId() + ", traceId=" + context.getTraceId(),
+					context.getPlayerId());
 			log.error("GM指令反射调用异常 cmd={}, playerId={}, traceId={}",
 					action.schema.getId(), context.getPlayerId(), context.getTraceId(), e);
 			return GmResult.fail(ErrorMsgEnum.unknown, "GM指令执行异常: " + e.getMessage());

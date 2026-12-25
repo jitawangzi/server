@@ -118,7 +118,7 @@ public class AcceptanceContext {
         String stackExcerpt = "";
 
         try {
-            if (sandboxPlayer != null && cn.game.core.guard.MailboxExecutionScope.currentEntityId() == null) {
+            if (sandboxPlayer != null && isOutsidePlayerMailbox(sandboxPlayer)) {
                 cn.game.core.guard.MailboxExecutionScope.runWithEntity(sandboxPlayer.getPlayerId(), caseBody);
             } else {
                 caseBody.run();
@@ -158,7 +158,7 @@ public class AcceptanceContext {
                         SandboxExecutionGuard.enableConditionBypass(sandboxPlayer.getPlayerId(), false);
                         ConditionSatisfier.clearVirtualGuildContextIfSet(sandboxPlayer);
                     };
-                    if (cn.game.core.guard.MailboxExecutionScope.currentEntityId() == null) {
+                    if (isOutsidePlayerMailbox(sandboxPlayer)) {
                         cn.game.core.guard.MailboxExecutionScope.runWithEntity(sandboxPlayer.getPlayerId(), cleanup);
                     } else {
                         cleanup.run();
@@ -174,6 +174,11 @@ public class AcceptanceContext {
         AcceptanceCaseResult result = new AcceptanceCaseResult(caseId, title, AcceptanceRunMode.CONTRACT, status, defectCategory,
                 "", 0, "", errorCode, errorName, message, stackExcerpt, elapsedMs);
         results.add(result);
+    }
+
+    private static boolean isOutsidePlayerMailbox(Player player) {
+        Long currentEntityId = cn.game.core.guard.MailboxExecutionScope.currentEntityId();
+        return currentEntityId == null || currentEntityId.longValue() != player.getPlayerId();
     }
 
     /**
@@ -225,7 +230,7 @@ public class AcceptanceContext {
         // 阶段 ARRANGE 与 PRE_CHECK
         boolean arrangeSuccess = false;
         try {
-            if (sandboxPlayer != null && cn.game.core.guard.MailboxExecutionScope.currentEntityId() == null) {
+            if (sandboxPlayer != null && isOutsidePlayerMailbox(sandboxPlayer)) {
                 cn.game.core.guard.MailboxExecutionScope.runWithEntity(sandboxPlayer.getPlayerId(), arrangeAndPreCheck);
             } else {
                 arrangeAndPreCheck.run();
@@ -308,7 +313,7 @@ public class AcceptanceContext {
             if (status == AcceptanceCaseStatus.PASSED) {
                 final Map<String, Object> finalInvokeResult = invokeResult;
                 try {
-                    if (sandboxPlayer != null && cn.game.core.guard.MailboxExecutionScope.currentEntityId() == null) {
+                    if (sandboxPlayer != null && isOutsidePlayerMailbox(sandboxPlayer)) {
                         cn.game.core.guard.MailboxExecutionScope.runWithEntity(
                                 sandboxPlayer.getPlayerId(), () -> sutVerify.accept(finalInvokeResult));
                     } else {
@@ -356,7 +361,7 @@ public class AcceptanceContext {
                     SandboxExecutionGuard.enableConditionBypass(sandboxPlayer.getPlayerId(), false);
                     ConditionSatisfier.clearVirtualGuildContextIfSet(sandboxPlayer);
                 };
-                if (cn.game.core.guard.MailboxExecutionScope.currentEntityId() == null) {
+                if (isOutsidePlayerMailbox(sandboxPlayer)) {
                     cn.game.core.guard.MailboxExecutionScope.runWithEntity(sandboxPlayer.getPlayerId(), cleanup);
                 } else {
                     cleanup.run();

@@ -21,8 +21,8 @@ import cn.game.protocol.protobuf.PlayerMsg.PlayerErrorPush_01000099;
 public abstract class GameBaseHandler extends BaseHandler {
     /** handler 为共享单例，作用域须随调用线程和嵌套dispatch隔离。 */
     private final ThreadLocal<ArrayDeque<PlayerWriteGuard.Scope>> scopes = ThreadLocal.withInitial(ArrayDeque::new);
-    /** 记录每层 dispatch 进入时的 scopes 栈深，供 beforeInvokerInvoke 精确判定是否开启了 PlayerWriteGuard */
-    private final ThreadLocal<ArrayDeque<Integer>> entryDepths = ThreadLocal.withInitial(ArrayDeque::new);
+    /** 记录每层 dispatch 进入时的 scopes 栈深（懒分配，生产模式与豁免协议零分配），供 beforeInvokerInvoke 精确判定是否开启了 PlayerWriteGuard */
+    private final ThreadLocal<ArrayDeque<Integer>> entryDepths = new ThreadLocal<>();
     @Override
     public void dispatch(NetClient client, IProtocol<?> protocol) {
         long playerId = client != null ? client.getPlayerId() : 0L;
@@ -69,12 +69,19 @@ public abstract class GameBaseHandler extends BaseHandler {
                 msgName)) {
             stack = scopes.get();
             depth = stack.size();
-            depthStack = entryDepths.get();
             try {
-                depthStack.push(depth);
-                depthPushed = true;
                 cn.game.games.core.guard.ModuleMailboxGuardInstaller.installIfEligible();
                 auditSession = cn.game.games.core.guard.RequestInvariantAuditor.beginRequest(this, existingPlayer, protocol);
+                // 仅在真正启用请求审计时懒分配 entryDepths，确保 PRODUCTION/PRESSURE 与豁免协议零额外分配
+                if (auditSession != null) {
+                    depthStack = entryDepths.get();
+                    if (depthStack == null) {
+                        depthStack = new ArrayDeque<>();
+                        entryDepths.set(depthStack);
+                    }
+                    depthStack.push(depth);
+                    depthPushed = true;
+                }
                 super.dispatch(client, protocol);
             } catch (Throwable t) {
                 thrown = t;
@@ -110,6 +117,13 @@ public abstract class GameBaseHandler extends BaseHandler {
                             }
                         }
                         if (thrown != null && thrown != verifyError) {
+                            // 若审计检出架构不变量违背而原异常并非架构不变量违背，必须优先重抛不变量错误防被 BaseHandler 按业务异常吞没
+                            boolean verifyIsInvariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(verifyError) != null;
+                            boolean thrownIsInvariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(thrown) != null;
+                            if (verifyIsInvariant && !thrownIsInvariant) {
+                                verifyError.addSuppressed(thrown);
+                                throw verifyError;
+                            }
                             if (thrown instanceof RuntimeException re) {
                                 re.addSuppressed(verifyError);
                                 throw re;
@@ -129,6 +143,13 @@ public abstract class GameBaseHandler extends BaseHandler {
                                 try {
                                     stack.pop().close();
                                 } catch (Throwable closeErr) {
+                                    cn.game.core.guard.ArchitectureInvariantError invariant =
+                                            cn.game.core.guard.ArchitectureInvariantError.findInChain(closeErr);
+                                    if (invariant != null) {
+                                        log.error("关闭 PlayerWriteGuard.Scope 触发架构不变量违背 playerId={} cmd={}",
+                                                playerId, protocol != null ? protocol.getMsgID() : 0, invariant);
+                                        throw invariant;
+                                    }
                                     log.error("关闭 PlayerWriteGuard.Scope 异常 playerId={} cmd={}",
                                             playerId, protocol != null ? protocol.getMsgID() : 0, closeErr);
                                 }
@@ -150,7 +171,10 @@ public abstract class GameBaseHandler extends BaseHandler {
     @Override
     protected void beforeInvokerInvoke(NetClient client, IProtocol<?> protocol) {
         ArrayDeque<Integer> depthStack = entryDepths.get();
-        int depth = depthStack.isEmpty() ? 0 : depthStack.peek();
+        if (depthStack == null || depthStack.isEmpty()) {
+            return;
+        }
+        int depth = depthStack.peek();
         boolean writeGuardEntered = scopes.get().size() > depth;
         cn.game.games.core.guard.RequestInvariantAuditor.markInvokerEntered(writeGuardEntered);
     }

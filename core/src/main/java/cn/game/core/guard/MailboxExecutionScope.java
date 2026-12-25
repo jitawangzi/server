@@ -34,7 +34,8 @@ public final class MailboxExecutionScope {
 			ScopedValue.where(CURRENT_ENTITY_ID, null).where(ACTIVE_EXEMPTION, null).run(action);
 			return;
 		}
-		ScopedValue.where(CURRENT_ENTITY_ID, entityId).run(action);
+		// 切换进入具体实体邮箱时同步清除外层框架豁免，防止外层 GM_AND_INSPECT/INIT_AND_LOAD 污染业务写检查
+		ScopedValue.where(CURRENT_ENTITY_ID, entityId).where(ACTIVE_EXEMPTION, null).run(action);
 	}
 
 	/**
@@ -53,7 +54,7 @@ public final class MailboxExecutionScope {
 		if (entityId <= 0L) {
 			return ScopedValue.where(CURRENT_ENTITY_ID, null).where(ACTIVE_EXEMPTION, null).call(action::call);
 		}
-		return ScopedValue.where(CURRENT_ENTITY_ID, entityId).call(action::call);
+		return ScopedValue.where(CURRENT_ENTITY_ID, entityId).where(ACTIVE_EXEMPTION, null).call(action::call);
 	}
 
 	/**
