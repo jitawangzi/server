@@ -225,9 +225,14 @@ public class PVEVPBattle extends XiYouBattleHandler {
                 player.getPlayerId()
         );
         GameLogger.DaShengChallenge(player,rediskey, recordData);
-        // 使用 List 保持插入顺序
-        RedisUtil.getRedis().getList(rediskey).add(recordData);
-        RedisUtil.getRedis().getList(rediskey).trim(0, GlobalConst.DaShengReport - 1);
+        // 沙盒玩家或静音线程严禁向真实 Redis 写入战报记录
+        if (!cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted()
+                && !cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(player.getPlayerId())
+                && RedisUtil.getRedis() != null) {
+            // 使用 List 保持插入顺序
+            RedisUtil.getRedis().getList(rediskey).add(recordData);
+            RedisUtil.getRedis().getList(rediskey).trim(0, GlobalConst.DaShengReport - 1);
+        }
     }
     void createBattleRecord_My(SimplePlayer simplePlayer, long change, boolean iswin,String rediskey) {
         var recordData = new PVEVPRecordData(iswin ? 1 : 0,
@@ -242,10 +247,14 @@ public class PVEVPBattle extends XiYouBattleHandler {
                 simplePlayer.getId()
         );
         GameLogger.DaShengChallenge(player,rediskey, recordData);
-        // 使用 List 保持插入顺序
-        RedisUtil.getRedis().getList(rediskey).add(recordData);
-        RedisUtil.getRedis().getList(rediskey).trim(0, GlobalConst.DaShengReport
+        if (!cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted()
+                && !cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(player.getPlayerId())
+                && RedisUtil.getRedis() != null) {
+            // 使用 List 保持插入顺序
+            RedisUtil.getRedis().getList(rediskey).add(recordData);
+            RedisUtil.getRedis().getList(rediskey).trim(0, GlobalConst.DaShengReport
  - 1);
+        }
 
     }
     void createBattleRecord_Robot(SimplePlayer simplePlayer, long change, boolean iswin,String rediskey,int type){
@@ -261,10 +270,14 @@ public class PVEVPBattle extends XiYouBattleHandler {
                 simplePlayer.getId()
         );
         GameLogger.DaShengChallenge(player,rediskey, recordData);
-        // 使用 List 保持插入顺序
-        RedisUtil.getRedis().getList(rediskey).add(recordData);
-        RedisUtil.getRedis().getList(rediskey).trim(0, GlobalConst.DaShengReport
- - 1);;
+        if (!cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted()
+                && !cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(player.getPlayerId())
+                && RedisUtil.getRedis() != null) {
+            // 使用 List 保持插入顺序
+            RedisUtil.getRedis().getList(rediskey).add(recordData);
+            RedisUtil.getRedis().getList(rediskey).trim(0, GlobalConst.DaShengReport
+ - 1);
+        }
     }
 
     void getBattleRecordFromRedis() {

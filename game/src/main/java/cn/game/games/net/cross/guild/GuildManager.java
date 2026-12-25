@@ -183,10 +183,16 @@ public class GuildManager {
 	 * @return 新的公会
 	 */
 	public Guild createGuild(long createPlayerId, String name, String notice, String declaration, int icon, int joinType) {
+		boolean isSandboxGuild = cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(createPlayerId)
+				|| cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted();
+		long newGuildId = 0L;
 		try {
-			long newGuildId = GuildHelper.createGuildId();
+			newGuildId = GuildHelper.createGuildId();
+			if (isSandboxGuild) {
+				cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.recordSandboxGuild(createPlayerId, newGuildId);
+			}
 
-			boolean trySetName = GuildHelper.trySetName(name, newGuildId); 
+			boolean trySetName = isSandboxGuild || GuildHelper.trySetName(name, newGuildId);
 			if (!trySetName) {
 				throw new LogicException(ErrorMsgEnum.zong_men_name_repeat.ID, "公会名称已存在，请重新输入名称");
 			}
@@ -206,9 +212,16 @@ public class GuildManager {
 			saveGuildServerId(guildInfo.getId());
 			return guildInfo;
 		} catch (LogicException le) {
+			if (isSandboxGuild && newGuildId > 0L) {
+				cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.unregisterSandboxGuild(newGuildId);
+			}
 			throw le;
 		} catch (Exception e) {
-			GuildHelper.delName(name);
+			if (!isSandboxGuild) {
+				GuildHelper.delName(name);
+			} else if (newGuildId > 0L) {
+				cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.unregisterSandboxGuild(newGuildId);
+			}
 			log.error("createGuild failed", e);
 			throw new RuntimeException(e);
 		}
@@ -223,7 +236,9 @@ public class GuildManager {
 	}
 
 	CompletionStage<Boolean> saveGuildTotalPowerRank(Guild guildInfo) {
-		if (RedisUtil.getRedis() == null) {
+		if (RedisUtil.getRedis() == null
+				|| cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted()
+				|| (guildInfo != null && cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxGuildId(guildInfo.getId()))) {
 			return java.util.concurrent.CompletableFuture.completedFuture(true);
 		}
 		return RankService.getInstance()

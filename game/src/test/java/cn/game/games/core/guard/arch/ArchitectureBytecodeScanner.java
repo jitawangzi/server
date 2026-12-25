@@ -38,6 +38,7 @@ import java.lang.classfile.instruction.TableSwitchInstruction;
 import java.lang.constant.DirectMethodHandleDesc;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -237,7 +238,23 @@ public final class ArchitectureBytecodeScanner {
 			"java/util/Collections.checkedSortedSet",
 			"java/util/Collections.checkedNavigableSet",
 			"java/util/Collections.checkedCollection",
-			"java/util/Collections.checkedQueue");
+			"java/util/Collections.checkedQueue",
+			"java/util/EnumSet.noneOf",
+			"java/util/EnumSet.allOf",
+			"java/util/EnumSet.of",
+			"java/util/EnumSet.copyOf",
+			"java/util/EnumSet.complementOf",
+			"java/util/EnumSet.range",
+			"java/util/Arrays.asList");
+
+	/** 返回非线程安全可变容器的 Stream Collectors 工厂方法名 */
+	private static final Set<String> UNSAFE_STREAM_COLLECTORS = Set.of(
+			"toList",
+			"toSet",
+			"toMap",
+			"groupingBy",
+			"partitioningBy",
+			"toCollection");
 
 	/** 额外视为可变静态状态的容器/并发原子/可变缓冲类型描述符（用于跨服静态可变态收口） */
 	private static final Set<String> EXTRA_MUTABLE_STATIC_TYPES = Set.of(
@@ -1136,17 +1153,28 @@ public final class ArchitectureBytecodeScanner {
 	}
 
 	private static boolean isUnsafeContainerType(String ownerInternal, Map<String, ClassModel> index) {
-		String cursor = ownerInternal;
+		if (ownerInternal == null) {
+			return false;
+		}
+		ArrayDeque<String> queue = new ArrayDeque<>();
 		Set<String> visited = new HashSet<>();
-		while (cursor != null && !"java/lang/Object".equals(cursor) && visited.add(cursor)) {
+		queue.add(ownerInternal);
+		while (!queue.isEmpty()) {
+			String cursor = queue.poll();
+			if (cursor == null || "java/lang/Object".equals(cursor) || !visited.add(cursor)) {
+				continue;
+			}
 			if (MUTABLE_UNSAFE_CONTAINER_TYPES.contains("L" + cursor + ";")) {
 				return true;
 			}
 			ClassModel model = index.get(cursor);
 			if (model == null) {
-				break;
+				continue;
 			}
-			cursor = model.superclass().map(ClassEntry::asInternalName).orElse(null);
+			model.superclass().map(ClassEntry::asInternalName).ifPresent(queue::add);
+			for (ClassEntry iface : model.interfaces()) {
+				queue.add(iface.asInternalName());
+			}
 		}
 		return false;
 	}
@@ -1280,6 +1308,17 @@ public final class ArchitectureBytecodeScanner {
 					if (ii.opcode() == Opcode.INVOKESPECIAL && "<init>".equals(name)) {
 						return isUnsafeContainerType(owner, index);
 					}
+					if (ii.opcode() == Opcode.INVOKEINTERFACE
+							&& "java/util/stream/Stream".equals(owner)
+							&& "collect".equals(name)
+							&& "(Ljava/util/stream/Collector;)Ljava/lang/Object;".equals(desc)
+							&& j > 0
+							&& instructions.get(j - 1) instanceof InvokeInstruction collectorCall
+							&& collectorCall.opcode() == Opcode.INVOKESTATIC
+							&& "java/util/stream/Collectors".equals(collectorCall.owner().asInternalName())
+							&& UNSAFE_STREAM_COLLECTORS.contains(collectorCall.name().stringValue())) {
+						return true;
+					}
 					if (ii.opcode() == Opcode.INVOKESTATIC) {
 						if (UNSAFE_CONTAINER_STATIC_FACTORIES.contains(owner + "." + name)) {
 							return true;
@@ -1299,7 +1338,12 @@ public final class ArchitectureBytecodeScanner {
 											isStaticMethod, index, visitedSlots, visitedMethods, visitedFields, visitedConsumers)) {
 								return true;
 							}
-							// 反向平衡消费第 2 参数完整表达式（支持 lambda 捕获、方法调用与字符串拼接等多指令表达式）
+							// requireNonNullElseGet(obj, supplier)：检查第 2 参数 Supplier 方法引用或 lambda 是否返回不安全可变容器
+							if ("requireNonNullElseGet".equals(name)
+									&& isUnsafeSupplierProducerAt(model, internalName, instructions, j, index, visitedMethods)) {
+								return true;
+							}
+							// 反向平衡消费第 2 参数完整表达式（支持 lambda 捕获、方法调用、字符串拼接与三元条件表达式）
 							int firstArgConsumer = rewindSingleStackValueProducer(instructions, cfg, j);
 							if (firstArgConsumer > 0) {
 								return isUnsafeContainerProducerAt(model, internalName, instructions, cfg, firstArgConsumer,
@@ -1308,13 +1352,19 @@ public final class ArchitectureBytecodeScanner {
 							return false;
 						}
 					}
-					// 递归追踪同类私有或静态工厂方法（如 private final Map<K, V> cache = createCache();）
-					if (internalName.equals(owner)
-							&& (ii.opcode() == Opcode.INVOKESTATIC || ii.opcode() == Opcode.INVOKESPECIAL || ii.opcode() == Opcode.INVOKEVIRTUAL)) {
-						String methodKey = name + desc;
-						if (visitedMethods.add(methodKey)) {
+					// 递归追踪同类私有/静态工厂方法，以及项目内跨类静态工厂方法（1 跳起防循环）
+					boolean sameClassHelper = internalName.equals(owner)
+							&& (ii.opcode() == Opcode.INVOKESTATIC || ii.opcode() == Opcode.INVOKESPECIAL || ii.opcode() == Opcode.INVOKEVIRTUAL);
+					boolean crossClassStaticHelper = !sameClassHelper
+							&& ii.opcode() == Opcode.INVOKESTATIC
+							&& owner.startsWith("cn/game/games/")
+							&& index.containsKey(owner);
+					if (sameClassHelper || crossClassStaticHelper) {
+						ClassModel targetModel = sameClassHelper ? model : index.get(owner);
+						String methodKey = owner + "#" + name + desc;
+						if (targetModel != null && visitedMethods.add(methodKey)) {
 							try {
-								return helperReturnsUnsafeContainer(model, internalName, name, desc, index, visitedMethods);
+								return helperReturnsUnsafeContainer(targetModel, owner, name, desc, index, visitedMethods);
 							} finally {
 								visitedMethods.remove(methodKey);
 							}
@@ -1331,17 +1381,96 @@ public final class ArchitectureBytecodeScanner {
 	}
 
 	/**
+	 * 检查 {@code Objects.requireNonNullElseGet(obj, supplier)} 的第 2 参数 {@code Supplier}
+	 * （方法引用如 {@code HashMap::new} / {@code Maps::newHashMap} 或本类/项目内 lambda）是否返回非线程安全可变容器。
+	 */
+	private static boolean isUnsafeSupplierProducerAt(
+			ClassModel model,
+			String internalName,
+			List<Instruction> instructions,
+			int consumerIndex,
+			Map<String, ClassModel> index,
+			Set<String> visitedMethods) {
+		int idx = consumerIndex - 1;
+		while (idx >= 0
+				&& instructions.get(idx) instanceof java.lang.classfile.instruction.TypeCheckInstruction tci
+				&& tci.opcode() == Opcode.CHECKCAST) {
+			idx--;
+		}
+		if (idx < 0) {
+			return false;
+		}
+		if (instructions.get(idx) instanceof InvokeDynamicInstruction idi) {
+			for (Object bsmArg : idi.bootstrapArgs()) {
+				if (bsmArg instanceof DirectMethodHandleDesc handle) {
+					String ownerDesc = handle.owner().descriptorString();
+					if (!ownerDesc.startsWith("L") || !ownerDesc.endsWith(";")) {
+						continue;
+					}
+					String targetOwner = ownerDesc.substring(1, ownerDesc.length() - 1);
+					String targetMethod = handle.methodName();
+					String targetDesc = handle.lookupDescriptor();
+					if (handle.kind() == DirectMethodHandleDesc.Kind.CONSTRUCTOR
+							&& isUnsafeContainerType(targetOwner, index)) {
+						return true;
+					}
+					if (handle.kind() == DirectMethodHandleDesc.Kind.STATIC
+							&& UNSAFE_CONTAINER_STATIC_FACTORIES.contains(targetOwner + "." + targetMethod)) {
+						return true;
+					}
+					ClassModel targetModel = internalName.equals(targetOwner)
+							? model
+							: (targetOwner.startsWith("cn/game/games/") ? index.get(targetOwner) : null);
+					if (targetModel != null) {
+						String methodKey = targetOwner + "#" + targetMethod + targetDesc;
+						if (visitedMethods.add(methodKey)) {
+							try {
+								if (helperReturnsUnsafeContainer(targetModel, targetOwner, targetMethod, targetDesc, index, visitedMethods)) {
+									return true;
+								}
+							} finally {
+								visitedMethods.remove(methodKey);
+							}
+						}
+					}
+				}
+			}
+		}
+		return false;
+	}
+
+	/**
 	 * 从 {@code consumerIndex - 1} 反向按操作数栈净效应平衡消费 1 个位于栈顶的值表达式，
 	 * 返回该表达式起始指令下标（调用方随后以其作为 consumerIndex 继续向前追踪前一参数）。
-	 * 遇到跨分支边界或无法判定栈效应的指令时返回 {@code -1}。
+	 * 支持常见栈重排指令以及单/嵌套三元条件表达式回溯；遇到无法安全判定的复杂控制流返回 {@code -1}。
 	 */
 	private static int rewindSingleStackValueProducer(
 			List<Instruction> instructions,
 			ControlFlowInfo cfg,
 			int consumerIndex) {
-		int needed = 1;
+		return rewindStackValues(instructions, cfg, consumerIndex, 1, 0);
+	}
+
+	private static int rewindStackValues(
+			List<Instruction> instructions,
+			ControlFlowInfo cfg,
+			int consumerIndex,
+			int initialNeeded,
+			int branchDepth) {
+		int needed = initialNeeded;
 		for (int i = consumerIndex - 1; i >= 0; i--) {
 			if (cfg.branchTargets().contains(i + 1)) {
+				List<Integer> gotoSources = cfg.incomingGotoSources().get(i + 1);
+				if (needed == 1 && branchDepth < 4 && gotoSources != null && !gotoSources.isEmpty()) {
+					int gotoIdx = gotoSources.get(0);
+					int branchStart = rewindStackValues(instructions, cfg, gotoIdx, 1, branchDepth + 1);
+					if (branchStart > 0 && instructions.get(branchStart - 1) instanceof BranchInstruction condBranch) {
+						int condPop = countConditionalBranchOperands(condBranch.opcode());
+						if (condPop > 0) {
+							return rewindStackValues(instructions, cfg, branchStart - 1, condPop, branchDepth + 1);
+						}
+					}
+				}
 				return -1;
 			}
 			Instruction inst = instructions.get(i);
@@ -1379,9 +1508,18 @@ public final class ArchitectureBytecodeScanner {
 				if (si.opcode() == Opcode.DUP) {
 					popped = 1;
 					pushed = 2;
+				} else if (si.opcode() == Opcode.DUP_X1) {
+					popped = 2;
+					pushed = 3;
+				} else if (si.opcode() == Opcode.DUP_X2) {
+					popped = 3;
+					pushed = 4;
 				} else if (si.opcode() == Opcode.SWAP) {
 					popped = 2;
 					pushed = 2;
+				} else if (si.opcode() == Opcode.POP) {
+					popped = 1;
+					pushed = 0;
 				} else {
 					return -1;
 				}
@@ -1408,6 +1546,14 @@ public final class ArchitectureBytecodeScanner {
 			}
 		}
 		return -1;
+	}
+
+	private static int countConditionalBranchOperands(Opcode opcode) {
+		return switch (opcode) {
+			case IFEQ, IFNE, IFLT, IFGE, IFGT, IFLE, IFNULL, IFNONNULL -> 1;
+			case IF_ICMPEQ, IF_ICMPNE, IF_ICMPLT, IF_ICMPGE, IF_ICMPGT, IF_ICMPLE, IF_ACMPEQ, IF_ACMPNE -> 2;
+			default -> 0;
+		};
 	}
 
 	private static int countMethodDescriptorParams(String desc) {

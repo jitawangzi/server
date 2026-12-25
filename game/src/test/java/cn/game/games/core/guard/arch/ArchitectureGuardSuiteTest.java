@@ -183,7 +183,7 @@ public class ArchitectureGuardSuiteTest {
 					"{\"schemaVersion\":\"1.0\",\"entries\":[{\"ruleId\":\"ARCH_PROD_TEST_ISOLATION\","
 							+ "\"ownerClass\":\"cn.game.Sample\",\"memberSignature\":\"<class>\","
 							+ "\"targetSymbol\":\"cn.game.games.net.game.gm.GmDispatcher\","
-							+ "\"maxAllowedCount\":1,\"reason\":\"测试基线超限校验\"}],\"approvedExempts\":[]}",
+							+ "\"maxAllowedCount\":1,\"reason\":\"历史存量测试基线超限校验样本\"}],\"approvedExempts\":[]}",
 					StandardCharsets.UTF_8);
 			FrozenBaselineStore overStore = FrozenBaselineStore.load(ratchetOverFile);
 			ArchViolation dup = new ArchViolation(GuardRuleId.ARCH_PROD_TEST_ISOLATION, "cn.game.Sample",
@@ -196,7 +196,7 @@ public class ArchitectureGuardSuiteTest {
 					"{\"schemaVersion\":\"1.0\",\"entries\":[{\"ruleId\":\"ARCH_PROD_TEST_ISOLATION\","
 							+ "\"ownerClass\":\"cn.game.Sample\",\"memberSignature\":\"<class>\","
 							+ "\"targetSymbol\":\"cn.game.games.net.game.gm.GmDispatcher\","
-							+ "\"maxAllowedCount\":3,\"reason\":\"测试基线可收紧提示\"}],\"approvedExempts\":[]}",
+							+ "\"maxAllowedCount\":3,\"reason\":\"历史存量测试基线可收紧提示样本\"}],\"approvedExempts\":[]}",
 					StandardCharsets.UTF_8);
 			FrozenBaselineStore shrinkStore = FrozenBaselineStore.load(ratchetShrinkFile);
 			FrozenBaselineStore.ComparisonResult shrinkResult = shrinkStore.compare(List.of(dup));
@@ -2271,6 +2271,196 @@ public class ArchitectureGuardSuiteTest {
 		Assertions.assertTrue(hasRuleMemberTarget(r21Violations, GuardRuleId.ARCH_FORBIDDEN_API,
 				"cn.game.games.net.game.manager.sample.R21ReqNonNullManager", "chronoNow()V", "JapaneseDate.now"),
 				"java.time.chrono.*.now() 必须命中 ARCH_FORBIDDEN_API");
+
+		// Round 22: requireNonNullElseGet(Supplier)、三元第2参栈回退、EnumSet/Arrays.asList/Collectors/JsonArray/fastjson、跨类静态工厂、inst/holder、基线弱 reason
+		Map<String, byte[]> r22 = new LinkedHashMap<>();
+		ClassDesc r22Factory = ClassDesc.of("cn.game.games.net.game.manager.sample.R22MapFactory");
+		r22.put("cn/game/games/net/game/manager/sample/R22MapFactory", CF.build(r22Factory, cb -> {
+			cb.withFlags(ClassFile.ACC_PUBLIC);
+			cb.withSuperclass(objectDesc);
+			cb.withMethodBody("createMap", MethodTypeDesc.of(mapDesc),
+					ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC, code -> code
+							.new_(hashMapDesc).dup()
+							.invokespecial(hashMapDesc, "<init>", MethodTypeDesc.of(ConstantDescs.CD_void))
+							.areturn());
+		}));
+		ClassDesc r22Mgr = ClassDesc.of("cn.game.games.net.game.manager.sample.R22ScannerRegressionManager");
+		ClassDesc setDesc = ClassDesc.of("java.util.Set");
+		ClassDesc listDesc = ClassDesc.of("java.util.List");
+		ClassDesc enumSetDesc = ClassDesc.of("java.util.EnumSet");
+		ClassDesc supplierDesc = ClassDesc.of("java.util.function.Supplier");
+		ClassDesc objectsDesc = ClassDesc.of("java.util.Objects");
+		ClassDesc streamDesc = ClassDesc.of("java.util.stream.Stream");
+		ClassDesc collectorDesc = ClassDesc.of("java.util.stream.Collector");
+		ClassDesc collectorsDesc = ClassDesc.of("java.util.stream.Collectors");
+		ClassDesc arraysDesc = ClassDesc.of("java.util.Arrays");
+		r22.put("cn/game/games/net/game/manager/sample/R22ScannerRegressionManager", CF.build(r22Mgr, cb -> {
+			cb.withFlags(ClassFile.ACC_PUBLIC);
+			cb.withSuperclass(objectDesc);
+			cb.withField("supplierMap", mapDesc, ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+			cb.withField("ternaryUnsafe", mapDesc, ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+			cb.withField("ternarySafe", mapDesc, ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+			cb.withField("enumSetIface", setDesc, ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+			cb.withField("enumSetDirect", enumSetDesc, ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+			cb.withField("arraysList", listDesc, ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+			cb.withField("streamList", listDesc, ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+			cb.withField("crossFactoryMap", mapDesc, ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+			cb.withField("jsonArr", ClassDesc.of("io.vertx.core.json.JsonArray"), ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+			cb.withField("fj1", ClassDesc.of("com.alibaba.fastjson.JSONObject"), ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+			cb.withField("fj2", ClassDesc.of("com.alibaba.fastjson2.JSONArray"), ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+			cb.withMethodBody("getInstance", MethodTypeDesc.of(r22Mgr),
+					ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC, code -> code.aconst_null().areturn());
+			cb.withMethodBody("<init>", MethodTypeDesc.of(ConstantDescs.CD_void, ConstantDescs.CD_boolean),
+					ClassFile.ACC_PUBLIC, code -> {
+						code.aload(0).invokespecial(objectDesc, "<init>", MethodTypeDesc.of(ConstantDescs.CD_void));
+						// Objects.requireNonNullElseGet(null, HashMap::new)
+						java.lang.constant.DirectMethodHandleDesc metafactory = java.lang.constant.MethodHandleDesc.ofMethod(
+								java.lang.constant.DirectMethodHandleDesc.Kind.STATIC,
+								ClassDesc.of("java.lang.invoke.LambdaMetafactory"),
+								"metafactory",
+								MethodTypeDesc.of(
+										ClassDesc.of("java.lang.invoke.CallSite"),
+										ClassDesc.of("java.lang.invoke.MethodHandles$Lookup"),
+										stringDesc,
+										ClassDesc.of("java.lang.invoke.MethodType"),
+										ClassDesc.of("java.lang.invoke.MethodType"),
+										ClassDesc.of("java.lang.invoke.MethodHandle"),
+										ClassDesc.of("java.lang.invoke.MethodType")));
+						java.lang.constant.DirectMethodHandleDesc hashMapCtor = java.lang.constant.MethodHandleDesc.ofConstructor(hashMapDesc);
+						java.lang.constant.DynamicCallSiteDesc supplierCallSite = java.lang.constant.DynamicCallSiteDesc.of(
+								metafactory,
+								"get",
+								MethodTypeDesc.of(supplierDesc),
+								MethodTypeDesc.of(objectDesc),
+								hashMapCtor,
+								MethodTypeDesc.of(hashMapDesc));
+						code.aload(0)
+								.aconst_null()
+								.invokedynamic(supplierCallSite)
+								.invokestatic(objectsDesc, "requireNonNullElseGet",
+										MethodTypeDesc.of(objectDesc, objectDesc, supplierDesc))
+								.checkcast(mapDesc)
+								.putfield(r22Mgr, "supplierMap", mapDesc);
+						// Objects.requireNonNull(new HashMap<>(), flag ? "a" : "b")
+						java.lang.classfile.Label falseLbl1 = code.newLabel();
+						java.lang.classfile.Label endLbl1 = code.newLabel();
+						code.aload(0)
+								.new_(hashMapDesc).dup().invokespecial(hashMapDesc, "<init>", MethodTypeDesc.of(ConstantDescs.CD_void))
+								.iload(1).ifeq(falseLbl1).ldc("a").goto_(endLbl1)
+								.labelBinding(falseLbl1).ldc("b")
+								.labelBinding(endLbl1)
+								.invokestatic(objectsDesc, "requireNonNull",
+										MethodTypeDesc.of(objectDesc, objectDesc, stringDesc))
+								.checkcast(mapDesc)
+								.putfield(r22Mgr, "ternaryUnsafe", mapDesc);
+						// Objects.requireNonNull(Map.of(), flag ? "a" : "b") — 安全基线零误报
+						java.lang.classfile.Label falseLbl2 = code.newLabel();
+						java.lang.classfile.Label endLbl2 = code.newLabel();
+						code.aload(0)
+								.invokestatic(mapDesc, "of", MethodTypeDesc.of(mapDesc))
+								.iload(1).ifeq(falseLbl2).ldc("a").goto_(endLbl2)
+								.labelBinding(falseLbl2).ldc("b")
+								.labelBinding(endLbl2)
+								.invokestatic(objectsDesc, "requireNonNull",
+										MethodTypeDesc.of(objectDesc, objectDesc, stringDesc))
+								.checkcast(mapDesc)
+								.putfield(r22Mgr, "ternarySafe", mapDesc);
+						// EnumSet.noneOf(...)
+						code.aload(0)
+								.ldc(ClassDesc.of("java.lang.Thread$State"))
+								.invokestatic(enumSetDesc, "noneOf",
+										MethodTypeDesc.of(enumSetDesc, ClassDesc.of("java.lang.Class")))
+								.putfield(r22Mgr, "enumSetIface", setDesc);
+						// Arrays.asList(...)
+						code.aload(0)
+								.iconst_0().anewarray(stringDesc)
+								.invokestatic(arraysDesc, "asList",
+										MethodTypeDesc.of(listDesc, ClassDesc.ofDescriptor("[Ljava/lang/Object;")))
+								.putfield(r22Mgr, "arraysList", listDesc);
+						// Stream.empty().collect(Collectors.toList())
+						code.aload(0)
+								.invokestatic(streamDesc, "empty", MethodTypeDesc.of(streamDesc))
+								.invokestatic(collectorsDesc, "toList", MethodTypeDesc.of(collectorDesc))
+								.invokeinterface(streamDesc, "collect", MethodTypeDesc.of(objectDesc, collectorDesc))
+								.checkcast(listDesc)
+								.putfield(r22Mgr, "streamList", listDesc);
+						// R22MapFactory.createMap() 跨类静态工厂
+						code.aload(0)
+								.invokestatic(r22Factory, "createMap", MethodTypeDesc.of(mapDesc))
+								.putfield(r22Mgr, "crossFactoryMap", mapDesc);
+						code.return_();
+					});
+		}));
+		ClassDesc r22CrossHolder = ClassDesc.of("cn.game.games.net.cross.sample.R22InstSingleton");
+		r22.put("cn/game/games/net/cross/sample/R22InstSingleton", CF.build(r22CrossHolder, cb -> {
+			cb.withFlags(ClassFile.ACC_PUBLIC);
+			cb.withSuperclass(objectDesc);
+			cb.withMethodBody("inst", MethodTypeDesc.of(r22CrossHolder),
+					ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC, code -> code.aconst_null().areturn());
+		}));
+		ClassDesc r22CrossCaller = ClassDesc.of("cn.game.games.net.game.module.sample.R22CrossCaller");
+		r22.put("cn/game/games/net/game/module/sample/R22CrossCaller", CF.build(r22CrossCaller, cb -> {
+			cb.withFlags(ClassFile.ACC_PUBLIC);
+			cb.withSuperclass(objectDesc);
+			cb.withMethodBody("call", MethodTypeDesc.of(ConstantDescs.CD_void), ClassFile.ACC_PUBLIC, code -> {
+				code.invokestatic(r22CrossHolder, "inst", MethodTypeDesc.of(r22CrossHolder)).pop().return_();
+			});
+		}));
+		List<ArchViolation> r22Violations = ArchitectureBytecodeScanner.scanInMemory(r22, Map.of());
+		Assertions.assertTrue(hasRuleMemberTarget(r22Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+				"cn.game.games.net.game.manager.sample.R22ScannerRegressionManager", "supplierMap:", "FINAL_MUTABLE_UNSAFE_CONTAINER"),
+				"Objects.requireNonNullElseGet(null, HashMap::new) 必须检出第 2 参数 Supplier 返回非线程安全容器");
+		Assertions.assertTrue(hasRuleMemberTarget(r22Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+				"cn.game.games.net.game.manager.sample.R22ScannerRegressionManager", "ternaryUnsafe:", "FINAL_MUTABLE_UNSAFE_CONTAINER"),
+				"Objects.requireNonNull(new HashMap<>(), flag ? \"a\" : \"b\") 必须穿透三元第 2 参数命中 ARCH_STATELESS_SINGLETON");
+		Assertions.assertFalse(hasRuleMemberTarget(r22Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+				"cn.game.games.net.game.manager.sample.R22ScannerRegressionManager", "ternarySafe:", ""),
+				"Objects.requireNonNull(Map.of(), flag ? \"a\" : \"b\") 安全不可变容器不得误报");
+		Assertions.assertTrue(hasRuleMemberTarget(r22Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+				"cn.game.games.net.game.manager.sample.R22ScannerRegressionManager", "enumSetIface:", "FINAL_MUTABLE_UNSAFE_CONTAINER"),
+				"EnumSet.noneOf 赋值给 final Set 接口字段必须命中 ARCH_STATELESS_SINGLETON");
+		Assertions.assertTrue(hasRuleMemberTarget(r22Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+				"cn.game.games.net.game.manager.sample.R22ScannerRegressionManager", "enumSetDirect:", "FINAL_MUTABLE_UNSAFE_CONTAINER"),
+				"final EnumSet 字段必须命中 ARCH_STATELESS_SINGLETON");
+		Assertions.assertTrue(hasRuleMemberTarget(r22Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+				"cn.game.games.net.game.manager.sample.R22ScannerRegressionManager", "arraysList:", "FINAL_MUTABLE_UNSAFE_CONTAINER"),
+				"Arrays.asList 赋值给 final List 字段必须命中 ARCH_STATELESS_SINGLETON");
+		Assertions.assertTrue(hasRuleMemberTarget(r22Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+				"cn.game.games.net.game.manager.sample.R22ScannerRegressionManager", "streamList:", "FINAL_MUTABLE_UNSAFE_CONTAINER"),
+				"Stream.collect(Collectors.toList()) 赋值给 final List 字段必须命中 ARCH_STATELESS_SINGLETON");
+		Assertions.assertTrue(hasRuleMemberTarget(r22Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+				"cn.game.games.net.game.manager.sample.R22ScannerRegressionManager", "crossFactoryMap:", "FINAL_MUTABLE_UNSAFE_CONTAINER"),
+				"项目内跨类静态工厂返回 new HashMap<>() 必须命中 ARCH_STATELESS_SINGLETON");
+		Assertions.assertTrue(hasRuleMemberTarget(r22Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+				"cn.game.games.net.game.manager.sample.R22ScannerRegressionManager", "jsonArr:", "FINAL_MUTABLE_UNSAFE_CONTAINER"),
+				"单例 final Vert.x JsonArray 必须命中 ARCH_STATELESS_SINGLETON");
+		Assertions.assertTrue(hasRuleMemberTarget(r22Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+				"cn.game.games.net.game.manager.sample.R22ScannerRegressionManager", "fj1:", "FINAL_MUTABLE_UNSAFE_CONTAINER"),
+				"单例 final fastjson JSONObject 必须命中 ARCH_STATELESS_SINGLETON");
+		Assertions.assertTrue(hasRuleMemberTarget(r22Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+				"cn.game.games.net.game.manager.sample.R22ScannerRegressionManager", "fj2:", "FINAL_MUTABLE_UNSAFE_CONTAINER"),
+				"单例 final fastjson2 JSONArray 必须命中 ARCH_STATELESS_SINGLETON");
+		Assertions.assertTrue(hasRuleMemberTarget(r22Violations, GuardRuleId.ARCH_CROSS_BOUNDARY,
+				"cn.game.games.net.game.module.sample.R22CrossCaller", "call()V", "R22InstSingleton"),
+				"跨服无参 inst() 单例获取器必须命中 ARCH_CROSS_BOUNDARY");
+		// FrozenBaselineStore: entries[].reason 同样拒绝弱占位理由
+		String weakEntryReasonJson = "{\"schemaVersion\":\"1.0\",\"entries\":[{\"ruleId\":\"ARCH_FORBIDDEN_API\","
+				+ "\"ownerClass\":\"cn.game.Sample\",\"memberSignature\":\"m()V\",\"targetSymbol\":\"System.currentTimeMillis\","
+				+ "\"maxAllowedCount\":1,\"reason\":\"skip\"}],\"approvedExempts\":[]}";
+		try {
+			Path weakReasonFile = Files.createTempFile("weak-entry-reason-", ".json");
+			try {
+				Files.writeString(weakReasonFile, weakEntryReasonJson, java.nio.charset.StandardCharsets.UTF_8);
+				Assertions.assertThrows(IllegalStateException.class,
+						() -> FrozenBaselineStore.load(weakReasonFile),
+						"FrozenBaselineStore 必须拒绝 entries 中的弱占位 reason");
+			} finally {
+				Files.deleteIfExists(weakReasonFile);
+			}
+		} catch (java.io.IOException e) {
+			log.warn("写入临时基线文件失败", e);
+			Assertions.fail("写入临时基线文件失败", e);
+		}
 	}
 
 	private static boolean hasRuleMemberTarget(

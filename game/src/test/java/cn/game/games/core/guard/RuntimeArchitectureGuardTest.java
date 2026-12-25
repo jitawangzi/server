@@ -2433,8 +2433,8 @@ public class RuntimeArchitectureGuardTest {
 			Map<String, Object> shadowSnap = (Map<String, Object>) PersistenceAuditSnapshotter.toDeterministicSnapshot(
 					shadowChild, 1, new java.util.IdentityHashMap<>());
 			Assertions.assertEquals(2L, shadowSnap.get("sameName"), "子类字段应保留原字段名");
-			Assertions.assertEquals(1L, shadowSnap.get("Round6ShadowParent#sameName"),
-					"被子类遮蔽的父类 private 字段必须以 SimpleClassName#fieldName 保留");
+			Assertions.assertEquals(1L, shadowSnap.get(Round6ShadowParent.class.getName() + "#sameName"),
+					"被子类遮蔽的父类 private 字段必须以全限定类名#fieldName 保留防止跨包同名碰撞");
 
 			// 9g) 独立分表关联 Mapper 接口的方法命名必须命中读写前缀白名单
 			Class<?>[] standaloneMappers = {
@@ -2598,6 +2598,8 @@ public class RuntimeArchitectureGuardTest {
 								return null;
 							}),
 							"模拟热更新抓取原始字节码并执行恢复回调后，GuardProbeModule 串行域守卫必须继续生效");
+				} else {
+					Assertions.fail("isBytecodeGuardInstrumented() 为 true 时必须能通过 HotUpdateInstrumentationBridge 或 DynamicGuardAgentBridge 验证抓包恢复闭环");
 				}
 			}
 
@@ -3693,6 +3695,8 @@ public class RuntimeArchitectureGuardTest {
 			java.util.Calendar cal2 = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC"));
 			cal2.setTimeInMillis(1_700_000_005_000L);
 			Object cal1Snap = PersistenceAuditSnapshotter.toDeterministicSnapshot(cal1, 1, new java.util.IdentityHashMap<>());
+			Assertions.assertFalse(cal1.isSet(java.util.Calendar.MONTH),
+					"提取 Calendar 快照不得对未完成计算的活对象隐式触发 complete() 篡改 MONTH 状态");
 			Assertions.assertNotEquals(
 					cal1Snap,
 					PersistenceAuditSnapshotter.toDeterministicSnapshot(cal2, 1, new java.util.IdentityHashMap<>()),
@@ -3756,6 +3760,147 @@ public class RuntimeArchitectureGuardTest {
 				cn.game.games.net.client.GameClient.popThreadLocalCapture(origCap);
 			}
 			Assertions.assertNull(cn.game.games.net.client.GameClient.ACTIVE_CAPTURE.get());
+
+			// Round 22: SandboxExecutionGuard 识别 GameActivity 沙盒战区与 UID 旁路、深层容器与环路保护、显式沙盒公会登记/注销
+			cn.game.games.cache.entity.GameActivity sandboxAct = new cn.game.games.cache.entity.GameActivity();
+			sandboxAct.setId(880000123L);
+			sandboxAct.setServerId("group_9999");
+			cn.game.games.cache.entity.GameActivity prodAct = new cn.game.games.cache.entity.GameActivity();
+			prodAct.setId(880000124L);
+			prodAct.setServerId("group_1");
+			try {
+				Assertions.assertTrue(SandboxExecutionGuard.shouldBypassDaoMethod(
+								cn.game.games.net.data.mapper.GameActivityMapper.class, "insertOrUpdate", sandboxAct),
+						"沙盒跨服活动 scopeKey=group_9999 必须被 DAO 旁路");
+				Assertions.assertTrue(SandboxExecutionGuard.shouldBypassDaoMethod(
+								cn.game.games.net.data.mapper.GameActivityMapper.class, "deleteByPrimaryKey", 880000123L),
+						"已登记的沙盒活动 UID 按 deleteByPrimaryKey 删除必须被旁路");
+				Assertions.assertFalse(SandboxExecutionGuard.shouldBypassDaoMethod(
+								cn.game.games.net.data.mapper.GameActivityMapper.class, "insertOrUpdate", prodAct),
+						"真实战区 group_1 活动不得被沙盒旁路误拦");
+				Assertions.assertFalse(SandboxExecutionGuard.shouldBypassDaoMethod(
+								cn.game.games.net.data.mapper.MailMapper.class, "deleteByPrimaryKey", 880000123L),
+						"非 ActivityMapper 不得因沙盒活动 UID 发生跨表主键碰撞误拦");
+			} finally {
+				SandboxExecutionGuard.unregisterSandboxActivityUid(880000123L);
+			}
+			// 深层嵌套（depth=4）与自引用环路容器不溢出且可检出沙盒实体
+			List<Object> deep1 = new ArrayList<>();
+			List<Object> deep2 = new ArrayList<>();
+			List<Object> deep3 = new ArrayList<>();
+			List<Object> deep4 = new ArrayList<>();
+			deep4.add(GUARD_TEST_PLAYER_ID);
+			deep3.add(deep4);
+			deep2.add(deep3);
+			deep1.add(deep2);
+			Assertions.assertTrue(SandboxExecutionGuard.shouldBypassDaoMethod((Class<?>) null, "insertBatch", deep1),
+					"超过 depth=2 的嵌套容器内沙盒实体必须仍可被识别");
+			List<Object> cyclicList = new ArrayList<>();
+			cyclicList.add(cyclicList);
+			Assertions.assertFalse(SandboxExecutionGuard.shouldBypassDaoMethod((Class<?>) null, "insertBatch", cyclicList),
+					"自引用环路容器不得导致 StackOverflowError");
+			// 显式登记与注销沙盒公会 ID
+			SandboxExecutionGuard.recordSandboxGuild(GUARD_TEST_PLAYER_ID, 7700123L);
+			try {
+				Assertions.assertTrue(SandboxExecutionGuard.isSandboxGuildId(7700123L));
+			} finally {
+				SandboxExecutionGuard.unregisterSandboxGuild(7700123L);
+			}
+			Assertions.assertFalse(SandboxExecutionGuard.isSandboxGuildId(7700123L));
+
+			// DAO.executeSync(Callable<T>) 泛型修复与沙盒静音旁路
+			String syncVal = cn.game.games.util.DAO.executeSync(() -> "r22-ok");
+			Assertions.assertEquals("r22-ok", syncVal, "DAO.executeSync(Callable) 必须正常返回泛型值");
+			boolean prevMutedR22 = SandboxExecutionGuard.isSandboxThreadMuted();
+			SandboxExecutionGuard.setSandboxThreadMuted(true);
+			try {
+				String mutedVal = cn.game.games.util.DAO.executeSync(() -> "should-not-run");
+				Assertions.assertNull(mutedVal, "沙盒静音上下文下 DAO.executeSync(Callable) 必须旁路返回 null");
+			} finally {
+				SandboxExecutionGuard.setSandboxThreadMuted(prevMutedR22);
+			}
+
+			// PersistenceAuditSnapshotter: convertMap 截断摘要与 tie-breaker 使用带类型标签键防 Long(1)/"1" 与 null/"null" 碰撞；Vert.x JsonObject/JsonArray 展开
+			Map<Integer, Object> mapWithLong = new java.util.LinkedHashMap<>();
+			Map<Integer, Object> mapWithString = new java.util.LinkedHashMap<>();
+			for (int i = 0; i < 205; i++) {
+				mapWithLong.put(i, i == 204 ? Long.valueOf(1L) : "v" + i);
+				mapWithString.put(i, i == 204 ? "1" : "v" + i);
+			}
+			Assertions.assertNotEquals(
+					PersistenceAuditSnapshotter.toDeterministicSnapshot(mapWithLong, 1, new java.util.IdentityHashMap<>()),
+					PersistenceAuditSnapshotter.toDeterministicSnapshot(mapWithString, 1, new java.util.IdentityHashMap<>()),
+					"convertMap 截断尾部 Long(1) 与 \"1\" 必须产出不同 _digest");
+			io.vertx.core.json.JsonObject jo1 = new io.vertx.core.json.JsonObject().put("k", 1);
+			io.vertx.core.json.JsonObject jo2 = new io.vertx.core.json.JsonObject().put("k", 2);
+			Assertions.assertNotEquals(
+					PersistenceAuditSnapshotter.toDeterministicSnapshot(jo1, 1, new java.util.IdentityHashMap<>()),
+					PersistenceAuditSnapshotter.toDeterministicSnapshot(jo2, 1, new java.util.IdentityHashMap<>()),
+					"Vert.x JsonObject 内部变更必须可检出，不得折叠为恒定 <opaque:JsonObject>");
+			io.vertx.core.json.JsonArray ja1 = new io.vertx.core.json.JsonArray().add("a");
+			io.vertx.core.json.JsonArray ja2 = new io.vertx.core.json.JsonArray().add("b");
+			Assertions.assertNotEquals(
+					PersistenceAuditSnapshotter.toDeterministicSnapshot(ja1, 1, new java.util.IdentityHashMap<>()),
+					PersistenceAuditSnapshotter.toDeterministicSnapshot(ja2, 1, new java.util.IdentityHashMap<>()),
+					"Vert.x JsonArray 内部变更必须可检出，不得折叠为恒定 <opaque:JsonArray>");
+
+			// HotUpdateInstrumentationBridge: 恢复重转换失败重试 1 次后登记 FAILED_RECOVERY_CLASSES 可观测
+			cn.game.core.hotupdate.HotUpdateInstrumentationBridge.clearFailedRecoveryClassesForTest();
+			java.util.function.Predicate<Class<?>> prevPred = null;
+			try {
+				Field predField = cn.game.core.hotupdate.HotUpdateInstrumentationBridge.class
+						.getDeclaredField("postCaptureRetransformPredicate");
+				predField.setAccessible(true);
+				@SuppressWarnings("unchecked")
+				java.util.function.Predicate<Class<?>> savedPred = (java.util.function.Predicate<Class<?>>) predField.get(null);
+				prevPred = savedPred;
+				cn.game.core.hotupdate.HotUpdateInstrumentationBridge.setPostCaptureRetransformPredicate(c -> true);
+				AtomicInteger recoveryCalls = new AtomicInteger(0);
+				java.util.concurrent.atomic.AtomicReference<java.lang.instrument.ClassFileTransformer> addedTransformer =
+						new java.util.concurrent.atomic.AtomicReference<>();
+				java.lang.instrument.Instrumentation failRecoveryInst = (java.lang.instrument.Instrumentation) java.lang.reflect.Proxy.newProxyInstance(
+						java.lang.instrument.Instrumentation.class.getClassLoader(),
+						new Class<?>[] { java.lang.instrument.Instrumentation.class },
+						(proxy, method, args) -> {
+							String mName = method.getName();
+							if ("isRetransformClassesSupported".equals(mName)
+									|| "isModifiableClass".equals(mName)
+									|| "removeTransformer".equals(mName)) {
+								return Boolean.TRUE;
+							}
+							if ("addTransformer".equals(mName) && args != null && args.length > 0) {
+								addedTransformer.set((java.lang.instrument.ClassFileTransformer) args[0]);
+								return null;
+							}
+							if ("retransformClasses".equals(mName)) {
+								int callNo = recoveryCalls.incrementAndGet();
+								if (callNo == 1) {
+									// 首次调用为抓包：触发回调返回非空字节码
+									addedTransformer.get().transform(
+											GuardProbeModule.class.getClassLoader(),
+											GuardProbeModule.class.getName().replace('.', '/'),
+											GuardProbeModule.class,
+											null,
+											new byte[] { 1, 2, 3, 4 });
+									return null;
+								}
+								throw new java.lang.instrument.UnmodifiableClassException("mock-recovery-fail-" + callNo);
+							}
+							return null;
+						});
+				byte[] captured = (byte[]) captureHelper.invoke(
+						null, failRecoveryInst, GuardProbeModule.class, GuardProbeModule.class.getClassLoader());
+				Assertions.assertEquals(4, captured.length);
+				Assertions.assertEquals(3, recoveryCalls.get(),
+						"抓包后恢复重转换失败必须重试 1 次（总计 1 次抓包 + 2 次恢复尝试）");
+				Assertions.assertTrue(
+						cn.game.core.hotupdate.HotUpdateInstrumentationBridge.getFailedRecoveryClasses()
+								.contains(GuardProbeModule.class.getName()),
+						"连续恢复失败的类名必须登记至 getFailedRecoveryClasses() 供健康检查诊断");
+			} finally {
+				cn.game.core.hotupdate.HotUpdateInstrumentationBridge.setPostCaptureRetransformPredicate(prevPred);
+				cn.game.core.hotupdate.HotUpdateInstrumentationBridge.clearFailedRecoveryClassesForTest();
+			}
 		}
 	}
 }

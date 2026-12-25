@@ -125,6 +125,12 @@ public class SandboxExecutionGuard {
     private static final Set<Long> SANDBOX_GUILD_IDS = ConcurrentHashMap.newKeySet();
     /** 按沙盒玩家维度索引其关联的沙盒公会 ID，在释放沙盒玩家时同步回收防内存泄漏 */
     private static final java.util.Map<Long, Set<Long>> SANDBOX_PLAYER_GUILDS = new ConcurrentHashMap<>();
+    /** 跨服活动沙盒专用 scopeKey 固定清单（与自动化验收套件隔离战区一致） */
+    private static final Set<String> SANDBOX_ACTIVITY_SCOPE_KEYS = Set.of("group_9999", "group_9998", "group_9997");
+    /** 记录沙盒跨服活动实例 UID，确保 deleteByPrimaryKey(activityUid) 异步/跨服线程也能精准旁路 */
+    private static final Set<Long> SANDBOX_ACTIVITY_UIDS = ConcurrentHashMap.newKeySet();
+    /** 容器递归识别沙盒实体的最大嵌套深度上限（配合环路保护防 StackOverflowError） */
+    private static final int MAX_ENTITY_SCAN_DEPTH = 8;
 
     private static boolean isGuildMapper(Class<?> mapperClass) {
         if (mapperClass == null) {
@@ -134,13 +140,83 @@ public class SandboxExecutionGuard {
         return simpleName.contains("Guild") || simpleName.contains("Union");
     }
 
-    private static void recordSandboxGuild(long sandboxPlayerId, long guildId) {
+    private static boolean isActivityMapper(Class<?> mapperClass) {
+        if (mapperClass == null) {
+            return true;
+        }
+        return mapperClass.getSimpleName().contains("Activity");
+    }
+
+    /**
+     * 判断跨服活动 {@code scopeKey / serverId} 是否属于验收沙盒战区。
+     *
+     * @param scopeKey 活动作用域键（{@code GameActivity#getServerId()}）
+     * @return true 表示沙盒活动作用域
+     */
+    public static boolean isSandboxActivityScope(String scopeKey) {
+        if (scopeKey == null || scopeKey.isBlank()) {
+            return false;
+        }
+        return SANDBOX_ACTIVITY_SCOPE_KEYS.contains(scopeKey) || scopeKey.startsWith("sandbox_");
+    }
+
+    /**
+     * 显式登记由沙盒玩家创建的跨服公会 ID（供跨服公会创建入口与沙盒 DAO 旁路协同使用）。
+     *
+     * @param sandboxPlayerId 创建者沙盒玩家 ID（<= 0 时仅记录 guildId）
+     * @param guildId 沙盒公会 ID
+     */
+    public static void recordSandboxGuild(long sandboxPlayerId, long guildId) {
         if (guildId <= 0L) {
             return;
         }
         SANDBOX_GUILD_IDS.add(guildId);
         if (sandboxPlayerId > 0L) {
             SANDBOX_PLAYER_GUILDS.computeIfAbsent(sandboxPlayerId, ignored -> ConcurrentHashMap.newKeySet()).add(guildId);
+        }
+    }
+
+    /**
+     * 注销已解散的跨服沙盒公会 ID，防止内存长期滞留。
+     *
+     * @param guildId 已解散的公会 ID
+     */
+    public static void unregisterSandboxGuild(long guildId) {
+        if (guildId <= 0L) {
+            return;
+        }
+        SANDBOX_GUILD_IDS.remove(guildId);
+    }
+
+    /**
+     * 判断指定公会 ID 是否属于已登记的沙盒公会。
+     *
+     * @param guildId 公会 ID
+     * @return true 表示沙盒公会
+     */
+    public static boolean isSandboxGuildId(long guildId) {
+        return guildId > 0L && SANDBOX_GUILD_IDS.contains(guildId);
+    }
+
+    /**
+     * 登记沙盒跨服活动实例 UID（用于 deleteByPrimaryKey 等按主键写入的异步旁路）。
+     *
+     * @param activityUid 跨服活动 UID
+     */
+    public static void recordSandboxActivityUid(long activityUid) {
+        if (activityUid > 0L) {
+            SANDBOX_ACTIVITY_UIDS.add(activityUid);
+        }
+    }
+
+    /**
+     * 注销已清理的沙盒跨服活动实例 UID。
+     *
+     * @param activityUid 跨服活动 UID
+     */
+    public static void unregisterSandboxActivityUid(long activityUid) {
+        if (activityUid > 0L) {
+            SANDBOX_ACTIVITY_UIDS.remove(activityUid);
         }
     }
 
@@ -167,11 +243,15 @@ public class SandboxExecutionGuard {
     }
 
     private static boolean isSandboxEntity(Class<?> mapperClass, Object arg) {
-        return isSandboxEntity(mapperClass, arg, 0);
+        return isSandboxEntity(mapperClass, arg, 0, null);
     }
 
-    private static boolean isSandboxEntity(Class<?> mapperClass, Object arg, int depth) {
-        if (arg == null || depth > 2) {
+    private static boolean isSandboxEntity(
+            Class<?> mapperClass,
+            Object arg,
+            int depth,
+            java.util.IdentityHashMap<Object, Boolean> visited) {
+        if (arg == null || depth > MAX_ENTITY_SCAN_DEPTH) {
             return false;
         }
         if (arg instanceof Number num) {
@@ -179,10 +259,20 @@ public class SandboxExecutionGuard {
             if (PlayerSaveCoordinator.isSandboxPlayerId(val)) {
                 return true;
             }
-            return isGuildMapper(mapperClass) && SANDBOX_GUILD_IDS.contains(val);
+            if (isGuildMapper(mapperClass) && SANDBOX_GUILD_IDS.contains(val)) {
+                return true;
+            }
+            return isActivityMapper(mapperClass) && SANDBOX_ACTIVITY_UIDS.contains(val);
         }
         if (arg instanceof PlayerData pd) {
             return PlayerSaveCoordinator.isSandboxPlayerId(pd.getPlayerId());
+        }
+        if (arg instanceof cn.game.games.cache.entity.GameActivity ga) {
+            if (isSandboxActivityScope(ga.getServerId())) {
+                recordSandboxActivityUid(ga.getId());
+                return true;
+            }
+            return ga.getId() > 0L && SANDBOX_ACTIVITY_UIDS.contains(ga.getId());
         }
         if (arg instanceof cn.game.games.cache.entity.GuildJoin gj) {
             if (PlayerSaveCoordinator.isSandboxPlayerId(gj.getPlayerId())) {
@@ -212,29 +302,38 @@ public class SandboxExecutionGuard {
             }
             return false;
         }
-        if (arg instanceof Iterable<?> iterable) {
-            for (Object item : iterable) {
-                if (isSandboxEntity(mapperClass, item, depth + 1)) {
-                    return true;
-                }
+        if (arg instanceof Iterable<?> || arg instanceof Object[] || arg instanceof java.util.Map<?, ?>) {
+            java.util.IdentityHashMap<Object, Boolean> seen = visited != null ? visited : new java.util.IdentityHashMap<>();
+            if (seen.put(arg, Boolean.TRUE) != null) {
+                return false;
             }
-            return false;
-        }
-        if (arg instanceof Object[] arr) {
-            for (Object item : arr) {
-                if (isSandboxEntity(mapperClass, item, depth + 1)) {
-                    return true;
+            try {
+                if (arg instanceof Iterable<?> iterable) {
+                    for (Object item : iterable) {
+                        if (isSandboxEntity(mapperClass, item, depth + 1, seen)) {
+                            return true;
+                        }
+                    }
+                    return false;
                 }
-            }
-            return false;
-        }
-        if (arg instanceof java.util.Map<?, ?> map) {
-            for (Object val : map.values()) {
-                if (isSandboxEntity(mapperClass, val, depth + 1)) {
-                    return true;
+                if (arg instanceof Object[] arr) {
+                    for (Object item : arr) {
+                        if (isSandboxEntity(mapperClass, item, depth + 1, seen)) {
+                            return true;
+                        }
+                    }
+                    return false;
                 }
+                java.util.Map<?, ?> map = (java.util.Map<?, ?>) arg;
+                for (Object val : map.values()) {
+                    if (isSandboxEntity(mapperClass, val, depth + 1, seen)) {
+                        return true;
+                    }
+                }
+                return false;
+            } finally {
+                seen.remove(arg);
             }
-            return false;
         }
         return false;
     }

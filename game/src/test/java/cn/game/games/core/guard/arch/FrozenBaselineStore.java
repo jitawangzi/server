@@ -142,6 +142,9 @@ public final class FrozenBaselineStore {
 						+ ", ownerClass=" + ownerClass + ", targetSymbol=" + targetSymbol);
 			}
 			String reason = requireNonBlank(item, "reason", i);
+			if (ArchitectureBytecodeScanner.isWeakExemptReason(reason)) {
+				throw new IllegalStateException("静态架构冻结基线 entries reason 至少 10 个有效字符且禁止占位套话 index=" + i);
+			}
 			JsonNode countNode = item.get("maxAllowedCount");
 			if (countNode == null || !countNode.isIntegralNumber() || !countNode.canConvertToInt() || countNode.intValue() < 1) {
 				throw new IllegalStateException("静态架构冻结基线 maxAllowedCount 必须为 >= 1 的整数 index=" + i);

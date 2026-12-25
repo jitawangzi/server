@@ -5,7 +5,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Callable;
 
-import org.apache.poi.ss.formula.functions.T;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.util.ReflectionUtils;
@@ -84,9 +83,13 @@ public class DAO {
 	/**
 	 * 同步执行数据库操作,少用
 	 * @param blockingCode 
-	 * @throws Exception 
+	 * @return 执行结果（沙盒静音上下文下旁路返回 null）
 	 */
-	public static T executeSync(Callable<T> blockingCode) {
+	public static <T> T executeSync(Callable<T> blockingCode) {
+		if (cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted()) {
+			log.warn("DAO.executeSync(Callable) 命中沙盒静音上下文，已旁路跳过真实数据库调用");
+			return null;
+		}
 		try {
 			return blockingCode.call();
 		} catch (Exception e) {

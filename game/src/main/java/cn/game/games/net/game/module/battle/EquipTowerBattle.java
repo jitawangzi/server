@@ -302,8 +302,12 @@ public class EquipTowerBattle extends XiYouBattleHandler {
             }
             if (newRecord) {
                 floorData.put(battlefloor, true);
-                String rediskey = CacheType.EQUIP_TOWER_FLOOR_ID.key(battlefloor);
-                RedisUtil.getRedis().getSet(rediskey).add(player.getPlayerId());
+                if (!cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted()
+                        && !cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(player.getPlayerId())
+                        && RedisUtil.getRedis() != null) {
+                    String rediskey = CacheType.EQUIP_TOWER_FLOOR_ID.key(battlefloor);
+                    RedisUtil.getRedis().getSet(rediskey).add(player.getPlayerId());
+                }
             }
             return ResultObject.success();
         } else { // 失败了，最终结算

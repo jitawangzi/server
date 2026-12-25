@@ -224,7 +224,7 @@ public final class PersistenceAuditSnapshotter {
 					}
 					String fieldName = field.getName();
 					String snapshotKey = snapshot.containsKey(fieldName)
-							? cursor.getSimpleName() + "#" + fieldName
+							? cursor.getName() + "#" + fieldName
 							: fieldName;
 					try {
 						Object value = field.get(module);
@@ -289,7 +289,7 @@ public final class PersistenceAuditSnapshotter {
 							Map<String, Object> mapperFields = result.computeIfAbsent(matchedMapper, ignored -> new LinkedHashMap<>());
 							String fieldName = field.getName();
 							String key = mapperFields.containsKey(fieldName)
-									? cursor.getSimpleName() + "#" + fieldName
+									? cursor.getName() + "#" + fieldName
 									: fieldName;
 							mapperFields.put(key, snap);
 						}
@@ -302,7 +302,7 @@ public final class PersistenceAuditSnapshotter {
 							Map<String, Object> mapperFields = result.computeIfAbsent(matchedMapper, ignored -> new LinkedHashMap<>());
 							String fieldName = field.getName();
 							String key = mapperFields.containsKey(fieldName)
-									? cursor.getSimpleName() + "#" + fieldName
+									? cursor.getName() + "#" + fieldName
 									: fieldName;
 							mapperFields.put(key, failure);
 						}
@@ -466,6 +466,12 @@ public final class PersistenceAuditSnapshotter {
 			if (value.getClass().isArray()) {
 				return convertArray(value, depth, activeAncestors);
 			}
+			if (value instanceof io.vertx.core.json.JsonObject jsonObj) {
+				return convertMap(jsonObj.getMap(), depth, activeAncestors);
+			}
+			if (value instanceof io.vertx.core.json.JsonArray jsonArr) {
+				return convertCollection(jsonArr.getList(), depth, activeAncestors);
+			}
 			if (isOpaquePackageType(value.getClass())) {
 				return "<opaque:" + value.getClass().getSimpleName() + ">";
 			}
@@ -481,12 +487,12 @@ public final class PersistenceAuditSnapshotter {
 
 	private static Map<String, Object> convertMap(Map<?, ?> map, int depth, IdentityHashMap<Object, Boolean> activeAncestors) {
 		Map<String, Object> result = new LinkedHashMap<>();
-		// 预提取规范键与值快照后再排序：冲突键按规范值文本二次排序，彻底消除 HashMap 桶迭代顺序依赖
+		// 预提取规范键与带类型标签的值快照文本后再排序：冲突键按带类型标签文本二次排序，防止 Long(1)/"1" 与 null/"null" 碰撞
 		List<MapEntrySnapshot> keyedEntries = new ArrayList<>(map.size());
 		for (Map.Entry<?, ?> entry : map.entrySet()) {
 			String baseKey = formatTypedMapKey(entry.getKey(), depth + 1, activeAncestors);
 			Object snap = toDeterministicSnapshot(entry.getValue(), depth + 1, activeAncestors);
-			keyedEntries.add(new MapEntrySnapshot(baseKey, snap, String.valueOf(snap)));
+			keyedEntries.add(new MapEntrySnapshot(baseKey, snap, formatTypedSetKey(snap)));
 		}
 		keyedEntries.sort(Comparator.comparing(MapEntrySnapshot::baseKey)
 				.thenComparing(MapEntrySnapshot::snapText));
@@ -872,6 +878,12 @@ public final class PersistenceAuditSnapshotter {
 				}
 				return h;
 			}
+			if (value instanceof io.vertx.core.json.JsonObject jsonObj) {
+				return mixDigest(h, formatTypedSetKey(convertMap(jsonObj.getMap(), depth, activeAncestors)));
+			}
+			if (value instanceof io.vertx.core.json.JsonArray jsonArr) {
+				return mixObjectDigest(h, jsonArr.getList(), depth + 1, activeAncestors);
+			}
 			if (isOpaquePackageType(value.getClass())) {
 				return mixDigest(h, "<opaque:" + value.getClass().getSimpleName() + ">");
 			}
@@ -890,7 +902,7 @@ public final class PersistenceAuditSnapshotter {
 					String fieldName = field.getName();
 					String digestKey = seenFieldNames.add(fieldName)
 							? fieldName
-							: cursor.getSimpleName() + "#" + fieldName;
+							: cursor.getName() + "#" + fieldName;
 					h = mixDigest(h, digestKey);
 					if (!field.canAccess(value) && !cursor.getName().startsWith("cn.game.")) {
 						// 非业务包受 JDK 模块强封装阻断访问时输出确定性 FQN 哨兵并去重告警，避免无变更字段每次生成唯一 SnapshotFailure 假阳性
@@ -973,7 +985,7 @@ public final class PersistenceAuditSnapshotter {
 				String name = field.getName();
 				String snapshotKey = seenFieldNames.add(name)
 						? name
-						: cursor.getSimpleName() + "#" + name;
+						: cursor.getName() + "#" + name;
 				Object fieldSnap;
 				if (!field.canAccess(pojo) && !cursor.getName().startsWith("cn.game.")) {
 					// 非业务包受 JDK 模块强封装阻断访问时输出确定性 FQN 哨兵并去重告警，避免无变更字段每次生成唯一 SnapshotFailure 假阳性
@@ -988,7 +1000,7 @@ public final class PersistenceAuditSnapshotter {
 					}
 				}
 				digest = mixDigest(digest, snapshotKey);
-				digest = mixDigest(digest, String.valueOf(fieldSnap));
+				digest = mixDigest(digest, formatTypedSetKey(fieldSnap));
 				if (fieldCount < MAX_ELEMENTS) {
 					result.put(snapshotKey, fieldSnap);
 				} else {
@@ -1064,14 +1076,19 @@ public final class PersistenceAuditSnapshotter {
 	private static String formatCalendarSnapshot(java.util.Calendar cal) {
 		try {
 			java.util.Calendar copy = (java.util.Calendar) cal.clone();
+			java.util.TimeZone tz = copy.getTimeZone();
+			String tzId = tz != null ? tz.getID() : "null";
 			return "Calendar:" + copy.getTimeInMillis()
-					+ ":" + copy.getTimeZone().getID()
+					+ ":" + tzId
 					+ ":fdow=" + copy.getFirstDayOfWeek()
 					+ ":mdifw=" + copy.getMinimalDaysInFirstWeek()
 					+ ":lenient=" + copy.isLenient();
 		} catch (RuntimeException e) {
 			log.warn("克隆或提取 Calendar 快照失败，回退基础属性摘要 type={}", cal.getClass().getName(), e);
-			return "Calendar:invalid:" + cal.getTimeZone().getID()
+			java.util.TimeZone tz = cal.getTimeZone();
+			String tzId = tz != null ? tz.getID() : "null";
+			return "Calendar:invalid:" + cal.getClass().getName()
+					+ ":" + tzId
 					+ ":fdow=" + cal.getFirstDayOfWeek()
 					+ ":mdifw=" + cal.getMinimalDaysInFirstWeek()
 					+ ":lenient=" + cal.isLenient();

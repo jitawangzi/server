@@ -246,12 +246,27 @@ public final class RewardLedgerNormalizer {
 		}
 	}
 
+	private static final int MAX_EXTRACT_DEPTH = 32;
+
 	private static void extractRecursive(
 			Message message,
 			Map<String, Long> ledger,
 			Map<String, java.math.BigInteger> overflowExact,
 			BiConsumer<String, Long> negativeHandler) {
+		extractRecursive(message, ledger, overflowExact, negativeHandler, 0);
+	}
+
+	private static void extractRecursive(
+			Message message,
+			Map<String, Long> ledger,
+			Map<String, java.math.BigInteger> overflowExact,
+			BiConsumer<String, Long> negativeHandler,
+			int depth) {
 		if (message == null) {
+			return;
+		}
+		if (depth > MAX_EXTRACT_DEPTH) {
+			log.warn("奖励协议递归提取超过最大深度上限 depth={} type={}", depth, message.getDescriptorForType().getFullName());
 			return;
 		}
 		if (message instanceof RewardInfo rewardInfo) {
@@ -276,11 +291,11 @@ public final class RewardLedgerNormalizer {
 			if (fd.isRepeated() && value instanceof List<?> list) {
 				for (Object elem : list) {
 					if (elem instanceof Message nested) {
-						extractRecursive(nested, ledger, overflowExact, negativeHandler);
+						extractRecursive(nested, ledger, overflowExact, negativeHandler, depth + 1);
 					}
 				}
 			} else if (value instanceof Message nested) {
-				extractRecursive(nested, ledger, overflowExact, negativeHandler);
+				extractRecursive(nested, ledger, overflowExact, negativeHandler, depth + 1);
 			}
 		}
 	}

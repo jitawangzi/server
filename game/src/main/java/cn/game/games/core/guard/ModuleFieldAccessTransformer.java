@@ -524,8 +524,12 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 		private boolean prevWasBeforeRead;
 		/** 幂等防线：前一条有效字节码是否为本守卫的 beforeWrite 调用 */
 		private boolean prevWasBeforeWrite;
-		/** 幂等防线：前两条有效字节码是否为 beforeWrite 紧接暂存值 loadLocal（PUTFIELD 织入序列） */
+		/** 幂等防线：前两条有效字节码是否为 beforeWrite 紧接匹配暂存槽位的 loadLocal（PUTFIELD 织入序列） */
 		private boolean prevWasBeforeWriteThenLoad;
+		/** 幂等防线：PUTFIELD 织入序列起始 storeLocal 的局部槽位（用于校验后续 loadLocal 槽位一致） */
+		private int pendingWriteTempSlot = -1;
+		/** 幂等防线：当前处于 storeLocal -> dup -> ldc -> ldc -> beforeWrite 序列的步骤（0=无,1=store,2=dup,3=ldc1,4=ldc2,5=beforeWrite） */
+		private int writeSeqStage;
 
 		private FieldGuardCodeTransform(ClassLoader loader, boolean[] modified) {
 			this.loader = loader;
@@ -541,6 +545,8 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 					prevWasBeforeRead = false;
 					prevWasBeforeWrite = false;
 					prevWasBeforeWriteThenLoad = false;
+					pendingWriteTempSlot = -1;
+					writeSeqStage = 0;
 				}
 				builder.with(element);
 				return;
@@ -604,19 +610,43 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 			boolean nextBeforeRead = false;
 			boolean nextBeforeWrite = false;
 			boolean nextBeforeWriteThenLoad = false;
-			if (element instanceof java.lang.classfile.instruction.InvokeInstruction invoke
+			int nextPendingWriteTempSlot = -1;
+			int nextWriteSeqStage = 0;
+			if (element instanceof java.lang.classfile.instruction.StoreInstruction storeInst) {
+				nextPendingWriteTempSlot = storeInst.slot();
+				nextWriteSeqStage = 1;
+			} else if (writeSeqStage == 1
+					&& element instanceof java.lang.classfile.instruction.StackInstruction stackInst
+					&& stackInst.opcode() == Opcode.DUP) {
+				nextPendingWriteTempSlot = pendingWriteTempSlot;
+				nextWriteSeqStage = 2;
+			} else if ((writeSeqStage == 2 || writeSeqStage == 3)
+					&& element instanceof java.lang.classfile.instruction.ConstantInstruction) {
+				nextPendingWriteTempSlot = pendingWriteTempSlot;
+				nextWriteSeqStage = writeSeqStage + 1;
+			} else if (element instanceof java.lang.classfile.instruction.InvokeInstruction invoke
 					&& invoke.opcode() == Opcode.INVOKESTATIC
 					&& GUARD_CLASS_INTERNAL.equals(invoke.owner().asInternalName())
 					&& GUARD_METHOD_DESC.descriptorString().equals(invoke.type().stringValue())) {
 				String mName = invoke.name().stringValue();
 				nextBeforeRead = "beforeRead".equals(mName);
-				nextBeforeWrite = "beforeWrite".equals(mName);
-			} else if (prevWasBeforeWrite && element instanceof java.lang.classfile.instruction.LoadInstruction) {
+				if ("beforeWrite".equals(mName)) {
+					nextBeforeWrite = true;
+					if (writeSeqStage == 4 && pendingWriteTempSlot >= 0) {
+						nextPendingWriteTempSlot = pendingWriteTempSlot;
+						nextWriteSeqStage = 5;
+					}
+				}
+			} else if (prevWasBeforeWrite && writeSeqStage == 5
+					&& element instanceof java.lang.classfile.instruction.LoadInstruction loadInst
+					&& loadInst.slot() == pendingWriteTempSlot) {
 				nextBeforeWriteThenLoad = true;
 			}
 			prevWasBeforeRead = nextBeforeRead;
 			prevWasBeforeWrite = nextBeforeWrite;
 			prevWasBeforeWriteThenLoad = nextBeforeWriteThenLoad;
+			pendingWriteTempSlot = nextPendingWriteTempSlot;
+			writeSeqStage = nextWriteSeqStage;
 		}
 	}
 }

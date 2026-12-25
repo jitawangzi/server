@@ -43,10 +43,42 @@ public final class HotUpdateInstrumentationBridge implements ClassRedefiner {
 	/** 按类粒度全局引用计数标记正在执行原始字节码抓取的目标类（跨线程可见，防止并发重转换将已织入字节码喂给抓取回调） */
 	private static final java.util.concurrent.ConcurrentHashMap<Class<?>, java.util.concurrent.atomic.AtomicInteger> CAPTURING_RAW_BYTECODE_COUNTS =
 			new java.util.concurrent.ConcurrentHashMap<>();
+	/** 记录退出原始字节码抓取后恢复串行域守卫重转换失败的类名，便于健康检查与单测诊断 */
+	private static final java.util.Set<String> FAILED_RECOVERY_CLASSES =
+			java.util.concurrent.ConcurrentHashMap.newKeySet();
 	/** 原始字节码抓取结束后用于恢复运行时字节码守卫的可选回调（避免 core 依赖 game，生产/压测态保持 null 零开销） */
 	private static volatile java.util.function.Predicate<Class<?>> postCaptureRetransformPredicate;
 
 	private HotUpdateInstrumentationBridge() {
+	}
+
+	/**
+	 * 在 {@link #CAPTURE_LOCK} 串行保护下执行字节码重转换操作（固定锁序：{@code INSTALL_LOCK -> CAPTURE_LOCK}），
+	 * 防止批量守卫重转换或热更新 {@code redefineClasses} 与原始字节码抓取并发交错。
+	 *
+	 * @param action 需在抓包锁下执行的操作
+	 */
+	public static void runUnderCaptureLock(Runnable action) {
+		if (action == null) {
+			return;
+		}
+		synchronized (CAPTURE_LOCK) {
+			action.run();
+		}
+	}
+
+	/**
+	 * 查询抓包后恢复串行域守卫重转换失败的类名集合只读快照（用于健康检查与单测诊断）。
+	 *
+	 * @return 恢复失败类名不可变集合
+	 */
+	public static java.util.Set<String> getFailedRecoveryClasses() {
+		return java.util.Set.copyOf(FAILED_RECOVERY_CLASSES);
+	}
+
+	/** 清空恢复失败诊断记录（仅供单测隔离使用） */
+	public static void clearFailedRecoveryClassesForTest() {
+		FAILED_RECOVERY_CLASSES.clear();
 	}
 
 	/**
@@ -357,19 +389,30 @@ public final class HotUpdateInstrumentationBridge implements ClassRedefiner {
 				if (remaining <= 0 && retransformAttempted.get()) {
 					java.util.function.Predicate<Class<?>> predicate = postCaptureRetransformPredicate;
 					if (predicate != null && predicate.test(targetClass)) {
-						try {
-							inst.retransformClasses(targetClass);
-						} catch (Throwable t) {
-							cn.game.core.guard.ArchitectureInvariantError invariant =
-									cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
-							if (invariant != null) {
-								log.error("热更新抓取原始字节码后恢复守卫触发架构不变量违背 class={}", targetClass.getName(), invariant);
-								if (primary != null && primary != invariant) {
-									invariant.addSuppressed(primary);
+						Throwable recoveryFailure = null;
+						for (int attempt = 0; attempt < 2; attempt++) {
+							try {
+								inst.retransformClasses(targetClass);
+								FAILED_RECOVERY_CLASSES.remove(targetClass.getName());
+								recoveryFailure = null;
+								break;
+							} catch (Throwable t) {
+								cn.game.core.guard.ArchitectureInvariantError invariant =
+										cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
+								if (invariant != null) {
+									log.error("热更新抓取原始字节码后恢复守卫触发架构不变量违背 class={}", targetClass.getName(), invariant);
+									if (primary != null && primary != invariant) {
+										invariant.addSuppressed(primary);
+									}
+									throw invariant;
 								}
-								throw invariant;
+								recoveryFailure = t;
 							}
-							log.warn("热更新抓取原始字节码后恢复串行域守卫重转换失败 class={}", targetClass.getName(), t);
+						}
+						if (recoveryFailure != null) {
+							FAILED_RECOVERY_CLASSES.add(targetClass.getName());
+							log.error("热更新抓取原始字节码后恢复串行域守卫重转换连续失败（已登记降级诊断） class={}",
+									targetClass.getName(), recoveryFailure);
 						}
 					}
 				}
@@ -395,6 +438,8 @@ public final class HotUpdateInstrumentationBridge implements ClassRedefiner {
 		if (!inst.isRedefineClassesSupported()) {
 			throw new IllegalStateException("当前 JVM Instrumentation 不支持 redefineClasses");
 		}
-		inst.redefineClasses(definitions);
+		synchronized (CAPTURE_LOCK) {
+			inst.redefineClasses(definitions);
+		}
 	}
 }

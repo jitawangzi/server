@@ -57,6 +57,8 @@ public final class ModuleMailboxGuardInstaller {
 	private static volatile boolean installingOrInstrumented;
 	/** 已注册的字段访问转换器实例 */
 	private static volatile ModuleFieldAccessTransformer registeredTransformer;
+	/** 最近一次安装周期内转换或重转换失败的模块/目标类名只读快照（用于部分失败诊断） */
+	private static volatile java.util.Set<String> lastModuleFailureClasses = java.util.Set.of();
 
 	/** Instrumentation 获取结果（区分永久性失败与可退避重试的暂态失败） */
 	record AttachProbeResult(Instrumentation instrumentation, boolean permanentFailure) {
@@ -142,6 +144,11 @@ public final class ModuleMailboxGuardInstaller {
 					transformer.endInstallTracking();
 				}
 				int transformFailureCount = moduleFailureCount + otherFailureCount;
+				java.util.Set<String> mergedFailureClasses = new java.util.LinkedHashSet<>(moduleFailureClasses);
+				mergedFailureClasses.addAll(result.failedClasses());
+				lastModuleFailureClasses = mergedFailureClasses.isEmpty()
+						? java.util.Set.of()
+						: java.util.Collections.unmodifiableSet(mergedFailureClasses);
 				attempted = true;
 				waitingBackoff = false;
 				boolean allFailedByException = result.candidateCount > 0 && result.succeededCount == 0;
@@ -153,13 +160,13 @@ public final class ModuleMailboxGuardInstaller {
 					registeredTransformer = null;
 					HotUpdateInstrumentationBridge.setPostCaptureRetransformPredicate(null);
 					log.warn("模块串行域字节码守卫重转换全部失败，已移除转换器 candidates={} succeeded={} failed={} woven={} moduleWoven={} moduleSucceeded={} moduleFailures={} moduleFailureClasses={} otherFailures={}",
-							result.candidateCount, result.succeededCount, result.failedCount, wovenCount, moduleWovenCount, moduleSucceededCount, moduleFailureCount, moduleFailureClasses, otherFailureCount);
+							result.candidateCount, result.succeededCount, result.failedCount, wovenCount, moduleWovenCount, moduleSucceededCount, moduleFailureCount, lastModuleFailureClasses, otherFailureCount);
 					return false;
 				}
 				instrumented = true;
 				if (result.failedCount > 0 || transformFailureCount > 0) {
-					log.warn("模块串行域字节码守卫安装完成（部分类重转换失败） succeeded={} failed={} candidates={} woven={} moduleFailures={} otherFailures={}",
-							result.succeededCount, result.failedCount, result.candidateCount, wovenCount, moduleFailureCount, otherFailureCount);
+					log.warn("模块串行域字节码守卫安装完成（部分类重转换失败） succeeded={} failed={} candidates={} woven={} moduleFailures={} moduleFailureClasses={} otherFailures={}",
+							result.succeededCount, result.failedCount, result.candidateCount, wovenCount, moduleFailureCount, lastModuleFailureClasses, otherFailureCount);
 				} else {
 					log.info("模块串行域字节码守卫安装完成 retransformedClasses={} wovenClasses={}",
 							result.succeededCount, wovenCount);
@@ -247,6 +254,15 @@ public final class ModuleMailboxGuardInstaller {
 	 */
 	public static ModuleFieldAccessTransformer getRegisteredTransformer() {
 		return registeredTransformer;
+	}
+
+	/**
+	 * 查询最近一次安装周期内转换或重转换失败的模块/目标类名只读集合（用于部分失败可观测诊断）。
+	 *
+	 * @return 失败类名不可变集合
+	 */
+	public static java.util.Set<String> getLastModuleFailureClasses() {
+		return lastModuleFailureClasses;
 	}
 
 	private static AttachProbeResult obtainInstrumentation() {
@@ -450,7 +466,7 @@ public final class ModuleMailboxGuardInstaller {
 	private static RetransformResult retransformLoadedModuleSubclasses(Instrumentation inst) {
 		Class<?>[] loadedClasses = inst.getAllLoadedClasses();
 		if (loadedClasses == null || loadedClasses.length == 0) {
-			return new RetransformResult(0, 0, 0);
+			return new RetransformResult(0, 0, 0, java.util.Set.of());
 		}
 		List<Class<?>> candidates = new ArrayList<>();
 		for (Class<?> clazz : loadedClasses) {
@@ -464,37 +480,51 @@ public final class ModuleMailboxGuardInstaller {
 		}
 		int succeeded = 0;
 		int failed = 0;
+		java.util.Set<String> failedClasses = new java.util.LinkedHashSet<>();
 		for (int i = 0; i < candidates.size(); i += RETRANSFORM_BATCH_SIZE) {
 			int end = Math.min(candidates.size(), i + RETRANSFORM_BATCH_SIZE);
 			List<Class<?>> batch = candidates.subList(i, end);
-			int[] counts = retransformBatchWithBinarySplit(inst, batch);
+			int[] counts = retransformBatchWithBinarySplit(inst, batch, failedClasses);
 			succeeded += counts[0];
 			failed += counts[1];
 		}
-		return new RetransformResult(candidates.size(), succeeded, failed);
+		return new RetransformResult(candidates.size(), succeeded, failed, failedClasses);
 	}
 
-	private static int[] retransformBatchWithBinarySplit(Instrumentation inst, List<Class<?>> batch) {
+	private static int[] retransformBatchWithBinarySplit(
+			Instrumentation inst,
+			List<Class<?>> batch,
+			java.util.Set<String> failedClasses) {
 		if (batch.isEmpty()) {
 			return new int[] { 0, 0 };
 		}
-		try {
-			inst.retransformClasses(batch.toArray(new Class<?>[0]));
-			return new int[] { batch.size(), 0 };
-		} catch (Throwable t) {
-			if (batch.size() == 1) {
-				// 隔离单个类的重转换异常，避免影响其余类完成织入
-				log.warn("字节码守卫重转换单类失败，已跳过 class={}", batch.get(0).getName(), t);
-				return new int[] { 0, 1 };
+		final Throwable[] failureHolder = new Throwable[1];
+		// 严格保持 INSTALL_LOCK -> CAPTURE_LOCK 锁序，避免批量重转换与热更新 captureCurrentBytecode 交错竞态
+		HotUpdateInstrumentationBridge.runUnderCaptureLock(() -> {
+			try {
+				inst.retransformClasses(batch.toArray(new Class<?>[0]));
+			} catch (Throwable t) {
+				failureHolder[0] = t;
 			}
-			int mid = batch.size() >>> 1;
-			int[] left = retransformBatchWithBinarySplit(inst, batch.subList(0, mid));
-			int[] right = retransformBatchWithBinarySplit(inst, batch.subList(mid, batch.size()));
-			return new int[] { left[0] + right[0], left[1] + right[1] };
+		});
+		if (failureHolder[0] == null) {
+			return new int[] { batch.size(), 0 };
 		}
+		Throwable t = failureHolder[0];
+		if (batch.size() == 1) {
+			// 隔离单个类的重转换异常，避免影响其余类完成织入，同时记录失败类名便于上层诊断
+			String failedName = batch.get(0).getName();
+			failedClasses.add(failedName);
+			log.warn("字节码守卫重转换单类失败，已跳过 class={}", failedName, t);
+			return new int[] { 0, 1 };
+		}
+		int mid = batch.size() >>> 1;
+		int[] left = retransformBatchWithBinarySplit(inst, batch.subList(0, mid), failedClasses);
+		int[] right = retransformBatchWithBinarySplit(inst, batch.subList(mid, batch.size()), failedClasses);
+		return new int[] { left[0] + right[0], left[1] + right[1] };
 	}
 
-	private record RetransformResult(int candidateCount, int succeededCount, int failedCount) {
+	private record RetransformResult(int candidateCount, int succeededCount, int failedCount, java.util.Set<String> failedClasses) {
 	}
 
 	private static boolean isRetransformTargetClass(Class<?> clazz) {
