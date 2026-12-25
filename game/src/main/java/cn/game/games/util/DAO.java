@@ -115,7 +115,8 @@ public class DAO {
 		}
 		List<DbTask> effectiveTasks = new ArrayList<>(tasks.size());
 		for (DbTask dbTask : tasks) {
-			if (dbTask != null && !cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.shouldBypassDaoMethod(dbTask.getMethod(), dbTask.getArg())) {
+			if (dbTask != null && !cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.shouldBypassDaoMethod(
+					dbTask.getMapper(), dbTask.getMethod(), dbTask.getArg())) {
 				effectiveTasks.add(dbTask);
 			}
 		}
@@ -135,7 +136,7 @@ public class DAO {
 
 	public static <T> Future<@Nullable T> execute(Class<?> mapperClass, String method, Object... args) {
 		cn.game.games.core.guard.RequestInvariantAuditor.recordDaoOperation(mapperClass, method, args);
-		if (cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.shouldBypassDaoMethod(method, args)) {
+		if (cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.shouldBypassDaoMethod(mapperClass, method, args)) {
 			return Future.succeededFuture(null);
 		}
 		return VxHolder.executeBlockingWithTimeout(() -> (T) invoke(mapperClass, method, args));
@@ -169,7 +170,7 @@ public class DAO {
 	@SuppressWarnings("unchecked")
 	public static <T> T invoke(Class<?> mapperClass, String method, Object... args) {
 		cn.game.games.core.guard.RequestInvariantAuditor.recordDaoOperation(mapperClass, method, args);
-		if (cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.shouldBypassDaoMethod(method, args)) {
+		if (cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.shouldBypassDaoMethod(mapperClass, method, args)) {
 			log.debug("SandboxExecutionGuard bypassed DAO.invoke: mapperClass[{}]method[{}]",
 					mapperClass != null ? mapperClass.getSimpleName() : "null", method);
 			return (T) defaultReturnValueForBypassedMethod(mapperClass, method);

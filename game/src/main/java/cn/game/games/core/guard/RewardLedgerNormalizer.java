@@ -113,8 +113,27 @@ public final class RewardLedgerNormalizer {
 		if (message == null) {
 			return ledger;
 		}
-		extractRecursive(message, ledger, negativeHandler);
+		extractRecursive(message, ledger, null, negativeHandler);
 		return ledger;
+	}
+
+	/**
+	 * 递归提取任意 Protobuf 消息中的全部 {@link RewardInfo} 字段至目标账本并维护精确 {@link java.math.BigInteger} 溢出映射。
+	 *
+	 * @param message 待解析的 Protobuf 响应或推送消息
+	 * @param targetLedger 目标长整型账本
+	 * @param overflowExact 仅在溢出时写入的精确映射（可为 null）
+	 * @param negativeHandler 负数奖励回调（rewardKey, negativeCount），可为 null
+	 */
+	public static void extractFromMessageWithExact(
+			Message message,
+			Map<String, Long> targetLedger,
+			Map<String, java.math.BigInteger> overflowExact,
+			BiConsumer<String, Long> negativeHandler) {
+		if (message == null || targetLedger == null) {
+			return;
+		}
+		extractRecursive(message, targetLedger, overflowExact, negativeHandler);
 	}
 
 	/** 按 Protobuf 描述符缓存是否包含 RewardInfo 字段（避免非生产高并发/矩阵扫描重复全图 DFS） */
@@ -165,17 +184,57 @@ public final class RewardLedgerNormalizer {
 	 * @param deduction 抵扣项账本
 	 */
 	public static void deduct(Map<String, Long> targetLedger, Map<String, Long> deduction) {
+		deductExact(targetLedger, null, deduction, null);
+	}
+
+	/**
+	 * 带精确 {@link java.math.BigInteger} 溢出追踪的账本抵扣，防止入账或抵扣超过 {@link Long#MAX_VALUE} 时饱和钳制掩盖真实漏填。
+	 *
+	 * @param targetLedger 待抵扣饱和长整型账本
+	 * @param targetOverflowExact 待抵扣账本溢出时的精确值映射（可为 null）
+	 * @param deduction 抵扣项账本
+	 * @param deductionOverflowExact 抵扣项溢出时的精确值映射（可为 null）
+	 */
+	public static void deductExact(
+			Map<String, Long> targetLedger,
+			Map<String, java.math.BigInteger> targetOverflowExact,
+			Map<String, Long> deduction,
+			Map<String, java.math.BigInteger> deductionOverflowExact) {
 		if (targetLedger == null || targetLedger.isEmpty() || deduction == null || deduction.isEmpty()) {
 			return;
 		}
 		for (Map.Entry<String, Long> entry : deduction.entrySet()) {
 			String key = entry.getKey();
 			long deductCount = entry.getValue() != null ? entry.getValue() : 0L;
-			if (deductCount <= 0L) {
+			java.math.BigInteger exactDeduct = deductionOverflowExact != null ? deductionOverflowExact.get(key) : null;
+			if (exactDeduct == null && deductCount <= 0L) {
 				continue;
 			}
 			Long existing = targetLedger.get(key);
 			if (existing == null) {
+				continue;
+			}
+			java.math.BigInteger exactExisting = targetOverflowExact != null ? targetOverflowExact.get(key) : null;
+			if (exactExisting != null || exactDeduct != null) {
+				java.math.BigInteger lhs = exactExisting != null ? exactExisting : java.math.BigInteger.valueOf(existing);
+				java.math.BigInteger rhs = exactDeduct != null ? exactDeduct : java.math.BigInteger.valueOf(deductCount);
+				java.math.BigInteger rem = lhs.subtract(rhs);
+				if (rem.signum() <= 0) {
+					targetLedger.remove(key);
+					if (targetOverflowExact != null) {
+						targetOverflowExact.remove(key);
+					}
+				} else if (rem.compareTo(java.math.BigInteger.valueOf(Long.MAX_VALUE)) <= 0) {
+					targetLedger.put(key, rem.longValue());
+					if (targetOverflowExact != null) {
+						targetOverflowExact.remove(key);
+					}
+				} else {
+					targetLedger.put(key, Long.MAX_VALUE);
+					if (targetOverflowExact != null) {
+						targetOverflowExact.put(key, rem);
+					}
+				}
 				continue;
 			}
 			long remaining = existing - deductCount;
@@ -190,17 +249,18 @@ public final class RewardLedgerNormalizer {
 	private static void extractRecursive(
 			Message message,
 			Map<String, Long> ledger,
+			Map<String, java.math.BigInteger> overflowExact,
 			BiConsumer<String, Long> negativeHandler) {
 		if (message == null) {
 			return;
 		}
 		if (message instanceof RewardInfo rewardInfo) {
-			accumulateSingle(rewardInfo, ledger, negativeHandler);
+			accumulateSingleInternal(rewardInfo, ledger, overflowExact, negativeHandler);
 			return;
 		}
 		if (REWARD_INFO_FULL_NAME.equals(message.getDescriptorForType().getFullName())) {
 			try {
-				accumulateSingle(RewardInfo.parseFrom(message.toByteArray()), ledger, negativeHandler);
+				accumulateSingleInternal(RewardInfo.parseFrom(message.toByteArray()), ledger, overflowExact, negativeHandler);
 			} catch (com.google.protobuf.InvalidProtocolBufferException e) {
 				log.warn("解析 DynamicMessage 形态的 RewardInfo 失败", e);
 			}
@@ -216,11 +276,50 @@ public final class RewardLedgerNormalizer {
 			if (fd.isRepeated() && value instanceof List<?> list) {
 				for (Object elem : list) {
 					if (elem instanceof Message nested) {
-						extractRecursive(nested, ledger, negativeHandler);
+						extractRecursive(nested, ledger, overflowExact, negativeHandler);
 					}
 				}
 			} else if (value instanceof Message nested) {
-				extractRecursive(nested, ledger, negativeHandler);
+				extractRecursive(nested, ledger, overflowExact, negativeHandler);
+			}
+		}
+	}
+
+	/**
+	 * 将源账本（含可选 {@link java.math.BigInteger} 精确溢出表）全部精确合并到目标账本。
+	 *
+	 * @param targetLedger 目标饱和长整型账本
+	 * @param targetOverflowExact 目标精确溢出映射
+	 * @param deltaLedger 增量长整型账本
+	 * @param deltaOverflowExact 增量精确溢出映射（可为 null）
+	 */
+	public static void mergeAllExact(
+			Map<String, Long> targetLedger,
+			Map<String, java.math.BigInteger> targetOverflowExact,
+			Map<String, Long> deltaLedger,
+			Map<String, java.math.BigInteger> deltaOverflowExact) {
+		if (targetLedger == null || deltaLedger == null || deltaLedger.isEmpty()) {
+			return;
+		}
+		for (Map.Entry<String, Long> entry : deltaLedger.entrySet()) {
+			String key = entry.getKey();
+			java.math.BigInteger exactDelta = deltaOverflowExact != null ? deltaOverflowExact.get(key) : null;
+			if (exactDelta != null) {
+				if (exactDelta.signum() <= 0) {
+					continue;
+				}
+				java.math.BigInteger existingExact = targetOverflowExact != null ? targetOverflowExact.get(key) : null;
+				java.math.BigInteger prev = existingExact != null
+						? existingExact
+						: java.math.BigInteger.valueOf(targetLedger.getOrDefault(key, 0L));
+				java.math.BigInteger sum = prev.add(exactDelta);
+				if (targetOverflowExact != null) {
+					targetOverflowExact.put(key, sum);
+				}
+				targetLedger.put(key, Long.MAX_VALUE);
+			} else {
+				long delta = entry.getValue() != null ? entry.getValue() : 0L;
+				mergeExact(targetLedger, targetOverflowExact, key, delta);
 			}
 		}
 	}

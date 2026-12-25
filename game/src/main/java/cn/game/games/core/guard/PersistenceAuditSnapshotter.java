@@ -850,7 +850,7 @@ public final class PersistenceAuditSnapshotter {
 				}
 				for (Field field : DECLARED_FIELDS_CACHE.get(cursor)) {
 					if (Modifier.isTransient(field.getModifiers())
-							|| field.isAnnotationPresent(JsonIgnore.class)
+							|| isJsonIgnored(field)
 							|| Player.class.isAssignableFrom(field.getType())
 							|| Logger.class.isAssignableFrom(field.getType())) {
 						continue;
@@ -927,7 +927,7 @@ public final class PersistenceAuditSnapshotter {
 				if (Modifier.isTransient(field.getModifiers())) {
 					continue;
 				}
-				if (field.isAnnotationPresent(JsonIgnore.class)) {
+				if (isJsonIgnored(field)) {
 					continue;
 				}
 				if (Player.class.isAssignableFrom(field.getType()) || Logger.class.isAssignableFrom(field.getType())) {
@@ -992,7 +992,7 @@ public final class PersistenceAuditSnapshotter {
 				log.warn("存量独立表字段未被当前模块声明的 Mapper 接管 field={} declaredMappers={}", key, declaredStandaloneMappers);
 			}
 			// 若字段未标 transient/@JsonIgnore 则回退交由主表域审计，防止双域盲区；否则保留排除以免触发 CBOR 往返假阳性
-			return Modifier.isTransient(field.getModifiers()) || field.isAnnotationPresent(JsonIgnore.class);
+			return Modifier.isTransient(field.getModifiers()) || isJsonIgnored(field);
 		}
 		if (!declaredStandaloneMappers.isEmpty()
 				&& !resolveStandaloneFieldMappers(declaringClass, field, declaredStandaloneMappers).isEmpty()) {
@@ -1004,10 +1004,15 @@ public final class PersistenceAuditSnapshotter {
 		if (GuardEnforcementMode.isExemptForRule(field, ArchitectureGuardExempt.RULE_RUNTIME_PERSISTENCE_AUDIT)) {
 			return true;
 		}
-		if (field.isAnnotationPresent(Deprecated.class) && field.isAnnotationPresent(JsonIgnore.class)) {
+		if (field.isAnnotationPresent(Deprecated.class) && isJsonIgnored(field)) {
 			return true;
 		}
 		return isRuntimeHandleField(field);
+	}
+
+	private static boolean isJsonIgnored(Field field) {
+		JsonIgnore ann = field.getAnnotation(JsonIgnore.class);
+		return ann != null && ann.value();
 	}
 
 	private static boolean isRuntimeHandleField(Field field) {
@@ -1072,7 +1077,7 @@ public final class PersistenceAuditSnapshotter {
 		String key = declaringClass.getName() + "#" + field.getName();
 		if (!STANDALONE_TABLE_FIELDS.contains(key)
 				&& !Modifier.isTransient(field.getModifiers())
-				&& !field.isAnnotationPresent(JsonIgnore.class)) {
+				&& !isJsonIgnored(field)) {
 			return Set.of();
 		}
 		Set<Class<?>> matched = new LinkedHashSet<>();

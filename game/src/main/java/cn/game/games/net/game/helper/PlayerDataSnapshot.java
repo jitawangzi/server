@@ -31,7 +31,7 @@ final class PlayerDataSnapshot {
      * @return 与在线对象分离的 Mapper 参数，不表示数据库已提交
      */
     static PlayerData capture(Player player) {
-        if (!cn.game.core.guard.MailboxExecutionScope.isActive()) {
+        if (!cn.game.core.guard.MailboxExecutionScope.shouldBind()) {
             return captureInternal(player);
         }
         try {

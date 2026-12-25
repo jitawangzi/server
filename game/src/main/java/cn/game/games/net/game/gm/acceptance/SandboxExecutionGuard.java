@@ -86,6 +86,19 @@ public class SandboxExecutionGuard {
      * @return true表示应旁路直接返回空成功Future
      */
     public static boolean shouldBypassDaoMethod(String method, Object... args) {
+        return shouldBypassDaoMethod((Class<?>) null, method, args);
+    }
+
+    /**
+     * 按 Mapper 类型与参数检查当前 DAO 写操作方法是否应该被静默旁路。
+     * 传入 {@code mapperClass} 时，仅对公会相关 Mapper 按 {@link #SANDBOX_GUILD_IDS} 匹配数值主键，避免跨表主键碰撞误拦。
+     *
+     * @param mapperClass Mapper 接口类型（可为 null，兼容既有无 Mapper 签名）
+     * @param method 方法名
+     * @param args DAO调用参数（用于在跨服或异步工作线程上识别沙盒实体）
+     * @return true表示应旁路直接返回空成功Future
+     */
+    public static boolean shouldBypassDaoMethod(Class<?> mapperClass, String method, Object... args) {
         if (method == null) {
             return false;
         }
@@ -100,7 +113,7 @@ public class SandboxExecutionGuard {
         }
         if (args != null) {
             for (Object arg : args) {
-                if (isSandboxEntity(arg)) {
+                if (isSandboxEntity(mapperClass, arg)) {
                     return true;
                 }
             }
@@ -110,23 +123,66 @@ public class SandboxExecutionGuard {
 
     /** 记录由沙盒玩家创建的跨服沙盒公会ID，确保即便公会改名或触发定时保存也能被 DAO 旁路识别 */
     private static final Set<Long> SANDBOX_GUILD_IDS = ConcurrentHashMap.newKeySet();
+    /** 按沙盒玩家维度索引其关联的沙盒公会 ID，在释放沙盒玩家时同步回收防内存泄漏 */
+    private static final java.util.Map<Long, Set<Long>> SANDBOX_PLAYER_GUILDS = new ConcurrentHashMap<>();
 
-    private static boolean isSandboxEntity(Object arg) {
+    private static boolean isGuildMapper(Class<?> mapperClass) {
+        if (mapperClass == null) {
+            return true;
+        }
+        String simpleName = mapperClass.getSimpleName();
+        return simpleName.contains("Guild");
+    }
+
+    private static void recordSandboxGuild(long sandboxPlayerId, long guildId) {
+        if (guildId <= 0L) {
+            return;
+        }
+        SANDBOX_GUILD_IDS.add(guildId);
+        if (sandboxPlayerId > 0L) {
+            SANDBOX_PLAYER_GUILDS.computeIfAbsent(sandboxPlayerId, ignored -> ConcurrentHashMap.newKeySet()).add(guildId);
+        }
+    }
+
+    private static void cleanupSandboxGuilds(Player player, long sandboxPlayerId) {
+        Set<Long> ownedGuildIds = SANDBOX_PLAYER_GUILDS.remove(sandboxPlayerId);
+        if (ownedGuildIds != null && !ownedGuildIds.isEmpty()) {
+            SANDBOX_GUILD_IDS.removeAll(ownedGuildIds);
+        }
+        if (player != null) {
+            try {
+                cn.game.games.net.game.module.guild.GuildModule guildModule = player.getGuildModule();
+                if (guildModule != null && guildModule.getGuildId() > 0L) {
+                    SANDBOX_GUILD_IDS.remove(guildModule.getGuildId());
+                }
+            } catch (Throwable t) {
+                cn.game.core.guard.ArchitectureInvariantError invariant =
+                        cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
+                if (invariant != null) {
+                    throw invariant;
+                }
+                log.warn("清理沙盒玩家关联公会 ID 缓存失败: playerId={}", sandboxPlayerId, t);
+            }
+        }
+    }
+
+    private static boolean isSandboxEntity(Class<?> mapperClass, Object arg) {
         if (arg == null) {
             return false;
         }
         if (arg instanceof Number num) {
             long val = num.longValue();
-            return PlayerSaveCoordinator.isSandboxPlayerId(val) || SANDBOX_GUILD_IDS.contains(val);
+            if (PlayerSaveCoordinator.isSandboxPlayerId(val)) {
+                return true;
+            }
+            return isGuildMapper(mapperClass) && SANDBOX_GUILD_IDS.contains(val);
         }
         if (arg instanceof PlayerData pd) {
             return PlayerSaveCoordinator.isSandboxPlayerId(pd.getPlayerId());
         }
         if (arg instanceof cn.game.games.cache.entity.GuildJoin gj) {
             if (PlayerSaveCoordinator.isSandboxPlayerId(gj.getPlayerId())) {
-                if (gj.getGuildId() > 0) {
-                    SANDBOX_GUILD_IDS.add(gj.getGuildId());
-                }
+                recordSandboxGuild(gj.getPlayerId(), gj.getGuildId());
                 return true;
             }
             return false;
@@ -136,9 +192,9 @@ public class SandboxExecutionGuard {
                 return true;
             }
             if (gd.getName() != null && gd.getName().startsWith("沙盒")) {
-                if (gd.getId() > 0) {
-                    SANDBOX_GUILD_IDS.add(gd.getId());
-                }
+                Long currentPid = cn.game.core.guard.MailboxExecutionScope.currentEntityId();
+                long ownerPid = currentPid != null && PlayerSaveCoordinator.isSandboxPlayerId(currentPid) ? currentPid : 0L;
+                recordSandboxGuild(ownerPid, gd.getId());
                 return true;
             }
             return false;
@@ -213,7 +269,8 @@ public class SandboxExecutionGuard {
         long effectiveId = preferredPlayerId >= PlayerSaveCoordinator.SANDBOX_PLAYER_ID_MIN
                 ? preferredPlayerId
                 : PlayerSaveCoordinator.SANDBOX_PLAYER_ID_MIN + Math.max(1L, (long) moduleId);
-        if (cn.game.core.guard.MailboxExecutionScope.currentEntityId() == null) {
+        Long currentEntityId = cn.game.core.guard.MailboxExecutionScope.currentEntityId();
+        if (currentEntityId == null || currentEntityId.longValue() != effectiveId) {
             try {
                 return cn.game.core.guard.MailboxExecutionScope.callWithEntity(
                         effectiveId,
@@ -308,7 +365,8 @@ public class SandboxExecutionGuard {
             return;
         }
         long pid = player.getPlayerId();
-        if (cn.game.core.guard.MailboxExecutionScope.currentEntityId() == null) {
+        Long currentEntityId = cn.game.core.guard.MailboxExecutionScope.currentEntityId();
+        if (currentEntityId == null || currentEntityId.longValue() != pid) {
             cn.game.core.guard.MailboxExecutionScope.runWithEntity(pid, () -> releaseSandboxPlayerInternal(player, pid));
             return;
         }
@@ -318,6 +376,7 @@ public class SandboxExecutionGuard {
     private static void releaseSandboxPlayerInternal(Player player, long pid) {
         enableConditionBypass(pid, false);
         unregisterLiveClusterRouting(pid);
+        cleanupSandboxGuilds(player, pid);
         cn.game.core.guard.ArchitectureInvariantError firstInvariant = null;
         try {
             if (player.getGameClient() != null) {

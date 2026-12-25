@@ -1789,6 +1789,13 @@ public class ArchitectureGuardSuiteTest {
 				code.aload(0).invokespecial(baseModuleDesc, "<init>", MethodTypeDesc.of(ConstantDescs.CD_void)).return_();
 			});
 		}));
+		ClassDesc r13CrossMgr = ClassDesc.of("cn.game.games.net.cross.sample.R13CrossSingletonManager");
+		r13.put("cn/game/games/net/cross/sample/R13CrossSingletonManager", CF.build(r13CrossMgr, cb -> {
+			cb.withFlags(ClassFile.ACC_PUBLIC);
+			cb.withSuperclass(objectDesc);
+			cb.withMethodBody("getInstance", MethodTypeDesc.of(r13CrossMgr), ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC,
+					code -> code.aconst_null().areturn());
+		}));
 		r13.put("cn/game/games/net/game/module/sample/R13MemberExempt", CF.build(r13MemberExempt, cb -> {
 			cb.withFlags(ClassFile.ACC_PUBLIC);
 			cb.withSuperclass(objectDesc);
@@ -1796,8 +1803,11 @@ public class ArchitectureGuardSuiteTest {
 				mb.with(RuntimeVisibleAnnotationsAttribute.of(Annotation.of(
 						ClassDesc.of("cn.game.core.guard.ArchitectureGuardExempt"),
 						AnnotationElement.ofArray("rules", AnnotationValue.ofString("ARCH_CROSS_BOUNDARY")),
-						AnnotationElement.ofString("reason", "测试方法级声明跨服边界豁免应被直接拒绝"))));
-				mb.withCode(code -> code.return_());
+						AnnotationElement.ofString("reason", "测试方法级声明跨服边界豁免应精确放行标注方法"))));
+				mb.withCode(code -> code.invokestatic(r13CrossMgr, "getInstance", MethodTypeDesc.of(r13CrossMgr)).pop().return_());
+			});
+			cb.withMethod("bad2", MethodTypeDesc.of(ConstantDescs.CD_void), ClassFile.ACC_PUBLIC, mb -> {
+				mb.withCode(code -> code.invokestatic(r13CrossMgr, "getInstance", MethodTypeDesc.of(r13CrossMgr)).pop().return_());
 			});
 		}));
 
@@ -1818,10 +1828,16 @@ public class ArchitectureGuardSuiteTest {
 		Assertions.assertTrue(hasRuleTarget(r13Violations, GuardRuleId.ARCH_PERSISTENCE_WIRING,
 				"cn.game.games.net.game.module.sample.R13NonFinalTlModule", "NON_PRIVATE_MODULE_FIELD", "tl"),
 				"非 final protected ThreadLocal 必须被 ARCH_PERSISTENCE_WIRING 检出");
-		// 方法级 ARCH_CROSS_BOUNDARY 豁免现已正式支持（仅豁免被标注的成员，不放行同类的其他方法）
+		// 方法级 ARCH_CROSS_BOUNDARY 豁免：不得产生任何 INVALID_EXEMPT，仅放行 bad()V，未标注的 bad2()V 仍必须拦截
 		Assertions.assertFalse(hasRuleTarget(r13Violations, GuardRuleId.ARCH_FORBIDDEN_API,
-				"cn.game.games.net.game.module.sample.R13MemberExempt", "INVALID_EXEMPT:memberScopeUnsupported", ""),
-				"成员级 ARCH_CROSS_BOUNDARY 豁免在成员级扫描下必须合法有效");
+				"cn.game.games.net.game.module.sample.R13MemberExempt", "INVALID_EXEMPT", ""),
+				"合法成员级 ARCH_CROSS_BOUNDARY 豁免不得产生任何 INVALID_EXEMPT");
+		Assertions.assertFalse(hasRuleMemberTarget(r13Violations, GuardRuleId.ARCH_CROSS_BOUNDARY,
+				"cn.game.games.net.game.module.sample.R13MemberExempt", "bad()V", "R13CrossSingletonManager"),
+				"标注合法成员级豁免的 bad()V 必须放行 ARCH_CROSS_BOUNDARY");
+		Assertions.assertTrue(hasRuleMemberTarget(r13Violations, GuardRuleId.ARCH_CROSS_BOUNDARY,
+				"cn.game.games.net.game.module.sample.R13MemberExempt", "bad2()V", "R13CrossSingletonManager"),
+				"同一类未标注豁免的 bad2()V 仍必须被 ARCH_CROSS_BOUNDARY 拦截");
 		// Round 14 #2: 抽象父类可变字段必须按声明父类去重检出（不在子类重复报告）
 		Map<String, byte[]> r14Parent = new LinkedHashMap<>();
 		ClassDesc absMgr = ClassDesc.of("cn.game.games.net.game.manager.sample.R14AbstractManager");
@@ -2012,6 +2028,117 @@ public class ArchitectureGuardSuiteTest {
 		} catch (java.io.IOException e) {
 			throw new RuntimeException("创建 Round 17 临时基线测试文件失败", e);
 		}
+
+		// Round 18 & 19: 8 个缺失可变容器接口(S-1)、跨服 enum 单例/注解/Holder(S-2)、非 final/非 long serialVersionUID(S-3) 与 5 个原子数组/版本引用静态类型
+		Map<String, byte[]> r19 = new LinkedHashMap<>();
+		ClassDesc r19CrossNavMap = ClassDesc.of("cn.game.games.net.cross.sample.R19CrossNavMapDto");
+		ClassDesc r19CrossAtomicArr = ClassDesc.of("cn.game.games.net.cross.sample.R19CrossAtomicArrayDto");
+		ClassDesc r19CrossServiceEnum = ClassDesc.of("cn.game.games.net.cross.sample.R19CrossServiceEnum");
+		ClassDesc r19CrossGetterEnum = ClassDesc.of("cn.game.games.net.cross.sample.R19CrossGetterEnum");
+		ClassDesc r19CrossPlainEnum = ClassDesc.of("cn.game.games.net.cross.sample.R19CrossPlainEnum");
+		ClassDesc r19GameCaller = ClassDesc.of("cn.game.games.net.game.module.sample.R19CrossCaller");
+		ClassDesc r19SerialSingleton = ClassDesc.of("cn.game.games.net.game.manager.sample.R19SerialUidManager");
+		ClassDesc r19PubNavMod = ClassDesc.of("cn.game.games.net.game.module.sample.R19PublicNavMapModule");
+		r19.put("cn/game/games/net/cross/sample/R19CrossNavMapDto", CF.build(r19CrossNavMap, cb -> {
+			cb.withFlags(ClassFile.ACC_PUBLIC);
+			cb.withSuperclass(objectDesc);
+			cb.withField("STATE", ClassDesc.of("java.util.NavigableMap"),
+					ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC | ClassFile.ACC_FINAL);
+		}));
+		r19.put("cn/game/games/net/cross/sample/R19CrossAtomicArrayDto", CF.build(r19CrossAtomicArr, cb -> {
+			cb.withFlags(ClassFile.ACC_PUBLIC);
+			cb.withSuperclass(objectDesc);
+			cb.withField("ARR", ClassDesc.of("java.util.concurrent.atomic.AtomicIntegerArray"),
+					ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC | ClassFile.ACC_FINAL);
+		}));
+		r19.put("cn/game/games/net/cross/sample/R19CrossServiceEnum", CF.build(r19CrossServiceEnum, cb -> {
+			cb.withFlags(ClassFile.ACC_PUBLIC | ClassFile.ACC_FINAL | ClassFile.ACC_ENUM);
+			cb.withSuperclass(ClassDesc.of("java.lang.Enum"));
+			cb.with(RuntimeVisibleAnnotationsAttribute.of(Annotation.of(ClassDesc.of("org.springframework.stereotype.Service"))));
+			cb.withField("INSTANCE", r19CrossServiceEnum,
+					ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC | ClassFile.ACC_FINAL | ClassFile.ACC_ENUM);
+		}));
+		r19.put("cn/game/games/net/cross/sample/R19CrossGetterEnum", CF.build(r19CrossGetterEnum, cb -> {
+			cb.withFlags(ClassFile.ACC_PUBLIC | ClassFile.ACC_FINAL | ClassFile.ACC_ENUM);
+			cb.withSuperclass(ClassDesc.of("java.lang.Enum"));
+			cb.withField("A", r19CrossGetterEnum,
+					ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC | ClassFile.ACC_FINAL | ClassFile.ACC_ENUM);
+			cb.withMethodBody("getInstance", MethodTypeDesc.of(r19CrossGetterEnum),
+					ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC, code -> code.aconst_null().areturn());
+		}));
+		r19.put("cn/game/games/net/cross/sample/R19CrossPlainEnum", CF.build(r19CrossPlainEnum, cb -> {
+			cb.withFlags(ClassFile.ACC_PUBLIC | ClassFile.ACC_FINAL | ClassFile.ACC_ENUM);
+			cb.withSuperclass(ClassDesc.of("java.lang.Enum"));
+			cb.withField("NORMAL", r19CrossPlainEnum,
+					ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC | ClassFile.ACC_FINAL | ClassFile.ACC_ENUM);
+		}));
+		r19.put("cn/game/games/net/game/module/sample/R19CrossCaller", CF.build(r19GameCaller, cb -> {
+			cb.withFlags(ClassFile.ACC_PUBLIC);
+			cb.withSuperclass(objectDesc);
+			cb.withMethodBody("useNavMap", MethodTypeDesc.of(ConstantDescs.CD_void), ClassFile.ACC_PUBLIC, code ->
+					code.getstatic(r19CrossNavMap, "STATE", ClassDesc.of("java.util.NavigableMap")).pop().return_());
+			cb.withMethodBody("useAtomicArr", MethodTypeDesc.of(ConstantDescs.CD_void), ClassFile.ACC_PUBLIC, code ->
+					code.getstatic(r19CrossAtomicArr, "ARR", ClassDesc.of("java.util.concurrent.atomic.AtomicIntegerArray")).pop().return_());
+			cb.withMethodBody("useServiceEnum", MethodTypeDesc.of(ConstantDescs.CD_void), ClassFile.ACC_PUBLIC, code ->
+					code.getstatic(r19CrossServiceEnum, "INSTANCE", r19CrossServiceEnum).pop().return_());
+			cb.withMethodBody("useGetterEnum", MethodTypeDesc.of(ConstantDescs.CD_void), ClassFile.ACC_PUBLIC, code ->
+					code.invokestatic(r19CrossGetterEnum, "getInstance", MethodTypeDesc.of(r19CrossGetterEnum)).pop().return_());
+			cb.withMethodBody("usePlainEnum", MethodTypeDesc.of(ConstantDescs.CD_void), ClassFile.ACC_PUBLIC, code ->
+					code.getstatic(r19CrossPlainEnum, "NORMAL", r19CrossPlainEnum).pop().return_());
+		}));
+		r19.put("cn/game/games/net/game/manager/sample/R19SerialUidManager", CF.build(r19SerialSingleton, cb -> {
+			cb.withFlags(ClassFile.ACC_PUBLIC);
+			cb.withSuperclass(objectDesc);
+			cb.withField("serialVersionUID", ConstantDescs.CD_long, ClassFile.ACC_PRIVATE | ClassFile.ACC_STATIC);
+			cb.withMethodBody("getInstance", MethodTypeDesc.of(r19SerialSingleton),
+					ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC, code -> code.aconst_null().areturn());
+		}));
+		r19.put("cn/game/games/net/game/module/sample/R19PublicNavMapModule", CF.build(r19PubNavMod, cb -> {
+			cb.withFlags(ClassFile.ACC_PUBLIC);
+			cb.withSuperclass(baseModuleDesc);
+			cb.withField("navMap", ClassDesc.of("java.util.NavigableMap"), ClassFile.ACC_PUBLIC | ClassFile.ACC_FINAL);
+			cb.withMethodBody("<init>", MethodTypeDesc.of(ConstantDescs.CD_void), ClassFile.ACC_PUBLIC, code ->
+					code.aload(0).invokespecial(baseModuleDesc, "<init>", MethodTypeDesc.of(ConstantDescs.CD_void)).return_());
+		}));
+		List<ArchViolation> r19Violations = ArchitectureBytecodeScanner.scanInMemory(r19, Map.of());
+		Assertions.assertTrue(hasRuleMemberTarget(r19Violations, GuardRuleId.ARCH_CROSS_BOUNDARY,
+				"cn.game.games.net.game.module.sample.R19CrossCaller", "useNavMap()V", "R19CrossNavMapDto"),
+				"跨服 static final NavigableMap 不得绕过 ARCH_CROSS_BOUNDARY");
+		Assertions.assertTrue(hasRuleMemberTarget(r19Violations, GuardRuleId.ARCH_CROSS_BOUNDARY,
+				"cn.game.games.net.game.module.sample.R19CrossCaller", "useAtomicArr()V", "R19CrossAtomicArrayDto"),
+				"跨服 static final AtomicIntegerArray 不得绕过 ARCH_CROSS_BOUNDARY");
+		Assertions.assertTrue(hasRuleMemberTarget(r19Violations, GuardRuleId.ARCH_CROSS_BOUNDARY,
+				"cn.game.games.net.game.module.sample.R19CrossCaller", "useServiceEnum()V", "R19CrossServiceEnum"),
+				"标注 @Service 的跨服 enum 不得绕过 ARCH_CROSS_BOUNDARY");
+		Assertions.assertTrue(hasRuleMemberTarget(r19Violations, GuardRuleId.ARCH_CROSS_BOUNDARY,
+				"cn.game.games.net.game.module.sample.R19CrossCaller", "useGetterEnum()V", "R19CrossGetterEnum"),
+				"带 getInstance() 单例工厂的跨服 enum 不得绕过 ARCH_CROSS_BOUNDARY");
+		Assertions.assertFalse(hasRuleMemberTarget(r19Violations, GuardRuleId.ARCH_CROSS_BOUNDARY,
+				"cn.game.games.net.game.module.sample.R19CrossCaller", "usePlainEnum()V", "R19CrossPlainEnum"),
+				"纯无状态跨服枚举常量必须合法放行");
+		Assertions.assertTrue(hasRuleMemberTarget(r19Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+				"cn.game.games.net.game.manager.sample.R19SerialUidManager", "serialVersionUID:J", "serialVersionUID"),
+				"非 final 的 serialVersionUID 不得绕过 ARCH_STATELESS_SINGLETON");
+		Assertions.assertTrue(hasRuleMemberTarget(r19Violations, GuardRuleId.ARCH_PERSISTENCE_WIRING,
+				"cn.game.games.net.game.module.sample.R19PublicNavMapModule", "navMap:", "NON_PRIVATE_MODULE_FIELD"),
+				"模块 public final NavigableMap 字段必须命中 NON_PRIVATE_MODULE_FIELD");
+	}
+
+	private static boolean hasRuleMemberTarget(
+			List<ArchViolation> violations,
+			GuardRuleId ruleId,
+			String ownerClass,
+			String memberSubstr,
+			String targetSubstr) {
+		for (ArchViolation v : violations) {
+			if (v.ruleId() == ruleId
+					&& v.ownerClass().equals(ownerClass)
+					&& (memberSubstr.isEmpty() || v.memberSignature().contains(memberSubstr))
+					&& (targetSubstr.isEmpty() || v.targetSymbol().contains(targetSubstr))) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	private static boolean hasRuleTarget(
@@ -2041,15 +2168,14 @@ public class ArchitectureGuardSuiteTest {
 	}
 
 	private static Path resolveRepoRoot() {
-		Path cwd = Path.of(".").toAbsolutePath().normalize();
-		if (Files.isDirectory(cwd.resolve("game")) && Files.isDirectory(cwd.resolve("core"))) {
-			return cwd;
+		Path cursor = Path.of(".").toAbsolutePath().normalize();
+		while (cursor != null) {
+			if (Files.isDirectory(cursor.resolve("game")) && Files.isDirectory(cursor.resolve("core"))) {
+				return cursor;
+			}
+			cursor = cursor.getParent();
 		}
-		Path parent = cwd.getParent();
-		if (parent != null && Files.isDirectory(parent.resolve("game"))) {
-			return parent;
-		}
-		return cwd;
+		return Path.of(".").toAbsolutePath().normalize();
 	}
 
 	private static String sha256Hex(byte[] bytes) throws Exception {

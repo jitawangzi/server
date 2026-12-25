@@ -352,8 +352,11 @@ public final class HotUpdateInstrumentationBridge implements ClassRedefiner {
 			if (active.isEmpty()) {
 				CAPTURING_RAW_BYTECODE.remove();
 			}
-			// 退出当前目标类最外层原始字节码抓取且回调已触发或首次 retransform 已发起后，立即触发守卫重织
-			if (remaining <= 0 && retransformAttempted.get()) {
+			// 退出当前目标类最外层原始字节码抓取且回调已触发或首次 retransform 已进入可修改路径后，立即触发守卫重织；
+			// 若首次 retransform 因 UnmodifiableClassException 直接拒绝（未进入任何转换器），跳过冗余恢复重转换
+			if (remaining <= 0
+					&& retransformAttempted.get()
+					&& !(primary instanceof java.lang.instrument.UnmodifiableClassException)) {
 				java.util.function.Predicate<Class<?>> predicate = postCaptureRetransformPredicate;
 				if (predicate != null && predicate.test(targetClass)) {
 					try {

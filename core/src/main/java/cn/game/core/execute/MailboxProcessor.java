@@ -71,8 +71,8 @@ public class MailboxProcessor implements Runnable {
 		ErrorPolicy delayedRetryPolicy = null;
 
 		try (LogContext.Scope logScope = LogContext.pushPlayer(entityId)) {
-			// 生产/压测态跳过 ScopedValue 绑定与 Lambda 分配，保持零额外开销
-			if (MailboxExecutionScope.isActive()) {
+			// 生产/压测态且无残留绑定时跳过 ScopedValue 绑定与 Lambda 分配，保持零额外开销
+			if (MailboxExecutionScope.shouldBind()) {
 				delayedRetryPolicy = MailboxExecutionScope.callWithEntity(entityId, this::processMailboxTasks);
 			} else {
 				delayedRetryPolicy = processMailboxTasks();

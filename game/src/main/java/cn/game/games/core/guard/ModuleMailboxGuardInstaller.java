@@ -147,10 +147,10 @@ public final class ModuleMailboxGuardInstaller {
 							result.candidateCount, result.succeededCount, result.failedCount, wovenCount, moduleWovenCount, moduleFailureCount, moduleFailureClasses, otherFailureCount);
 					return false;
 				}
-				instrumented = true;
-				// 注册热更新抓取原始字节码后的守卫恢复回调，确保 targetClass 不会被永久覆盖为未织入字节码
+				// 先注册热更新抓取原始字节码后的守卫恢复回调再发布 volatile instrumented = true，消除两步间的并发竞态窗口
 				HotUpdateInstrumentationBridge.setPostCaptureRetransformPredicate(
 						clazz -> instrumented && clazz != null && isRetransformTargetClass(clazz));
+				instrumented = true;
 				if (result.failedCount > 0 || transformFailureCount > 0) {
 					log.warn("模块串行域字节码守卫安装完成（部分类重转换失败） succeeded={} failed={} candidates={} woven={} moduleFailures={} otherFailures={}",
 							result.succeededCount, result.failedCount, result.candidateCount, wovenCount, moduleFailureCount, otherFailureCount);

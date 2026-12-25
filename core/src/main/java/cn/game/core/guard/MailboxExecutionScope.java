@@ -29,6 +29,16 @@ public final class MailboxExecutionScope {
 				cn.game.core.base.ServerContext.getInstance().getRunMode()) != GuardEnforcementMode.DISABLED;
 	}
 
+	/**
+	 * 判断外层调用点是否需要进入 {@link MailboxExecutionScope}（非生产态，或运行期切回生产态时线程仍有残留绑定需显式解绑）。
+	 * 稳态 {@code PRODUCTION}/{@code PRESSURE} 下始终返回 {@code false}，保持零 Lambda 分配与零开销。
+	 *
+	 * @return true 表示需通过本类执行绑定或解绑
+	 */
+	public static boolean shouldBind() {
+		return isActive() || hasResidualBinding();
+	}
+
 	private static boolean hasResidualBinding() {
 		return CURRENT_ENTITY_ID.isBound() || ACTIVE_EXEMPTION.isBound();
 	}
@@ -108,7 +118,7 @@ public final class MailboxExecutionScope {
 	/**
 	 * 在指定框架豁免作用域内执行无返回值动作。
 	 *
-	 * @param reason 豁免原因；为 null 时直接执行
+	 * @param reason 豁免原因；为 null 时显式清除外层框架豁免（防止嵌套静默继承外层豁免）
 	 * @param action 待执行动作
 	 */
 	public static void runWithExemption(ExemptionReason reason, Runnable action) {
@@ -123,17 +133,13 @@ public final class MailboxExecutionScope {
 			}
 			return;
 		}
-		if (reason == null) {
-			action.run();
-			return;
-		}
 		ScopedValue.where(ACTIVE_EXEMPTION, reason).run(action);
 	}
 
 	/**
 	 * 在指定框架豁免作用域内执行有返回值动作。
 	 *
-	 * @param reason 豁免原因；为 null 时直接执行
+	 * @param reason 豁免原因；为 null 时显式清除外层框架豁免（防止嵌套静默继承外层豁免）
 	 * @param action 待执行回调
 	 * @param <T> 返回值类型
 	 * @return 回调返回值
@@ -148,9 +154,6 @@ public final class MailboxExecutionScope {
 				return action.call();
 			}
 			return ScopedValue.where(CURRENT_ENTITY_ID, null).where(ACTIVE_EXEMPTION, null).call(action::call);
-		}
-		if (reason == null) {
-			return action.call();
 		}
 		return ScopedValue.where(ACTIVE_EXEMPTION, reason).call(action::call);
 	}

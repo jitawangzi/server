@@ -377,7 +377,7 @@ public class Player {
 
 	@SuppressWarnings("unchecked")
 	public void initPlayerModule() {
-		if (cn.game.core.guard.MailboxExecutionScope.isActive()) {
+		if (cn.game.core.guard.MailboxExecutionScope.shouldBind()) {
 			cn.game.core.guard.MailboxExecutionScope.runWithExemption(cn.game.core.guard.ExemptionReason.INIT_AND_LOAD,
 					this::initPlayerModuleInternal);
 		} else {
@@ -396,7 +396,7 @@ public class Player {
 	}
 
 	public void initModule(HashMap<String, BasePlayerModule> modulesFromDb) {
-		if (cn.game.core.guard.MailboxExecutionScope.isActive()) {
+		if (cn.game.core.guard.MailboxExecutionScope.shouldBind()) {
 			cn.game.core.guard.MailboxExecutionScope.runWithExemption(cn.game.core.guard.ExemptionReason.INIT_AND_LOAD,
 					() -> initModuleInternal(modulesFromDb));
 		} else {
@@ -430,7 +430,7 @@ public class Player {
 		}
 	}
 	public void initModuleCheck(HashMap<String, BasePlayerModule> modulesFromDb) {
-		if (cn.game.core.guard.MailboxExecutionScope.isActive()) {
+		if (cn.game.core.guard.MailboxExecutionScope.shouldBind()) {
 			cn.game.core.guard.MailboxExecutionScope.runWithExemption(cn.game.core.guard.ExemptionReason.INIT_AND_LOAD,
 					() -> initModuleCheckInternal(modulesFromDb));
 		} else {
@@ -536,7 +536,7 @@ public class Player {
 	}
 
 	public GmPlayerInfo toGmProto() {
-		if (!cn.game.core.guard.MailboxExecutionScope.isActive()) {
+		if (!cn.game.core.guard.MailboxExecutionScope.shouldBind()) {
 			return toGmProtoInternal();
 		}
 		try {

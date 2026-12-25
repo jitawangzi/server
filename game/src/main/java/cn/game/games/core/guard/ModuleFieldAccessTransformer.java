@@ -48,6 +48,8 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 	public static final String BASE_MODULE_INTERNAL = "cn/game/games/core/BasePlayerModule";
 	/** 运行时字节码织入与重转换统一扫描的业务包前缀 */
 	public static final String TARGET_PACKAGE_PREFIX_INTERNAL = "cn/game/games/";
+	/** 守卫钩子类内部名 */
+	private static final String GUARD_CLASS_INTERNAL = "cn/game/games/core/guard/ModuleFieldAccessGuard";
 	/** 守卫钩子类描述符 */
 	private static final ClassDesc GUARD_CLASS_DESC = ClassDesc.of("cn.game.games.core.guard.ModuleFieldAccessGuard");
 	/** 守卫钩子方法签名 (Object, String, String) -> void */
@@ -504,6 +506,12 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 		private final boolean[] modified;
 		/** 单方法内按 TypeKind 懒分配并复用的暂存局部槽位，避免大方法 maxLocals 线性膨胀 */
 		private final Map<TypeKind, Integer> tempSlotsByKind = new EnumMap<>(TypeKind.class);
+		/** 幂等防线：前一条有效字节码是否为本守卫的 beforeRead 调用 */
+		private boolean prevWasBeforeRead;
+		/** 幂等防线：前一条有效字节码是否为本守卫的 beforeWrite 调用 */
+		private boolean prevWasBeforeWrite;
+		/** 幂等防线：前两条有效字节码是否为 beforeWrite 紧接暂存值 loadLocal（PUTFIELD 织入序列） */
+		private boolean prevWasBeforeWriteThenLoad;
 
 		private FieldGuardCodeTransform(ClassLoader loader, boolean[] modified) {
 			this.loader = loader;
@@ -512,12 +520,25 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 
 		@Override
 		public void accept(CodeBuilder builder, CodeElement element) {
+			if (!(element instanceof java.lang.classfile.Instruction)) {
+				builder.with(element);
+				return;
+			}
+			boolean alreadyGuardedRead = prevWasBeforeRead;
+			boolean alreadyGuardedWrite = prevWasBeforeWriteThenLoad;
+			updateGuardHistory(element);
+
 			if (!(element instanceof FieldInstruction fieldInst)) {
 				builder.with(element);
 				return;
 			}
 			Opcode opcode = fieldInst.opcode();
 			if (opcode != Opcode.PUTFIELD && opcode != Opcode.GETFIELD) {
+				builder.with(element);
+				return;
+			}
+			if ((opcode == Opcode.GETFIELD && alreadyGuardedRead)
+					|| (opcode == Opcode.PUTFIELD && alreadyGuardedWrite)) {
 				builder.with(element);
 				return;
 			}
@@ -556,6 +577,25 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 				builder.with(fieldInst);
 			}
 			modified[0] = true;
+		}
+
+		private void updateGuardHistory(CodeElement element) {
+			boolean nextBeforeRead = false;
+			boolean nextBeforeWrite = false;
+			boolean nextBeforeWriteThenLoad = false;
+			if (element instanceof java.lang.classfile.instruction.InvokeInstruction invoke
+					&& invoke.opcode() == Opcode.INVOKESTATIC
+					&& GUARD_CLASS_INTERNAL.equals(invoke.owner().asInternalName())
+					&& GUARD_METHOD_DESC.descriptorString().equals(invoke.type().stringValue())) {
+				String mName = invoke.name().stringValue();
+				nextBeforeRead = "beforeRead".equals(mName);
+				nextBeforeWrite = "beforeWrite".equals(mName);
+			} else if (prevWasBeforeWrite && element instanceof java.lang.classfile.instruction.LoadInstruction) {
+				nextBeforeWriteThenLoad = true;
+			}
+			prevWasBeforeRead = nextBeforeRead;
+			prevWasBeforeWrite = nextBeforeWrite;
+			prevWasBeforeWriteThenLoad = nextBeforeWriteThenLoad;
 		}
 	}
 }

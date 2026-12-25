@@ -95,7 +95,7 @@ public class SimplePlayer implements Serializable {
 	 *            根据在线的player对象，构造实例
 	 */
 	public SimplePlayer(Player player) {
-		if (cn.game.core.guard.MailboxExecutionScope.isActive()) {
+		if (cn.game.core.guard.MailboxExecutionScope.shouldBind()) {
 			cn.game.core.guard.MailboxExecutionScope.runWithExemption(
 					cn.game.core.guard.ExemptionReason.SAVE_SNAPSHOT,
 					() -> fillFromPlayer(player));

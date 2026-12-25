@@ -181,6 +181,10 @@ public class PointRewardModule extends BasePlayerModule {
 		int[][] fixRewardStage = data.fixRewardStage;
 		int pointType = data.pointType;
 
+		// 阶段奖励配置缺失时与 addReward 保持同口径拒绝领奖，防止 canReward 返回 true 后 addReward 抛 IllegalArgumentException
+		if (randomRewardStage == null && fixRewardStage == null) {
+			return false;
+		}
 		List<Integer> activeRewardList = getActiveRewardList(type, subType);
 
 		// -1 表示一键领取所有满足条件的未领档位：须仅传单个 -1，且存在至少一个未越界、满足积分条件的未领档位
@@ -209,7 +213,11 @@ public class PointRewardModule extends BasePlayerModule {
 			}
 			return hasClaimable;
 		}
+		java.util.Set<Integer> seenIndices = new java.util.HashSet<>(index.length);
 		for (int ix : index) {
+			if (!seenIndices.add(ix)) {
+				return false;
+			}
 			if (ix < 0 || ix >= conditionStage.length) {
 				return false;
 			}

@@ -20,9 +20,22 @@ import org.springframework.util.ErrorHandler;
  */
 public class SchedulerService {
 	private static Logger log = LoggerFactory.getLogger(SchedulerService.class);
-	/** 保持 Spring 调度入口既有的异常记录策略，覆盖一次性任务的 Throwable。 */
-	private static final ErrorHandler SCHEDULE_ERROR_HANDLER =
-			t -> log.error("Unexpected error occurred in spring scheduled task: ", t);
+	/** 保持 Spring 调度入口既有的异常记录策略；非生产态命中架构不变量违背时透传重抛防止静默吞没。 */
+	private static final ErrorHandler SCHEDULE_ERROR_HANDLER = t -> {
+		cn.game.core.guard.ArchitectureInvariantError invariant =
+				cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
+		if (invariant != null) {
+			log.error("Spring scheduled task triggered ArchitectureInvariantError code={}",
+					invariant.getInvariantCode(), invariant);
+			if (cn.game.core.guard.GuardEnforcementMode.resolveWriteMode(
+					cn.game.core.base.ServerContext.getInstance().getRunMode())
+					!= cn.game.core.guard.GuardEnforcementMode.DISABLED) {
+				throw invariant;
+			}
+			return;
+		}
+		log.error("Unexpected error occurred in spring scheduled task: ", t);
+	};
 
 	private static final SchedulerService INSTANCE = new SchedulerService();
 	private final ThreadPoolTaskScheduler taskScheduler;
@@ -165,6 +178,18 @@ public class SchedulerService {
 			try {
 				task.run();
 			} catch (Exception e) {
+				cn.game.core.guard.ArchitectureInvariantError invariant =
+						cn.game.core.guard.ArchitectureInvariantError.findInChain(e);
+				if (invariant != null) {
+					log.error("Scheduled task wrapped ArchitectureInvariantError code={}",
+							invariant.getInvariantCode(), invariant);
+					if (cn.game.core.guard.GuardEnforcementMode.resolveWriteMode(
+							cn.game.core.base.ServerContext.getInstance().getRunMode())
+							!= cn.game.core.guard.GuardEnforcementMode.DISABLED) {
+						throw invariant;
+					}
+					return;
+				}
 				log.error("Error occurred while executing task: " + e.getMessage(), e);
 				// 可以在这里添加更多的错误处理逻辑，比如发送警报邮件等
 			}

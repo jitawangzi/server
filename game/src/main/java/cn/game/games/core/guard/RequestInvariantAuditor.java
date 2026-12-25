@@ -244,8 +244,9 @@ public final class RequestInvariantAuditor {
 			// 主链路（非事件衍生、非 Init）全部权威发奖统一计入未通知直接账本，由实际发出的 RewardPush/Response 自然抵扣，避免混用 notify=false/true 双重抵扣漏报
 			// 负数已在上一步通过 negativeHandler 统一裁决，此处传空回调避免 DEV 模式下重复打印无节流 warn
 			if (session.eventDispatchDepth == 0 && opType != OpType.Init) {
-				RewardLedgerNormalizer.accumulate(rewards, session.unnotifiedDirectLedger, (k, c) -> {
-				});
+				RewardLedgerNormalizer.accumulateWithExact(
+						rewards, session.unnotifiedDirectLedger, session.unnotifiedOverflowExact, (k, c) -> {
+						});
 			}
 		}
 	}
@@ -387,17 +388,19 @@ public final class RequestInvariantAuditor {
 				if (data != null && data.length > 0) {
 					Message errMsg = parseMessage(msgId, data);
 					if (errMsg != null && RewardLedgerNormalizer.hasAnyRewardInfoField(errMsg.getDescriptorForType())) {
-						Map<String, Long> errRewards = RewardLedgerNormalizer.extractFromMessage(
+						Map<String, Long> errRewards = new LinkedHashMap<>();
+						Map<String, BigInteger> errExact = new HashMap<>();
+						RewardLedgerNormalizer.extractFromMessageWithExact(
 								errMsg,
+								errRewards,
+								errExact,
 								(key, count) -> handleViolation(
 										session,
 										CODE_REWARD_NEGATIVE_COUNT,
 										"source=ERROR_RESPONSE, msg=" + HexUtil.toHexString(msgId)
 												+ ", errorCode=" + errorCode + ", rewardKey=" + key + ", count=" + count));
-						for (Map.Entry<String, Long> entry : errRewards.entrySet()) {
-							RewardLedgerNormalizer.mergeExact(
-									session.totalOutboundNotifiedLedger, session.outboundOverflowExact, entry.getKey(), entry.getValue());
-						}
+						RewardLedgerNormalizer.mergeAllExact(
+								session.totalOutboundNotifiedLedger, session.outboundOverflowExact, errRewards, errExact);
 					}
 				}
 				return;
@@ -408,50 +411,13 @@ public final class RequestInvariantAuditor {
 				return;
 			}
 			if (msgId == PbProtocol.RewardPush_55000501 || msgId == PbProtocol.RewardShowPush_55002501) {
-				if (data != null && data.length > 0) {
-					Message pushMsg = parseMessage(msgId, data);
-					if (pushMsg != null) {
-						Map<String, Long> pushed = RewardLedgerNormalizer.extractFromMessage(
-								pushMsg,
-								(key, count) -> handleViolation(
-										session,
-										CODE_REWARD_NEGATIVE_COUNT,
-										"source=REWARD_PUSH, msg=" + HexUtil.toHexString(msgId)
-												+ ", rewardKey=" + key + ", count=" + count));
-						// 推送奖励一律计入出站通知总额，拦截伪造推送或与 Response 双重发奖（使用精确溢出跟踪防钳制掩盖超发）
-						for (Map.Entry<String, Long> entry : pushed.entrySet()) {
-							RewardLedgerNormalizer.mergeExact(
-									session.totalOutboundNotifiedLedger, session.outboundOverflowExact, entry.getKey(), entry.getValue());
-						}
-						// 仅在事件传播深度为 0 时允许推送抵扣主链路账本，防止事件衍生推送掩盖主响应漏填
-						if (session.eventDispatchDepth == 0) {
-							RewardLedgerNormalizer.deduct(session.unnotifiedDirectLedger, pushed);
-						}
-					}
-				}
+				recordPushRewards(session, msgId, data, "REWARD_PUSH", HexUtil.toHexString(msgId), false);
 				return;
 			}
 			String msgName = PbProtocol.idNameMap != null ? PbProtocol.idNameMap.get(msgId) : null;
 			if (msgName != null && msgName.contains("Push_")) {
-				if (data != null && data.length > 0) {
-					Message pushMsg = parseMessage(msgId, data);
-					if (pushMsg != null && RewardLedgerNormalizer.hasAnyRewardInfoField(pushMsg.getDescriptorForType())) {
-						Map<String, Long> pushed = RewardLedgerNormalizer.extractFromMessage(
-								pushMsg,
-								(key, count) -> handleViolation(
-										session,
-										CODE_REWARD_NEGATIVE_COUNT,
-										"source=CUSTOM_PUSH, msg=" + msgName + "(" + HexUtil.toHexString(msgId) + ")"
-												+ ", rewardKey=" + key + ", count=" + count));
-						for (Map.Entry<String, Long> entry : pushed.entrySet()) {
-							RewardLedgerNormalizer.mergeExact(
-									session.totalOutboundNotifiedLedger, session.outboundOverflowExact, entry.getKey(), entry.getValue());
-						}
-						if (session.eventDispatchDepth == 0) {
-							RewardLedgerNormalizer.deduct(session.unnotifiedDirectLedger, pushed);
-						}
-					}
-				}
+				recordPushRewards(session, msgId, data, "CUSTOM_PUSH",
+						msgName + "(" + HexUtil.toHexString(msgId) + ")", true);
 				return;
 			}
 			if (msgName != null && msgName.contains("Response")) {
@@ -467,21 +433,60 @@ public final class RequestInvariantAuditor {
 					if (RewardLedgerNormalizer.hasAnyRewardInfoField(descriptor)) {
 						session.anyResponseHasRewardField = true;
 					}
-					Map<String, Long> respLedger = RewardLedgerNormalizer.extractFromMessage(
+					Map<String, Long> respLedger = new LinkedHashMap<>();
+					Map<String, BigInteger> respExact = new HashMap<>();
+					RewardLedgerNormalizer.extractFromMessageWithExact(
 							respMsg,
+							respLedger,
+							respExact,
 							(key, count) -> handleViolation(
 									session,
 									CODE_REWARD_NEGATIVE_COUNT,
 									"source=RESPONSE, msg=" + msgName + "(" + HexUtil.toHexString(msgId) + ")"
 											+ ", rewardKey=" + key + ", count=" + count));
-					for (Map.Entry<String, Long> entry : respLedger.entrySet()) {
-						session.responseRewardLedger.merge(
-								entry.getKey(), entry.getValue(), RewardLedgerNormalizer::saturatedSum);
-						RewardLedgerNormalizer.mergeExact(
-								session.totalOutboundNotifiedLedger, session.outboundOverflowExact, entry.getKey(), entry.getValue());
-					}
+					RewardLedgerNormalizer.mergeAllExact(
+							session.responseRewardLedger, session.responseOverflowExact, respLedger, respExact);
+					RewardLedgerNormalizer.mergeAllExact(
+							session.totalOutboundNotifiedLedger, session.outboundOverflowExact, respLedger, respExact);
 				}
 			}
+		}
+	}
+
+	private static void recordPushRewards(
+			RequestAuditSession session,
+			int msgId,
+			byte[] data,
+			String source,
+			String msgLabel,
+			boolean requireRewardFieldCheck) {
+		if (data == null || data.length == 0) {
+			return;
+		}
+		Message pushMsg = parseMessage(msgId, data);
+		if (pushMsg == null) {
+			return;
+		}
+		if (requireRewardFieldCheck && !RewardLedgerNormalizer.hasAnyRewardInfoField(pushMsg.getDescriptorForType())) {
+			return;
+		}
+		Map<String, Long> pushed = new LinkedHashMap<>();
+		Map<String, BigInteger> pushedExact = new HashMap<>();
+		RewardLedgerNormalizer.extractFromMessageWithExact(
+				pushMsg,
+				pushed,
+				pushedExact,
+				(key, count) -> handleViolation(
+						session,
+						CODE_REWARD_NEGATIVE_COUNT,
+						"source=" + source + ", msg=" + msgLabel + ", rewardKey=" + key + ", count=" + count));
+		// 推送奖励一律计入出站通知总额，拦截伪造推送或与 Response 双重发奖（使用精确溢出跟踪防钳制掩盖超发）
+		RewardLedgerNormalizer.mergeAllExact(
+				session.totalOutboundNotifiedLedger, session.outboundOverflowExact, pushed, pushedExact);
+		// 仅在事件传播深度为 0 时允许推送抵扣主链路账本，防止事件衍生推送掩盖主响应漏填
+		if (session.eventDispatchDepth == 0) {
+			RewardLedgerNormalizer.deductExact(
+					session.unnotifiedDirectLedger, session.unnotifiedOverflowExact, pushed, pushedExact);
 		}
 	}
 
@@ -709,13 +714,19 @@ public final class RequestInvariantAuditor {
 			return;
 		}
 		if (!session.unnotifiedDirectLedger.isEmpty() && session.anyResponseHasRewardField) {
-			Map<String, Long> omitted = new LinkedHashMap<>();
+			Map<String, String> omitted = new LinkedHashMap<>();
 			for (Map.Entry<String, Long> entry : session.unnotifiedDirectLedger.entrySet()) {
 				String key = entry.getKey();
 				long expected = entry.getValue() != null ? entry.getValue() : 0L;
 				long actualInResp = session.responseRewardLedger.getOrDefault(key, 0L);
-				if (actualInResp < expected) {
-					omitted.put(key, expected - actualInResp);
+				if (expected == Long.MAX_VALUE || actualInResp == Long.MAX_VALUE) {
+					BigInteger exactExpected = session.exactUnnotifiedOrDefault(key, expected);
+					BigInteger exactActual = session.exactResponseOrDefault(key, actualInResp);
+					if (exactActual.compareTo(exactExpected) < 0) {
+						omitted.put(key, exactExpected.subtract(exactActual).toString());
+					}
+				} else if (actualInResp < expected) {
+					omitted.put(key, Long.toString(expected - actualInResp));
 				}
 			}
 			if (!omitted.isEmpty()) {
@@ -876,8 +887,12 @@ public final class RequestInvariantAuditor {
 		private final Map<String, BigInteger> creditedOverflowExact = new HashMap<>();
 		/** 主链路未通过推送通知的直接奖励账本 */
 		private final Map<String, Long> unnotifiedDirectLedger = new LinkedHashMap<>();
+		/** 仅在未通知直接账本发生 long 上溢时记录精确 BigInteger 总量 */
+		private final Map<String, BigInteger> unnotifiedOverflowExact = new HashMap<>();
 		/** 业务回包响应中携带的奖励账本 */
 		private final Map<String, Long> responseRewardLedger = new LinkedHashMap<>();
+		/** 仅在业务回包响应账本发生 long 上溢时记录精确 BigInteger 总量 */
+		private final Map<String, BigInteger> responseOverflowExact = new HashMap<>();
 		/** 本次请求全部出站通知奖励总量（Response + RewardPush/RewardShowPush，用于防伪造推送与双重发奖） */
 		private final Map<String, Long> totalOutboundNotifiedLedger = new LinkedHashMap<>();
 		/** 仅在出站通知发生 long 上溢时记录精确 BigInteger 总量 */
@@ -945,6 +960,16 @@ public final class RequestInvariantAuditor {
 
 		private BigInteger exactOutboundOrDefault(String key, long fallback) {
 			BigInteger exact = outboundOverflowExact.get(key);
+			return exact != null ? exact : BigInteger.valueOf(fallback);
+		}
+
+		private BigInteger exactUnnotifiedOrDefault(String key, long fallback) {
+			BigInteger exact = unnotifiedOverflowExact.get(key);
+			return exact != null ? exact : BigInteger.valueOf(fallback);
+		}
+
+		private BigInteger exactResponseOrDefault(String key, long fallback) {
+			BigInteger exact = responseOverflowExact.get(key);
 			return exact != null ? exact : BigInteger.valueOf(fallback);
 		}
 	}

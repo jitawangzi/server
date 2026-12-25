@@ -3417,5 +3417,183 @@ public class RuntimeArchitectureGuardTest {
 		Assertions.assertEquals("<circular:AtomicReference>",
 				PersistenceAuditSnapshotter.toDeterministicSnapshot(selfCycle, 0, new java.util.IdentityHashMap<>()),
 				"AtomicReference 自环必须直接命中 <circular:AtomicReference>");
+
+		// 18) Round 18 & 19: shouldBind 外层残留解绑、runWithExemption(null) 清除外层豁免、Mapper 作用域公会旁路防跨表误拦、
+		//     跨实体作用域获取/释放沙盒玩家、unnotifiedDirectLedger BigInteger 溢出防漏填、@JsonIgnore(false)、
+		//     callWithInheritedSession 关闭会话隔离、GameClient.needProcess PRESSURE 跳过与 Transformer 幂等防双重插桩
+		{
+			RunMode prevMode = ServerContext.getInstance().getRunMode();
+			try {
+				switchRunMode(RunMode.PRODUCTION);
+				Assertions.assertFalse(MailboxExecutionScope.shouldBind(), "稳态 PRODUCTION 无残留绑定时 shouldBind 必须返回 false");
+			} finally {
+				switchRunMode(prevMode);
+			}
+			MailboxExecutionScope.runWithEntity(GUARD_TEST_PLAYER_ID + 16, () -> {
+				RunMode innerPrev = ServerContext.getInstance().getRunMode();
+				try {
+					switchRunMode(RunMode.PRODUCTION);
+					Assertions.assertTrue(MailboxExecutionScope.shouldBind(),
+							"运行期切回 PRODUCTION 且存在残留绑定时 shouldBind 必须返回 true 以驱动外层入口解绑");
+				} finally {
+					switchRunMode(innerPrev);
+				}
+			});
+			MailboxExecutionScope.runWithExemption(ExemptionReason.INIT_AND_LOAD, () -> {
+				Assertions.assertEquals(ExemptionReason.INIT_AND_LOAD, MailboxExecutionScope.currentExemption());
+				MailboxExecutionScope.runWithExemption(null, () ->
+						Assertions.assertNull(MailboxExecutionScope.currentExemption(),
+								"runWithExemption(null) 必须显式清除外层框架豁免而非静默继承"));
+			});
+		}
+
+		// I-1: 沙盒公会 ID 仅在公会 Mapper 下匹配，非公会 Mapper 不得跨表误旁路；释放沙盒玩家后自动清理
+		{
+			long r19Pid = GUARD_TEST_PLAYER_ID + 17;
+			long r19GuildId = 776655443L;
+			cn.game.games.cache.entity.GuildJoin gj = new cn.game.games.cache.entity.GuildJoin();
+			gj.setPlayerId(r19Pid);
+			gj.setGuildId(r19GuildId);
+			Assertions.assertTrue(SandboxExecutionGuard.shouldBypassDaoMethod(
+					cn.game.games.net.data.mapper.GuildJoinMapper.class, "insert", gj));
+			Assertions.assertTrue(SandboxExecutionGuard.shouldBypassDaoMethod(
+					cn.game.games.net.data.mapper.GuildDataMapper.class, "deleteByPrimaryKey", r19GuildId),
+					"公会 Mapper 必须按沙盒公会 ID 旁路");
+			Assertions.assertFalse(SandboxExecutionGuard.shouldBypassDaoMethod(
+					cn.game.games.net.data.mapper.MailMapper.class, "deleteByPrimaryKey", r19GuildId),
+					"非公会 Mapper 数值主键恰好等于沙盒公会 ID 时不得跨表误旁路");
+			Player r19Sandbox = SandboxExecutionGuard.acquireSandboxPlayer(r19Pid, 0x15);
+			try {
+				// I-2: 在其他玩家邮箱作用域内获取/释放沙盒玩家 B 必须正确重绑定而不触发跨实体误报
+				MailboxExecutionScope.runWithEntity(GUARD_TEST_PLAYER_ID + 999, () -> {
+					Player reacquired = SandboxExecutionGuard.acquireSandboxPlayer(r19Pid, 0x15);
+					Assertions.assertEquals(r19Pid, reacquired.getPlayerId());
+					SandboxExecutionGuard.releaseSandboxPlayer(reacquired);
+				});
+			} finally {
+				SandboxExecutionGuard.releaseSandboxPlayer(r19Sandbox);
+			}
+			Assertions.assertFalse(SandboxExecutionGuard.shouldBypassDaoMethod(
+					cn.game.games.net.data.mapper.GuildDataMapper.class, "deleteByPrimaryKey", r19GuildId),
+					"释放沙盒玩家后其关联的 SANDBOX_GUILD_IDS 必须被回收清理");
+		}
+
+		// I-3: unnotifiedDirectLedger 与 responseRewardLedger 突破 Long.MAX_VALUE 时仍须检出 REWARD_RESPONSE_OMITTED
+		{
+			Player overflowPlayer = SandboxExecutionGuard.acquireSandboxPlayer(GUARD_TEST_PLAYER_ID + 18, 0x15);
+			try {
+				IProtocol<?> dummyProto = new ProtobufProtocol(
+						PbProtocol.ShopItemListRequest_15000001, PlayerHeartbeatRequest_01000005.getDefaultInstance(), 1);
+				RequestInvariantAuditor.RequestAuditSession s =
+						RequestInvariantAuditor.beginRequest(new StaticOnlyExemptHandler(), overflowPlayer, dummyProto);
+				RequestInvariantAuditor.markInvokerEntered(true);
+				RewardInfo big1 = RewardInfo.newBuilder()
+						.setAsset(AssetInfo.newBuilder().setId(1).setCount(Long.MAX_VALUE).build()).build();
+				RewardInfo big2 = RewardInfo.newBuilder()
+						.setAsset(AssetInfo.newBuilder().setId(1).setCount(10L).build()).build();
+				RequestInvariantAuditor.recordCreditedRewards(overflowPlayer.getPlayerId(), List.of(big1, big2), OpType.None, false);
+				ItemUseResponse_0b000004 resp = ItemUseResponse_0b000004.newBuilder()
+						.addReward(big1)
+						.build();
+				RequestInvariantAuditor.recordOutboundPacket(
+						overflowPlayer.getPlayerId(), PbProtocol.ItemUseResponse_0b000004, 1, resp.toByteArray(), 0);
+				ArchitectureInvariantError omitErr = Assertions.assertThrows(ArchitectureInvariantError.class,
+						() -> RequestInvariantAuditor.endRequestAndVerify(s, null),
+						"入账 Long.MAX_VALUE+10 仅回包 Long.MAX_VALUE 必须通过精确 BigInteger 检出 REWARD_RESPONSE_OMITTED");
+				Assertions.assertEquals(RequestInvariantAuditor.CODE_REWARD_OMITTED, omitErr.getInvariantCode());
+			} finally {
+				SandboxExecutionGuard.releaseSandboxPlayer(overflowPlayer);
+			}
+		}
+
+		// I-5: @JsonIgnore(false) 不应被快照器误忽略
+		{
+			class JsonIgnoreFalsePojo {
+				@com.fasterxml.jackson.annotation.JsonIgnore(false)
+				final int kept = 42;
+				@com.fasterxml.jackson.annotation.JsonIgnore(true)
+				final int skipped = 99;
+			}
+			Object snap = PersistenceAuditSnapshotter.toDeterministicSnapshot(
+					new JsonIgnoreFalsePojo(), 1, new java.util.IdentityHashMap<>());
+			@SuppressWarnings("unchecked")
+			Map<String, Object> snapMap = (Map<String, Object>) snap;
+			Assertions.assertEquals(42L, snapMap.get("kept"), "@JsonIgnore(false) 字段必须保留采集");
+			Assertions.assertFalse(snapMap.containsKey("skipped"), "@JsonIgnore(true) 字段必须忽略");
+		}
+
+		// Round 18: callWithInheritedSession 遇已关闭会话须隔离并还原线程原有活跃会话；GameClient.needProcess 在 PRESSURE 跳过 ACTIVE_CAPTURE
+		{
+			Player p18 = SandboxExecutionGuard.acquireSandboxPlayer(GUARD_TEST_PLAYER_ID + 19, 0x15);
+			try {
+				IProtocol<?> dummyProto = new ProtobufProtocol(
+						PbProtocol.ShopItemListRequest_15000001, PlayerHeartbeatRequest_01000005.getDefaultInstance(), 1);
+				RequestInvariantAuditor.RequestAuditSession closedSession =
+						RequestInvariantAuditor.beginRequest(new StaticOnlyExemptHandler(), p18, dummyProto);
+				RequestInvariantAuditor.endRequestAndVerify(closedSession, null);
+				RequestInvariantAuditor.RequestAuditSession activeSession =
+						RequestInvariantAuditor.beginRequest(new StaticOnlyExemptHandler(), p18, dummyProto);
+				try {
+					RequestInvariantAuditor.RequestAuditSession seenInside =
+							RequestInvariantAuditor.callWithInheritedSession(closedSession, RequestInvariantAuditor::currentSession);
+					Assertions.assertNull(seenInside, "inherited 已关闭时 callWithInheritedSession 内不得透传当前线程的无关会话");
+					Assertions.assertSame(activeSession, RequestInvariantAuditor.currentSession(),
+							"callWithInheritedSession 退出后必须还原线程原有 ACTIVE_SESSION");
+				} finally {
+					RequestInvariantAuditor.endRequestAndVerify(activeSession, null);
+				}
+				RunMode prevMode = ServerContext.getInstance().getRunMode();
+				cn.game.games.net.game.gm.proto.ProtocolCaptureSession capture =
+						new cn.game.games.net.game.gm.proto.ProtocolCaptureSession(p18.getPlayerId(), p18.getGameClient(), false);
+				cn.game.games.net.client.GameClient.beginThreadLocalCapture(capture);
+				try {
+					p18.getGameClient().packetMaxCountPerSecond = 100;
+					p18.getGameClient().firstPacketTime = cn.game.util.DateUtil.currentTimeMillis();
+					IProtocol<?> hbProto = new ProtobufProtocol(
+							PbProtocol.PlayerHeartbeatRequest_01000005, PlayerHeartbeatRequest_01000005.getDefaultInstance(), 1);
+					Assertions.assertTrue(p18.getGameClient().needProcess(hbProto),
+							"TEST 模式下 ACTIVE_CAPTURE 应放行模拟协议");
+					switchRunMode(RunMode.PRESSURE);
+					Assertions.assertFalse(p18.getGameClient().needProcess(hbProto),
+							"PRESSURE 模式下 GameClient.needProcess 必须跳过 ACTIVE_CAPTURE 走常规限流");
+				} finally {
+					cn.game.games.net.client.GameClient.endThreadLocalCapture();
+					switchRunMode(prevMode);
+				}
+			} finally {
+				SandboxExecutionGuard.releaseSandboxPlayer(p18);
+			}
+		}
+
+		// R-5: SchedulerService 在非生产态不得吞掉 ArchitectureInvariantError（含包装在 RuntimeException 内）
+		{
+			java.util.concurrent.ScheduledFuture<?> fut = cn.game.core.task.SchedulerService.getInstance().scheduleTask(
+					() -> {
+						throw new RuntimeException(new ArchitectureInvariantError("SCHEDULER_INVARIANT_TEST", GUARD_TEST_PLAYER_ID, "test"));
+					}, 0, java.util.concurrent.TimeUnit.MILLISECONDS);
+			java.util.concurrent.ExecutionException execEx = Assertions.assertThrows(
+					java.util.concurrent.ExecutionException.class,
+					() -> fut.get(5, java.util.concurrent.TimeUnit.SECONDS),
+					"SchedulerService 在 TEST 模式下必须将 ArchitectureInvariantError 暴露给 Future.get()");
+			Assertions.assertNotNull(ArchitectureInvariantError.findInChain(execEx),
+					"ExecutionException 异常链必须保留原始 ArchitectureInvariantError");
+		}
+
+		// Transformer 幂等防双重插桩验证：对已织入字节码再次 transform 不得重复插入 beforeWrite/beforeRead
+		{
+			ModuleFieldAccessTransformer idempTransformer = new ModuleFieldAccessTransformer();
+			String internalName = GuardProbeModule.class.getName().replace('.', '/');
+			byte[] rawBytes;
+			try (java.io.InputStream in = GuardProbeModule.class.getClassLoader().getResourceAsStream(internalName + ".class")) {
+				Assertions.assertNotNull(in);
+				rawBytes = in.readAllBytes();
+			}
+			byte[] wovenOnce = idempTransformer.transform(
+					GuardProbeModule.class.getClassLoader(), internalName, null, null, rawBytes);
+			Assertions.assertNotNull(wovenOnce, "首次转换 GuardProbeModule 必须产出织入字节码");
+			byte[] wovenTwice = idempTransformer.transform(
+					GuardProbeModule.class.getClassLoader(), internalName, null, null, wovenOnce);
+			Assertions.assertNull(wovenTwice, "对已织入字节码重复调用 transform 必须幂等跳过返回 null");
+		}
 	}
 }

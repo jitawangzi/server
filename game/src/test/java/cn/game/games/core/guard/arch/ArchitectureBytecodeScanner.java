@@ -240,33 +240,33 @@ public final class ArchitectureBytecodeScanner {
 			"(Ljava/util/Locale;)V",
 			"(Ljava/util/TimeZone;Ljava/util/Locale;)V");
 
-	private static final Set<String> MUTABLE_ANY_CONTAINER_TYPES = Set.of(
-			"Ljava/util/Map;",
-			"Ljava/util/Set;",
-			"Ljava/util/List;",
-			"Ljava/util/Collection;",
-			"Ljava/util/Queue;",
-			"Ljava/util/Deque;",
-			"Ljava/util/HashMap;",
-			"Ljava/util/LinkedHashMap;",
-			"Ljava/util/TreeMap;",
-			"Ljava/util/WeakHashMap;",
-			"Ljava/util/IdentityHashMap;",
-			"Ljava/util/ArrayList;",
-			"Ljava/util/LinkedList;",
-			"Ljava/util/HashSet;",
-			"Ljava/util/LinkedHashSet;",
-			"Ljava/util/TreeSet;",
-			"Ljava/util/ArrayDeque;",
-			"Ljava/util/PriorityQueue;",
-			"Ljava/util/concurrent/ConcurrentHashMap;",
-			"Ljava/util/concurrent/ConcurrentMap;",
-			"Ljava/util/concurrent/CopyOnWriteArrayList;",
-			"Ljava/util/concurrent/CopyOnWriteArraySet;",
-			"Ljava/util/concurrent/ConcurrentLinkedQueue;",
-			"Ljava/util/concurrent/ConcurrentLinkedDeque;",
-			"Ljava/util/concurrent/ConcurrentSkipListMap;",
-			"Ljava/util/concurrent/ConcurrentSkipListSet;");
+	private static final Set<String> MUTABLE_ANY_CONTAINER_TYPES = buildMutableAnyContainerTypes();
+
+	private static Set<String> buildMutableAnyContainerTypes() {
+		Set<String> all = new HashSet<>(INTERFACE_CONTAINER_TYPES);
+		all.addAll(Set.of(
+				"Ljava/util/HashMap;",
+				"Ljava/util/LinkedHashMap;",
+				"Ljava/util/TreeMap;",
+				"Ljava/util/WeakHashMap;",
+				"Ljava/util/IdentityHashMap;",
+				"Ljava/util/ArrayList;",
+				"Ljava/util/LinkedList;",
+				"Ljava/util/HashSet;",
+				"Ljava/util/LinkedHashSet;",
+				"Ljava/util/TreeSet;",
+				"Ljava/util/ArrayDeque;",
+				"Ljava/util/PriorityQueue;",
+				"Ljava/util/concurrent/ConcurrentHashMap;",
+				"Ljava/util/concurrent/ConcurrentMap;",
+				"Ljava/util/concurrent/CopyOnWriteArrayList;",
+				"Ljava/util/concurrent/CopyOnWriteArraySet;",
+				"Ljava/util/concurrent/ConcurrentLinkedQueue;",
+				"Ljava/util/concurrent/ConcurrentLinkedDeque;",
+				"Ljava/util/concurrent/ConcurrentSkipListMap;",
+				"Ljava/util/concurrent/ConcurrentSkipListSet;"));
+		return Set.copyOf(all);
+	}
 
 	private static final Set<String> JSON_IGNORE_ANNOTATIONS = Set.of(
 			"Lcom/fasterxml/jackson/annotation/JsonIgnore;");
@@ -529,6 +529,7 @@ public final class ArchitectureBytecodeScanner {
 				continue;
 			}
 			List<String> rules = new ArrayList<>();
+			boolean nonStringRuleElement = false;
 			String reason = "";
 			for (AnnotationElement elem : ann.elements()) {
 				String elemName = elem.name().stringValue();
@@ -536,6 +537,8 @@ public final class ArchitectureBytecodeScanner {
 					for (AnnotationValue v : arr.values()) {
 						if (v instanceof AnnotationValue.OfString s) {
 							rules.add(s.stringValue());
+						} else {
+							nonStringRuleElement = true;
 						}
 					}
 				} else if ("reason".equals(elemName) && elem.value() instanceof AnnotationValue.OfString s) {
@@ -543,7 +546,7 @@ public final class ArchitectureBytecodeScanner {
 				}
 			}
 			String trimmedReason = reason != null ? reason.trim() : "";
-			boolean badRules = rules.isEmpty() || rules.stream().anyMatch(r -> r == null || r.trim().isBlank());
+			boolean badRules = nonStringRuleElement || rules.isEmpty() || rules.stream().anyMatch(r -> r == null || r.trim().isBlank());
 			boolean unknownRule = !badRules && rules.stream().anyMatch(r -> !KNOWN_EXEMPT_RULES.contains(r.trim()));
 			boolean badReason = isWeakExemptReason(trimmedReason);
 			String allowKey = ownerClass + "|" + memberSig;
@@ -831,7 +834,7 @@ public final class ArchitectureBytecodeScanner {
 			}
 			boolean isStatic = (fieldFlags & ClassFile.ACC_STATIC) != 0;
 			if (isStatic) {
-				if (selfDesc.equals(fieldDesc) || "serialVersionUID".equals(fieldName)) {
+				if (selfDesc.equals(fieldDesc) || ("serialVersionUID".equals(fieldName) && isFinal && "J".equals(fieldDesc))) {
 					continue;
 				}
 				String memberSig = fieldName + ":" + fieldDesc;
@@ -1345,9 +1348,21 @@ public final class ArchitectureBytecodeScanner {
 			ClassModel model,
 			String internalName,
 			Map<String, List<ClassModel>> nestedByOuter) {
+		return hasSelfTypedStaticFieldOrHolder(model, internalName, nestedByOuter, false);
+	}
+
+	private static boolean hasSelfTypedStaticFieldOrHolder(
+			ClassModel model,
+			String internalName,
+			Map<String, List<ClassModel>> nestedByOuter,
+			boolean skipEnumConstants) {
 		String selfDesc = "L" + internalName + ";";
 		for (FieldModel field : model.fields()) {
-			if ((field.flags().flagsMask() & ClassFile.ACC_STATIC) != 0
+			int fFlags = field.flags().flagsMask();
+			if (skipEnumConstants && (fFlags & ClassFile.ACC_ENUM) != 0) {
+				continue;
+			}
+			if ((fFlags & ClassFile.ACC_STATIC) != 0
 					&& selfDesc.equals(field.fieldType().stringValue())) {
 				return true;
 			}
@@ -1675,7 +1690,16 @@ public final class ArchitectureBytecodeScanner {
 			return !hasMutableStaticStateInInterfaceHierarchy(targetInternal, index);
 		}
 		if ((flags & ClassFile.ACC_ENUM) != 0) {
+			if (hasAnyAnnotation(target.findAttribute(Attributes.runtimeVisibleAnnotations()), SPRING_SINGLETON_ANNOTATIONS)) {
+				return false;
+			}
 			if (hasMutableEnumOrStaticState(target)) {
+				return false;
+			}
+			if (hasSelfTypedStaticFieldOrHolder(target, targetInternal, nestedByOuter, true)) {
+				return false;
+			}
+			if (hasZeroArgStaticSingletonGetter(target, targetInternal)) {
 				return false;
 			}
 			for (ClassEntry iface : target.interfaces()) {

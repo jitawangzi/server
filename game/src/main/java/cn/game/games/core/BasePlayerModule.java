@@ -68,7 +68,7 @@ public abstract class BasePlayerModule implements Comparable<BasePlayerModule>, 
 
 	public final void initDefault(Player player) {
 		if (!this.initial) {
-			if (cn.game.core.guard.MailboxExecutionScope.isActive()) {
+			if (cn.game.core.guard.MailboxExecutionScope.shouldBind()) {
 				cn.game.core.guard.MailboxExecutionScope.runWithExemption(cn.game.core.guard.ExemptionReason.INIT_AND_LOAD,
 						() -> initDefaultInternal(player));
 			} else {
@@ -149,7 +149,7 @@ public abstract class BasePlayerModule implements Comparable<BasePlayerModule>, 
 	}
 
 	public final void loadFromDb(ListIterator<?> iterator) {
-		if (cn.game.core.guard.MailboxExecutionScope.isActive()) {
+		if (cn.game.core.guard.MailboxExecutionScope.shouldBind()) {
 			cn.game.core.guard.MailboxExecutionScope.runWithExemption(cn.game.core.guard.ExemptionReason.INIT_AND_LOAD,
 					() -> loadFromDbInternal(iterator));
 		} else {
