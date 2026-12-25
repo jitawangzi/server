@@ -90,6 +90,12 @@ public class DAO {
 		try {
 			return blockingCode.call();
 		} catch (Exception e) {
+			cn.game.core.guard.ArchitectureInvariantError invariant =
+					cn.game.core.guard.ArchitectureInvariantError.findInChain(e);
+			if (invariant != null) {
+				log.error("DAO.executeSync 捕获架构不变量违背 code={}", invariant.getInvariantCode(), invariant);
+				throw invariant;
+			}
 			log.error("Error executing blocking code", e);
 			throw new RuntimeException("Error executing blocking code", e);
 		}
@@ -186,7 +192,7 @@ public class DAO {
 		long end = System.currentTimeMillis();
 		if (end - start > 100) {
 			log.warn("Slow DB operation: mapperClass[{}]method[{}]args[{}] took {} ms", mapperClass.getSimpleName(), method,
-					args.getClass().getName(), (end - start));
+					args != null ? args.getClass().getName() : "null", (end - start));
 		}
 		return (T) result;
 	}

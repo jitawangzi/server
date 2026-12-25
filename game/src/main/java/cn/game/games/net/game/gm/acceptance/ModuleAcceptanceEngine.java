@@ -243,8 +243,7 @@ public class ModuleAcceptanceEngine {
             return executeSuiteWithContext(suite, moduleId, effectiveMode, caseId, maxMatrixRows, sandboxPlayer, topology, missingTypes);
         } finally {
             if (sandboxPlayer != null) {
-                SandboxExecutionGuard.enableConditionBypass(sandboxPlayer.getPlayerId(), false);
-                SandboxExecutionGuard.unregisterLiveClusterRouting(sandboxPlayer.getPlayerId());
+                SandboxExecutionGuard.releaseSandboxPlayer(sandboxPlayer);
             }
             SandboxExecutionGuard.setSandboxThreadMuted(prevMuted);
         }

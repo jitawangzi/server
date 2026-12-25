@@ -88,6 +88,15 @@ public class PointRewardModule extends BasePlayerModule {
 	 * @return
 	 */
 	public ResultObject<List<RewardInfo>> addReward(PointRewardType type, int subType, long count, boolean isLocalPoint, int... index) {
+		// 先于 canReward 校验非 -1 请求索引是否重复，保留 repeat_request 业务错误码且避免半截发奖
+		if (index != null && index.length > 1 && index[0] != -1) {
+			java.util.Set<Integer> seenIndices = new java.util.HashSet<>(index.length);
+			for (int ix : index) {
+				if (!seenIndices.add(ix)) {
+					return ResultObject.fail(ErrorMsgEnum.repeat_request.getId());
+				}
+			}
+		}
 
 		if (!canReward(type, subType, count, isLocalPoint, index)) {
 			return ResultObject.fail(ErrorMsgEnum.request_parameter_error.getId());
@@ -137,14 +146,6 @@ public class PointRewardModule extends BasePlayerModule {
 				}
 			}
 		} else {
-			// 先校验全部请求索引未重复，避免传入 [0, 0] 时先发第 1 次奖励再报 repeat_request 错误
-			java.util.Set<Integer> seenIndices = new java.util.HashSet<>(index.length);
-			for (int ix : index) {
-				if (!seenIndices.add(ix)) {
-					return ResultObject.fail(ErrorMsgEnum.repeat_request.getId());
-				}
-			}
-
 			for (int ix : index) {
 				List<RewardInfo> reward = null;
 				if (randomRewardStage != null) {

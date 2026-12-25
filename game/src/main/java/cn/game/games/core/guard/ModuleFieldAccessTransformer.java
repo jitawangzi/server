@@ -87,6 +87,8 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 	private volatile Thread installTrackingThread;
 	/** 本轮安装周期内真实完成字节码织入的 BasePlayerModule 子类集合（按类名去重防二分重转换重复计数） */
 	private final Set<String> installModuleWovenClasses = java.util.concurrent.ConcurrentHashMap.newKeySet();
+	/** 本轮安装周期内正常完成转换（含无业务字段合法跳过）的 BasePlayerModule 子类集合，防止无字段模块误触发全局熔断 */
+	private final Set<String> installModuleSucceededClasses = java.util.concurrent.ConcurrentHashMap.newKeySet();
 	/** 本轮安装周期内真实完成字节码织入的普通外部类集合 */
 	private final Set<String> installOtherWovenClasses = java.util.concurrent.ConcurrentHashMap.newKeySet();
 	/** 本轮安装周期内 BasePlayerModule 子类发生解析或织入异常的类集合 */
@@ -97,6 +99,7 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 	/** 开启本轮安装期真实织入/失败统计并清零集合 */
 	void beginInstallTracking() {
 		installModuleWovenClasses.clear();
+		installModuleSucceededClasses.clear();
 		installOtherWovenClasses.clear();
 		installModuleFailureClasses.clear();
 		installOtherFailureClasses.clear();
@@ -111,6 +114,11 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 	/** 获取本轮安装周期内真实织入的 BasePlayerModule 子类数 */
 	int getInstallModuleWovenCount() {
 		return installModuleWovenClasses.size();
+	}
+
+	/** 获取本轮安装周期内正常通过转换的 BasePlayerModule 子类数（含合法跳过无业务字段的模块） */
+	int getInstallModuleSucceededCount() {
+		return installModuleSucceededClasses.size();
 	}
 
 	/** 获取本轮安装周期内真实织入的普通外部类数 */
@@ -180,6 +188,9 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 			cacheParsedMeta(loader, className, model, classBeingRedefined != null);
 			isModuleSubclass = isBasePlayerModuleSubclass(loader, className);
 			if (!hasRelevantFieldAccess(loader, model, isModuleSubclass)) {
+				if (isTrackedThread && isModuleSubclass) {
+					installModuleSucceededClasses.add(className);
+				}
 				return null;
 			}
 			boolean[] modified = new boolean[] { false };
@@ -194,6 +205,9 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 						}
 					});
 			byte[] transformed = classFileFor(loader).transformClass(model, classTransform);
+			if (isTrackedThread && isModuleSubclass) {
+				installModuleSucceededClasses.add(className);
+			}
 			if (modified[0]) {
 				if (isTrackedThread) {
 					if (isModuleSubclass) {
@@ -521,6 +535,13 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 		@Override
 		public void accept(CodeBuilder builder, CodeElement element) {
 			if (!(element instanceof java.lang.classfile.Instruction)) {
+				// 遇到跳转目标标签或异常捕获边界时重置前序指令状态，防止跨基本块误判幂等跳过
+				if (element instanceof java.lang.classfile.instruction.LabelTarget
+						|| element instanceof java.lang.classfile.instruction.ExceptionCatch) {
+					prevWasBeforeRead = false;
+					prevWasBeforeWrite = false;
+					prevWasBeforeWriteThenLoad = false;
+				}
 				builder.with(element);
 				return;
 			}

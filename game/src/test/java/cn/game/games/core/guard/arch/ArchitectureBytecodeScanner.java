@@ -110,6 +110,7 @@ public final class ArchitectureBytecodeScanner {
 			"Ljava/util/AbstractSet;",
 			"Ljava/util/AbstractQueue;",
 			"Ljava/util/AbstractCollection;",
+			"Ljava/util/Dictionary;",
 			"Ljava/util/Hashtable;",
 			"Ljava/util/ArrayList;",
 			"Ljava/util/LinkedList;",
@@ -122,8 +123,20 @@ public final class ArchitectureBytecodeScanner {
 			"Ljava/util/Properties;",
 			"Ljava/util/Vector;",
 			"Ljava/util/Stack;",
+			"Ljava/text/DateFormat;",
 			"Ljava/text/SimpleDateFormat;",
+			"Ljava/text/NumberFormat;",
 			"Ljava/text/DecimalFormat;",
+			"Ljava/text/MessageFormat;",
+			"Ljava/text/ChoiceFormat;",
+			"Ljava/nio/Buffer;",
+			"Ljava/nio/ByteBuffer;",
+			"Ljava/nio/CharBuffer;",
+			"Ljava/nio/ShortBuffer;",
+			"Ljava/nio/IntBuffer;",
+			"Ljava/nio/LongBuffer;",
+			"Ljava/nio/FloatBuffer;",
+			"Ljava/nio/DoubleBuffer;",
 			"Ljava/util/Date;",
 			"Ljava/util/Calendar;",
 			"Ljava/util/GregorianCalendar;",
@@ -132,15 +145,21 @@ public final class ArchitectureBytecodeScanner {
 			"Lcom/google/common/collect/ArrayListMultimap;",
 			"Lcom/google/common/collect/HashMultimap;",
 			"Lcom/google/common/collect/LinkedHashMultimap;",
+			"Lcom/google/common/collect/LinkedListMultimap;",
 			"Lcom/google/common/collect/TreeMultimap;",
 			"Lcom/google/common/collect/HashMultiset;",
 			"Lcom/google/common/collect/LinkedHashMultiset;",
 			"Lcom/google/common/collect/TreeMultiset;",
 			"Lcom/google/common/collect/EnumMultiset;",
+			"Lcom/google/common/collect/SortedMultiset;",
 			"Lcom/google/common/collect/HashBiMap;",
 			"Lcom/google/common/collect/EnumHashBiMap;",
 			"Lcom/google/common/collect/HashBasedTable;",
 			"Lcom/google/common/collect/TreeBasedTable;",
+			"Lcom/google/common/collect/TreeRangeMap;",
+			"Lcom/google/common/collect/TreeRangeSet;",
+			"Lcom/google/common/collect/MinMaxPriorityQueue;",
+			"Lcom/google/common/collect/MutableClassToInstanceMap;",
 			"Lcom/google/common/collect/EvictingQueue;");
 
 	/** 常见容器接口描述符集合（需结合构造/静态初始化块判断实际赋予的实现类是否线程不安全） */
@@ -174,6 +193,7 @@ public final class ArchitectureBytecodeScanner {
 			"com/google/common/collect/Maps.newTreeMap",
 			"com/google/common/collect/Maps.newIdentityHashMap",
 			"com/google/common/collect/Maps.newEnumMap",
+			"com/google/common/collect/Maps.newWeakHashMap",
 			"com/google/common/collect/Lists.newArrayList",
 			"com/google/common/collect/Lists.newArrayListWithCapacity",
 			"com/google/common/collect/Lists.newArrayListWithExpectedSize",
@@ -184,15 +204,19 @@ public final class ArchitectureBytecodeScanner {
 			"com/google/common/collect/Sets.newLinkedHashSetWithExpectedSize",
 			"com/google/common/collect/Sets.newTreeSet",
 			"com/google/common/collect/Sets.newIdentityHashSet",
+			"com/google/common/collect/Sets.newEnumSet",
 			"com/google/common/collect/HashMultimap.create",
 			"com/google/common/collect/ArrayListMultimap.create",
 			"com/google/common/collect/LinkedHashMultimap.create",
+			"com/google/common/collect/LinkedListMultimap.create",
 			"com/google/common/collect/TreeMultimap.create",
 			"com/google/common/collect/HashBiMap.create",
 			"com/google/common/collect/EnumHashBiMap.create",
 			"com/google/common/collect/HashBasedTable.create",
 			"com/google/common/collect/TreeBasedTable.create",
 			"com/google/common/collect/EvictingQueue.create",
+			"com/google/common/collect/Queues.newArrayDeque",
+			"com/google/common/collect/Queues.newPriorityQueue",
 			"com/google/common/collect/HashMultiset.create",
 			"com/google/common/collect/LinkedHashMultiset.create",
 			"com/google/common/collect/TreeMultiset.create",
@@ -222,12 +246,15 @@ public final class ArchitectureBytecodeScanner {
 			"Ljava/util/concurrent/atomic/AtomicMarkableReference;",
 			"Ljava/util/concurrent/atomic/LongAdder;",
 			"Ljava/util/concurrent/atomic/DoubleAdder;",
+			"Ljava/util/concurrent/atomic/LongAccumulator;",
+			"Ljava/util/concurrent/atomic/DoubleAccumulator;",
 			"Lcom/google/common/collect/Multimap;",
 			"Lcom/google/common/collect/ListMultimap;",
 			"Lcom/google/common/collect/SetMultimap;",
 			"Lcom/google/common/collect/ArrayListMultimap;",
 			"Lcom/google/common/collect/HashMultimap;",
 			"Lcom/google/common/collect/LinkedHashMultimap;",
+			"Lcom/google/common/collect/LinkedListMultimap;",
 			"Lcom/google/common/collect/Table;",
 			"Lcom/google/common/collect/HashBasedTable;",
 			"Lcom/google/common/collect/BiMap;",
@@ -259,12 +286,23 @@ public final class ArchitectureBytecodeScanner {
 				"Ljava/util/PriorityQueue;",
 				"Ljava/util/concurrent/ConcurrentHashMap;",
 				"Ljava/util/concurrent/ConcurrentMap;",
+				"Ljava/util/concurrent/ConcurrentNavigableMap;",
 				"Ljava/util/concurrent/CopyOnWriteArrayList;",
 				"Ljava/util/concurrent/CopyOnWriteArraySet;",
 				"Ljava/util/concurrent/ConcurrentLinkedQueue;",
 				"Ljava/util/concurrent/ConcurrentLinkedDeque;",
 				"Ljava/util/concurrent/ConcurrentSkipListMap;",
-				"Ljava/util/concurrent/ConcurrentSkipListSet;"));
+				"Ljava/util/concurrent/ConcurrentSkipListSet;",
+				"Ljava/util/concurrent/BlockingQueue;",
+				"Ljava/util/concurrent/BlockingDeque;",
+				"Ljava/util/concurrent/TransferQueue;",
+				"Ljava/util/concurrent/LinkedBlockingQueue;",
+				"Ljava/util/concurrent/LinkedBlockingDeque;",
+				"Ljava/util/concurrent/ArrayBlockingQueue;",
+				"Ljava/util/concurrent/PriorityBlockingQueue;",
+				"Ljava/util/concurrent/DelayQueue;",
+				"Ljava/util/concurrent/SynchronousQueue;",
+				"Ljava/util/concurrent/LinkedTransferQueue;"));
 		return Set.copyOf(all);
 	}
 
@@ -299,6 +337,7 @@ public final class ArchitectureBytecodeScanner {
 			"java/time/LocalTime",
 			"java/time/ZonedDateTime",
 			"java/time/OffsetDateTime",
+			"java/time/OffsetTime",
 			"java/time/Year",
 			"java/time/YearMonth",
 			"java/time/MonthDay");
@@ -411,7 +450,10 @@ public final class ArchitectureBytecodeScanner {
 		for (Path classFile : classFiles) {
 			try {
 				ClassModel model = CLASS_FILE.parse(classFile);
-				index.put(model.thisClass().asInternalName(), model);
+				String internalName = model.thisClass().asInternalName();
+				if (index.putIfAbsent(internalName, model) != null) {
+					throw new IllegalStateException("静态架构门禁 Fail-Closed：扫描目录存在重复类定义: " + internalName + " (" + classFile + ")");
+				}
 			} catch (IOException | RuntimeException e) {
 				log.warn("解析字节码文件失败 file={}", classFile, e);
 				throw new IllegalStateException("解析字节码文件失败: " + classFile, e);
@@ -642,6 +684,15 @@ public final class ArchitectureBytecodeScanner {
 							}
 						}
 					}
+				} else if (elem instanceof java.lang.classfile.instruction.ConstantInstruction.LoadConstantInstruction lci
+						&& lci.constantValue() instanceof DirectMethodHandleDesc handle) {
+					String ownerDesc = handle.owner().descriptorString();
+					if (ownerDesc.startsWith("L") && ownerDesc.endsWith(";")) {
+						String targetOwner = ownerDesc.substring(1, ownerDesc.length() - 1);
+						checkForbiddenInvokeTarget(ownerClass, memberSig,
+								targetOwner, handle.methodName(), handle.lookupDescriptor(),
+								isDateUtil, isHotUpdateAgent, isRnd, isThreadInfra, isPlayerBusiness, index, violations);
+					}
 				}
 			}
 		}
@@ -743,6 +794,12 @@ public final class ArchitectureBytecodeScanner {
 			violations.add(new ArchViolation(
 					GuardRuleId.ARCH_FORBIDDEN_API, ownerClass, memberSig, target,
 					"禁止业务层调用 Stream/BaseStream.parallel()（隐式投递 ForkJoinPool.commonPool），请保持邮箱单线程顺序执行"));
+		} else if (!isThreadInfra
+				&& "java/util/Arrays".equals(targetOwner)
+				&& ("parallelSort".equals(name) || "parallelPrefix".equals(name) || "parallelSetAll".equals(name))) {
+			violations.add(new ArchViolation(
+					GuardRuleId.ARCH_FORBIDDEN_API, ownerClass, memberSig, target,
+					"禁止业务层调用 Arrays.parallelSort/parallelPrefix/parallelSetAll（隐式投递 ForkJoinPool.commonPool），请保持邮箱单线程顺序执行"));
 		} else if (!isThreadInfra
 				&& "java/util/concurrent/CompletableFuture".equals(targetOwner)
 				&& ("delayedExecutor".equals(name) || "orTimeout".equals(name) || "completeOnTimeout".equals(name))) {
@@ -1218,6 +1275,19 @@ public final class ArchitectureBytecodeScanner {
 						if (UNSAFE_CONTAINER_STATIC_FACTORIES.contains(owner + "." + name)) {
 							return true;
 						}
+						// 透传 Objects.requireNonNull(expr[, msg])，继续回溯第一个参数表达式的生产者
+						if ("java/util/Objects".equals(owner) && "requireNonNull".equals(name)) {
+							int argConsumer = j;
+							if ("(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/Object;".equals(desc)
+									|| "(Ljava/lang/Object;Ljava/util/function/Supplier;)Ljava/lang/Object;".equals(desc)) {
+								// 两参重载：栈顶是 message/supplier，前一条指令（或更早）才是待校验对象；直接跳过消息常量继续向前追踪
+								if (j - 1 >= 0 && !cfg.branchTargets().contains(j)) {
+									argConsumer = j - 1;
+								}
+							}
+							return isUnsafeContainerProducerAt(model, internalName, instructions, cfg, argConsumer,
+									isStaticMethod, index, visitedSlots, visitedMethods, visitedFields, visitedConsumers);
+						}
 					}
 					// 递归追踪同类私有或静态工厂方法（如 private final Map<K, V> cache = createCache();）
 					if (internalName.equals(owner)
@@ -1397,6 +1467,8 @@ public final class ArchitectureBytecodeScanner {
 			String name = method.methodName().stringValue();
 			if ("getInstance".equals(name) || "instance".equals(name) || "shared".equals(name)
 					|| "current".equals(name) || "of".equals(name)
+					|| "singleton".equals(name) || "defaultInstance".equals(name)
+					|| "acquire".equals(name) || "create".equals(name)
 					|| name.toLowerCase(Locale.ROOT).startsWith("get")) {
 				return true;
 			}
@@ -1681,68 +1753,114 @@ public final class ArchitectureBytecodeScanner {
 			String targetInternal,
 			Map<String, ClassModel> index,
 			Map<String, List<ClassModel>> nestedByOuter) {
-		ClassModel target = index.get(targetInternal);
-		if (target == null) {
-			return false;
-		}
-		int flags = target.flags().flagsMask();
-		if ((flags & ClassFile.ACC_INTERFACE) != 0) {
-			return !hasMutableStaticStateInInterfaceHierarchy(targetInternal, index);
-		}
-		if ((flags & ClassFile.ACC_ENUM) != 0) {
-			if (hasAnyAnnotation(target.findAttribute(Attributes.runtimeVisibleAnnotations()), SPRING_SINGLETON_ANNOTATIONS)) {
-				return false;
-			}
-			if (hasMutableEnumOrStaticState(target)) {
-				return false;
-			}
-			if (hasSelfTypedStaticFieldOrHolder(target, targetInternal, nestedByOuter, true)) {
-				return false;
-			}
-			if (hasZeroArgStaticSingletonGetter(target, targetInternal)) {
-				return false;
-			}
-			for (ClassEntry iface : target.interfaces()) {
-				if (hasMutableStaticStateInInterfaceHierarchy(iface.asInternalName(), index)) {
-					return false;
-				}
-			}
-			return true;
-		}
-		if (isHandlerType(targetInternal, index)) {
-			return false;
-		}
-		// 沿父类继承链及所实现父接口向上排查 Spring 单例注解、可变静态状态与自引用 Holder（含 Record，防 @Service record 或接口/子类套壳绕过跨服边界）
-		String cursor = targetInternal;
-		Set<String> visited = new HashSet<>();
-		while (cursor != null && !"java/lang/Object".equals(cursor) && !"java/lang/Record".equals(cursor) && visited.add(cursor)) {
-			ClassModel current = index.get(cursor);
-			if (current == null) {
-				break;
-			}
-			if (hasAnyAnnotation(current.findAttribute(Attributes.runtimeVisibleAnnotations()), SPRING_SINGLETON_ANNOTATIONS)) {
-				return false;
-			}
-			if (hasSelfTypedStaticFieldOrHolder(current, cursor, nestedByOuter)) {
-				return false;
-			}
-			if (hasMutableStaticState(current)) {
-				return false;
-			}
-			if (hasZeroArgStaticSingletonGetter(current, cursor)) {
-				return false;
-			}
-			for (ClassEntry iface : current.interfaces()) {
-				if (hasMutableStaticStateInInterfaceHierarchy(iface.asInternalName(), index)) {
-					return false;
-				}
-			}
-			cursor = current.superclass().map(ClassEntry::asInternalName).orElse(null);
-		}
-		return true;
+		return isAllowedCrossTarget(targetInternal, index, nestedByOuter, new HashSet<>());
 	}
 
-	private static boolean hasMutableStaticStateInInterfaceHierarchy(String interfaceInternal, Map<String, ClassModel> index) {
+	private static boolean isAllowedCrossTarget(
+			String targetInternal,
+			Map<String, ClassModel> index,
+			Map<String, List<ClassModel>> nestedByOuter,
+			Set<String> evalVisited) {
+		if (!evalVisited.add(targetInternal)) {
+			// 自引用或互相引用的类型在当前调用栈中视为暂不阻断，由外层静态字段/Holder 规则裁决防无限递归
+			return true;
+		}
+		try {
+			ClassModel target = index.get(targetInternal);
+			if (target == null) {
+				return false;
+			}
+			int flags = target.flags().flagsMask();
+			if ((flags & ClassFile.ACC_INTERFACE) != 0) {
+				if (hasAnyAnnotation(target.findAttribute(Attributes.runtimeVisibleAnnotations()), SPRING_SINGLETON_ANNOTATIONS)) {
+					return false;
+				}
+				if (hasSelfTypedStaticFieldOrHolder(target, targetInternal, nestedByOuter)) {
+					return false;
+				}
+				if (hasZeroArgStaticSingletonGetter(target, targetInternal)) {
+					return false;
+				}
+				return !hasDisallowedStaticStateInInterfaceHierarchy(targetInternal, index, nestedByOuter, evalVisited);
+			}
+			if ((flags & ClassFile.ACC_ENUM) != 0) {
+				if (hasAnyAnnotation(target.findAttribute(Attributes.runtimeVisibleAnnotations()), SPRING_SINGLETON_ANNOTATIONS)) {
+					return false;
+				}
+				if (hasMutableEnumOrStaticState(target, index, nestedByOuter, evalVisited)) {
+					return false;
+				}
+				if (hasSelfTypedStaticFieldOrHolder(target, targetInternal, nestedByOuter, true)) {
+					return false;
+				}
+				if (hasZeroArgStaticSingletonGetter(target, targetInternal)) {
+					return false;
+				}
+				// 检查枚举常量匿名子类（如 CrossEnum$1）上定义的可变字段
+				List<ClassModel> nestedList = nestedByOuter.get(targetInternal);
+				if (nestedList != null) {
+					for (ClassModel nested : nestedList) {
+						String nestedSuper = nested.superclass().map(ClassEntry::asInternalName).orElse(null);
+						if (targetInternal.equals(nestedSuper)
+								&& hasMutableEnumOrStaticState(nested, index, nestedByOuter, evalVisited)) {
+							return false;
+						}
+					}
+				}
+				// 若当前枚举本身是枚举常量匿名子类（superclass != java/lang/Enum），递归校验外层枚举父类
+				String enumSuper = target.superclass().map(ClassEntry::asInternalName).orElse(null);
+				if (enumSuper != null && !"java/lang/Enum".equals(enumSuper)
+						&& !isAllowedCrossTarget(enumSuper, index, nestedByOuter, evalVisited)) {
+					return false;
+				}
+				for (ClassEntry iface : target.interfaces()) {
+					if (hasDisallowedStaticStateInInterfaceHierarchy(iface.asInternalName(), index, nestedByOuter, evalVisited)) {
+						return false;
+					}
+				}
+				return true;
+			}
+			if (isHandlerType(targetInternal, index)) {
+				return false;
+			}
+			// 沿父类继承链及所实现父接口向上排查 Spring 单例注解、可变静态状态与自引用 Holder（含 Record，防 @Service record 或接口/子类套壳绕过跨服边界）
+			String cursor = targetInternal;
+			Set<String> visited = new HashSet<>();
+			while (cursor != null && !"java/lang/Object".equals(cursor) && !"java/lang/Record".equals(cursor) && visited.add(cursor)) {
+				ClassModel current = index.get(cursor);
+				if (current == null) {
+					break;
+				}
+				if (hasAnyAnnotation(current.findAttribute(Attributes.runtimeVisibleAnnotations()), SPRING_SINGLETON_ANNOTATIONS)) {
+					return false;
+				}
+				if (hasSelfTypedStaticFieldOrHolder(current, cursor, nestedByOuter)) {
+					return false;
+				}
+				if (hasMutableStaticState(current, index, nestedByOuter, evalVisited)) {
+					return false;
+				}
+				if (hasZeroArgStaticSingletonGetter(current, cursor)) {
+					return false;
+				}
+				for (ClassEntry iface : current.interfaces()) {
+					if (hasDisallowedStaticStateInInterfaceHierarchy(iface.asInternalName(), index, nestedByOuter, evalVisited)) {
+						return false;
+					}
+				}
+				cursor = current.superclass().map(ClassEntry::asInternalName).orElse(null);
+			}
+			return true;
+		} finally {
+			evalVisited.remove(targetInternal);
+		}
+	}
+
+	private static boolean hasDisallowedStaticStateInInterfaceHierarchy(
+			String interfaceInternal,
+			Map<String, ClassModel> index,
+			Map<String, List<ClassModel>> nestedByOuter,
+			Set<String> evalVisited) {
 		java.util.ArrayDeque<String> queue = new java.util.ArrayDeque<>();
 		Set<String> visited = new HashSet<>();
 		queue.add(interfaceInternal);
@@ -1755,7 +1873,7 @@ public final class ArchitectureBytecodeScanner {
 			if (model == null) {
 				continue;
 			}
-			if (hasMutableStaticState(model)) {
+			if (hasMutableStaticState(model, index, nestedByOuter, evalVisited)) {
 				return true;
 			}
 			for (ClassEntry superIface : model.interfaces()) {
@@ -1772,7 +1890,31 @@ public final class ArchitectureBytecodeScanner {
 				|| EXTRA_MUTABLE_STATIC_TYPES.contains(desc);
 	}
 
-	private static boolean hasMutableEnumOrStaticState(ClassModel model) {
+	private static boolean isDisallowedCrossFieldType(
+			String ownerInternal,
+			String desc,
+			Map<String, ClassModel> index,
+			Map<String, List<ClassModel>> nestedByOuter,
+			Set<String> evalVisited) {
+		if (desc == null || !desc.startsWith("L") || !desc.endsWith(";")) {
+			return false;
+		}
+		String fieldInternal = desc.substring(1, desc.length() - 1);
+		if (!fieldInternal.startsWith("cn/game/games/net/cross/") || fieldInternal.equals(ownerInternal)) {
+			return false;
+		}
+		if (!index.containsKey(fieldInternal)) {
+			return false;
+		}
+		return !isAllowedCrossTarget(fieldInternal, index, nestedByOuter, evalVisited);
+	}
+
+	private static boolean hasMutableEnumOrStaticState(
+			ClassModel model,
+			Map<String, ClassModel> index,
+			Map<String, List<ClassModel>> nestedByOuter,
+			Set<String> evalVisited) {
+		String ownerInternal = model.thisClass().asInternalName();
 		for (FieldModel field : model.fields()) {
 			int fFlags = field.flags().flagsMask();
 			if ((fFlags & ClassFile.ACC_SYNTHETIC) != 0 || (fFlags & ClassFile.ACC_ENUM) != 0) {
@@ -1783,14 +1925,20 @@ public final class ArchitectureBytecodeScanner {
 			if (isStatelessFieldExempt(desc, isFinal)) {
 				continue;
 			}
-			if (!isFinal || isMutableContainerOrStateType(desc)) {
+			if (!isFinal || isMutableContainerOrStateType(desc)
+					|| isDisallowedCrossFieldType(ownerInternal, desc, index, nestedByOuter, evalVisited)) {
 				return true;
 			}
 		}
 		return false;
 	}
 
-	private static boolean hasMutableStaticState(ClassModel model) {
+	private static boolean hasMutableStaticState(
+			ClassModel model,
+			Map<String, ClassModel> index,
+			Map<String, List<ClassModel>> nestedByOuter,
+			Set<String> evalVisited) {
+		String ownerInternal = model.thisClass().asInternalName();
 		for (FieldModel field : model.fields()) {
 			int fFlags = field.flags().flagsMask();
 			if ((fFlags & ClassFile.ACC_STATIC) == 0 || (fFlags & ClassFile.ACC_SYNTHETIC) != 0) {
@@ -1801,7 +1949,8 @@ public final class ArchitectureBytecodeScanner {
 			if (isStatelessFieldExempt(desc, isFinal)) {
 				continue;
 			}
-			if (!isFinal || isMutableContainerOrStateType(desc)) {
+			if (!isFinal || isMutableContainerOrStateType(desc)
+					|| isDisallowedCrossFieldType(ownerInternal, desc, index, nestedByOuter, evalVisited)) {
 				return true;
 			}
 		}

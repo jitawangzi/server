@@ -165,6 +165,12 @@ public class SimpleCacheManager {
             // 不再强制禁止 EventLoop 上 join，由外部 executeSync/safeExecute 决定线程与超时
             return stage.toCompletableFuture().get();
         } catch (Exception e) {
+            cn.game.core.guard.ArchitectureInvariantError invariant =
+                    cn.game.core.guard.ArchitectureInvariantError.findInChain(e);
+            if (invariant != null) {
+                log.error("SimpleCacheManager.join 捕获架构不变量违背 code={}", invariant.getInvariantCode(), invariant);
+                throw invariant;
+            }
             throw new RuntimeException(e);
         }
     }

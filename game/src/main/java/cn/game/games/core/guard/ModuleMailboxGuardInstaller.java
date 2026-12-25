@@ -53,6 +53,8 @@ public final class ModuleMailboxGuardInstaller {
 	private static int transientFailures;
 	/** 字节码转换器是否已成功注册并完成已加载子类重转换 */
 	private static volatile boolean instrumented;
+	/** 标识字节码守卫正处于分批重转换安装窗口或已激活（覆盖安装期间并发热更新抓包的恢复竞态） */
+	private static volatile boolean installingOrInstrumented;
 	/** 已注册的字段访问转换器实例 */
 	private static volatile ModuleFieldAccessTransformer registeredTransformer;
 
@@ -116,9 +118,14 @@ public final class ModuleMailboxGuardInstaller {
 					inst.addTransformer(transformer, true);
 					registeredTransformer = transformer;
 				}
+				// 在分批重转换启动前即注册热更新抓包恢复回调，覆盖分批重转换窗口内前序已织入类被并发抓包剥离的竞态
+				installingOrInstrumented = true;
+				HotUpdateInstrumentationBridge.setPostCaptureRetransformPredicate(
+						clazz -> installingOrInstrumented && clazz != null && isRetransformTargetClass(clazz));
 				RetransformResult result;
 				int wovenCount;
 				int moduleWovenCount;
+				int moduleSucceededCount;
 				int moduleFailureCount;
 				int otherFailureCount;
 				java.util.Set<String> moduleFailureClasses;
@@ -128,6 +135,7 @@ public final class ModuleMailboxGuardInstaller {
 				} finally {
 					wovenCount = transformer.getInstallWovenCount();
 					moduleWovenCount = transformer.getInstallModuleWovenCount();
+					moduleSucceededCount = transformer.getInstallModuleSucceededCount();
 					moduleFailureCount = transformer.getInstallModuleFailureCount();
 					otherFailureCount = transformer.getInstallOtherFailureCount();
 					moduleFailureClasses = transformer.getInstallModuleFailureClasses();
@@ -137,19 +145,17 @@ public final class ModuleMailboxGuardInstaller {
 				attempted = true;
 				waitingBackoff = false;
 				boolean allFailedByException = result.candidateCount > 0 && result.succeededCount == 0;
-				// 仅在 BasePlayerModule 子类自身发生转换异常且真实模块子类织入数为 0 时判定熔断，避免外部类织入成功或解析异常误判
-				boolean allRelevantFailedInTransform = moduleFailureCount > 0 && moduleWovenCount == 0;
+				// 仅在 BasePlayerModule 子类自身发生转换异常且无任何模块子类成功通过转换时判定熔断，避免无字段模块误触发全局卸载
+				boolean allRelevantFailedInTransform = moduleFailureCount > 0 && moduleSucceededCount == 0;
 				if (allFailedByException || allRelevantFailedInTransform) {
+					installingOrInstrumented = false;
 					inst.removeTransformer(transformer);
 					registeredTransformer = null;
 					HotUpdateInstrumentationBridge.setPostCaptureRetransformPredicate(null);
-					log.warn("模块串行域字节码守卫重转换全部失败，已移除转换器 candidates={} succeeded={} failed={} woven={} moduleWoven={} moduleFailures={} moduleFailureClasses={} otherFailures={}",
-							result.candidateCount, result.succeededCount, result.failedCount, wovenCount, moduleWovenCount, moduleFailureCount, moduleFailureClasses, otherFailureCount);
+					log.warn("模块串行域字节码守卫重转换全部失败，已移除转换器 candidates={} succeeded={} failed={} woven={} moduleWoven={} moduleSucceeded={} moduleFailures={} moduleFailureClasses={} otherFailures={}",
+							result.candidateCount, result.succeededCount, result.failedCount, wovenCount, moduleWovenCount, moduleSucceededCount, moduleFailureCount, moduleFailureClasses, otherFailureCount);
 					return false;
 				}
-				// 先注册热更新抓取原始字节码后的守卫恢复回调再发布 volatile instrumented = true，消除两步间的并发竞态窗口
-				HotUpdateInstrumentationBridge.setPostCaptureRetransformPredicate(
-						clazz -> instrumented && clazz != null && isRetransformTargetClass(clazz));
 				instrumented = true;
 				if (result.failedCount > 0 || transformFailureCount > 0) {
 					log.warn("模块串行域字节码守卫安装完成（部分类重转换失败） succeeded={} failed={} candidates={} woven={} moduleFailures={} otherFailures={}",
@@ -161,6 +167,7 @@ public final class ModuleMailboxGuardInstaller {
 				return true;
 			} catch (Throwable t) {
 				if (!instrumented && registeredTransformer != null) {
+					installingOrInstrumented = false;
 					ModuleFieldAccessTransformer leaked = registeredTransformer;
 					registeredTransformer = null;
 					HotUpdateInstrumentationBridge.setPostCaptureRetransformPredicate(null);

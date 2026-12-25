@@ -769,7 +769,7 @@ public final class RequestInvariantAuditor {
 						"msg=" + msgInfo
 								+ ", rewardKey=" + key
 								+ ", outboundNotifiedCount=" + session.exactOutboundOrDefault(key, notifiedCount)
-								+ ", responseCount=" + session.responseRewardLedger.getOrDefault(key, 0L)
+								+ ", responseCount=" + session.exactResponseOrDefault(key, session.responseRewardLedger.getOrDefault(key, 0L))
 								+ ", creditedCount=" + session.exactCreditedOrDefault(key, creditedCount));
 			}
 		}

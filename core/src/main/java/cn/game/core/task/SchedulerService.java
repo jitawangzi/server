@@ -20,22 +20,31 @@ import org.springframework.util.ErrorHandler;
  */
 public class SchedulerService {
 	private static Logger log = LoggerFactory.getLogger(SchedulerService.class);
-	/** 保持 Spring 调度入口既有的异常记录策略；非生产态命中架构不变量违背时透传重抛防止静默吞没。 */
+	/** 保持 Spring 调度入口既有的异常记录策略；非生产态命中架构不变量违背时单点记录并透传重抛防止静默吞没。 */
 	private static final ErrorHandler SCHEDULE_ERROR_HANDLER = t -> {
 		cn.game.core.guard.ArchitectureInvariantError invariant =
 				cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
 		if (invariant != null) {
 			log.error("Spring scheduled task triggered ArchitectureInvariantError code={}",
 					invariant.getInvariantCode(), invariant);
-			if (cn.game.core.guard.GuardEnforcementMode.resolveWriteMode(
-					cn.game.core.base.ServerContext.getInstance().getRunMode())
-					!= cn.game.core.guard.GuardEnforcementMode.DISABLED) {
+			if (shouldRethrowInvariantInScheduler()) {
 				throw invariant;
 			}
 			return;
 		}
 		log.error("Unexpected error occurred in spring scheduled task: ", t);
 	};
+
+	private static boolean shouldRethrowInvariantInScheduler() {
+		try {
+			return cn.game.core.guard.GuardEnforcementMode.resolveWriteMode(
+					cn.game.core.base.ServerContext.getInstance().getRunMode())
+					!= cn.game.core.guard.GuardEnforcementMode.DISABLED;
+		} catch (Throwable t) {
+			log.warn("读取运行模式判断调度器不变量重抛策略失败，按默认非生产 Fail-Fast 处理", t);
+			return true;
+		}
+	}
 
 	private static final SchedulerService INSTANCE = new SchedulerService();
 	private final ThreadPoolTaskScheduler taskScheduler;
@@ -67,7 +76,8 @@ public class SchedulerService {
 	 * @param task
 	 */
 	public void executeTask(Runnable task) {
-		taskScheduler.execute(new ErrorHandlingRunnable(task));
+		taskScheduler.execute(TaskUtils.decorateTaskWithErrorHandler(
+				new ErrorHandlingRunnable(task), SCHEDULE_ERROR_HANDLER, false));
 	}
 
 	/**
@@ -181,14 +191,8 @@ public class SchedulerService {
 				cn.game.core.guard.ArchitectureInvariantError invariant =
 						cn.game.core.guard.ArchitectureInvariantError.findInChain(e);
 				if (invariant != null) {
-					log.error("Scheduled task wrapped ArchitectureInvariantError code={}",
-							invariant.getInvariantCode(), invariant);
-					if (cn.game.core.guard.GuardEnforcementMode.resolveWriteMode(
-							cn.game.core.base.ServerContext.getInstance().getRunMode())
-							!= cn.game.core.guard.GuardEnforcementMode.DISABLED) {
-						throw invariant;
-					}
-					return;
+					// 交由外层 SCHEDULE_ERROR_HANDLER 单点记录日志并按运行模式裁决，避免重复日志
+					throw invariant;
 				}
 				log.error("Error occurred while executing task: " + e.getMessage(), e);
 				// 可以在这里添加更多的错误处理逻辑，比如发送警报邮件等

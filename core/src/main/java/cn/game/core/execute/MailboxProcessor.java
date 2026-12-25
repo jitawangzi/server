@@ -80,6 +80,7 @@ public class MailboxProcessor implements Runnable {
 		} catch (Throwable e) {
 			cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(e);
 			if (invariant != null) {
+				mailbox.setLastError(invariant);
 				LOGGER.error("Mailbox outer loop caught ArchitectureInvariantError entity={} code={}",
 						entityId, invariant.getInvariantCode(), invariant);
 			} else {

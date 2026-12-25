@@ -368,6 +368,21 @@ public final class PersistenceAuditSnapshotter {
 		if (value instanceof Date date) {
 			return "Date:" + date.getTime();
 		}
+		if (value instanceof java.util.Calendar cal) {
+			return "Calendar:" + cal.getTimeInMillis() + ":" + cal.getTimeZone().getID();
+		}
+		if (value instanceof java.util.TimeZone tz) {
+			return "TimeZone:" + tz.getID();
+		}
+		if (value instanceof java.time.ZoneId zoneId) {
+			return "ZoneId:" + zoneId.getId();
+		}
+		if (value instanceof java.util.Locale locale) {
+			return "Locale:" + locale.toLanguageTag();
+		}
+		if (value instanceof java.util.Currency currency) {
+			return "Currency:" + currency.getCurrencyCode();
+		}
 		if (value instanceof UUID uuid) {
 			return "UUID:" + uuid;
 		}
@@ -744,6 +759,21 @@ public final class PersistenceAuditSnapshotter {
 		if (value instanceof Date date) {
 			return mixLong(mixDigest(hash, "D:"), date.getTime());
 		}
+		if (value instanceof java.util.Calendar cal) {
+			return mixDigest(mixLong(mixDigest(hash, "Cal:"), cal.getTimeInMillis()), cal.getTimeZone().getID());
+		}
+		if (value instanceof java.util.TimeZone tz) {
+			return mixDigest(mixDigest(hash, "TZ:"), tz.getID());
+		}
+		if (value instanceof java.time.ZoneId zoneId) {
+			return mixDigest(mixDigest(hash, "ZID:"), zoneId.getId());
+		}
+		if (value instanceof java.util.Locale locale) {
+			return mixDigest(mixDigest(hash, "Loc:"), locale.toLanguageTag());
+		}
+		if (value instanceof java.util.Currency currency) {
+			return mixDigest(mixDigest(hash, "Cur:"), currency.getCurrencyCode());
+		}
 		if (value instanceof UUID uuid) {
 			return mixLong(mixLong(mixDigest(hash, "U:"), uuid.getMostSignificantBits()), uuid.getLeastSignificantBits());
 		}
@@ -860,6 +890,11 @@ public final class PersistenceAuditSnapshotter {
 							? fieldName
 							: cursor.getSimpleName() + "#" + fieldName;
 					h = mixDigest(h, digestKey);
+					if (!field.canAccess(value) && !cursor.getName().startsWith("cn.game.")) {
+						// 非业务包受 JDK 模块强封装阻断访问时输出确定性哨兵，避免无变更字段每次生成唯一 SnapshotFailure 假阳性
+						h = mixDigest(h, "<inaccessible:" + cursor.getSimpleName() + "#" + fieldName + ">");
+						continue;
+					}
 					try {
 						h = mixObjectDigest(h, field.get(value), depth + 1, activeAncestors);
 					} catch (Throwable t) {
@@ -938,12 +973,17 @@ public final class PersistenceAuditSnapshotter {
 						? name
 						: cursor.getSimpleName() + "#" + name;
 				Object fieldSnap;
-				try {
-					fieldSnap = toDeterministicSnapshot(field.get(pojo), depth + 1, activeAncestors);
-				} catch (IllegalAccessException | RuntimeException e) {
-					rethrowIfInvariant(e);
-					log.warn("读取嵌套对象快照字段失败 type={} field={}", pojo.getClass().getSimpleName(), snapshotKey, e);
-					fieldSnap = new SnapshotFailure(formatError(e));
+				if (!field.canAccess(pojo) && !cursor.getName().startsWith("cn.game.")) {
+					// 非业务包受 JDK 模块强封装阻断访问时输出确定性哨兵，避免无变更字段每次生成唯一 SnapshotFailure 假阳性
+					fieldSnap = "<inaccessible:" + cursor.getSimpleName() + "#" + name + ">";
+				} else {
+					try {
+						fieldSnap = toDeterministicSnapshot(field.get(pojo), depth + 1, activeAncestors);
+					} catch (IllegalAccessException | RuntimeException e) {
+						rethrowIfInvariant(e);
+						log.warn("读取嵌套对象快照字段失败 type={} field={}", pojo.getClass().getSimpleName(), snapshotKey, e);
+						fieldSnap = new SnapshotFailure(formatError(e));
+					}
 				}
 				digest = mixDigest(digest, snapshotKey);
 				digest = mixDigest(digest, String.valueOf(fieldSnap));

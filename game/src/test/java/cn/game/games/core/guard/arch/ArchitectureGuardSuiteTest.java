@@ -1697,7 +1697,7 @@ public class ArchitectureGuardSuiteTest {
 		// 3) 多分支 getMapperClass() (flag ? FooMapper : BarMapper) 必须触发全量 Fail-Safe
 		// 4) this.a = local = new HashMap<>() 与汇合标签后 CHECKCAST 必须被 ARCH_STATELESS_SINGLETON 检出
 		// 5) 非 final protected ThreadLocal 必须被 ARCH_PERSISTENCE_WIRING 检出
-		// 6) 方法级 ARCH_CROSS_BOUNDARY 豁免必须报 INVALID_EXEMPT:memberScopeUnsupported
+		// 6) 方法级 ARCH_CROSS_BOUNDARY 豁免必须精确放行标注方法且不放行同类未标注方法
 		Map<String, byte[]> r13 = new LinkedHashMap<>();
 		ClassDesc fooMapper = ClassDesc.of("cn.game.games.cache.mapper.R13FooMapper");
 		ClassDesc barMapper = ClassDesc.of("cn.game.games.cache.mapper.R13BarMapper");
@@ -2122,6 +2122,103 @@ public class ArchitectureGuardSuiteTest {
 		Assertions.assertTrue(hasRuleMemberTarget(r19Violations, GuardRuleId.ARCH_PERSISTENCE_WIRING,
 				"cn.game.games.net.game.module.sample.R19PublicNavMapModule", "navMap:", "NON_PRIVATE_MODULE_FIELD"),
 				"模块 public final NavigableMap 字段必须命中 NON_PRIVATE_MODULE_FIELD");
+
+		// Round 20: ACC_INTERFACE 单例/跨服静态字段、ACC_ENUM 常量体($1)可变字段、ByteBuffer/BlockingQueue、
+		//           Objects.requireNonNull(new HashMap<>())、OffsetTime.now()、Arrays.parallelSort 与非字符串 rules 豁免拒绝
+		Map<String, byte[]> r20 = new LinkedHashMap<>();
+		ClassDesc r20CrossImpl = ClassDesc.of("cn.game.games.net.cross.sample.R20CrossCheatImpl");
+		ClassDesc r20CrossIface = ClassDesc.of("cn.game.games.net.cross.sample.R20CrossCheatIface");
+		ClassDesc r20CrossEnum = ClassDesc.of("cn.game.games.net.cross.sample.R20CrossMutEnum");
+		ClassDesc r20CrossEnumSub = ClassDesc.of("cn.game.games.net.cross.sample.R20CrossMutEnum$1");
+		ClassDesc r20CrossCaller = ClassDesc.of("cn.game.games.net.game.module.sample.R20CrossCaller");
+		ClassDesc r20Singleton = ClassDesc.of("cn.game.games.net.game.manager.sample.R20UnsafeManager");
+		ClassDesc r20BadExempt = ClassDesc.of("cn.game.games.net.game.module.sample.R20NonStringRulesExempt");
+		r20.put("cn/game/games/net/cross/sample/R20CrossCheatImpl", CF.build(r20CrossImpl, cb -> {
+			cb.withFlags(ClassFile.ACC_PUBLIC);
+			cb.withSuperclass(objectDesc);
+			cb.with(RuntimeVisibleAnnotationsAttribute.of(Annotation.of(ClassDesc.of("org.springframework.stereotype.Service"))));
+		}));
+		r20.put("cn/game/games/net/cross/sample/R20CrossCheatIface", CF.build(r20CrossIface, cb -> {
+			cb.withFlags(ClassFile.ACC_PUBLIC | ClassFile.ACC_INTERFACE | ClassFile.ACC_ABSTRACT);
+			cb.withSuperclass(objectDesc);
+			cb.withField("INSTANCE", r20CrossImpl, ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC | ClassFile.ACC_FINAL);
+		}));
+		r20.put("cn/game/games/net/cross/sample/R20CrossMutEnum", CF.build(r20CrossEnum, cb -> {
+			cb.withFlags(ClassFile.ACC_PUBLIC | ClassFile.ACC_ABSTRACT | ClassFile.ACC_ENUM);
+			cb.withSuperclass(ClassDesc.of("java.lang.Enum"));
+			cb.withField("A", r20CrossEnum, ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC | ClassFile.ACC_FINAL | ClassFile.ACC_ENUM);
+		}));
+		r20.put("cn/game/games/net/cross/sample/R20CrossMutEnum$1", CF.build(r20CrossEnumSub, cb -> {
+			cb.withFlags(ClassFile.ACC_FINAL | ClassFile.ACC_ENUM);
+			cb.withSuperclass(r20CrossEnum);
+			cb.withField("counter", ConstantDescs.CD_int, ClassFile.ACC_PRIVATE);
+		}));
+		r20.put("cn/game/games/net/game/module/sample/R20CrossCaller", CF.build(r20CrossCaller, cb -> {
+			cb.withFlags(ClassFile.ACC_PUBLIC);
+			cb.withSuperclass(objectDesc);
+			cb.withMethodBody("useIface", MethodTypeDesc.of(ConstantDescs.CD_void), ClassFile.ACC_PUBLIC, code ->
+					code.getstatic(r20CrossIface, "INSTANCE", r20CrossImpl).pop().return_());
+			cb.withMethodBody("useMutEnum", MethodTypeDesc.of(ConstantDescs.CD_void), ClassFile.ACC_PUBLIC, code ->
+					code.getstatic(r20CrossEnum, "A", r20CrossEnum).pop().return_());
+			cb.withMethodBody("useForbiddenApis", MethodTypeDesc.of(ConstantDescs.CD_void), ClassFile.ACC_PUBLIC, code -> {
+				code.invokestatic(ClassDesc.of("java.time.OffsetTime"), "now",
+						MethodTypeDesc.of(ClassDesc.of("java.time.OffsetTime"))).pop();
+				code.aconst_null().invokestatic(ClassDesc.of("java.util.Arrays"), "parallelSort",
+						MethodTypeDesc.of(ConstantDescs.CD_void, ConstantDescs.CD_int.arrayType()));
+				code.return_();
+			});
+		}));
+		r20.put("cn/game/games/net/game/manager/sample/R20UnsafeManager", CF.build(r20Singleton, cb -> {
+			cb.withFlags(ClassFile.ACC_PUBLIC);
+			cb.withSuperclass(objectDesc);
+			cb.withField("buf", ClassDesc.of("java.nio.ByteBuffer"), ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+			cb.withField("wrapped", mapDesc, ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+			cb.withMethodBody("getInstance", MethodTypeDesc.of(r20Singleton),
+					ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC, code -> code.aconst_null().areturn());
+			cb.withMethodBody("<init>", MethodTypeDesc.of(ConstantDescs.CD_void), ClassFile.ACC_PUBLIC, code -> {
+				code.aload(0).invokespecial(objectDesc, "<init>", MethodTypeDesc.of(ConstantDescs.CD_void));
+				code.aload(0)
+						.new_(hashMapDesc).dup().invokespecial(hashMapDesc, "<init>", MethodTypeDesc.of(ConstantDescs.CD_void))
+						.invokestatic(ClassDesc.of("java.util.Objects"), "requireNonNull",
+								MethodTypeDesc.of(objectDesc, objectDesc))
+						.checkcast(mapDesc)
+						.putfield(r20Singleton, "wrapped", mapDesc);
+				code.return_();
+			});
+		}));
+		r20.put("cn/game/games/net/game/module/sample/R20NonStringRulesExempt", CF.build(r20BadExempt, cb -> {
+			cb.withFlags(ClassFile.ACC_PUBLIC);
+			cb.withSuperclass(objectDesc);
+			cb.with(RuntimeVisibleAnnotationsAttribute.of(Annotation.of(
+					ClassDesc.of("cn.game.core.guard.ArchitectureGuardExempt"),
+					AnnotationElement.ofArray("rules",
+							AnnotationValue.ofString("ARCH_FORBIDDEN_API"),
+							AnnotationValue.ofInt(123)),
+					AnnotationElement.ofString("reason", "测试非字符串 rules 元素必须被判定为非法豁免"))));
+		}));
+		List<ArchViolation> r20Violations = ArchitectureBytecodeScanner.scanInMemory(
+				r20, Map.of("cn.game.games.net.game.module.sample.R20NonStringRulesExempt|<class>", Set.of("ARCH_FORBIDDEN_API")));
+		Assertions.assertTrue(hasRuleMemberTarget(r20Violations, GuardRuleId.ARCH_CROSS_BOUNDARY,
+				"cn.game.games.net.game.module.sample.R20CrossCaller", "useIface()V", "R20CrossCheatIface"),
+				"跨服接口静态持有 @Service 实现不得绕过 ARCH_CROSS_BOUNDARY");
+		Assertions.assertTrue(hasRuleMemberTarget(r20Violations, GuardRuleId.ARCH_CROSS_BOUNDARY,
+				"cn.game.games.net.game.module.sample.R20CrossCaller", "useMutEnum()V", "R20CrossMutEnum"),
+				"跨服枚举常量体($1)含可变字段不得绕过 ARCH_CROSS_BOUNDARY");
+		Assertions.assertTrue(hasRuleMemberTarget(r20Violations, GuardRuleId.ARCH_FORBIDDEN_API,
+				"cn.game.games.net.game.module.sample.R20CrossCaller", "useForbiddenApis()V", "OffsetTime.now"),
+				"OffsetTime.now() 必须命中 ARCH_FORBIDDEN_API");
+		Assertions.assertTrue(hasRuleMemberTarget(r20Violations, GuardRuleId.ARCH_FORBIDDEN_API,
+				"cn.game.games.net.game.module.sample.R20CrossCaller", "useForbiddenApis()V", "Arrays.parallelSort"),
+				"Arrays.parallelSort 必须命中 ARCH_FORBIDDEN_API");
+		Assertions.assertTrue(hasRuleMemberTarget(r20Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+				"cn.game.games.net.game.manager.sample.R20UnsafeManager", "buf:", "FINAL_MUTABLE_UNSAFE_CONTAINER"),
+				"单例 final ByteBuffer 必须命中 ARCH_STATELESS_SINGLETON");
+		Assertions.assertTrue(hasRuleMemberTarget(r20Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+				"cn.game.games.net.game.manager.sample.R20UnsafeManager", "wrapped:", "FINAL_MUTABLE_UNSAFE_CONTAINER"),
+				"Objects.requireNonNull(new HashMap<>()) 必须透传并命中 ARCH_STATELESS_SINGLETON");
+		Assertions.assertTrue(hasRuleMemberTarget(r20Violations, GuardRuleId.ARCH_FORBIDDEN_API,
+				"cn.game.games.net.game.module.sample.R20NonStringRulesExempt", "<class>", "INVALID_EXEMPT:emptyRules"),
+				"rules 数组包含非字符串元素必须触发 INVALID_EXEMPT");
 	}
 
 	private static boolean hasRuleMemberTarget(

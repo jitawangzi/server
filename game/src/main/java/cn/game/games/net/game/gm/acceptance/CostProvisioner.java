@@ -30,7 +30,8 @@ public class CostProvisioner {
         if (player == null || cost == null || cost.length < 2) {
             return;
         }
-        if (cn.game.core.guard.MailboxExecutionScope.currentEntityId() == null) {
+        Long cur = cn.game.core.guard.MailboxExecutionScope.currentEntityId();
+        if (cur == null || cur.longValue() != player.getPlayerId()) {
             cn.game.core.guard.MailboxExecutionScope.runWithEntity(player.getPlayerId(), () -> provisionCostArrayInternal(player, cost, multiplier));
             return;
         }
@@ -86,7 +87,8 @@ public class CostProvisioner {
         if (player == null || purchaseParameter == null || purchaseParameter.length == 0 || purchaseParameter[0] == 0) {
             return;
         }
-        if (cn.game.core.guard.MailboxExecutionScope.currentEntityId() == null) {
+        Long cur = cn.game.core.guard.MailboxExecutionScope.currentEntityId();
+        if (cur == null || cur.longValue() != player.getPlayerId()) {
             cn.game.core.guard.MailboxExecutionScope.runWithEntity(player.getPlayerId(),
                     () -> provisionShopPaymentInternal(player, purchaseParameter, count));
             return;

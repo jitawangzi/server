@@ -290,6 +290,16 @@ public final class HotUpdateInstrumentationBridge implements ClassRedefiner {
 			throw new IllegalArgumentException("targetClass 不能为空");
 		}
 		Instrumentation inst = resolveInstrumentation();
+		return captureCurrentBytecodeWithInstrumentation(inst, targetClass, expectedLoader);
+	}
+
+	private static byte[] captureCurrentBytecodeWithInstrumentation(
+			Instrumentation inst,
+			Class<?> targetClass,
+			ClassLoader expectedLoader) throws Exception {
+		if (targetClass == null) {
+			throw new IllegalArgumentException("targetClass 不能为空");
+		}
 		if (inst == null) {
 			throw new IllegalStateException("热更新 Agent 未挂载或 Instrumentation 不可用");
 		}
@@ -311,11 +321,13 @@ public final class HotUpdateInstrumentationBridge implements ClassRedefiner {
 					Class<?> classBeingRedefined,
 					ProtectionDomain protectionDomain,
 					byte[] classfileBuffer) {
+				if (classBeingRedefined == targetClass || targetInternalName.equals(className)) {
+					retransformAttempted.set(true);
+				}
 				if (loader == expectedLoader
 						&& targetInternalName.equals(className)
 						&& classfileBuffer != null
 						&& classfileBuffer.length > 0) {
-					retransformAttempted.set(true);
 					captured.compareAndSet(null, classfileBuffer.clone());
 				}
 				return null;
@@ -334,7 +346,6 @@ public final class HotUpdateInstrumentationBridge implements ClassRedefiner {
 		try {
 			inst.addTransformer(transformer, true);
 			transformerAdded = true;
-			retransformAttempted.set(true);
 			inst.retransformClasses(targetClass);
 		} catch (Throwable t) {
 			primary = t;
@@ -352,11 +363,8 @@ public final class HotUpdateInstrumentationBridge implements ClassRedefiner {
 			if (active.isEmpty()) {
 				CAPTURING_RAW_BYTECODE.remove();
 			}
-			// 退出当前目标类最外层原始字节码抓取且回调已触发或首次 retransform 已进入可修改路径后，立即触发守卫重织；
-			// 若首次 retransform 因 UnmodifiableClassException 直接拒绝（未进入任何转换器），跳过冗余恢复重转换
-			if (remaining <= 0
-					&& retransformAttempted.get()
-					&& !(primary instanceof java.lang.instrument.UnmodifiableClassException)) {
+			// 仅在真正进入过 JVM 重转换回调后退出最外层抓取时，立即触发守卫重织（避免前置拒绝异常触发冗余重转换）
+			if (remaining <= 0 && retransformAttempted.get()) {
 				java.util.function.Predicate<Class<?>> predicate = postCaptureRetransformPredicate;
 				if (predicate != null && predicate.test(targetClass)) {
 					try {

@@ -131,7 +131,7 @@ public class SandboxExecutionGuard {
             return true;
         }
         String simpleName = mapperClass.getSimpleName();
-        return simpleName.contains("Guild");
+        return simpleName.contains("Guild") || simpleName.contains("Union");
     }
 
     private static void recordSandboxGuild(long sandboxPlayerId, long guildId) {
@@ -167,7 +167,11 @@ public class SandboxExecutionGuard {
     }
 
     private static boolean isSandboxEntity(Class<?> mapperClass, Object arg) {
-        if (arg == null) {
+        return isSandboxEntity(mapperClass, arg, 0);
+    }
+
+    private static boolean isSandboxEntity(Class<?> mapperClass, Object arg, int depth) {
+        if (arg == null || depth > 2) {
             return false;
         }
         if (arg instanceof Number num) {
@@ -196,6 +200,39 @@ public class SandboxExecutionGuard {
                 long ownerPid = currentPid != null && PlayerSaveCoordinator.isSandboxPlayerId(currentPid) ? currentPid : 0L;
                 recordSandboxGuild(ownerPid, gd.getId());
                 return true;
+            }
+            return false;
+        }
+        if (arg instanceof Iterable<?> iterable) {
+            int scanned = 0;
+            for (Object item : iterable) {
+                if (isSandboxEntity(mapperClass, item, depth + 1)) {
+                    return true;
+                }
+                if (++scanned >= 64) {
+                    break;
+                }
+            }
+            return false;
+        }
+        if (arg instanceof Object[] arr) {
+            int limit = Math.min(arr.length, 64);
+            for (int i = 0; i < limit; i++) {
+                if (isSandboxEntity(mapperClass, arr[i], depth + 1)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if (arg instanceof java.util.Map<?, ?> map) {
+            int scanned = 0;
+            for (Object val : map.values()) {
+                if (isSandboxEntity(mapperClass, val, depth + 1)) {
+                    return true;
+                }
+                if (++scanned >= 64) {
+                    break;
+                }
             }
             return false;
         }
@@ -376,8 +413,18 @@ public class SandboxExecutionGuard {
     private static void releaseSandboxPlayerInternal(Player player, long pid) {
         enableConditionBypass(pid, false);
         unregisterLiveClusterRouting(pid);
-        cleanupSandboxGuilds(player, pid);
         cn.game.core.guard.ArchitectureInvariantError firstInvariant = null;
+        try {
+            cleanupSandboxGuilds(player, pid);
+        } catch (Throwable t) {
+            cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
+            if (invariant != null) {
+                log.error("清理沙盒玩家关联公会 ID 触发架构不变量违背: playerId={} code={}", pid, invariant.getInvariantCode(), invariant);
+                firstInvariant = invariant;
+            } else {
+                log.warn("清理沙盒玩家关联公会 ID 失败: playerId={}", pid, t);
+            }
+        }
         try {
             if (player.getGameClient() != null) {
                 cn.game.games.net.game.manager.GameClientManager.getInstance().removeGameClient(player.getGameClient(), cn.game.core.net.client.LogoutType.ServerClose);
@@ -386,7 +433,11 @@ public class SandboxExecutionGuard {
             cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
             if (invariant != null) {
                 log.error("从客户端管理器删除沙盒连接触发架构不变量违背: playerId={} code={}", pid, invariant.getInvariantCode(), invariant);
-                firstInvariant = invariant;
+                if (firstInvariant == null) {
+                    firstInvariant = invariant;
+                } else if (firstInvariant != invariant) {
+                    firstInvariant.addSuppressed(invariant);
+                }
             } else {
                 log.warn("从客户端管理器删除沙盒连接失败: playerId={}", pid, t);
             }

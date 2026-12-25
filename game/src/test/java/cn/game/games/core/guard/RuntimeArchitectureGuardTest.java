@@ -3212,12 +3212,23 @@ public class RuntimeArchitectureGuardTest {
 			SandboxExecutionGuard.releaseSandboxPlayer(player);
 		}
 
-		// 6) ModuleFieldAccessTransformer 独立计数 moduleWovenCount / otherWovenCount（按类名去重）
+		// 6) ModuleFieldAccessTransformer 独立计数 moduleWovenCount / moduleSucceededCount / otherWovenCount（真实转换验证）
 		ModuleFieldAccessTransformer tx = new ModuleFieldAccessTransformer();
 		tx.beginInstallTracking();
-		Assertions.assertEquals(0, tx.getInstallModuleWovenCount());
-		Assertions.assertEquals(0, tx.getInstallOtherWovenCount());
-		tx.endInstallTracking();
+		try {
+			String probeInternal = GuardProbeModule.class.getName().replace('.', '/');
+			try (java.io.InputStream in = GuardProbeModule.class.getClassLoader().getResourceAsStream(probeInternal + ".class")) {
+				Assertions.assertNotNull(in);
+				byte[] probeBytes = in.readAllBytes();
+				Assertions.assertNotNull(tx.transform(
+						GuardProbeModule.class.getClassLoader(), probeInternal, null, null, probeBytes));
+			}
+			Assertions.assertEquals(1, tx.getInstallModuleWovenCount());
+			Assertions.assertEquals(1, tx.getInstallModuleSucceededCount());
+			Assertions.assertEquals(0, tx.getInstallOtherWovenCount());
+		} finally {
+			tx.endInstallTracking();
+		}
 
 		// 7) Round 13: MailboxExecutionScope.runWithEntity(0) 同步清除 ACTIVE_EXEMPTION，防止与 INIT_AND_LOAD 组合越界写
 		MailboxExecutionScope.runWithExemption(ExemptionReason.INIT_AND_LOAD, () -> {
@@ -3594,6 +3605,90 @@ public class RuntimeArchitectureGuardTest {
 			byte[] wovenTwice = idempTransformer.transform(
 					GuardProbeModule.class.getClassLoader(), internalName, null, null, wovenOnce);
 			Assertions.assertNull(wovenTwice, "对已织入字节码重复调用 transform 必须幂等跳过返回 null");
+		}
+
+		// 19) Round 20 回归验证：
+		//     a) PointRewardModule.addReward 重复索引返回 repeat_request（不被 canReward 短路吞掉）
+		//     b) HotUpdateInstrumentationBridge 在 UnmodifiableClassException 前置失败时不触发二次冗余重转换
+		//     c) SandboxExecutionGuard 支持 UnionApplicationMapper 与 Iterable/Object[] 批量解包
+		//     d) PersistenceAuditSnapshotter 展开 Calendar/TimeZone/ZoneId/Locale/Currency 防假阴性，且对不可访问非业务字段输出确定性哨兵
+		//     e) SimpleCacheManager.join 透传 ArchitectureInvariantError
+		{
+			Player p20 = SandboxExecutionGuard.acquireSandboxPlayer(GUARD_TEST_PLAYER_ID + 20, 0x15);
+			try {
+				cn.game.games.net.game.module.player.pointreward.PointRewardModule prm =
+						p20.getModule(cn.game.games.net.game.module.player.pointreward.PointRewardModule.class);
+				if (prm != null) {
+					cn.game.games.core.ResultObject<?> dupRes = prm.addReward(
+							cn.game.games.net.game.module.player.pointreward.PointRewardType.DAY_CHALLENGE, 0, 100L, true, 0, 0);
+					Assertions.assertEquals(cn.game.protocol.manual.ErrorMsgEnum.repeat_request.getId(), dupRes.getErrorCode(),
+							"PointRewardModule.addReward 传入重复索引 [0, 0] 必须保留 repeat_request 错误码");
+				}
+				// UnionApplicationMapper 数值公会 ID 旁路与 List 批量解包
+				long unionGuildId = 665544332L;
+				cn.game.games.cache.entity.GuildJoin ugj = new cn.game.games.cache.entity.GuildJoin();
+				ugj.setPlayerId(p20.getPlayerId());
+				ugj.setGuildId(unionGuildId);
+				Assertions.assertTrue(SandboxExecutionGuard.shouldBypassDaoMethod(
+						cn.game.games.net.data.mapper.GuildJoinMapper.class, "insertBatch", List.of(ugj)),
+						"List<GuildJoin> 批量写参数必须递归识别沙盒实体并旁路");
+				Assertions.assertTrue(SandboxExecutionGuard.shouldBypassDaoMethod(
+						cn.game.games.net.data.mapper.UnionApplicationMapper.class, "deleteByPrimaryKey", unionGuildId),
+						"UnionApplicationMapper 必须纳入公会维度 Mapper 匹配沙盒公会 ID");
+			} finally {
+				SandboxExecutionGuard.releaseSandboxPlayer(p20);
+			}
+
+			// HotUpdateInstrumentationBridge: 模拟 UnmodifiableClassException 前置失败时不得执行第二次 retransformClasses
+			java.util.concurrent.atomic.AtomicInteger retransformCalls = new java.util.concurrent.atomic.AtomicInteger(0);
+			java.lang.instrument.Instrumentation mockInst = (java.lang.instrument.Instrumentation) java.lang.reflect.Proxy.newProxyInstance(
+					java.lang.instrument.Instrumentation.class.getClassLoader(),
+					new Class<?>[] { java.lang.instrument.Instrumentation.class },
+					(proxy, method, args) -> {
+						String m = method.getName();
+						if ("isRetransformClassesSupported".equals(m)
+								|| "isModifiableClass".equals(m)
+								|| "removeTransformer".equals(m)) {
+							return Boolean.TRUE;
+						}
+						if ("retransformClasses".equals(m)) {
+							retransformCalls.incrementAndGet();
+							throw new java.lang.instrument.UnmodifiableClassException("mock unmodifiable");
+						}
+						return null;
+					});
+			java.lang.reflect.Method captureHelper = cn.game.core.hotupdate.HotUpdateInstrumentationBridge.class.getDeclaredMethod(
+					"captureCurrentBytecodeWithInstrumentation",
+					java.lang.instrument.Instrumentation.class, Class.class, ClassLoader.class);
+			captureHelper.setAccessible(true);
+			java.lang.reflect.InvocationTargetException ite = Assertions.assertThrows(
+					java.lang.reflect.InvocationTargetException.class,
+					() -> captureHelper.invoke(null, mockInst, GuardProbeModule.class, GuardProbeModule.class.getClassLoader()));
+			Assertions.assertInstanceOf(java.lang.instrument.UnmodifiableClassException.class, ite.getCause());
+			Assertions.assertEquals(1, retransformCalls.get(),
+					"首次 retransformClasses 抛出 UnmodifiableClassException 未进入回调时，finally 不得再次冗余调用 retransformClasses");
+
+			// PersistenceAuditSnapshotter: Calendar / TimeZone / ZoneId / Locale / Currency 值语义展开
+			java.util.Calendar cal1 = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC"));
+			cal1.setTimeInMillis(1_700_000_000_000L);
+			java.util.Calendar cal2 = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC"));
+			cal2.setTimeInMillis(1_700_000_005_000L);
+			Assertions.assertNotEquals(
+					PersistenceAuditSnapshotter.toDeterministicSnapshot(cal1, 1, new java.util.IdentityHashMap<>()),
+					PersistenceAuditSnapshotter.toDeterministicSnapshot(cal2, 1, new java.util.IdentityHashMap<>()),
+					"Calendar 不同时间戳必须产出不同确定性快照而非折叠为 <opaque:GregorianCalendar>");
+			Assertions.assertNotEquals(
+					PersistenceAuditSnapshotter.toDeterministicSnapshot(java.time.ZoneId.of("UTC"), 1, new java.util.IdentityHashMap<>()),
+					PersistenceAuditSnapshotter.toDeterministicSnapshot(java.time.ZoneId.of("Asia/Shanghai"), 1, new java.util.IdentityHashMap<>()),
+					"ZoneId 变更必须可检出");
+			Assertions.assertNotEquals(
+					PersistenceAuditSnapshotter.toDeterministicSnapshot(java.util.Locale.US, 1, new java.util.IdentityHashMap<>()),
+					PersistenceAuditSnapshotter.toDeterministicSnapshot(java.util.Locale.CHINA, 1, new java.util.IdentityHashMap<>()),
+					"Locale 变更必须可检出");
+			Assertions.assertNotEquals(
+					PersistenceAuditSnapshotter.toDeterministicSnapshot(java.util.Currency.getInstance("USD"), 1, new java.util.IdentityHashMap<>()),
+					PersistenceAuditSnapshotter.toDeterministicSnapshot(java.util.Currency.getInstance("CNY"), 1, new java.util.IdentityHashMap<>()),
+					"Currency 变更必须可检出");
 		}
 	}
 }

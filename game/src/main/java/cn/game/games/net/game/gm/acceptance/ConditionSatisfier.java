@@ -45,7 +45,8 @@ public class ConditionSatisfier {
         if (player == null) {
             return;
         }
-        if (cn.game.core.guard.MailboxExecutionScope.currentEntityId() == null) {
+        Long cur = cn.game.core.guard.MailboxExecutionScope.currentEntityId();
+        if (cur == null || cur.longValue() != player.getPlayerId()) {
             cn.game.core.guard.MailboxExecutionScope.runWithEntity(player.getPlayerId(),
                     () -> satisfyAllFunctionsAndBaseLevelInternal(player, targetLevel, targetVipLevel, targetMainBattleId));
             return;
@@ -108,7 +109,8 @@ public class ConditionSatisfier {
         if (player == null) {
             return;
         }
-        if (cn.game.core.guard.MailboxExecutionScope.currentEntityId() == null) {
+        Long cur = cn.game.core.guard.MailboxExecutionScope.currentEntityId();
+        if (cur == null || cur.longValue() != player.getPlayerId()) {
             cn.game.core.guard.MailboxExecutionScope.runWithEntity(player.getPlayerId(), () -> satisfyConditionsInternal(player, conditionIds));
             return;
         }
@@ -172,7 +174,8 @@ public class ConditionSatisfier {
         if (player == null || player.getGuildModule() == null) {
             return;
         }
-        if (cn.game.core.guard.MailboxExecutionScope.currentEntityId() == null) {
+        Long cur = cn.game.core.guard.MailboxExecutionScope.currentEntityId();
+        if (cur == null || cur.longValue() != player.getPlayerId()) {
             cn.game.core.guard.MailboxExecutionScope.runWithEntity(player.getPlayerId(),
                     () -> setSandboxGuildContextInternal(player, virtualGuildId));
             return;
