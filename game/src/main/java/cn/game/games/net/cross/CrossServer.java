@@ -202,7 +202,7 @@ public class CrossServer {
 				LoggerType.Stdout.logger.error("Failed to shutdown TaskManager on CrossServer", e);
 			}
 			try {
-				VxContextRegistry.getInstance().shutdown();
+				VxContextRegistry.getInstance().shutdown(Math.min(10L, remainingShutdownSeconds(shutdownDeadlineNs)));
 			} catch (Throwable e) {
 				LoggerType.Stdout.logger.error("Failed to shutdown VxContextRegistry on CrossServer", e);
 			}
@@ -219,12 +219,8 @@ public class CrossServer {
 				LoggerType.Stdout.logger.error("Failed to shutdown ServerContext on CrossServer shutdown", e);
 			}
 			if (VxHolder.vertx != null) {
-				long remSec = Math.min(15L, remainingShutdownSeconds(shutdownDeadlineNs));
-				if (remSec > 0L) {
-					AsyncUtils.await(VxHolder.vertx.close(), remSec, TimeUnit.SECONDS); // 受共享 50s deadline 约束，确保 finally 中 LogManager.shutdown() 执行
-				} else {
-					VxHolder.vertx.close();
-				}
+				long remSec = Math.min(15L, Math.max(2L, remainingShutdownSeconds(shutdownDeadlineNs)));
+				AsyncUtils.await(VxHolder.vertx.close(), remSec, TimeUnit.SECONDS); // 受共享 50s deadline 约束，至少保留 2s 等待防止与 LogManager.shutdown() 竞态
 			}
 
 			stopWatch.stop();
@@ -232,6 +228,10 @@ public class CrossServer {
 		} catch (Throwable e) {
 			LoggerType.Stdout.logger.error("CrossServer shutdown error", e);
 		} finally {
+			try {
+				cn.game.util.HttpHelp.shutdown();
+			} catch (Throwable ignored) {
+			}
 			LogManager.shutdown(); // 确保无论停服是否异常都刷盘并关闭log4j2异步日志
 		}
 	}

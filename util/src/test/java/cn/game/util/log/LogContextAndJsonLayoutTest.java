@@ -1489,4 +1489,32 @@ public class LogContextAndJsonLayoutTest {
 		Assertions.assertEquals("Authorization: ***", LogContext.maskSensitiveText("Authorization: WECHATPAY2-SHA256-RSA2048 *** secret123"));
 		Assertions.assertEquals("Authorization: ***", LogContext.maskSensitiveText("Authorization: AWS4-HMAC-SHA256-PAYLOAD *** deadbeef12"));
 	}
+
+	@Test
+	public void testRound40WechatpaySpaceUrlPct40Cookie3UnicodeListAndTruncatedUrl() {
+		// P1 #1: 空格分隔 WECHATPAY2
+		Assertions.assertEquals(
+				"Authorization: WECHATPAY2-SHA256-RSA2048 ***",
+				LogContext.maskSensitiveText("Authorization: WECHATPAY2-SHA256-RSA2048 mchid=\"1900000109\" nonce_str=\"abc\" signature=\"abcdef1234567890\""));
+		// P1 #2: URL 密码含 %40 与末尾 %4@
+		Assertions.assertEquals("https://user:***@host.com/api", LogContext.maskSensitiveText("https://user:sec%40ret@host.com/api"));
+		Assertions.assertEquals("https://user:***@host.com/api", LogContext.maskSensitiveText("https://user:a%40b%40c@host.com/api"));
+		Assertions.assertEquals("https://user:***@host.com/api", LogContext.maskSensitiveText("https://user:abc%4@host.com/api"));
+		Assertions.assertEquals("https://ghp_***%40github.com/org/repo.git", LogContext.maskSensitiveText("https://ghp_1234567890abcdef%40github.com/org/repo.git"));
+		// P2 #1: Cookie JSON 3 层嵌套
+		Assertions.assertEquals("Cookie: ***, \"ok\":1", LogContext.maskSensitiveText("Cookie: {\"a\":{\"b\":{\"c\":\"SEC1\"}}}, \"ok\":1"));
+		// P2 #2: \u005b 与未闭合 %5b/%255b
+		Assertions.assertFalse(LogContext.maskSensitiveText("\"tokens\"\\u003a\\u005b\\u0022SECRET1\\u0022,\\u0022SECRET2\\u0022\\u005d").contains("SECRET"));
+		Assertions.assertFalse(LogContext.maskSensitiveText("tokens=%5b%22SEC1%22%2c%22SEC2").contains("SEC2"));
+		Assertions.assertFalse(LogContext.maskSensitiveText("tokens=%255b%2522SEC1%2522%252c%2522SEC2").contains("SEC2"));
+		// P2 #3: 多行未闭合数组首元素已为 "***"
+		Assertions.assertEquals("tokens=[***\n", LogContext.maskSensitiveText("tokens=[\n  \"***\",\n  \"SECRET2\"\n"));
+		Assertions.assertEquals("{\"password\": [\n\"***\"\n]}", LogContext.maskSensitiveText("{\"password\": [\n\"***\"\n]}"));
+		// P2 #5: 截断堆栈尾部未闭合 URL userinfo 兜底脱敏（恰好跨越 MAX_MASKED_STACK_CHARS=15872 边界）
+		String pad = "x".repeat(15820);
+		String longMsg = pad + " https://admin:SUPERSECRET1234567890@example.com/api";
+		String maskedStack = LogContext.formatMaskedThrowable(new RuntimeException(longMsg));
+		Assertions.assertTrue(maskedStack.contains("https://admin:***"), "expected truncated URL userinfo masked");
+		Assertions.assertFalse(maskedStack.contains("SUPERSECRET"), "leaked truncated URL password");
+	}
 }

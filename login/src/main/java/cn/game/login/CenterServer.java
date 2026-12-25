@@ -107,6 +107,7 @@ public class CenterServer {
 	}
 
 	public void shutdown() {
+		final long shutdownDeadlineNs = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(50);
 		try {
 			logger().info("Center Server Shutdown...");
 			try {
@@ -114,29 +115,39 @@ public class CenterServer {
 			} catch (Throwable e) {
 				logger().error("Center Server Log4j2ApolloLoader prepareShutdown error", e);
 			}
-			if (VxHolder.vertx != null) {
-				try {
-					cn.game.core.util.AsyncUtils.await(VxHolder.vertx.close(), 15, java.util.concurrent.TimeUnit.SECONDS);
-				} catch (Throwable e) {
-					logger().error("Center Server close vertx error", e);
-				}
+			try {
+				SpringContextLoader.close();
+			} catch (Throwable e) {
+				logger().error("Center Server close SpringContext error", e);
 			}
 			try {
 				ServerContext.getInstance().shutdown();
 			} catch (Throwable e) {
 				logger().error("Center Server ServerContext shutdown error", e);
 			}
-			try {
-				SpringContextLoader.close();
-			} catch (Throwable e) {
-				logger().error("Center Server close SpringContext error", e);
+			if (VxHolder.vertx != null) {
+				try {
+					long remSec = Math.min(15L, Math.max(2L, remainingShutdownSeconds(shutdownDeadlineNs)));
+					cn.game.core.util.AsyncUtils.await(VxHolder.vertx.close(), remSec, java.util.concurrent.TimeUnit.SECONDS);
+				} catch (Throwable e) {
+					logger().error("Center Server close vertx error", e);
+				}
 			}
 			logger().info("Center Server Shutdown success...");
 		} catch (Throwable e) {
 			logger().error("Center Server Shutdown error", e);
 		} finally {
+			try {
+				cn.game.util.HttpHelp.shutdown();
+			} catch (Throwable ignored) {
+			}
 			org.apache.logging.log4j.LogManager.shutdown();
 		}
+	}
+
+	private static long remainingShutdownSeconds(long deadlineNs) {
+		long remNs = deadlineNs - System.nanoTime();
+		return remNs <= 0L ? 0L : java.util.concurrent.TimeUnit.NANOSECONDS.toSeconds(remNs);
 	}
 
 	private String parseServerId(String[] args, ServerType serverType) {

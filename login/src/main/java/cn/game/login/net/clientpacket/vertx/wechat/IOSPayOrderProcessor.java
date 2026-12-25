@@ -219,6 +219,15 @@ public class IOSPayOrderProcessor extends BasePayOrderProcessor {
 	public static String centerTokenUrl = "";
 	static String jsapiTicketUrl = "https://api.weixin.qq.com/cgi-bin/ticket/getticket?access_token=%s&type=jsapi";
 
+	private static volatile Thread refreshAccessTokenThread;
+
+	public static void stopRefreshAccessTokenTask() {
+		Thread t = refreshAccessTokenThread;
+		if (t != null) {
+			t.interrupt();
+		}
+	}
+
 	public static void startRefreshAccessTokenTask() {
 		// 正式环境的才会更新accessToken
 		/*if (!cn.game.util.Config.wechat_pay_page_url.endsWith("https://dhpartylogin.changyou.com/wx_pay")){
@@ -262,6 +271,7 @@ public class IOSPayOrderProcessor extends BasePayOrderProcessor {
 			}
 		}, "wx-access-token-refresh");
 		refreshThread.setDaemon(true);
+		refreshAccessTokenThread = refreshThread;
 		refreshThread.start();
 	}
 

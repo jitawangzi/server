@@ -25,9 +25,15 @@ public class SpringApolloLoader extends ApolloLoader {
 		}
 		String[] contents = new String[args.length];
 		for (int i = 0; i < args.length; i++) {
-			ConfigFile configFile = ConfigService.getConfigFile(args[i].substring(0, args[i].indexOf(".")), ConfigFileFormat.XML);
+			String name = args[i];
+			int dotIdx = name.indexOf('.');
+			String namespace = dotIdx > 0 ? name.substring(0, dotIdx) : name;
+			ConfigFile configFile = ConfigService.getConfigFile(namespace, ConfigFileFormat.XML);
+			if (configFile == null) {
+				throw new IllegalStateException("Apollo Spring XML config file not found: " + name);
+			}
 			String content = configFile.getContent();
-			logger.debug("Loaded Spring XML config name={} length={}", args[i], content != null ? content.length() : 0);
+			logger.debug("Loaded Spring XML config name={} length={}", name, content != null ? content.length() : 0);
 			contents[i] = content;
 		}
 		SpringContextLoader.loadWithContent(contents);

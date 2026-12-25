@@ -101,12 +101,58 @@ public class HttpHelp {
 			int authStart = schemeEnd + 3;
 			int pathStart = base.indexOf('/', authStart);
 			int authEnd = pathStart >= 0 ? pathStart : base.length();
-			int atIdx = base.lastIndexOf('@', authEnd - 1);
-			if (atIdx >= authStart) {
-				base = base.substring(0, authStart) + "***@" + base.substring(atIdx + 1);
+			String auth = base.substring(authStart, authEnd);
+			int atIdx = auth.lastIndexOf('@');
+			if (atIdx >= 0) {
+				base = base.substring(0, authStart) + "***@" + auth.substring(atIdx + 1) + base.substring(authEnd);
+			} else {
+				String lowerAuth = auth.toLowerCase(java.util.Locale.ROOT);
+				int pct2540 = lowerAuth.lastIndexOf("%2540");
+				int pct40 = lowerAuth.lastIndexOf("%40");
+				if (pct2540 >= 0 && pct2540 >= pct40) {
+					base = base.substring(0, authStart) + "***" + auth.substring(pct2540) + base.substring(authEnd);
+				} else if (pct40 >= 0) {
+					base = base.substring(0, authStart) + "***" + auth.substring(pct40) + base.substring(authEnd);
+				}
 			}
 		}
 		return LogContext.maskSensitiveText(base);
+	}
+
+	/**
+	 * 关闭懒创建的独立 Vert.x 与 WebClient 资源（未初始化时零开销短路）。
+	 */
+	public static void shutdown() {
+		WebClient c1;
+		WebClient c2;
+		Vertx v;
+		synchronized (CLIENT_LOCK) {
+			c1 = sharedClient;
+			c2 = sharedNoKeepAliveClient;
+			v = vertx;
+			sharedClient = null;
+			sharedNoKeepAliveClient = null;
+			vertx = null;
+		}
+		if (c1 != null) {
+			try {
+				c1.close();
+			} catch (Throwable ignored) {
+			}
+		}
+		if (c2 != null) {
+			try {
+				c2.close();
+			} catch (Throwable ignored) {
+			}
+		}
+		if (v != null) {
+			try {
+				v.close().toCompletionStage().toCompletableFuture().get(3, java.util.concurrent.TimeUnit.SECONDS);
+			} catch (Throwable e) {
+				log.warn("HttpHelp vertx close warning: {}", LogContext.maskSensitiveText(e.getMessage()));
+			}
+		}
 	}
 
 	public static void postJSonUrl( String url, Object body,Consumer<String> successFun , Consumer<Exception> failFun) {

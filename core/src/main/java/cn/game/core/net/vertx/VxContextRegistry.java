@@ -137,14 +137,28 @@ public class VxContextRegistry {
 	 * 关闭
 	 */
 	public void shutdown() {
-		waitAllTaskFinish();
+		waitAllTaskFinish(10L);
+	}
+
+	/**
+	 * 带超时的关闭，配合停机共享 deadline 使用。
+	 */
+	public void shutdown(long timeoutSeconds) {
+		waitAllTaskFinish(timeoutSeconds);
 	}
 
 	/** 
 	 * 等待eventloop线程中的所有任务完成
 	 */
 	public void waitAllTaskFinish() {
-		if (contexts == null || contexts.length == 0) {
+		waitAllTaskFinish(10L);
+	}
+
+	/**
+	 * 带超时等待 eventloop 线程中的所有任务完成
+	 */
+	public void waitAllTaskFinish(long timeoutSeconds) {
+		if (contexts == null || contexts.length == 0 || timeoutSeconds <= 0L) {
 			return;
 		}
 		long start = System.currentTimeMillis();
@@ -161,7 +175,7 @@ public class VxContextRegistry {
 			}
 		}
 		try {
-			latch.await(10, TimeUnit.SECONDS);
+			latch.await(timeoutSeconds, TimeUnit.SECONDS);
 		} catch (InterruptedException e) {
 			Thread.currentThread().interrupt();
 			log.error("Interrupted while waiting for tasks to finish", e);

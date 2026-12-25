@@ -133,7 +133,11 @@ public class VxHolder {
 
 		vertx = clusteredVertxFuture.toCompletionStage().toCompletableFuture().get(3000, TimeUnit.SECONDS);
 		vertx.exceptionHandler(e -> {
-			log.error("vertx uncaptured exception： ", e);
+			try (LogContext.Scope logScope = LogContext.emptySnapshot().attach()) {
+				log.error("vertx uncaptured exception: {}\n{}",
+						e != null ? LogContext.maskSensitiveText(e.getMessage()) : "",
+						LogContext.formatMaskedThrowable(e));
+			}
 		});
 		if (ServerContext.getInstance().getRunMode().isTest()) {
 			EventBusMessageInterceptor.register(vertx);
@@ -225,9 +229,12 @@ public class VxHolder {
 	}
 
 	public static void deployVerticle(Verticle verticle) {
+		final LogContext.Snapshot logSnap = LogContext.capture();
 		Future<String> deployVerticle = vertx.deployVerticle(verticle);
 		deployVerticle.onSuccess(r -> {
-			log.info("部署Verticle[{}]成功： ", verticle);
+			try (LogContext.Scope logScope = logSnap.attach()) {
+				log.info("部署Verticle[{}]成功： ", verticle);
+			}
 		});
 	}
 

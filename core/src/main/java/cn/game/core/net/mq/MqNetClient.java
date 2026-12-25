@@ -3,11 +3,15 @@ package cn.game.core.net.mq;
 import org.apache.rocketmq.client.exception.MQClientException;
 import org.apache.rocketmq.client.utils.MessageUtil;
 import org.apache.rocketmq.common.message.Message;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import cn.game.core.net.client.AbstractNetClient;
 import cn.game.util.KryoUtils;
 
 public class MqNetClient extends AbstractNetClient {
+
+	private static final Logger log = LoggerFactory.getLogger(MqNetClient.class);
 
 	private Message message;
 
@@ -21,7 +25,10 @@ public class MqNetClient extends AbstractNetClient {
 		try {
 			replyMessage = MessageUtil.createReplyMessage(this.message, body);
 		} catch (MQClientException e) {
-			e.printStackTrace();
+			log.error("createReplyMessage failed: {}\n{}",
+					cn.game.util.log.LogContext.maskSensitiveText(e.getMessage()),
+					cn.game.util.log.LogContext.formatMaskedThrowable(e));
+			return;
 		}
 		RocketMQRpcClient.send(replyMessage);
 	}

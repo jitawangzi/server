@@ -35,8 +35,23 @@ public class VertxFutureConverter {
 	/** 应该用不到，同一个类型的 */
 	private static final Function<?, ?> vertxFutureConverter = (Function<Future<?>, Future<?>>) future -> future;
 	/** completionStage转换器的静态单例实现 */
-	private static final Function<?, ?> completionStageConverter = (Function<CompletionStage<?>, Future<?>>) cs -> Future
-			.fromCompletionStage(cs);
+	private static final Function<?, ?> completionStageConverter = (Function<CompletionStage<?>, Future<?>>) cs -> {
+		if (cs == null) {
+			return Future.failedFuture("CompletionStage is null");
+		}
+		Promise<Object> promise = Promise.promise();
+		final cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
+		cs.whenComplete((result, error) -> {
+			try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
+				if (error != null) {
+					promise.tryFail(error);
+				} else {
+					promise.tryComplete(result);
+				}
+			}
+		});
+		return promise.future();
+	};
 	/** JDK Future转换器的静态单例实现 */
 	private static final Function<?, ?> jdkFutureConverter = (Function<java.util.concurrent.Future<?>, Future<?>>) jdkFuture -> {
 		Promise<Object> promise = Promise.promise();

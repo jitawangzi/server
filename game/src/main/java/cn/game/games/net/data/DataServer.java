@@ -82,6 +82,10 @@ public class DataServer {
 				logger().error("Data服务器关闭Spring异常", closeErr);
 			} finally {
 				try {
+					cn.game.util.HttpHelp.shutdown();
+				} catch (Throwable ignored) {
+				}
+				try {
 					org.apache.logging.log4j.LogManager.shutdown();
 				} catch (Throwable ignored) {
 				}

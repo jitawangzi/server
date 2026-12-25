@@ -280,6 +280,7 @@ public class WeChatCustomerServiceReq implements BaseVertxHandler {
                 if (strs.length == 2) {
                     String findOrderId = strs[1];
                     if (findOrderId.equals(orderId)){
+                        RedisUtil.delete(key);
                         log.info("删除订单信息成功,openId={},orderId={}", openId, orderId);
                     } else {
                         log.error("删除订单信息失败,openId={},orderId={},findOrderId={}", openId, orderId, findOrderId);

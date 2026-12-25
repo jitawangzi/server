@@ -316,6 +316,9 @@ public class TaskManager {
 				});
 			}
 		}
+		if (first == null) {
+			return CompletableFuture.completedFuture(null);
+		}
 		return first.whenCompleteAsync((t, h) -> {
 			try (LogContext.Scope s = logSnap.attach()) {
 				try {

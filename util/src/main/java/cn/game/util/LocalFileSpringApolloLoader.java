@@ -27,8 +27,13 @@ public class LocalFileSpringApolloLoader extends SpringApolloLoader {
 		}
 		for (int i = 0; i < args.length; i++) {
 			fileName = args[i];
+			int dotIdx = fileName.indexOf('.');
+			String namespace = dotIdx > 0 ? fileName.substring(0, dotIdx) : fileName;
 			// 先把配置文件缓存到本地
-			ConfigFile configFile = ConfigService.getConfigFile(fileName.substring(0, fileName.indexOf(".")), ConfigFileFormat.XML);
+			ConfigFile configFile = ConfigService.getConfigFile(namespace, ConfigFileFormat.XML);
+			if (configFile == null) {
+				throw new IllegalStateException("Apollo Spring XML config file not found: " + fileName);
+			}
 			String content = configFile.getContent();
 			logger.debug("Loaded Spring XML config name={} length={}", fileName, content != null ? content.length() : 0);
 			String pathName = getPathName();

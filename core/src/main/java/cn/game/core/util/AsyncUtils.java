@@ -230,6 +230,7 @@ public class AsyncUtils {
 		}
 		// 捕获调用者上下文与日志 MDC 快照
 		Context callerContext = Vertx.currentContext();
+		final boolean useCallerContext = callOnCallerThread && callerContext != null;
 		final cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
 
 		context.runOnContext(v -> {
@@ -239,26 +240,26 @@ public class AsyncUtils {
 					try {
 						if (mapper == null) {
 							// 同步结果处理
-							if (callOnCallerThread) {
+							if (useCallerContext) {
 								callerContext.runOnContext(v2 -> {
 									try (cn.game.util.log.LogContext.Scope cbScope = logSnap.attach()) {
-										promise.complete((T) result);
+										promise.tryComplete((T) result);
 									}
 								});
 							} else {
-								promise.complete((T) result);
+								promise.tryComplete((T) result);
 							}
 						} else {
 							// 异步结果处理
 							Future<T> future = mapper.apply(result);
-							if (callOnCallerThread) {
+							if (useCallerContext) {
 								future.onComplete(ar -> {
 									callerContext.runOnContext(v2 -> {
 										try (cn.game.util.log.LogContext.Scope cbScope = logSnap.attach()) {
 											if (ar.succeeded())
-												promise.complete(ar.result());
+												promise.tryComplete(ar.result());
 											else
-												promise.fail(ar.cause());
+												promise.tryFail(ar.cause());
 										}
 									});
 								});
@@ -266,20 +267,23 @@ public class AsyncUtils {
 								future.onComplete(ar -> {
 									try (cn.game.util.log.LogContext.Scope cbScope = logSnap.attach()) {
 										if (ar.succeeded())
-											promise.complete(ar.result());
+											promise.tryComplete(ar.result());
 										else
-											promise.fail(ar.cause());
+											promise.tryFail(ar.cause());
 									}
 								});
 							}
 						}
 					} catch (ClassCastException e) {
-						handleFailure(promise, new RuntimeException("Type conversion error", e), callerContext, callOnCallerThread);
+						handleFailure(promise, new RuntimeException("Type conversion error", e), callerContext, useCallerContext, logSnap);
 					} catch (Exception e) {
-						handleFailure(promise, new RuntimeException("Error processing result", e), callerContext, callOnCallerThread);
+						handleFailure(promise, new RuntimeException("Error processing result", e), callerContext, useCallerContext, logSnap);
 					}
 				} catch (Exception e) {
-					handleFailure(promise, e, callerContext, callOnCallerThread);
+					handleFailure(promise, e, callerContext, useCallerContext, logSnap);
+				} catch (Error e) {
+					handleFailure(promise, e, callerContext, useCallerContext, logSnap);
+					throw e;
 				}
 			}
 		});
@@ -293,16 +297,16 @@ public class AsyncUtils {
 	}
 
 	// 辅助方法：统一处理失败情况
-	private static <T> void handleFailure(Promise<T> promise, Throwable t, Context callerContext, boolean callOnCallerThread) {
+	private static <T> void handleFailure(Promise<T> promise, Throwable t, Context callerContext, boolean callOnCallerThread,
+			cn.game.util.log.LogContext.Snapshot logSnap) {
 		if (callOnCallerThread && callerContext != null) {
-			final cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
 			callerContext.runOnContext(v -> {
 				try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
-					promise.fail(t);
+					promise.tryFail(t);
 				}
 			});
 		} else {
-			promise.fail(t);
+			promise.tryFail(t);
 		}
 	}
 

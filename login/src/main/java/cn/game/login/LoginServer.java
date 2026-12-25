@@ -122,6 +122,8 @@ public class LoginServer {
 		System.err.println("Login Server startup complete");
 
 	}
+	private volatile String restVerticleId;
+
 	private void initVerticle() throws InterruptedException, ExecutionException, TimeoutException, Exception {
 		int numVerticles = VertxOptions.DEFAULT_EVENT_LOOP_POOL_SIZE;
 		VxContextRegistry.getInstance().init(numVerticles);
@@ -137,7 +139,7 @@ public class LoginServer {
 		DeploymentOptions options = new DeploymentOptions();
 		options.setInstances(numVerticles);
 		options.setThreadingModel(ThreadingModel.VIRTUAL_THREAD);
-		VxHolder.deployVerticleSync(RestServer.class, options);
+		restVerticleId = VxHolder.deployVerticleSync(RestServer.class, options);
 
 		String serverId = ServerContext.getInstance().getServerId();
 		ServerType serverType = ServerContext.getInstance().getServerType();
@@ -185,6 +187,7 @@ public class LoginServer {
 	}
 
 	public void shutdown() {
+		final long shutdownDeadlineNs = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(50);
 		StopWatch stopWatch = new StopWatch();
 		stopWatch.start();
 		try {
@@ -195,45 +198,72 @@ public class LoginServer {
 				LoggerType.Stdout.logger.error("Login Server Log4j2ApolloLoader prepareShutdown error", e);
 			}
 			try {
+				cn.game.login.net.clientpacket.vertx.wechat.IOSPayOrderProcessor.stopRefreshAccessTokenTask();
+			} catch (Throwable e) {
+				LoggerType.Stdout.logger.error("Login Server stopRefreshAccessTokenTask error", e);
+			}
+			try {
+				if (VxHolder.vertx != null && restVerticleId != null) {
+					long remSec = Math.min(5L, remainingShutdownSeconds(shutdownDeadlineNs));
+					if (remSec > 0L) {
+						AsyncUtils.await(VxHolder.vertx.undeploy(restVerticleId), remSec, java.util.concurrent.TimeUnit.SECONDS);
+					}
+				}
+			} catch (Throwable e) {
+				LoggerType.Stdout.logger.error("Login Server undeploy RestServer error", e);
+			}
+			try {
 				cn.game.core.task.SchedulerService.getInstance().shutdown();
 			} catch (Throwable e) {
 				LoggerType.Stdout.logger.error("Login Server SchedulerService shutdown error", e);
 			}
 			try {
-				cn.game.core.task.TaskManager.getInstance().shutdown(10L);
+				long remSec = Math.min(10L, remainingShutdownSeconds(shutdownDeadlineNs));
+				if (remSec > 0L) {
+					cn.game.core.task.TaskManager.getInstance().shutdown(remSec);
+				}
 			} catch (Throwable e) {
 				LoggerType.Stdout.logger.error("Login Server TaskManager shutdown error", e);
 			}
 			try {
-				cn.game.core.net.vertx.VxContextRegistry.getInstance().shutdown();
+				cn.game.core.net.vertx.VxContextRegistry.getInstance().shutdown(Math.min(10L, remainingShutdownSeconds(shutdownDeadlineNs)));
 			} catch (Throwable e) {
 				LoggerType.Stdout.logger.error("Login Server VxContextRegistry shutdown error", e);
-			}
-			if (VxHolder.vertx != null) {
-				try {
-					AsyncUtils.await(VxHolder.vertx.close(), 15, java.util.concurrent.TimeUnit.SECONDS);
-				} catch (Throwable e) {
-					LoggerType.Stdout.logger.error("Login Server close vertx error", e);
-				}
-			}
-
-			try {
-				ServerContext.getInstance().shutdown();
-			} catch (Throwable e) {
-				LoggerType.Stdout.logger.error("Login Server ServerContext shutdown error", e);
 			}
 			try {
 				SpringContextLoader.close();
 			} catch (Throwable e) {
 				LoggerType.Stdout.logger.error("Login Server close SpringContext error", e);
 			}
+			try {
+				ServerContext.getInstance().shutdown();
+			} catch (Throwable e) {
+				LoggerType.Stdout.logger.error("Login Server ServerContext shutdown error", e);
+			}
+			if (VxHolder.vertx != null) {
+				try {
+					long remSec = Math.min(15L, Math.max(2L, remainingShutdownSeconds(shutdownDeadlineNs)));
+					AsyncUtils.await(VxHolder.vertx.close(), remSec, java.util.concurrent.TimeUnit.SECONDS);
+				} catch (Throwable e) {
+					LoggerType.Stdout.logger.error("Login Server close vertx error", e);
+				}
+			}
 			stopWatch.stop();
 			LoggerType.Stdout.logger.info("Login Server Shutdown success, use time: {}ms", stopWatch.getTime());
 		} catch (Throwable e) {
 			LoggerType.Stdout.logger.error("Login Server Shutdown error", e);
 		} finally {
+			try {
+				cn.game.util.HttpHelp.shutdown();
+			} catch (Throwable ignored) {
+			}
 			LogManager.shutdown(); // 确保无论停服是否异常都刷盘并关闭log4j2异步日志
 		}
+	}
+
+	private static long remainingShutdownSeconds(long deadlineNs) {
+		long remNs = deadlineNs - System.nanoTime();
+		return remNs <= 0L ? 0L : java.util.concurrent.TimeUnit.NANOSECONDS.toSeconds(remNs);
 	}
 
 	/**
