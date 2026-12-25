@@ -81,7 +81,8 @@ public class RestServer extends AbstractVerticle {
 					}
 				})
 				.exceptionHandler(error -> {
-					if (error instanceof java.net.SocketException && error.getMessage().contains("Connection reset")) {
+					if (error instanceof java.net.SocketException && error.getMessage() != null
+							&& error.getMessage().contains("Connection reset")) {
 						return;
 					}
 					log.error("Connection error: ", error);

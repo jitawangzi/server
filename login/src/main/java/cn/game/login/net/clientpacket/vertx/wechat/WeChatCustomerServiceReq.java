@@ -209,7 +209,7 @@ public class WeChatCustomerServiceReq implements BaseVertxHandler {
                     cn.game.util.log.LogContext.maskSensitiveText(e.getMessage()),
                     cn.game.util.log.LogContext.formatMaskedThrowable(e));
         } finally{
-            if (lock != null) lock.unlock();
+            if (lock != null && lock.isHeldByCurrentThread()) lock.unlock();
             log.info("customer_service,doPost,response: {}", rst);
             response.end(rst);
         }
@@ -254,7 +254,9 @@ public class WeChatCustomerServiceReq implements BaseVertxHandler {
                     cn.game.util.log.LogContext.formatMaskedThrowable(e));
         }
         finally{
-            lock.unlock();
+            if (lock != null && lock.isHeldByCurrentThread()) {
+                lock.unlock();
+            }
         }
 
         return null;
@@ -296,7 +298,9 @@ public class WeChatCustomerServiceReq implements BaseVertxHandler {
                     cn.game.util.log.LogContext.formatMaskedThrowable(e));
         }
         finally{
-            lock.unlock();
+            if (lock != null && lock.isHeldByCurrentThread()) {
+                lock.unlock();
+            }
         }
         return null;
     }

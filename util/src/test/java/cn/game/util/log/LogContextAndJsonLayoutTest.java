@@ -1637,4 +1637,49 @@ public class LogContextAndJsonLayoutTest {
 		Assertions.assertFalse(cn.game.util.RedisUtil.maskKey("private_keys:TOPSECRET123456").contains("TOPSECRET"));
 		Assertions.assertFalse(cn.game.util.RedisUtil.maskKey("session_ids:TOPSECRET123456").contains("TOPSECRET"));
 	}
+
+	@Test
+	public void testRound44CloudHmacUnicodeKvObjUrlAndUnclosedFastPath() {
+		// P1-1: TC3 / ACS3 / HMAC / SigV4
+		Assertions.assertEquals("Authorization: TC3-HMAC-SHA256 ***",
+				LogContext.maskSensitiveText("Authorization: TC3-HMAC-SHA256 Credential=AKID123/2026-12-25/cvm/tc3_request, SignedHeaders=content-type;host, Signature=SECRET_TC3_SIG"));
+		Assertions.assertEquals("Authorization: ACS3-HMAC-SHA256 ***",
+				LogContext.maskSensitiveText("Authorization: ACS3-HMAC-SHA256 Credential=LTAI123,SignedHeaders=host,Signature=SECRET_ACS3_SIG"));
+		Assertions.assertEquals("Authorization: HMAC-SHA256 ***",
+				LogContext.maskSensitiveText("Authorization: HMAC-SHA256 Credential=id1, Signature=SECRET_HMAC_SIG"));
+		Assertions.assertEquals("Authorization: SigV4 ***",
+				LogContext.maskSensitiveText("Authorization: SigV4 Credential=id1, Signature=SECRET_SIGV4"));
+
+		// P1-2: 字面引号内 \u0022 与 Unicode 引号 Authorization 不双打码
+		Assertions.assertEquals("password=\"***\"", LogContext.maskSensitiveText("password=\"\\u0022secret123\\u0022\""));
+		Assertions.assertEquals("{\"token\":\"***\"}", LogContext.maskSensitiveText("{\"token\":\"abc\\u0022def\"}"));
+		Assertions.assertEquals("{\\u0022authorization\\u0022:***}",
+				LogContext.maskSensitiveText("{\\u0022authorization\\u0022:\\u0022Bearer secret12345\\u0022}"));
+
+		// P1-3 & P1-4: 混排 Unicode 引号数组 + 敏感 JSON 嵌套对象整段脱敏
+		Assertions.assertEquals("tokens: [***]", LogContext.maskSensitiveText("tokens: [\\u0022tok1\\u0022, \"tok2\"]"));
+		Assertions.assertEquals("{\"password\":***}", LogContext.maskSensitiveText("{\"password\":{\"hash\":\"abc\",\"salt\":\"def\"}}"));
+		Assertions.assertEquals("password=***", LogContext.maskSensitiveText("password={mySecret}"));
+
+		// P1-5 & P2-6: URL \u003a/\u002f 与短冒号 Bearer
+		Assertions.assertEquals("https\\u003a//user:***@example.com",
+				LogContext.maskSensitiveText("https\\u003a//user:PASS123@example.com"));
+		Assertions.assertEquals("https\\u003a\\u002f\\u002fuser\\u003a***@example.com",
+				LogContext.maskSensitiveText("https\\u003a\\u002f\\u002fuser\\u003aPASS123@example.com"));
+		Assertions.assertEquals("Bearer: ***", LogContext.maskSensitiveText("Bearer: ab:12345"));
+
+		// P2-4: 'token=[' * 800 + ']' O(n) 快路径无 O(n^2) 退化
+		String adversarial = "token=[".repeat(800) + "]";
+		long t0 = System.nanoTime();
+		LogContext.maskSensitiveText(adversarial);
+		long elapsedMs = (System.nanoTime() - t0) / 1_000_000L;
+		Assertions.assertTrue(elapsedMs < 150L, "unclosed list fast path too slow: " + elapsedMs + "ms");
+
+		// P2-3: LogContext.updateMessage 原地更新 msg_id / msg_name
+		try (LogContext.Scope scope = LogContext.replace(null, null, "game_1", "tr_1", null, null)) {
+			LogContext.updateMessage("0x01000001", "PlayerLoginRequest_01000001");
+			Assertions.assertEquals("0x01000001", LogContext.currentMsgId());
+			Assertions.assertEquals("PlayerLoginRequest_01000001", LogContext.currentMsgName());
+		}
+	}
 }

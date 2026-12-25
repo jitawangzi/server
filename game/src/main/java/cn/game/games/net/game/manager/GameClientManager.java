@@ -216,19 +216,22 @@ public class GameClientManager {
 
 		Promise<Void> allDone = Promise.promise();
 
-		for (GameClient gc : snapshot) {
+		for (int idx = 0; idx < total; idx++) {
+			GameClient gc = snapshot.get(idx);
 			long pid = gc.getPlayerId();
 			boolean acquired = false;
 			final java.util.concurrent.atomic.AtomicBoolean completed = new java.util.concurrent.atomic.AtomicBoolean(false);
 			try {
 				long remNs = overallDeadlineNs - System.nanoTime();
 				if (remNs <= 0L) {
-					log.warn("storeAllPlayers: overall budget ({}s) exhausted before scheduling player {}", overallTimeoutSec, pid);
+					log.warn("storeAllPlayers: overall budget ({}s) exhausted before scheduling player {} (remaining={})",
+							overallTimeoutSec, pid, total - idx);
 					break;
 				}
 				// 获取许可，受共享停服总预算约束，避免异常任务耗尽许可导致永久阻塞
 				if (!semaphore.tryAcquire(remNs, TimeUnit.NANOSECONDS)) {
-					log.warn("storeAllPlayers: semaphore acquire timed out within overall budget ({}s) for player {}", overallTimeoutSec, pid);
+					log.warn("storeAllPlayers: semaphore acquire timed out within overall budget ({}s) for player {} (remaining={})",
+							overallTimeoutSec, pid, total - idx);
 					break;
 				}
 				acquired = true;
@@ -292,6 +295,14 @@ public class GameClientManager {
 					if (done == total && !allDone.future().isComplete()) {
 						allDone.tryComplete();
 					}
+				}
+				if (t instanceof InterruptedException) {
+					int unscheduled = total - idx - 1;
+					if (unscheduled > 0) {
+						log.warn("storeAllPlayers: interrupted while scheduling, stopping early with {} remaining players unscheduled",
+								unscheduled);
+					}
+					break;
 				}
 			}
 		}

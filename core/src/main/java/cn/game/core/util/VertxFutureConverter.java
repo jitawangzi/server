@@ -112,24 +112,49 @@ public class VertxFutureConverter {
 				handleCompletedFutureRaw(jdkFuture, promise);
 				return promise.future();
 			}
+			final io.vertx.core.Vertx vertx = VxHolder.vertx;
+			if (vertx == null) {
+				return Future.failedFuture("VxHolder.vertx is null");
+			}
 
-			AtomicLong timerId = new AtomicLong();
-			AtomicLong timeoutTimerId = new AtomicLong();
-			timeoutTimerId.set(VxHolder.vertx.setTimer(DEFAULT_TIMEOUT_MS, timeoutId -> {
+			final java.util.concurrent.atomic.AtomicBoolean done = new java.util.concurrent.atomic.AtomicBoolean(false);
+			final AtomicLong timerId = new AtomicLong(-1L);
+			final AtomicLong timeoutTimerId = new AtomicLong(-1L);
+			long tId = vertx.setTimer(DEFAULT_TIMEOUT_MS, timeoutId -> {
 				try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
-					VxHolder.vertx.cancelTimer(timerId.get());
-					promise.tryFail(new TimeoutException("Timeout after " + DEFAULT_TIMEOUT_MS + "ms"));
+					if (done.compareAndSet(false, true)) {
+						long pId = timerId.get();
+						if (pId >= 0L) {
+							vertx.cancelTimer(pId);
+						}
+						promise.tryFail(new TimeoutException("Timeout after " + DEFAULT_TIMEOUT_MS + "ms"));
+					}
 				}
-			}));
-			timerId.set(VxHolder.vertx.setPeriodic(5, id -> {
+			});
+			timeoutTimerId.set(tId);
+			if (done.get()) {
+				vertx.cancelTimer(tId);
+			}
+			long pId = vertx.setPeriodic(5, id -> {
 				try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
-					if (jdkFuture.isDone()) {
-						VxHolder.vertx.cancelTimer(id);
-						VxHolder.vertx.cancelTimer(timeoutTimerId.get());
+					if (done.get()) {
+						vertx.cancelTimer(id);
+						return;
+					}
+					if (jdkFuture.isDone() && done.compareAndSet(false, true)) {
+						vertx.cancelTimer(id);
+						long toId = timeoutTimerId.get();
+						if (toId >= 0L) {
+							vertx.cancelTimer(toId);
+						}
 						handleCompletedFutureRaw(jdkFuture, promise);
 					}
 				}
-			}));
+			});
+			timerId.set(pId);
+			if (done.get()) {
+				vertx.cancelTimer(pId);
+			}
 			return promise.future();
 		}
 	};

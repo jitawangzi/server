@@ -60,6 +60,8 @@ public class WebSocketVerticle extends AbstractVerticle {
 						int seq = buffer.getInt(4);
 						int msgID = buffer.getInt(8);
 						Message message = parseMessage(buffer, msgID);
+						cn.game.util.log.LogContext.updateMessage(HexUtil.toHexString(msgID),
+								message != null ? message.getClass().getSimpleName() : null);
 
 						String connectionId = ws.binaryHandlerID();
 						GameClient client = GameClientManager.getInstance().getGameClientByConnection(connectionId);
