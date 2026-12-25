@@ -1420,6 +1420,7 @@ public class LogContextAndJsonLayoutTest {
 		String out700 = LogContext.maskSensitiveText(esc700.toString());
 		Assertions.assertNotEquals("<redacted:regex-overflow>", out700);
 		Assertions.assertTrue(out700.contains("***"));
+		Assertions.assertFalse(out700.contains("\\\"a\\\""), "expected all escaped elements masked");
 
 		StringBuilder plain1200 = new StringBuilder("password=[");
 		for (int i = 0; i < 1200; i++) {
@@ -1430,6 +1431,7 @@ public class LogContextAndJsonLayoutTest {
 		String out1200 = LogContext.maskSensitiveText(plain1200.toString());
 		Assertions.assertNotEquals("<redacted:regex-overflow>", out1200);
 		Assertions.assertTrue(out1200.contains("***"));
+		Assertions.assertFalse(out1200.contains("\"a\""), "expected all plain elements masked");
 
 		// 2. P1 #2-#7 & P2 #3 回归
 		Assertions.assertEquals("cookies: ***", LogContext.maskSensitiveText("cookies: {\"a\": \"SECRET_A\", \"b\": \"SECRET_B\"}"));
@@ -1455,5 +1457,36 @@ public class LogContextAndJsonLayoutTest {
 		Assertions.assertEquals("signing_key=***", LogContext.maskSensitiveText("signing_key=SECRET123"));
 		Assertions.assertEquals("authorized_keys=***", LogContext.maskSensitiveText("authorized_keys=SECRET123"));
 		Assertions.assertFalse(LogContext.maskSensitiveText("Authorization: Bearer *** abcd1234").contains("abcd1234"));
+	}
+
+	@Test
+	public void testRound39EscListDivergenceCookieNestedEncodedListsUnicodeShortBearer() {
+		// P1 #5: Java 与 Python 对 password=[\"a\\\", \"b\\\"] 必须一致且不泄露 b
+		String escOut = LogContext.maskSensitiveText("password=[\\\"a\\\\\\\", \\\"b\\\\\\\"]");
+		Assertions.assertFalse(escOut.contains("b"), "leaked b in: " + escOut);
+		// P1 #7: Cookie 嵌套 / 引号含 } / 多行 / 未闭合
+		Assertions.assertEquals("cookies: ***", LogContext.maskSensitiveText("cookies: {\"a\": {\"b\": \"SECRET_B\"}, \"c\": \"SECRET_C\"}"));
+		Assertions.assertEquals("cookies: ***", LogContext.maskSensitiveText("cookies: {\"a\": \"x}y\", \"b\": \"SECRET\"}"));
+		Assertions.assertEquals("cookies: ***", LogContext.maskSensitiveText("cookies: {\n  \"a\": \"SECRET\"\n}"));
+		Assertions.assertEquals("cookies: ***", LogContext.maskSensitiveText("cookies: {\"a\": \"SECRET_TRUNC"));
+		// P1 #8: %27 / %2522 / %2527 编码列表含 %5D / %255D
+		Assertions.assertEquals("passwords=%5B***%5D", LogContext.maskSensitiveText("passwords=%5B%27a%5D%27%2C%27SECRET123%27%5D"));
+		Assertions.assertEquals("passwords=%255B***%255D", LogContext.maskSensitiveText("passwords=%255B%2522a%255D%2522%252C%2522SECRET123%2522%255D"));
+		Assertions.assertEquals("passwords=%255B***%255D", LogContext.maskSensitiveText("passwords=%255B%2527a%255D%2527%252C%2527SECRET123%2527%255D"));
+		// P2 #1: \u0022 & \\u003d
+		Assertions.assertEquals("{\\u0022password\\u0022:***}", LogContext.maskSensitiveText("{\\u0022password\\u0022:\\u0022SECRET123\\u0022}"));
+		Assertions.assertEquals("password\\\\u003d***", LogContext.maskSensitiveText("password\\\\u003dSECRET123"));
+		// P2 #2: 短裸 Bearer 防误伤 & 检出
+		Assertions.assertEquals("Bearer auth-failed", LogContext.maskSensitiveText("Bearer auth-failed"));
+		Assertions.assertEquals("Bearer not-found", LogContext.maskSensitiveText("Bearer not-found"));
+		Assertions.assertEquals("Bearer ***", LogContext.maskSensitiveText("Bearer abc123"));
+		Assertions.assertEquals("Bearer ***", LogContext.maskSensitiveText("Bearer a1b2c3d4"));
+		Assertions.assertEquals("Bearer ***", LogContext.maskSensitiveText("Bearer ab123456"));
+		// P2 #6: GHP_ / %40 / SK- / WX / AWS4 tail
+		Assertions.assertEquals("https://GHP_***@github.com/org/repo.git", LogContext.maskSensitiveText("https://GHP_1234567890abcdef@github.com/org/repo.git"));
+		Assertions.assertEquals("https://ghp_***%40github.com/org/repo.git", LogContext.maskSensitiveText("https://ghp_1234567890abcdef%40github.com/org/repo.git"));
+		Assertions.assertEquals("https://SK-***@api.example.com/v1", LogContext.maskSensitiveText("https://SK-1234567890abcdef@api.example.com/v1"));
+		Assertions.assertEquals("Authorization: ***", LogContext.maskSensitiveText("Authorization: WECHATPAY2-SHA256-RSA2048 *** secret123"));
+		Assertions.assertEquals("Authorization: ***", LogContext.maskSensitiveText("Authorization: AWS4-HMAC-SHA256-PAYLOAD *** deadbeef12"));
 	}
 }

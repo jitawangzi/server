@@ -211,7 +211,7 @@ public class LoginServer {
 			}
 			if (VxHolder.vertx != null) {
 				try {
-					AsyncUtils.await(VxHolder.vertx.close());
+					AsyncUtils.await(VxHolder.vertx.close(), 15, java.util.concurrent.TimeUnit.SECONDS);
 				} catch (Throwable e) {
 					LoggerType.Stdout.logger.error("Login Server close vertx error", e);
 				}

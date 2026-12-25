@@ -61,10 +61,10 @@ public class VxContextRegistry {
 	 * 根据对象id，获取它应该对应的 context
 	 */
 	public Context getContext(long objectId) {
-		if (objectId == 0) {
+		if (objectId == 0 || contexts == null || contextCount <= 0) {
 			return null;
 		}
-		int index = (int) (objectId % contextCount);
+		int index = Math.floorMod(objectId, contextCount);
 		return contexts[index];
 	}
 
@@ -144,18 +144,26 @@ public class VxContextRegistry {
 	 * 等待eventloop线程中的所有任务完成
 	 */
 	public void waitAllTaskFinish() {
+		if (contexts == null || contexts.length == 0) {
+			return;
+		}
 		long start = System.currentTimeMillis();
 
-		CountDownLatch latch = new CountDownLatch(contextCount);
+		CountDownLatch latch = new CountDownLatch(contexts.length);
 
 		for (Context ctx : contexts) {
-			ctx.runOnContext(v -> {
+			if (ctx != null) {
+				ctx.runOnContext(v -> {
+					latch.countDown();
+				});
+			} else {
 				latch.countDown();
-			});
+			}
 		}
 		try {
-			latch.await(30, TimeUnit.SECONDS);
+			latch.await(10, TimeUnit.SECONDS);
 		} catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
 			log.error("Interrupted while waiting for tasks to finish", e);
 		}
 		log.info("All tasks finished, remaining contexts: {} use time: {} ms", latch.getCount(), System.currentTimeMillis() - start);

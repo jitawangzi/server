@@ -512,26 +512,35 @@ public class GameServer implements GameServerMBean {
 			}
 			stopWatch.split();
 			LoggerType.Stdout.logger.info("Game Server undeploy wsVerticle complete, use time {} ms", stopWatch.getSplitTime());
-			try {
-				cn.game.core.task.SchedulerService.getInstance().shutdown();
-			} catch (Throwable e) {
-				LoggerType.Stdout.logger.error("SchedulerService shutdown fail", e);
-			}
-			TaskManager.getInstance().shutdown(Math.min(15L, remainingShutdownSeconds(shutdownDeadlineNs)));
-			stopWatch.split();
-			LoggerType.Stdout.logger.info("TaskManager shutdown complete, use time {} ms", stopWatch.getSplitTime());
-
-			VxContextRegistry.getInstance().shutdown();
-			stopWatch.split();
-			LoggerType.Stdout.logger.info("VxContextRegistry shutdown complete, use time {} ms", stopWatch.getSplitTime());
 
 			LoggerType.Stdout.logger.info("start storeAllPlayers on shutdown");
-			// 同步存储所有玩家的数据
+			// 先同步存储并登出所有玩家（期间 PlayerHelper 会提交离线微信通知，须在关闭 SchedulerService/TaskManager/VxContextRegistry 之前完成）
 			GameClientManager.getInstance().storeAllPlayers();
 			stopWatch.split();
 			LoggerType.Stdout.logger.info("Game Server storeAllPlayers complete, use time {} ms", stopWatch.getSplitTime());
 			// 这里也先清除下所有id
 			IdCache.clearAllCurrentServerId();
+
+			try {
+				cn.game.core.task.SchedulerService.getInstance().shutdown();
+			} catch (Throwable e) {
+				LoggerType.Stdout.logger.error("SchedulerService shutdown fail", e);
+			}
+			try {
+				TaskManager.getInstance().shutdown(Math.min(15L, remainingShutdownSeconds(shutdownDeadlineNs)));
+			} catch (Throwable e) {
+				LoggerType.Stdout.logger.error("TaskManager shutdown fail", e);
+			}
+			stopWatch.split();
+			LoggerType.Stdout.logger.info("TaskManager shutdown complete, use time {} ms", stopWatch.getSplitTime());
+
+			try {
+				VxContextRegistry.getInstance().shutdown();
+			} catch (Throwable e) {
+				LoggerType.Stdout.logger.error("VxContextRegistry shutdown fail", e);
+			}
+			stopWatch.split();
+			LoggerType.Stdout.logger.info("VxContextRegistry shutdown complete, use time {} ms", stopWatch.getSplitTime());
 			
 			// 关闭系统服务
 			try {

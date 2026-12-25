@@ -891,15 +891,19 @@ public class Player {
 		}
 		long beginTimer = DateUtil.DAY_MILLIS / 2;
 		long cycleTimer = DateUtil.DAY_MILLIS / 2;
-		PlayerManager.getInstance().addOfflineScheduleTask(playerId, SchedulerService.getInstance().scheduleAtFixedRate(() -> {
-			// 玩家已经在线，则取消所有离线任务执行
-			if (checkDelScheduleTask())
-				return;
-			Map<String, String> jsonData = new HashMap<>();
-			jsonData.put("thing1", "遨游");
-			jsonData.put("thing3", "遨游奖励已积累12小时，快来领取吧！");
-			notifyWechatMessage("cid_jVD3G3GHZwViuad1R2pMCymtEjWUO1rRM-GsM88", jsonData);
-		}, beginTimer, cycleTimer, TimeUnit.MILLISECONDS));
+		try {
+			PlayerManager.getInstance().addOfflineScheduleTask(playerId, SchedulerService.getInstance().scheduleAtFixedRate(() -> {
+				// 玩家已经在线，则取消所有离线任务执行
+				if (checkDelScheduleTask())
+					return;
+				Map<String, String> jsonData = new HashMap<>();
+				jsonData.put("thing1", "遨游");
+				jsonData.put("thing3", "遨游奖励已积累12小时，快来领取吧！");
+				notifyWechatMessage("cid_jVD3G3GHZwViuad1R2pMCymtEjWUO1rRM-GsM88", jsonData);
+			}, beginTimer, cycleTimer, TimeUnit.MILLISECONDS));
+		} catch (org.springframework.core.task.TaskRejectedException e) {
+			log.warn("addAoYouRewardNotifyTask skipped due to scheduler shutdown, pid={}", playerId);
+		}
 	}
 
 	private void addMonthSignNotifyTask() {
@@ -909,15 +913,19 @@ public class Player {
 		long now = System.currentTimeMillis();
 		long beginTimer = DateUtil.getDayHourTimestamp(DateUtil.toLocalDate(DateUtil.nextDayStartTime(1)), 9) - now;
 		long cycleTimer = DateUtil.DAY_MILLIS;
-		PlayerManager.getInstance().addOfflineScheduleTask(playerId, SchedulerService.getInstance().scheduleAtFixedRate(() -> {
-			// 玩家已经在线，则取消所有离线任务执行
-			if (checkDelScheduleTask())
-				return;
-			Map<String, String> jsonData = new HashMap<>();
-			jsonData.put("thing1", "月签到活动");
-			jsonData.put("thing2", "签到就送10连抽，快来玩呀~");
-			notifyWechatMessage("dCPC6flZ2WKHQkIYmbB9idIB55qwPDMxq-Tw54AOCyQ", jsonData);
-		}, beginTimer, cycleTimer, TimeUnit.MILLISECONDS));
+		try {
+			PlayerManager.getInstance().addOfflineScheduleTask(playerId, SchedulerService.getInstance().scheduleAtFixedRate(() -> {
+				// 玩家已经在线，则取消所有离线任务执行
+				if (checkDelScheduleTask())
+					return;
+				Map<String, String> jsonData = new HashMap<>();
+				jsonData.put("thing1", "月签到活动");
+				jsonData.put("thing2", "签到就送10连抽，快来玩呀~");
+				notifyWechatMessage("dCPC6flZ2WKHQkIYmbB9idIB55qwPDMxq-Tw54AOCyQ", jsonData);
+			}, beginTimer, cycleTimer, TimeUnit.MILLISECONDS));
+		} catch (org.springframework.core.task.TaskRejectedException e) {
+			log.warn("addMonthSignNotifyTask skipped due to scheduler shutdown, pid={}", playerId);
+		}
 	}
 
 	private boolean checkDelScheduleTask() {
@@ -939,15 +947,19 @@ public class Player {
 			return;
 		}
 		int recoverMax = recoverModule.getRecoverMax(Asset.playerEnergy.ID);
-		PlayerManager.getInstance().addOfflineScheduleTask(playerId, SchedulerService.getInstance().scheduleTask(() -> {
-			// 玩家已经在线，则取消所有离线任务执行
-			if (checkDelScheduleTask())
-				return;
-			Map<String, String> jsonData = new HashMap<>();
-			jsonData.put("thing7", "体力恢复");
-			jsonData.put("thing15", "体力已恢复至" + recoverMax + "点，来！再战！");
-			notifyWechatMessage("Gm2S04eEGITHXFnSiKF9k17FY33SXON5UN1zJWGFJZE", jsonData);
-		}, fullEnergyTimer, TimeUnit.MILLISECONDS));
+		try {
+			PlayerManager.getInstance().addOfflineScheduleTask(playerId, SchedulerService.getInstance().scheduleTask(() -> {
+				// 玩家已经在线，则取消所有离线任务执行
+				if (checkDelScheduleTask())
+					return;
+				Map<String, String> jsonData = new HashMap<>();
+				jsonData.put("thing7", "体力恢复");
+				jsonData.put("thing15", "体力已恢复至" + recoverMax + "点，来！再战！");
+				notifyWechatMessage("Gm2S04eEGITHXFnSiKF9k17FY33SXON5UN1zJWGFJZE", jsonData);
+			}, fullEnergyTimer, TimeUnit.MILLISECONDS));
+		} catch (org.springframework.core.task.TaskRejectedException e) {
+			log.warn("addEnergyNotifyTask skipped due to scheduler shutdown, pid={}", playerId);
+		}
 	}
 
 	private void notifyWechatMessage(String templateId, Map<String, String> jsonData) {

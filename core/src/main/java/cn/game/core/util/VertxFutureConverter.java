@@ -47,18 +47,16 @@ public class VertxFutureConverter {
 			// 超时控制（记录 timerId，提前完成时取消，避免定时器泄漏）
 			final long timeoutTimerId = VxHolder.vertx.setTimer(DEFAULT_TIMEOUT_MS, id -> {
 				try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
-					if (!promise.future().isComplete()) {
-						promise.fail(new TimeoutException("Timeout after " + DEFAULT_TIMEOUT_MS + "ms"));
-					}
+					promise.tryFail(new TimeoutException("Timeout after " + DEFAULT_TIMEOUT_MS + "ms"));
 				}
 			});
 			cf.whenComplete((result, error) -> {
 				try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
 					VxHolder.vertx.cancelTimer(timeoutTimerId);
 					if (error != null) {
-						promise.fail(error);
+						promise.tryFail(error);
 					} else {
-						promise.complete(result);
+						promise.tryComplete(result);
 					}
 				}
 			});
@@ -70,16 +68,16 @@ public class VertxFutureConverter {
 				try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
 					try {
 						Object result = jdkFuture.get(DEFAULT_TIMEOUT_MS, TimeUnit.MILLISECONDS);
-						promise.complete(result);
+						promise.tryComplete(result);
 					} catch (TimeoutException e) {
-						promise.fail(e);
+						promise.tryFail(e);
 					} catch (ExecutionException e) {
-						promise.fail(e.getCause());
+						promise.tryFail(e.getCause());
 					} catch (InterruptedException e) {
 						Thread.currentThread().interrupt();
-						promise.fail(e);
+						promise.tryFail(e);
 					} catch (CancellationException e) {
-						promise.fail("Future cancelled");
+						promise.tryFail("Future cancelled");
 					}
 				}
 			});
@@ -91,19 +89,22 @@ public class VertxFutureConverter {
 			}
 
 			AtomicLong timerId = new AtomicLong();
-			timerId.set(VxHolder.vertx.setPeriodic(5, id -> {
-				if (jdkFuture.isDone()) {
+			AtomicLong timeoutTimerId = new AtomicLong();
+			timeoutTimerId.set(VxHolder.vertx.setTimer(DEFAULT_TIMEOUT_MS, timeoutId -> {
+				try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
 					VxHolder.vertx.cancelTimer(timerId.get());
-					handleCompletedFutureRaw(jdkFuture, promise);
+					promise.tryFail(new TimeoutException("Timeout after " + DEFAULT_TIMEOUT_MS + "ms"));
 				}
 			}));
-
-			VxHolder.vertx.setTimer(DEFAULT_TIMEOUT_MS, timeoutId -> {
-				VxHolder.vertx.cancelTimer(timerId.get());
-				if (!promise.future().isComplete()) {
-					promise.fail(new TimeoutException("Timeout after " + DEFAULT_TIMEOUT_MS + "ms"));
+			timerId.set(VxHolder.vertx.setPeriodic(5, id -> {
+				try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
+					if (jdkFuture.isDone()) {
+						VxHolder.vertx.cancelTimer(id);
+						VxHolder.vertx.cancelTimer(timeoutTimerId.get());
+						handleCompletedFutureRaw(jdkFuture, promise);
+					}
 				}
-			});
+			}));
 			return promise.future();
 		}
 	};
@@ -112,14 +113,14 @@ public class VertxFutureConverter {
 	private static void handleCompletedFutureRaw(java.util.concurrent.Future<?> jdkFuture, Promise<Object> promise) {
 		try {
 			Object result = jdkFuture.get();
-			promise.complete(result);
+			promise.tryComplete(result);
 		} catch (InterruptedException e) {
 			Thread.currentThread().interrupt();
-			promise.fail(e);
+			promise.tryFail(e);
 		} catch (ExecutionException e) {
-			promise.fail(e.getCause());
+			promise.tryFail(e.getCause());
 		} catch (CancellationException e) {
-			promise.fail("Future cancelled");
+			promise.tryFail("Future cancelled");
 		}
 	}
 

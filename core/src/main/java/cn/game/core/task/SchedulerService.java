@@ -46,7 +46,7 @@ public class SchedulerService {
 		this.taskScheduler.setPoolSize(5);
 		this.taskScheduler.setThreadNamePrefix("SpringTaskScheduler-");
 		this.taskScheduler.setWaitForTasksToCompleteOnShutdown(true);
-		this.taskScheduler.setAwaitTerminationSeconds(60);
+		this.taskScheduler.setAwaitTerminationSeconds(5);
 		this.taskScheduler.setErrorHandler(SCHEDULE_ERROR_HANDLER);
 		this.taskScheduler.initialize();
 	}

@@ -73,6 +73,10 @@ public class DataServer {
 			} catch (Throwable ignored) {
 			}
 			try {
+				cn.game.core.task.TaskManager.getInstance().shutdown(5L);
+			} catch (Throwable ignored) {
+			}
+			try {
 				SpringContextLoader.close();
 			} catch (Throwable closeErr) {
 				logger().error("Data服务器关闭Spring异常", closeErr);

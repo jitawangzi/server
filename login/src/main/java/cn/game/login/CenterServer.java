@@ -116,7 +116,7 @@ public class CenterServer {
 			}
 			if (VxHolder.vertx != null) {
 				try {
-					cn.game.core.util.AsyncUtils.await(VxHolder.vertx.close());
+					cn.game.core.util.AsyncUtils.await(VxHolder.vertx.close(), 15, java.util.concurrent.TimeUnit.SECONDS);
 				} catch (Throwable e) {
 					logger().error("Center Server close vertx error", e);
 				}
