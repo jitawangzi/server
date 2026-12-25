@@ -191,6 +191,15 @@ public class SandboxExecutionGuard {
             }
             return false;
         }
+        if (arg instanceof cn.game.games.cache.entity.UnionApplication ua) {
+            if (ua.getPlayerId() != null && PlayerSaveCoordinator.isSandboxPlayerId(ua.getPlayerId())) {
+                if (ua.getUnionId() != null && ua.getUnionId() > 0L) {
+                    recordSandboxGuild(ua.getPlayerId(), ua.getUnionId());
+                }
+                return true;
+            }
+            return ua.getUnionId() != null && SANDBOX_GUILD_IDS.contains(ua.getUnionId());
+        }
         if (arg instanceof cn.game.games.cache.entity.GuildData gd) {
             if (gd.getId() > 0 && SANDBOX_GUILD_IDS.contains(gd.getId())) {
                 return true;
@@ -204,34 +213,25 @@ public class SandboxExecutionGuard {
             return false;
         }
         if (arg instanceof Iterable<?> iterable) {
-            int scanned = 0;
             for (Object item : iterable) {
                 if (isSandboxEntity(mapperClass, item, depth + 1)) {
                     return true;
-                }
-                if (++scanned >= 64) {
-                    break;
                 }
             }
             return false;
         }
         if (arg instanceof Object[] arr) {
-            int limit = Math.min(arr.length, 64);
-            for (int i = 0; i < limit; i++) {
-                if (isSandboxEntity(mapperClass, arr[i], depth + 1)) {
+            for (Object item : arr) {
+                if (isSandboxEntity(mapperClass, item, depth + 1)) {
                     return true;
                 }
             }
             return false;
         }
         if (arg instanceof java.util.Map<?, ?> map) {
-            int scanned = 0;
             for (Object val : map.values()) {
                 if (isSandboxEntity(mapperClass, val, depth + 1)) {
                     return true;
-                }
-                if (++scanned >= 64) {
-                    break;
                 }
             }
             return false;

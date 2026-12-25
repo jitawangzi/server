@@ -44,6 +44,8 @@ public class ModuleAcceptanceEngine {
     }
 
     private final Map<Integer, ModuleAcceptanceSuite> suites = new ConcurrentHashMap<>();
+    /** 按 moduleId 串行化同模块验收执行，防止并发共享同一沙盒玩家 ID 引发清理互踩 */
+    private static final Map<Integer, Object> MODULE_RUN_LOCKS = new ConcurrentHashMap<>();
 
     private ModuleAcceptanceEngine() {
         // 自动注册内置模块验收套件
@@ -232,20 +234,23 @@ public class ModuleAcceptanceEngine {
 
         AcceptanceRunMode effectiveMode = mode != null ? mode : AcceptanceRunMode.ALL;
 
-        // 获取或初始化沙盒隔离玩家
-        long preferredId = PlayerSaveCoordinator.SANDBOX_PLAYER_ID_MIN + moduleId;
-        Player sandboxPlayer = SandboxExecutionGuard.acquireSandboxPlayer(preferredId, moduleId);
-
-        boolean prevMuted = SandboxExecutionGuard.isSandboxThreadMuted();
-        SandboxExecutionGuard.setSandboxThreadMuted(true);
-        try {
-            // 不在外层全局预绑定 sandboxPid，确保 executeMatrixRow 在真实驱动线程上能走 supplyUnbound(sutAct) 等待邮箱执行
-            return executeSuiteWithContext(suite, moduleId, effectiveMode, caseId, maxMatrixRows, sandboxPlayer, topology, missingTypes);
-        } finally {
-            if (sandboxPlayer != null) {
-                SandboxExecutionGuard.releaseSandboxPlayer(sandboxPlayer);
+        // 按 moduleId 串行化验收执行，避免同模块并发共享同一沙盒玩家 ID 引发清理冲突；并先开启沙盒静音再初始化玩家
+        Object moduleLock = MODULE_RUN_LOCKS.computeIfAbsent(moduleId, ignored -> new Object());
+        synchronized (moduleLock) {
+            boolean prevMuted = SandboxExecutionGuard.isSandboxThreadMuted();
+            SandboxExecutionGuard.setSandboxThreadMuted(true);
+            Player sandboxPlayer = null;
+            try {
+                long preferredId = PlayerSaveCoordinator.SANDBOX_PLAYER_ID_MIN + moduleId;
+                sandboxPlayer = SandboxExecutionGuard.acquireSandboxPlayer(preferredId, moduleId);
+                // 不在外层全局预绑定 sandboxPid，确保 executeMatrixRow 在真实驱动线程上能走 supplyUnbound(sutAct) 等待邮箱执行
+                return executeSuiteWithContext(suite, moduleId, effectiveMode, caseId, maxMatrixRows, sandboxPlayer, topology, missingTypes);
+            } finally {
+                if (sandboxPlayer != null) {
+                    SandboxExecutionGuard.releaseSandboxPlayer(sandboxPlayer);
+                }
+                SandboxExecutionGuard.setSandboxThreadMuted(prevMuted);
             }
-            SandboxExecutionGuard.setSandboxThreadMuted(prevMuted);
         }
     }
 

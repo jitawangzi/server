@@ -53,6 +53,31 @@ public class GameClient extends AbstractNetClient {
 		ACTIVE_CAPTURE.set(session);
 	}
 
+	/**
+	 * 压入新的协议捕获会话并返回外层原有会话（支持嵌套协议模拟安全还原）。
+	 *
+	 * @param session 新捕获会话
+	 * @return 原先绑定的外层捕获会话，可能为 null
+	 */
+	public static ProtocolCaptureSession pushThreadLocalCapture(ProtocolCaptureSession session) {
+		ProtocolCaptureSession previous = ACTIVE_CAPTURE.get();
+		ACTIVE_CAPTURE.set(session);
+		return previous;
+	}
+
+	/**
+	 * 恢复外层协议捕获会话；若无外层会话则移除 ThreadLocal 绑定。
+	 *
+	 * @param previous 由 {@link #pushThreadLocalCapture(ProtocolCaptureSession)} 返回的原会话
+	 */
+	public static void popThreadLocalCapture(ProtocolCaptureSession previous) {
+		if (previous == null) {
+			ACTIVE_CAPTURE.remove();
+		} else {
+			ACTIVE_CAPTURE.set(previous);
+		}
+	}
+
 	public static void endThreadLocalCapture() {
 		ACTIVE_CAPTURE.remove();
 	}

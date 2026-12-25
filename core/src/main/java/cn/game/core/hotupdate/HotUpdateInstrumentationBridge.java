@@ -38,8 +38,11 @@ public final class HotUpdateInstrumentationBridge implements ClassRedefiner {
 
 	private static final HotUpdateInstrumentationBridge INSTANCE = new HotUpdateInstrumentationBridge();
 	private static volatile ClassRedefiner testOverride;
-	/** 按类粒度引用计数标记当前线程正在执行原始字节码抓取的目标类（防止同线程加载的其他类丢失织入，并支持异类嵌套捕获独立恢复） */
-	private static final ThreadLocal<Map<Class<?>, Integer>> CAPTURING_RAW_BYTECODE = new ThreadLocal<>();
+	/** 串行化原始字节码抓取与恢复重转换生命周期，避免并发 retransform 互相污染热更新基准字节码 */
+	private static final Object CAPTURE_LOCK = new Object();
+	/** 按类粒度全局引用计数标记正在执行原始字节码抓取的目标类（跨线程可见，防止并发重转换将已织入字节码喂给抓取回调） */
+	private static final java.util.concurrent.ConcurrentHashMap<Class<?>, java.util.concurrent.atomic.AtomicInteger> CAPTURING_RAW_BYTECODE_COUNTS =
+			new java.util.concurrent.ConcurrentHashMap<>();
 	/** 原始字节码抓取结束后用于恢复运行时字节码守卫的可选回调（避免 core 依赖 game，生产/压测态保持 null 零开销） */
 	private static volatile java.util.function.Predicate<Class<?>> postCaptureRetransformPredicate;
 
@@ -47,32 +50,27 @@ public final class HotUpdateInstrumentationBridge implements ClassRedefiner {
 	}
 
 	/**
-	 * 判断当前线程是否正在执行热更新原始字节码抓取（任意目标类）。
+	 * 判断当前 JVM 是否正在执行热更新原始字节码抓取（任意目标类）。
 	 *
-	 * @return true 表示当前线程存在正在抓取的目标类
+	 * @return true 表示存在正在抓取的目标类
 	 */
 	public static boolean isCapturingRawBytecode() {
-		Map<Class<?>, Integer> active = CAPTURING_RAW_BYTECODE.get();
-		return active != null && !active.isEmpty();
+		return !CAPTURING_RAW_BYTECODE_COUNTS.isEmpty();
 	}
 
 	/**
-	 * 判断当前线程是否正在抓取指定目标类的原始字节码。
+	 * 判断当前 JVM 是否正在抓取指定目标类的原始字节码。
 	 * 首次类加载时 {@code classBeingRedefined} 为 {@code null}，始终返回 {@code false}，不影响正常织入。
 	 *
 	 * @param targetClass 正在被重转换的类（首次加载为 {@code null}）
 	 * @return true 表示应仅对当前目标类临时绕过运行时字节码织入
 	 */
 	public static boolean isCapturingRawBytecode(Class<?> targetClass) {
-		if (targetClass == null) {
+		if (targetClass == null || CAPTURING_RAW_BYTECODE_COUNTS.isEmpty()) {
 			return false;
 		}
-		Map<Class<?>, Integer> active = CAPTURING_RAW_BYTECODE.get();
-		if (active == null) {
-			return false;
-		}
-		Integer depth = active.get(targetClass);
-		return depth != null && depth > 0;
+		java.util.concurrent.atomic.AtomicInteger counter = CAPTURING_RAW_BYTECODE_COUNTS.get(targetClass);
+		return counter != null && counter.get() > 0;
 	}
 
 	/**
@@ -334,52 +332,45 @@ public final class HotUpdateInstrumentationBridge implements ClassRedefiner {
 			}
 		};
 
-		Map<Class<?>, Integer> active = CAPTURING_RAW_BYTECODE.get();
-		if (active == null) {
-			active = new IdentityHashMap<>();
-			CAPTURING_RAW_BYTECODE.set(active);
-		}
-		int prevDepth = active.getOrDefault(targetClass, 0);
-		boolean transformerAdded = false;
-		Throwable primary = null;
-		active.put(targetClass, prevDepth + 1);
-		try {
-			inst.addTransformer(transformer, true);
-			transformerAdded = true;
-			inst.retransformClasses(targetClass);
-		} catch (Throwable t) {
-			primary = t;
-			throw t;
-		} finally {
-			if (transformerAdded) {
-				inst.removeTransformer(transformer);
-			}
-			int remaining = active.getOrDefault(targetClass, 1) - 1;
-			if (remaining <= 0) {
-				active.remove(targetClass);
-			} else {
-				active.put(targetClass, remaining);
-			}
-			if (active.isEmpty()) {
-				CAPTURING_RAW_BYTECODE.remove();
-			}
-			// 仅在真正进入过 JVM 重转换回调后退出最外层抓取时，立即触发守卫重织（避免前置拒绝异常触发冗余重转换）
-			if (remaining <= 0 && retransformAttempted.get()) {
-				java.util.function.Predicate<Class<?>> predicate = postCaptureRetransformPredicate;
-				if (predicate != null && predicate.test(targetClass)) {
-					try {
-						inst.retransformClasses(targetClass);
-					} catch (Throwable t) {
-						cn.game.core.guard.ArchitectureInvariantError invariant =
-								cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
-						if (invariant != null) {
-							log.error("热更新抓取原始字节码后恢复守卫触发架构不变量违背 class={}", targetClass.getName(), invariant);
-							if (primary != null && primary != invariant) {
-								invariant.addSuppressed(primary);
+		synchronized (CAPTURE_LOCK) {
+			java.util.concurrent.atomic.AtomicInteger depthCounter = CAPTURING_RAW_BYTECODE_COUNTS.computeIfAbsent(
+					targetClass, ignored -> new java.util.concurrent.atomic.AtomicInteger(0));
+			depthCounter.incrementAndGet();
+			boolean transformerAdded = false;
+			Throwable primary = null;
+			try {
+				inst.addTransformer(transformer, true);
+				transformerAdded = true;
+				inst.retransformClasses(targetClass);
+			} catch (Throwable t) {
+				primary = t;
+				throw t;
+			} finally {
+				if (transformerAdded) {
+					inst.removeTransformer(transformer);
+				}
+				int remaining = depthCounter.decrementAndGet();
+				if (remaining <= 0) {
+					CAPTURING_RAW_BYTECODE_COUNTS.remove(targetClass, depthCounter);
+				}
+				// 仅在真正进入过 JVM 重转换回调后退出最外层抓取时，立即触发守卫重织（避免前置拒绝异常触发冗余重转换）
+				if (remaining <= 0 && retransformAttempted.get()) {
+					java.util.function.Predicate<Class<?>> predicate = postCaptureRetransformPredicate;
+					if (predicate != null && predicate.test(targetClass)) {
+						try {
+							inst.retransformClasses(targetClass);
+						} catch (Throwable t) {
+							cn.game.core.guard.ArchitectureInvariantError invariant =
+									cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
+							if (invariant != null) {
+								log.error("热更新抓取原始字节码后恢复守卫触发架构不变量违背 class={}", targetClass.getName(), invariant);
+								if (primary != null && primary != invariant) {
+									invariant.addSuppressed(primary);
+								}
+								throw invariant;
 							}
-							throw invariant;
+							log.warn("热更新抓取原始字节码后恢复串行域守卫重转换失败 class={}", targetClass.getName(), t);
 						}
-						log.warn("热更新抓取原始字节码后恢复串行域守卫重转换失败 class={}", targetClass.getName(), t);
 					}
 				}
 			}

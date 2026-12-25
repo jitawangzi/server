@@ -353,13 +353,9 @@ public class FriendHandler extends GameBaseHandler {
 				FriendGiftPush_30000028 build = FriendGiftPush_30000028.newBuilder().setRecvPlayerId(friend.getFriendId()).setSendPlayerId(playerId).build();
 				VxHolder.requestRemoteServer(serverId, build);
 			} else {
-//				Map<String, Object> map = new HashMap<String, Object>();
-//				map.put("gifted", true);
-//				DAO.execute(FriendMapper.class, MapperConstant.updateColumnsByPrimaryKey, playerId, friendId, map);
-				DAO.execute(() -> {
-					FriendMapper friendMapper = SpringContextLoader.getContext().getBean(FriendMapper.class);
-					return friendMapper.updateFriendGifted(playerId, friendId, true);
-				}).onFailure(player::handleFail);
+				// 统一经由 DAO.execute 派发，确保沙盒旁路与双域持久化审计均生效
+				DAO.execute(FriendMapper.class, "updateFriendGifted", playerId, friendId, true)
+						.onFailure(player::handleFail);
 			}
 
 			friend.setGift(true);

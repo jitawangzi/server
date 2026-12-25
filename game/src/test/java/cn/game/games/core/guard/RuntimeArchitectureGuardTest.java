@@ -2566,26 +2566,26 @@ public class RuntimeArchitectureGuardTest {
 							}),
 							"热更新 captureCurrentBytecode 完成后必须立即恢复 GuardProbeModule 的串行域守卫");
 				} else if (cn.game.core.guard.DynamicGuardAgentBridge.getInstrumentation() != null) {
-					// 自挂载场景：完整模拟按类粒度 CAPTURING_RAW_BYTECODE 置位重转换 -> 同线程其他类不受影响 -> 恢复标志并触发重织
+					// 自挂载场景：完整模拟按类粒度全局 CAPTURING_RAW_BYTECODE_COUNTS 置位重转换 -> 其他类不受影响 -> 恢复标志并触发重织
 					java.lang.instrument.Instrumentation dynInst = cn.game.core.guard.DynamicGuardAgentBridge.getInstrumentation();
 					Field flagField = cn.game.core.hotupdate.HotUpdateInstrumentationBridge.class
-							.getDeclaredField("CAPTURING_RAW_BYTECODE");
+							.getDeclaredField("CAPTURING_RAW_BYTECODE_COUNTS");
 					flagField.setAccessible(true);
 					@SuppressWarnings("unchecked")
-					ThreadLocal<Map<Class<?>, Integer>> capturingFlag = (ThreadLocal<Map<Class<?>, Integer>>) flagField.get(null);
-					Map<Class<?>, Integer> active = new java.util.IdentityHashMap<>();
-					active.put(GuardProbeModule.class, 1);
-					capturingFlag.set(active);
+					java.util.concurrent.ConcurrentHashMap<Class<?>, AtomicInteger> capturingCounts =
+							(java.util.concurrent.ConcurrentHashMap<Class<?>, AtomicInteger>) flagField.get(null);
+					AtomicInteger counter = new AtomicInteger(1);
+					capturingCounts.put(GuardProbeModule.class, counter);
 					try {
 						Assertions.assertTrue(cn.game.core.hotupdate.HotUpdateInstrumentationBridge.isCapturingRawBytecode(GuardProbeModule.class),
 								"目标类在抓取窗口内必须判定为 bypass");
 						Assertions.assertFalse(cn.game.core.hotupdate.HotUpdateInstrumentationBridge.isCapturingRawBytecode(null),
-								"首次类加载（classBeingRedefined=null）不得受同线程抓包标记影响");
+								"首次类加载（classBeingRedefined=null）不得受抓包标记影响");
 						Assertions.assertFalse(cn.game.core.hotupdate.HotUpdateInstrumentationBridge.isCapturingRawBytecode(ShopHandler.class),
-								"同线程其他无关类不得受目标类抓包标记影响");
+								"其他无关类不得受目标类抓包标记影响");
 						dynInst.retransformClasses(GuardProbeModule.class);
 					} finally {
-						capturingFlag.remove();
+						capturingCounts.remove(GuardProbeModule.class, counter);
 						if (postCapturePredicate.test(GuardProbeModule.class)) {
 							dynInst.retransformClasses(GuardProbeModule.class);
 						}
@@ -3607,34 +3607,52 @@ public class RuntimeArchitectureGuardTest {
 			Assertions.assertNull(wovenTwice, "对已织入字节码重复调用 transform 必须幂等跳过返回 null");
 		}
 
-		// 19) Round 20 回归验证：
-		//     a) PointRewardModule.addReward 重复索引返回 repeat_request（不被 canReward 短路吞掉）
+		// 19) Round 20 & 21 回归验证：
+		//     a) PointRewardModule.addReward 重复索引返回 repeat_request（assertNotNull 防假绿）
 		//     b) HotUpdateInstrumentationBridge 在 UnmodifiableClassException 前置失败时不触发二次冗余重转换
-		//     c) SandboxExecutionGuard 支持 UnionApplicationMapper 与 Iterable/Object[] 批量解包
-		//     d) PersistenceAuditSnapshotter 展开 Calendar/TimeZone/ZoneId/Locale/Currency 防假阴性，且对不可访问非业务字段输出确定性哨兵
-		//     e) SimpleCacheManager.join 透传 ArchitectureInvariantError
+		//     c) SandboxExecutionGuard 支持 UnionApplicationMapper、UnionApplication 实体、Object[] 与超 64 元素批量解包
+		//     d) PersistenceAuditSnapshotter 克隆 Calendar 无副作用并展开 TimeZone/ZoneId/Locale/Currency，不可访问字段输出 FQN 哨兵
+		//     e) SimpleCacheManager.join 与 DAO.executeSync 透传 ArchitectureInvariantError；GameClient 嵌套捕获保存/恢复
+		//     f) CostProvisioner/ConditionSatisfier 跨实体作用域重绑定；ModuleFieldAccessTransformer 标签边界重置幂等状态机
 		{
 			Player p20 = SandboxExecutionGuard.acquireSandboxPlayer(GUARD_TEST_PLAYER_ID + 20, 0x15);
 			try {
 				cn.game.games.net.game.module.player.pointreward.PointRewardModule prm =
 						p20.getModule(cn.game.games.net.game.module.player.pointreward.PointRewardModule.class);
-				if (prm != null) {
-					cn.game.games.core.ResultObject<?> dupRes = prm.addReward(
-							cn.game.games.net.game.module.player.pointreward.PointRewardType.DAY_CHALLENGE, 0, 100L, true, 0, 0);
-					Assertions.assertEquals(cn.game.protocol.manual.ErrorMsgEnum.repeat_request.getId(), dupRes.getErrorCode(),
-							"PointRewardModule.addReward 传入重复索引 [0, 0] 必须保留 repeat_request 错误码");
-				}
-				// UnionApplicationMapper 数值公会 ID 旁路与 List 批量解包
+				Assertions.assertNotNull(prm, "沙盒玩家必须已加载 PointRewardModule（禁止静默跳过断言）");
+				cn.game.games.core.ResultObject<?> dupRes = prm.addReward(
+						cn.game.games.net.game.module.player.pointreward.PointRewardType.DAY_CHALLENGE, 0, 100L, true, 0, 0);
+				Assertions.assertEquals(cn.game.protocol.manual.ErrorMsgEnum.repeat_request.getId(), dupRes.getErrorCode(),
+						"PointRewardModule.addReward 传入重复索引 [0, 0] 必须保留 repeat_request 错误码");
+
+				// UnionApplication 实体识别、UnionApplicationMapper 数值公会 ID 旁路、List/Object[] 与超 64 元素尾部批量解包
 				long unionGuildId = 665544332L;
-				cn.game.games.cache.entity.GuildJoin ugj = new cn.game.games.cache.entity.GuildJoin();
-				ugj.setPlayerId(p20.getPlayerId());
-				ugj.setGuildId(unionGuildId);
+				cn.game.games.cache.entity.UnionApplication ua = new cn.game.games.cache.entity.UnionApplication();
+				ua.setPlayerId(p20.getPlayerId());
+				ua.setUnionId(unionGuildId);
 				Assertions.assertTrue(SandboxExecutionGuard.shouldBypassDaoMethod(
-						cn.game.games.net.data.mapper.GuildJoinMapper.class, "insertBatch", List.of(ugj)),
-						"List<GuildJoin> 批量写参数必须递归识别沙盒实体并旁路");
+						cn.game.games.net.data.mapper.UnionApplicationMapper.class, "insert", ua),
+						"UnionApplication 沙盒实体写库必须被 SandboxExecutionGuard 识别旁路");
 				Assertions.assertTrue(SandboxExecutionGuard.shouldBypassDaoMethod(
 						cn.game.games.net.data.mapper.UnionApplicationMapper.class, "deleteByPrimaryKey", unionGuildId),
 						"UnionApplicationMapper 必须纳入公会维度 Mapper 匹配沙盒公会 ID");
+				List<Object> largeBatch = new ArrayList<>();
+				for (int i = 0; i < 80; i++) {
+					largeBatch.add(1000L + i);
+				}
+				largeBatch.add(ua);
+				Assertions.assertTrue(SandboxExecutionGuard.shouldBypassDaoMethod(
+						cn.game.games.net.data.mapper.UnionApplicationMapper.class, "insertBatch", largeBatch),
+						"超过 64 条的批量列表尾部沙盒实体不得被截断漏写真实库");
+				Assertions.assertTrue(SandboxExecutionGuard.shouldBypassDaoMethod(
+						cn.game.games.net.data.mapper.UnionApplicationMapper.class, "insertBatch", (Object) new Object[] { 1001L, ua }),
+						"Object[] 批量写参数必须递归识别沙盒实体并旁路");
+
+				// CostProvisioner / ConditionSatisfier 在其他玩家邮箱作用域内操作沙盒玩家 B 必须重绑定不触发跨实体违背
+				MailboxExecutionScope.runWithEntity(GUARD_TEST_PLAYER_ID + 998, () -> {
+					cn.game.games.net.game.gm.acceptance.CostProvisioner.provisionCostArray(p20, new int[] { 200001, 10 }, 1);
+					cn.game.games.net.game.gm.acceptance.ConditionSatisfier.satisfyAllFunctionsAndBaseLevel(p20, 100, 14, 100);
+				});
 			} finally {
 				SandboxExecutionGuard.releaseSandboxPlayer(p20);
 			}
@@ -3668,15 +3686,21 @@ public class RuntimeArchitectureGuardTest {
 			Assertions.assertEquals(1, retransformCalls.get(),
 					"首次 retransformClasses 抛出 UnmodifiableClassException 未进入回调时，finally 不得再次冗余调用 retransformClasses");
 
-			// PersistenceAuditSnapshotter: Calendar / TimeZone / ZoneId / Locale / Currency 值语义展开
+			// PersistenceAuditSnapshotter: Calendar 无副作用克隆 + TimeZone / ZoneId / Locale / Currency 值语义展开 + FQN 不可访问哨兵
 			java.util.Calendar cal1 = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC"));
-			cal1.setTimeInMillis(1_700_000_000_000L);
+			cal1.clear();
+			cal1.set(java.util.Calendar.YEAR, 2026);
 			java.util.Calendar cal2 = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC"));
 			cal2.setTimeInMillis(1_700_000_005_000L);
+			Object cal1Snap = PersistenceAuditSnapshotter.toDeterministicSnapshot(cal1, 1, new java.util.IdentityHashMap<>());
 			Assertions.assertNotEquals(
-					PersistenceAuditSnapshotter.toDeterministicSnapshot(cal1, 1, new java.util.IdentityHashMap<>()),
+					cal1Snap,
 					PersistenceAuditSnapshotter.toDeterministicSnapshot(cal2, 1, new java.util.IdentityHashMap<>()),
 					"Calendar 不同时间戳必须产出不同确定性快照而非折叠为 <opaque:GregorianCalendar>");
+			Assertions.assertNotEquals(
+					PersistenceAuditSnapshotter.toDeterministicSnapshot(java.util.TimeZone.getTimeZone("UTC"), 1, new java.util.IdentityHashMap<>()),
+					PersistenceAuditSnapshotter.toDeterministicSnapshot(java.util.TimeZone.getTimeZone("Asia/Shanghai"), 1, new java.util.IdentityHashMap<>()),
+					"TimeZone 变更必须可检出");
 			Assertions.assertNotEquals(
 					PersistenceAuditSnapshotter.toDeterministicSnapshot(java.time.ZoneId.of("UTC"), 1, new java.util.IdentityHashMap<>()),
 					PersistenceAuditSnapshotter.toDeterministicSnapshot(java.time.ZoneId.of("Asia/Shanghai"), 1, new java.util.IdentityHashMap<>()),
@@ -3689,6 +3713,49 @@ public class RuntimeArchitectureGuardTest {
 					PersistenceAuditSnapshotter.toDeterministicSnapshot(java.util.Currency.getInstance("USD"), 1, new java.util.IdentityHashMap<>()),
 					PersistenceAuditSnapshotter.toDeterministicSnapshot(java.util.Currency.getInstance("CNY"), 1, new java.util.IdentityHashMap<>()),
 					"Currency 变更必须可检出");
+			java.lang.reflect.Method sentinelMethod = PersistenceAuditSnapshotter.class.getDeclaredMethod(
+					"formatInaccessibleSentinel", Class.class, String.class);
+			sentinelMethod.setAccessible(true);
+			Assertions.assertEquals("<inaccessible:java.lang.String#value>",
+					sentinelMethod.invoke(null, String.class, "value"),
+					"不可访问字段哨兵必须使用全限定类名避免跨包同名类碰撞");
+
+			// SimpleCacheManager.join & DAO.executeSync 必须原样透传 ArchitectureInvariantError
+			java.lang.reflect.Method joinMethod = cn.game.core.cache.SimpleCacheManager.class.getDeclaredMethod(
+					"join", java.util.concurrent.CompletionStage.class);
+			joinMethod.setAccessible(true);
+			java.util.concurrent.CompletableFuture<Object> failedStage = java.util.concurrent.CompletableFuture.failedFuture(
+					new ArchitectureInvariantError("CACHE_JOIN_INVARIANT", GUARD_TEST_PLAYER_ID, "test"));
+			java.lang.reflect.InvocationTargetException joinIte = Assertions.assertThrows(
+					java.lang.reflect.InvocationTargetException.class,
+					() -> joinMethod.invoke(null, failedStage));
+			Assertions.assertInstanceOf(ArchitectureInvariantError.class, joinIte.getCause(),
+					"SimpleCacheManager.join 必须直接解包重抛 ArchitectureInvariantError");
+			Assertions.assertThrows(ArchitectureInvariantError.class,
+					() -> cn.game.games.util.DAO.executeSync(() -> {
+						throw new RuntimeException(new ArchitectureInvariantError("DAO_SYNC_INVARIANT", GUARD_TEST_PLAYER_ID, "test"));
+					}),
+					"DAO.executeSync(Callable) 必须直接解包重抛 ArchitectureInvariantError");
+
+			// GameClient.pushThreadLocalCapture / popThreadLocalCapture 必须支持嵌套还原外层会话
+			cn.game.games.net.game.gm.proto.ProtocolCaptureSession outerCap =
+					new cn.game.games.net.game.gm.proto.ProtocolCaptureSession(GUARD_TEST_PLAYER_ID, null, false);
+			cn.game.games.net.game.gm.proto.ProtocolCaptureSession innerCap =
+					new cn.game.games.net.game.gm.proto.ProtocolCaptureSession(GUARD_TEST_PLAYER_ID + 1, null, false);
+			cn.game.games.net.game.gm.proto.ProtocolCaptureSession origCap = cn.game.games.net.client.GameClient.pushThreadLocalCapture(outerCap);
+			try {
+				cn.game.games.net.game.gm.proto.ProtocolCaptureSession prevInner = cn.game.games.net.client.GameClient.pushThreadLocalCapture(innerCap);
+				try {
+					Assertions.assertSame(innerCap, cn.game.games.net.client.GameClient.ACTIVE_CAPTURE.get());
+				} finally {
+					cn.game.games.net.client.GameClient.popThreadLocalCapture(prevInner);
+				}
+				Assertions.assertSame(outerCap, cn.game.games.net.client.GameClient.ACTIVE_CAPTURE.get(),
+						"内层退出后必须完整还原外层 ACTIVE_CAPTURE");
+			} finally {
+				cn.game.games.net.client.GameClient.popThreadLocalCapture(origCap);
+			}
+			Assertions.assertNull(cn.game.games.net.client.GameClient.ACTIVE_CAPTURE.get());
 		}
 	}
 }

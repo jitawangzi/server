@@ -189,6 +189,8 @@ public class ProtocolSimulationService {
 			Map<String, Object> beforeSnapshot = null;
 			TraceBuilder traceBuilder = null;
 			ProtocolCaptureSession captureSession = null;
+			ProtocolCaptureSession prevCapture = null;
+			boolean capturePushed = false;
 			Throwable executionException = null;
 			cn.game.core.guard.ArchitectureInvariantError invariantError = null;
 			int finalErrorCode = 0;
@@ -250,7 +252,8 @@ public class ProtocolSimulationService {
 				// 仅在前置快照未违背架构不变量时继续进入真实协议分发
 				if (invariantError == null) {
 					captureSession = new ProtocolCaptureSession(playerId, finalClient, req.isMirrorToRealClient());
-					GameClient.beginThreadLocalCapture(captureSession);
+					prevCapture = GameClient.pushThreadLocalCapture(captureSession);
+					capturePushed = true;
 					IProtocol<?> protocolObj = new ProtobufProtocol(finalMsgId, finalReqMessage, req.getSeq());
 					Dispatcher dispatcher = this.explicitDispatcher != null ? this.explicitDispatcher : new DispatcherImpl();
 					dispatcher.dispatch(finalClient, protocolObj);
@@ -275,8 +278,10 @@ public class ProtocolSimulationService {
 					log.warn("协议模拟业务执行抛出异常 playerId={} msg={}", playerId, finalMsgName, t);
 				}
 			} finally {
-				// 严格无条件清理探针与 Trace 上下文
-				GameClient.endThreadLocalCapture();
+				// 严格无条件清理/还原探针与 Trace 上下文（支持嵌套协议模拟不清空外层捕获会话）
+				if (capturePushed) {
+					GameClient.popThreadLocalCapture(prevCapture);
+				}
 				if (isSandboxPlayer && !prevSandboxMuted) {
 					cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.setSandboxThreadMuted(false);
 				}

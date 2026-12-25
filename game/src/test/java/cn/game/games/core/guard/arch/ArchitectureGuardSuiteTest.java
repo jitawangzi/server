@@ -2219,6 +2219,58 @@ public class ArchitectureGuardSuiteTest {
 		Assertions.assertTrue(hasRuleMemberTarget(r20Violations, GuardRuleId.ARCH_FORBIDDEN_API,
 				"cn.game.games.net.game.module.sample.R20NonStringRulesExempt", "<class>", "INVALID_EXEMPT:emptyRules"),
 				"rules 数组包含非字符串元素必须触发 INVALID_EXEMPT");
+
+		// Round 21: Objects.requireNonNull 2 参多指令表达式（getMsg()）、requireNonNullElse、JsonObject/EnumSet 与 java.time.chrono.now()
+		Map<String, byte[]> r21 = new LinkedHashMap<>();
+		ClassDesc r21Mgr = ClassDesc.of("cn.game.games.net.game.manager.sample.R21ReqNonNullManager");
+		ClassDesc stringDesc = ClassDesc.of("java.lang.String");
+		r21.put("cn/game/games/net/game/manager/sample/R21ReqNonNullManager", CF.build(r21Mgr, cb -> {
+			cb.withFlags(ClassFile.ACC_PUBLIC);
+			cb.withSuperclass(objectDesc);
+			cb.withField("twoArgMulti", mapDesc, ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+			cb.withField("elseMap", mapDesc, ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+			cb.withField("jsonState", ClassDesc.of("io.vertx.core.json.JsonObject"), ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+			cb.withMethodBody("getInstance", MethodTypeDesc.of(r21Mgr),
+					ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC, code -> code.aconst_null().areturn());
+			cb.withMethodBody("getMsg", MethodTypeDesc.of(stringDesc), ClassFile.ACC_PRIVATE, code -> code.ldc("err").areturn());
+			cb.withMethodBody("<init>", MethodTypeDesc.of(ConstantDescs.CD_void), ClassFile.ACC_PUBLIC, code -> {
+				code.aload(0).invokespecial(objectDesc, "<init>", MethodTypeDesc.of(ConstantDescs.CD_void));
+				// Objects.requireNonNull(new HashMap<>(), this.getMsg()) — 第 2 参数占 2 条指令 (aload_0 + invokevirtual)
+				code.aload(0)
+						.new_(hashMapDesc).dup().invokespecial(hashMapDesc, "<init>", MethodTypeDesc.of(ConstantDescs.CD_void))
+						.aload(0).invokevirtual(r21Mgr, "getMsg", MethodTypeDesc.of(stringDesc))
+						.invokestatic(ClassDesc.of("java.util.Objects"), "requireNonNull",
+								MethodTypeDesc.of(objectDesc, objectDesc, stringDesc))
+						.checkcast(mapDesc)
+						.putfield(r21Mgr, "twoArgMulti", mapDesc);
+				// Objects.requireNonNullElse(Map.of(), new HashMap<>())
+				code.aload(0)
+						.invokestatic(mapDesc, "of", MethodTypeDesc.of(mapDesc))
+						.new_(hashMapDesc).dup().invokespecial(hashMapDesc, "<init>", MethodTypeDesc.of(ConstantDescs.CD_void))
+						.invokestatic(ClassDesc.of("java.util.Objects"), "requireNonNullElse",
+								MethodTypeDesc.of(objectDesc, objectDesc, objectDesc))
+						.checkcast(mapDesc)
+						.putfield(r21Mgr, "elseMap", mapDesc);
+				code.return_();
+			});
+			cb.withMethodBody("chronoNow", MethodTypeDesc.of(ConstantDescs.CD_void), ClassFile.ACC_PUBLIC, code -> {
+				code.invokestatic(ClassDesc.of("java.time.chrono.JapaneseDate"), "now",
+						MethodTypeDesc.of(ClassDesc.of("java.time.chrono.JapaneseDate"))).pop().return_();
+			});
+		}));
+		List<ArchViolation> r21Violations = ArchitectureBytecodeScanner.scanInMemory(r21, Map.of());
+		Assertions.assertTrue(hasRuleMemberTarget(r21Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+				"cn.game.games.net.game.manager.sample.R21ReqNonNullManager", "twoArgMulti:", "FINAL_MUTABLE_UNSAFE_CONTAINER"),
+				"Objects.requireNonNull(new HashMap<>(), this.getMsg()) 多指令第 2 参数必须按栈平衡回溯命中 ARCH_STATELESS_SINGLETON");
+		Assertions.assertTrue(hasRuleMemberTarget(r21Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+				"cn.game.games.net.game.manager.sample.R21ReqNonNullManager", "elseMap:", "FINAL_MUTABLE_UNSAFE_CONTAINER"),
+				"Objects.requireNonNullElse(..., new HashMap<>()) 必须命中 ARCH_STATELESS_SINGLETON");
+		Assertions.assertTrue(hasRuleMemberTarget(r21Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+				"cn.game.games.net.game.manager.sample.R21ReqNonNullManager", "jsonState:", "FINAL_MUTABLE_UNSAFE_CONTAINER"),
+				"单例 final Vert.x JsonObject 必须命中 ARCH_STATELESS_SINGLETON");
+		Assertions.assertTrue(hasRuleMemberTarget(r21Violations, GuardRuleId.ARCH_FORBIDDEN_API,
+				"cn.game.games.net.game.manager.sample.R21ReqNonNullManager", "chronoNow()V", "JapaneseDate.now"),
+				"java.time.chrono.*.now() 必须命中 ARCH_FORBIDDEN_API");
 	}
 
 	private static boolean hasRuleMemberTarget(

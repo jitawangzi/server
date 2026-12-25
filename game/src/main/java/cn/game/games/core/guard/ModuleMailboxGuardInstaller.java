@@ -145,8 +145,8 @@ public final class ModuleMailboxGuardInstaller {
 				attempted = true;
 				waitingBackoff = false;
 				boolean allFailedByException = result.candidateCount > 0 && result.succeededCount == 0;
-				// 仅在 BasePlayerModule 子类自身发生转换异常且无任何模块子类成功通过转换时判定熔断，避免无字段模块误触发全局卸载
-				boolean allRelevantFailedInTransform = moduleFailureCount > 0 && moduleSucceededCount == 0;
+				// 当 BasePlayerModule 子类发生转换异常且无任何模块子类完成实质织入时判定熔断，避免空模块合法跳过掩盖有状态模块全量失败
+				boolean allRelevantFailedInTransform = moduleFailureCount > 0 && moduleWovenCount == 0;
 				if (allFailedByException || allRelevantFailedInTransform) {
 					installingOrInstrumented = false;
 					inst.removeTransformer(transformer);

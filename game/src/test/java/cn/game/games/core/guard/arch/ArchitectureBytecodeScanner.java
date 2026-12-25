@@ -117,6 +117,7 @@ public final class ArchitectureBytecodeScanner {
 			"Ljava/util/HashSet;",
 			"Ljava/util/LinkedHashSet;",
 			"Ljava/util/TreeSet;",
+			"Ljava/util/EnumSet;",
 			"Ljava/util/ArrayDeque;",
 			"Ljava/util/PriorityQueue;",
 			"Ljava/util/BitSet;",
@@ -142,6 +143,13 @@ public final class ArchitectureBytecodeScanner {
 			"Ljava/util/GregorianCalendar;",
 			"Ljava/lang/StringBuilder;",
 			"Ljava/lang/StringBuffer;",
+			"Lio/vertx/core/json/JsonObject;",
+			"Lio/vertx/core/json/JsonArray;",
+			"Lio/netty/buffer/ByteBuf;",
+			"Lcom/alibaba/fastjson/JSONObject;",
+			"Lcom/alibaba/fastjson/JSONArray;",
+			"Lcom/alibaba/fastjson2/JSONObject;",
+			"Lcom/alibaba/fastjson2/JSONArray;",
 			"Lcom/google/common/collect/ArrayListMultimap;",
 			"Lcom/google/common/collect/HashMultimap;",
 			"Lcom/google/common/collect/LinkedHashMultimap;",
@@ -728,10 +736,11 @@ public final class ArchitectureBytecodeScanner {
 			violations.add(new ArchViolation(
 					GuardRuleId.ARCH_FORBIDDEN_API, ownerClass, memberSig, target,
 					"禁止直接调用 Calendar.getInstance()，请改用 cn.game.util.DateUtil"));
-		} else if (FORBIDDEN_JAVA_TIME_NOW_OWNERS.contains(targetOwner) && "now".equals(name) && !isDateUtil) {
+		} else if ((FORBIDDEN_JAVA_TIME_NOW_OWNERS.contains(targetOwner) || targetOwner.startsWith("java/time/chrono/"))
+				&& "now".equals(name) && !isDateUtil) {
 			violations.add(new ArchViolation(
 					GuardRuleId.ARCH_FORBIDDEN_API, ownerClass, memberSig, target,
-					"禁止直接调用 java.time.*.now()，业务时间请改用 cn.game.util.DateUtil"));
+					"禁止直接调用 java.time.*.now() / java.time.chrono.*.now()，业务时间请改用 cn.game.util.DateUtil"));
 		} else if ("java/time/InstantSource".equals(targetOwner) && "system".equals(name) && !isDateUtil) {
 			violations.add(new ArchViolation(
 					GuardRuleId.ARCH_FORBIDDEN_API, ownerClass, memberSig, target,
@@ -1275,18 +1284,28 @@ public final class ArchitectureBytecodeScanner {
 						if (UNSAFE_CONTAINER_STATIC_FACTORIES.contains(owner + "." + name)) {
 							return true;
 						}
-						// 透传 Objects.requireNonNull(expr[, msg])，继续回溯第一个参数表达式的生产者
-						if ("java/util/Objects".equals(owner) && "requireNonNull".equals(name)) {
-							int argConsumer = j;
-							if ("(Ljava/lang/Object;Ljava/lang/String;)Ljava/lang/Object;".equals(desc)
-									|| "(Ljava/lang/Object;Ljava/util/function/Supplier;)Ljava/lang/Object;".equals(desc)) {
-								// 两参重载：栈顶是 message/supplier，前一条指令（或更早）才是待校验对象；直接跳过消息常量继续向前追踪
-								if (j - 1 >= 0 && !cfg.branchTargets().contains(j)) {
-									argConsumer = j - 1;
-								}
+						// 透传 Objects.requireNonNull(expr[, msg]) 与 requireNonNullElse/requireNonNullElseGet，按操作数栈平衡精确回溯参数生产者
+						if ("java/util/Objects".equals(owner)
+								&& ("requireNonNull".equals(name)
+										|| "requireNonNullElse".equals(name)
+										|| "requireNonNullElseGet".equals(name))) {
+							if ("(Ljava/lang/Object;)Ljava/lang/Object;".equals(desc)) {
+								return isUnsafeContainerProducerAt(model, internalName, instructions, cfg, j,
+										isStaticMethod, index, visitedSlots, visitedMethods, visitedFields, visitedConsumers);
 							}
-							return isUnsafeContainerProducerAt(model, internalName, instructions, cfg, argConsumer,
-									isStaticMethod, index, visitedSlots, visitedMethods, visitedFields, visitedConsumers);
+							// requireNonNullElse(obj, defaultObj)：任一参数为不安全可变容器均须拦截
+							if ("requireNonNullElse".equals(name)
+									&& isUnsafeContainerProducerAt(model, internalName, instructions, cfg, j,
+											isStaticMethod, index, visitedSlots, visitedMethods, visitedFields, visitedConsumers)) {
+								return true;
+							}
+							// 反向平衡消费第 2 参数完整表达式（支持 lambda 捕获、方法调用与字符串拼接等多指令表达式）
+							int firstArgConsumer = rewindSingleStackValueProducer(instructions, cfg, j);
+							if (firstArgConsumer > 0) {
+								return isUnsafeContainerProducerAt(model, internalName, instructions, cfg, firstArgConsumer,
+										isStaticMethod, index, visitedSlots, visitedMethods, visitedFields, visitedConsumers);
+							}
+							return false;
 						}
 					}
 					// 递归追踪同类私有或静态工厂方法（如 private final Map<K, V> cache = createCache();）
@@ -1309,6 +1328,115 @@ public final class ArchitectureBytecodeScanner {
 		} finally {
 			visitedConsumers.remove(consumerIndex);
 		}
+	}
+
+	/**
+	 * 从 {@code consumerIndex - 1} 反向按操作数栈净效应平衡消费 1 个位于栈顶的值表达式，
+	 * 返回该表达式起始指令下标（调用方随后以其作为 consumerIndex 继续向前追踪前一参数）。
+	 * 遇到跨分支边界或无法判定栈效应的指令时返回 {@code -1}。
+	 */
+	private static int rewindSingleStackValueProducer(
+			List<Instruction> instructions,
+			ControlFlowInfo cfg,
+			int consumerIndex) {
+		int needed = 1;
+		for (int i = consumerIndex - 1; i >= 0; i--) {
+			if (cfg.branchTargets().contains(i + 1)) {
+				return -1;
+			}
+			Instruction inst = instructions.get(i);
+			int popped;
+			int pushed;
+			if (inst instanceof java.lang.classfile.instruction.ConstantInstruction
+					|| inst instanceof java.lang.classfile.instruction.LoadInstruction
+					|| inst instanceof java.lang.classfile.instruction.NewObjectInstruction) {
+				popped = 0;
+				pushed = 1;
+			} else if (inst instanceof java.lang.classfile.instruction.TypeCheckInstruction
+					|| inst instanceof java.lang.classfile.instruction.ConvertInstruction
+					|| inst instanceof java.lang.classfile.instruction.ArrayLoadInstruction) {
+				popped = (inst instanceof java.lang.classfile.instruction.ArrayLoadInstruction) ? 2 : 1;
+				pushed = 1;
+			} else if (inst instanceof java.lang.classfile.instruction.NewPrimitiveArrayInstruction
+					|| inst instanceof java.lang.classfile.instruction.NewReferenceArrayInstruction) {
+				popped = 1;
+				pushed = 1;
+			} else if (inst instanceof java.lang.classfile.instruction.FieldInstruction fi) {
+				if (fi.opcode() == Opcode.GETSTATIC) {
+					popped = 0;
+					pushed = 1;
+				} else if (fi.opcode() == Opcode.GETFIELD) {
+					popped = 1;
+					pushed = 1;
+				} else {
+					return -1;
+				}
+			} else if (inst instanceof java.lang.classfile.instruction.OperatorInstruction oi) {
+				String opName = oi.opcode().name();
+				popped = opName.endsWith("NEG") || "ARRAYLENGTH".equals(opName) ? 1 : 2;
+				pushed = 1;
+			} else if (inst instanceof java.lang.classfile.instruction.StackInstruction si) {
+				if (si.opcode() == Opcode.DUP) {
+					popped = 1;
+					pushed = 2;
+				} else if (si.opcode() == Opcode.SWAP) {
+					popped = 2;
+					pushed = 2;
+				} else {
+					return -1;
+				}
+			} else if (inst instanceof InvokeInstruction ii) {
+				String mDesc = ii.type().stringValue();
+				int paramCount = countMethodDescriptorParams(mDesc);
+				boolean hasReceiver = ii.opcode() != Opcode.INVOKESTATIC;
+				boolean returnsVoid = mDesc.endsWith(")V");
+				popped = paramCount + (hasReceiver ? 1 : 0);
+				pushed = returnsVoid ? 0 : 1;
+			} else if (inst instanceof InvokeDynamicInstruction idi) {
+				String mDesc = idi.type().stringValue();
+				popped = countMethodDescriptorParams(mDesc);
+				pushed = mDesc.endsWith(")V") ? 0 : 1;
+			} else {
+				return -1;
+			}
+			needed = needed - pushed + popped;
+			if (needed == 0) {
+				return i;
+			}
+			if (needed < 0) {
+				return -1;
+			}
+		}
+		return -1;
+	}
+
+	private static int countMethodDescriptorParams(String desc) {
+		int count = 0;
+		int idx = desc.indexOf('(');
+		int end = desc.indexOf(')');
+		if (idx < 0 || end <= idx) {
+			return 0;
+		}
+		int i = idx + 1;
+		while (i < end) {
+			char c = desc.charAt(i);
+			if (c == '[') {
+				i++;
+				continue;
+			}
+			if (c == 'L') {
+				int semi = desc.indexOf(';', i);
+				if (semi < 0 || semi > end) {
+					break;
+				}
+				count++;
+				i = semi + 1;
+			} else {
+				count++;
+				i++;
+			}
+		}
+		return count;
 	}
 
 	private static int findSameBlockDominatingStore(
@@ -1465,7 +1593,8 @@ public final class ArchitectureBytecodeScanner {
 				continue;
 			}
 			String name = method.methodName().stringValue();
-			if ("getInstance".equals(name) || "instance".equals(name) || "shared".equals(name)
+			if ("getInstance".equals(name) || "instance".equals(name) || "inst".equals(name)
+					|| "holder".equals(name) || "shared".equals(name)
 					|| "current".equals(name) || "of".equals(name)
 					|| "singleton".equals(name) || "defaultInstance".equals(name)
 					|| "acquire".equals(name) || "create".equals(name)

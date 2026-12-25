@@ -41,8 +41,9 @@ public class SchedulerService {
 					cn.game.core.base.ServerContext.getInstance().getRunMode())
 					!= cn.game.core.guard.GuardEnforcementMode.DISABLED;
 		} catch (Throwable t) {
-			log.warn("读取运行模式判断调度器不变量重抛策略失败，按默认非生产 Fail-Fast 处理", t);
-			return true;
+			// 与生产 Fail-Safe 保持一致：读取运行模式异常时不向周期调度器重抛以免静默终止定时任务
+			log.warn("读取运行模式判断调度器不变量重抛策略失败，按 Fail-Safe 仅记录日志不重抛", t);
+			return false;
 		}
 	}
 

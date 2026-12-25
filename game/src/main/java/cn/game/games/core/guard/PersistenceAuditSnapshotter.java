@@ -119,6 +119,8 @@ public final class PersistenceAuditSnapshotter {
 	private static final Class<?> NO_MAPPER = Void.class;
 	/** 已告警过的未声明 Mapper 的存量独立表字段，避免重复刷屏 */
 	private static final Set<String> UNCLAIMED_STANDALONE_WARNED = ConcurrentHashMap.newKeySet();
+	/** 已告警过的非业务包不可访问强封装字段，避免重复刷屏 */
+	private static final Set<String> INACCESSIBLE_FIELD_WARNED = ConcurrentHashMap.newKeySet();
 
 	/** 快照读取失败全局自增序号（确保尾部摘要/字符串化键场景下两次相同异常文本也绝不相等） */
 	private static final java.util.concurrent.atomic.AtomicLong SNAPSHOT_FAILURE_SEQ =
@@ -369,7 +371,7 @@ public final class PersistenceAuditSnapshotter {
 			return "Date:" + date.getTime();
 		}
 		if (value instanceof java.util.Calendar cal) {
-			return "Calendar:" + cal.getTimeInMillis() + ":" + cal.getTimeZone().getID();
+			return formatCalendarSnapshot(cal);
 		}
 		if (value instanceof java.util.TimeZone tz) {
 			return "TimeZone:" + tz.getID();
@@ -760,7 +762,7 @@ public final class PersistenceAuditSnapshotter {
 			return mixLong(mixDigest(hash, "D:"), date.getTime());
 		}
 		if (value instanceof java.util.Calendar cal) {
-			return mixDigest(mixLong(mixDigest(hash, "Cal:"), cal.getTimeInMillis()), cal.getTimeZone().getID());
+			return mixDigest(hash, formatCalendarSnapshot(cal));
 		}
 		if (value instanceof java.util.TimeZone tz) {
 			return mixDigest(mixDigest(hash, "TZ:"), tz.getID());
@@ -891,8 +893,8 @@ public final class PersistenceAuditSnapshotter {
 							: cursor.getSimpleName() + "#" + fieldName;
 					h = mixDigest(h, digestKey);
 					if (!field.canAccess(value) && !cursor.getName().startsWith("cn.game.")) {
-						// 非业务包受 JDK 模块强封装阻断访问时输出确定性哨兵，避免无变更字段每次生成唯一 SnapshotFailure 假阳性
-						h = mixDigest(h, "<inaccessible:" + cursor.getSimpleName() + "#" + fieldName + ">");
+						// 非业务包受 JDK 模块强封装阻断访问时输出确定性 FQN 哨兵并去重告警，避免无变更字段每次生成唯一 SnapshotFailure 假阳性
+						h = mixDigest(h, formatInaccessibleSentinel(cursor, fieldName));
 						continue;
 					}
 					try {
@@ -974,8 +976,8 @@ public final class PersistenceAuditSnapshotter {
 						: cursor.getSimpleName() + "#" + name;
 				Object fieldSnap;
 				if (!field.canAccess(pojo) && !cursor.getName().startsWith("cn.game.")) {
-					// 非业务包受 JDK 模块强封装阻断访问时输出确定性哨兵，避免无变更字段每次生成唯一 SnapshotFailure 假阳性
-					fieldSnap = "<inaccessible:" + cursor.getSimpleName() + "#" + name + ">";
+					// 非业务包受 JDK 模块强封装阻断访问时输出确定性 FQN 哨兵并去重告警，避免无变更字段每次生成唯一 SnapshotFailure 假阳性
+					fieldSnap = formatInaccessibleSentinel(cursor, name);
 				} else {
 					try {
 						fieldSnap = toDeterministicSnapshot(field.get(pojo), depth + 1, activeAncestors);
@@ -1053,6 +1055,35 @@ public final class PersistenceAuditSnapshotter {
 	private static boolean isJsonIgnored(Field field) {
 		JsonIgnore ann = field.getAnnotation(JsonIgnore.class);
 		return ann != null && ann.value();
+	}
+
+	/**
+	 * 无副作用地提取 {@link java.util.Calendar} 确定性快照：先克隆副本再读取时间戳，
+	 * 避免未完成计算的活对象被 {@code getTimeInMillis()} 隐式调用 {@code complete()} 篡改内部状态。
+	 */
+	private static String formatCalendarSnapshot(java.util.Calendar cal) {
+		try {
+			java.util.Calendar copy = (java.util.Calendar) cal.clone();
+			return "Calendar:" + copy.getTimeInMillis()
+					+ ":" + copy.getTimeZone().getID()
+					+ ":fdow=" + copy.getFirstDayOfWeek()
+					+ ":mdifw=" + copy.getMinimalDaysInFirstWeek()
+					+ ":lenient=" + copy.isLenient();
+		} catch (RuntimeException e) {
+			log.warn("克隆或提取 Calendar 快照失败，回退基础属性摘要 type={}", cal.getClass().getName(), e);
+			return "Calendar:invalid:" + cal.getTimeZone().getID()
+					+ ":fdow=" + cal.getFirstDayOfWeek()
+					+ ":mdifw=" + cal.getMinimalDaysInFirstWeek()
+					+ ":lenient=" + cal.isLenient();
+		}
+	}
+
+	private static String formatInaccessibleSentinel(Class<?> declaringClass, String fieldName) {
+		String key = declaringClass.getName() + "#" + fieldName;
+		if (INACCESSIBLE_FIELD_WARNED.add(key)) {
+			log.warn("非业务包字段受 JDK 模块强封装无法访问，已降级为确定性哨兵 field={}", key);
+		}
+		return "<inaccessible:" + key + ">";
 	}
 
 	private static boolean isRuntimeHandleField(Field field) {
