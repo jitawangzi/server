@@ -71,12 +71,22 @@ public class MailboxProcessor implements Runnable {
 		ErrorPolicy delayedRetryPolicy = null;
 
 		try (LogContext.Scope logScope = LogContext.pushPlayer(entityId)) {
-			// 绑定 JDK 25 ScopedValue 实体串行域；处理循环在需要延迟重试时返回对应策略。
-			delayedRetryPolicy = MailboxExecutionScope.callWithEntity(entityId, this::processMailboxTasks);
+			// 生产/压测态跳过 ScopedValue 绑定与 Lambda 分配，保持零额外开销
+			if (MailboxExecutionScope.isActive()) {
+				delayedRetryPolicy = MailboxExecutionScope.callWithEntity(entityId, this::processMailboxTasks);
+			} else {
+				delayedRetryPolicy = processMailboxTasks();
+			}
 		} catch (Throwable e) {
-			// 在此级别捕获异常是一种安全措施，以防万一。
-			// 单个任务的异常应在 processTask 内部处理。
-			LOGGER.error("Uncaught exception occurred while processing mailbox for entity {}", entityId, e);
+			cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(e);
+			if (invariant != null) {
+				LOGGER.error("Mailbox outer loop caught ArchitectureInvariantError entity={} code={}",
+						entityId, invariant.getInvariantCode(), invariant);
+			} else {
+				// 在此级别捕获异常是一种安全措施，以防万一。
+				// 单个任务的异常应在 processTask 内部处理。
+				LOGGER.error("Uncaught exception occurred while processing mailbox for entity {}", entityId, e);
+			}
 		} finally {
 			if (LOGGER.isDebugEnabled()) {
 				LOGGER.debug("Finished processing mailbox for entity {}", entityId);

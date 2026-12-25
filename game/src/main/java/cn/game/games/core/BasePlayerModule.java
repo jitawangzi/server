@@ -68,19 +68,26 @@ public abstract class BasePlayerModule implements Comparable<BasePlayerModule>, 
 
 	public final void initDefault(Player player) {
 		if (!this.initial) {
-			cn.game.core.guard.MailboxExecutionScope.runWithExemption(cn.game.core.guard.ExemptionReason.INIT_AND_LOAD, () -> {
-				this.player = player;
-				this.playerId = player.getPlayerId();
-				setDefaultDbMapperClass();
-				setDefaultSelectMethodName();
-				if (this instanceof EventHandler) {
-					player.registerEventHandler((PlayerEventHandler) this);
-				}
-				init();
-				initAfter();
-				initial = true;
-			});
+			if (cn.game.core.guard.MailboxExecutionScope.isActive()) {
+				cn.game.core.guard.MailboxExecutionScope.runWithExemption(cn.game.core.guard.ExemptionReason.INIT_AND_LOAD,
+						() -> initDefaultInternal(player));
+			} else {
+				initDefaultInternal(player);
+			}
 		}
+	}
+
+	private void initDefaultInternal(Player player) {
+		this.player = player;
+		this.playerId = player.getPlayerId();
+		setDefaultDbMapperClass();
+		setDefaultSelectMethodName();
+		if (this instanceof EventHandler) {
+			player.registerEventHandler((PlayerEventHandler) this);
+		}
+		init();
+		initAfter();
+		initial = true;
 	}
 
 	/**
@@ -142,17 +149,24 @@ public abstract class BasePlayerModule implements Comparable<BasePlayerModule>, 
 	}
 
 	public final void loadFromDb(ListIterator<?> iterator) {
-		cn.game.core.guard.MailboxExecutionScope.runWithExemption(cn.game.core.guard.ExemptionReason.INIT_AND_LOAD, () -> {
-			int nextIndex = iterator.nextIndex();
-			initFromDb(iterator);
-			initFromDbAfter();
-			int nextIndexAfter = iterator.nextIndex();
-			if (nextIndexAfter - nextIndex != tableCount) {
-				String error = MessageFormat.format("PlayerModule[{0}]tableCount count[{1}] Iterator count[{2}]",
-						this.getClass().getSimpleName(), tableCount, (nextIndexAfter - nextIndex));
-				throw new IllegalArgumentException(error);
-			}
-		});
+		if (cn.game.core.guard.MailboxExecutionScope.isActive()) {
+			cn.game.core.guard.MailboxExecutionScope.runWithExemption(cn.game.core.guard.ExemptionReason.INIT_AND_LOAD,
+					() -> loadFromDbInternal(iterator));
+		} else {
+			loadFromDbInternal(iterator);
+		}
+	}
+
+	private void loadFromDbInternal(ListIterator<?> iterator) {
+		int nextIndex = iterator.nextIndex();
+		initFromDb(iterator);
+		initFromDbAfter();
+		int nextIndexAfter = iterator.nextIndex();
+		if (nextIndexAfter - nextIndex != tableCount) {
+			String error = MessageFormat.format("PlayerModule[{0}]tableCount count[{1}] Iterator count[{2}]",
+					this.getClass().getSimpleName(), tableCount, (nextIndexAfter - nextIndex));
+			throw new IllegalArgumentException(error);
+		}
 	}
 
 	public final void initDbTasks(List<DbTask> dbTasks) {

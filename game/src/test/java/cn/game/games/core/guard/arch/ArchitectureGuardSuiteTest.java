@@ -1865,12 +1865,11 @@ public class ArchitectureGuardSuiteTest {
 		r15Samples.put("cn/game/games/net/game/manager/sample/R15ExemptSubManager", CF.build(r15ExemptSub, cb -> {
 			cb.withFlags(ClassFile.ACC_PUBLIC);
 			cb.withSuperclass(r15AbsMgr);
+			cb.withField("subMutable", ClassDesc.ofDescriptor("I"), ClassFile.ACC_PRIVATE);
 			cb.with(RuntimeVisibleAnnotationsAttribute.of(
 					Annotation.of(ClassDesc.of("cn.game.core.guard.ArchitectureGuardExempt"), List.of(
 							AnnotationElement.ofArray("rules", AnnotationValue.ofString("ARCH_STATELESS_SINGLETON")),
-							AnnotationElement.ofString("reason", "test"),
-							AnnotationElement.ofString("owner", "qa"),
-							AnnotationElement.ofString("expireDate", "2099-01-01")))));
+							AnnotationElement.ofString("reason", "回归验证合法类级豁免仅豁免子类自身字段")))));
 			cb.withMethodBody("getInstance", MethodTypeDesc.of(r15ExemptSub), ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC,
 					code -> code.aconst_null().areturn());
 		}));
@@ -1916,6 +1915,12 @@ public class ArchitectureGuardSuiteTest {
 		Map<String, Set<String>> r15Approved = Map.of(
 				"cn.game.games.net.game.manager.sample.R15ExemptSubManager|<class>", Set.of("ARCH_STATELESS_SINGLETON"));
 		List<ArchViolation> r15Violations = ArchitectureBytecodeScanner.scanInMemory(r15Samples, r15Approved);
+		Assertions.assertFalse(hasRuleTarget(r15Violations, GuardRuleId.ARCH_FORBIDDEN_API,
+				"cn.game.games.net.game.manager.sample.R15ExemptSubManager", "INVALID_EXEMPT", ""),
+				"R15ExemptSubManager 豁免注解必须合法生效，不得因 INVALID_EXEMPT 空转通过");
+		Assertions.assertFalse(hasRuleTarget(r15Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+				"cn.game.games.net.game.manager.sample.R15ExemptSubManager", "subMutable", ""),
+				"合法类级豁免必须放行子类自身声明的 subMutable 字段");
 		Assertions.assertTrue(hasRuleTarget(r15Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
 				"cn.game.games.net.game.manager.sample.R15AbstractManager", "parentMutable", ""),
 				"子类类级豁免不得短路未豁免抽象父类的可变字段检查");
@@ -1933,6 +1938,51 @@ public class ArchitectureGuardSuiteTest {
 		Assertions.assertTrue(hasRuleTarget(r15Violations, GuardRuleId.ARCH_CROSS_BOUNDARY,
 				"cn.game.games.net.game.module.sample.R15CrossIfaceCaller", "R15SubIface", ""),
 				"跨服目标父接口包含可变静态数组时必须拦截");
+
+		// Round 16: P1-08 5 个 JDK 可变容器类型、P1-09 跨服枚举父接口可变静态数组、P1-10 公开嵌套测试类隔离、P2-19e FrozenBaselineStore 校验
+		Map<String, byte[]> r16Samples = new LinkedHashMap<>();
+		r16Samples.put("cn/game/games/net/game/manager/sample/R16JdkContainersManager",
+				CF.build(ClassDesc.of("cn.game.games.net.game.manager.sample.R16JdkContainersManager"), cb -> {
+					cb.withFlags(ClassFile.ACC_PUBLIC);
+					cb.withField("cal", ClassDesc.of("java.util.GregorianCalendar"), ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+					cb.withField("list", ClassDesc.of("java.util.AbstractList"), ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+					cb.withMethodBody("getInstance",
+							MethodTypeDesc.of(ClassDesc.of("cn.game.games.net.game.manager.sample.R16JdkContainersManager")),
+							ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC, code -> code.aconst_null().areturn());
+				}));
+		ClassDesc r16MutableIface = ClassDesc.of("cn.game.games.net.cross.R16MutableIface");
+		ClassDesc r16CrossEnum = ClassDesc.of("cn.game.games.net.cross.R16CrossEnum");
+		r16Samples.put("cn/game/games/net/cross/R16MutableIface", CF.build(r16MutableIface, cb -> {
+			cb.withFlags(ClassFile.ACC_PUBLIC | ClassFile.ACC_INTERFACE | ClassFile.ACC_ABSTRACT);
+			cb.withField("ARR", ClassDesc.ofDescriptor("[Ljava/lang/String;"),
+					ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC | ClassFile.ACC_FINAL);
+		}));
+		r16Samples.put("cn/game/games/net/cross/R16CrossEnum", CF.build(r16CrossEnum, cb -> {
+			cb.withFlags(ClassFile.ACC_PUBLIC | ClassFile.ACC_FINAL | ClassFile.ACC_ENUM);
+			cb.withSuperclass(ClassDesc.of("java.lang.Enum"));
+			cb.withInterfaceSymbols(r16MutableIface);
+		}));
+		r16Samples.put("cn/game/games/net/game/module/sample/R16CrossEnumAndNestedCaller",
+				CF.build(ClassDesc.of("cn.game.games.net.game.module.sample.R16CrossEnumAndNestedCaller"), cb -> {
+					cb.withFlags(ClassFile.ACC_PUBLIC);
+					cb.withField("e", r16CrossEnum, ClassFile.ACC_PRIVATE);
+					cb.withField("nested",
+							ClassDesc.of("cn.game.games.net.game.gm.acceptance.InProcessAcceptanceKit$InlineSandboxProcessor"),
+							ClassFile.ACC_PRIVATE);
+				}));
+		List<ArchViolation> r16Violations = ArchitectureBytecodeScanner.scanInMemory(r16Samples, Map.of());
+		Assertions.assertTrue(hasRuleTarget(r16Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+				"cn.game.games.net.game.manager.sample.R16JdkContainersManager", "cal", ""),
+				"必须拦截单例上的 final GregorianCalendar");
+		Assertions.assertTrue(hasRuleTarget(r16Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+				"cn.game.games.net.game.manager.sample.R16JdkContainersManager", "list", ""),
+				"必须拦截单例上的 final AbstractList");
+		Assertions.assertTrue(hasRuleTarget(r16Violations, GuardRuleId.ARCH_CROSS_BOUNDARY,
+				"cn.game.games.net.game.module.sample.R16CrossEnumAndNestedCaller", "R16CrossEnum", ""),
+				"跨服枚举实现带可变静态字段的接口时必须拦截");
+		Assertions.assertTrue(hasRuleTarget(r16Violations, GuardRuleId.ARCH_PROD_TEST_ISOLATION,
+				"cn.game.games.net.game.module.sample.R16CrossEnumAndNestedCaller", "InlineSandboxProcessor", ""),
+				"生产代码引用禁止测试/沙盒类的公开嵌套类必须拦截");
 	}
 
 	private static boolean hasRuleTarget(

@@ -236,22 +236,17 @@ public class ModuleAcceptanceEngine {
         long preferredId = PlayerSaveCoordinator.SANDBOX_PLAYER_ID_MIN + moduleId;
         Player sandboxPlayer = SandboxExecutionGuard.acquireSandboxPlayer(preferredId, moduleId);
 
+        boolean prevMuted = SandboxExecutionGuard.isSandboxThreadMuted();
         SandboxExecutionGuard.setSandboxThreadMuted(true);
         try {
-            final long sandboxPid = sandboxPlayer.getPlayerId();
-            Long currentEntityId = cn.game.core.guard.MailboxExecutionScope.currentEntityId();
-            if (currentEntityId == null || currentEntityId.longValue() != sandboxPid) {
-                return cn.game.core.guard.MailboxExecutionScope.callWithEntity(
-                        sandboxPid,
-                        () -> executeSuiteWithContext(suite, moduleId, effectiveMode, caseId, maxMatrixRows, sandboxPlayer, topology, missingTypes));
-            }
+            // 不在外层全局预绑定 sandboxPid，确保 executeMatrixRow 在真实驱动线程上能走 supplyUnbound(sutAct) 等待邮箱执行
             return executeSuiteWithContext(suite, moduleId, effectiveMode, caseId, maxMatrixRows, sandboxPlayer, topology, missingTypes);
         } finally {
             if (sandboxPlayer != null) {
                 SandboxExecutionGuard.enableConditionBypass(sandboxPlayer.getPlayerId(), false);
                 SandboxExecutionGuard.unregisterLiveClusterRouting(sandboxPlayer.getPlayerId());
             }
-            SandboxExecutionGuard.setSandboxThreadMuted(false);
+            SandboxExecutionGuard.setSandboxThreadMuted(prevMuted);
         }
     }
 
@@ -270,10 +265,19 @@ public class ModuleAcceptanceEngine {
             }
             long startNs = System.nanoTime();
 
-            // 轨道一：功能契约与状态机边界用例
+            // 轨道一：功能契约与状态机边界用例（绑定沙盒玩家邮箱作用域，兼容套件在用例间直接读取模块字段）
             if (effectiveMode == AcceptanceRunMode.CONTRACT || effectiveMode == AcceptanceRunMode.ALL) {
                 try {
-                    suite.runContractCases(ctx);
+                    long sandboxPid = sandboxPlayer.getPlayerId();
+                    Long cur = cn.game.core.guard.MailboxExecutionScope.currentEntityId();
+                    if (cur == null || cur.longValue() != sandboxPid) {
+                        cn.game.core.guard.MailboxExecutionScope.callWithEntity(sandboxPid, () -> {
+                            suite.runContractCases(ctx);
+                            return null;
+                        });
+                    } else {
+                        suite.runContractCases(ctx);
+                    }
                 } catch (Throwable t) {
                     cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
                     if (invariant != null) {
@@ -286,10 +290,19 @@ public class ModuleAcceptanceEngine {
                 }
             }
 
-            // 轨道二：多态策略与配表全集扫描
+            // 轨道二：多态策略与配表全集扫描（套件顶部可能调用 ConditionSatisfier 预置状态，需绑定沙盒作用域；executeMatrixRow 的 sutAct 按 MailboxProcessor.currentEntityId() 判定是否解绑）
             if ((effectiveMode == AcceptanceRunMode.MATRIX_SCAN || effectiveMode == AcceptanceRunMode.ALL) && !ctx.isCircuitBroken()) {
                 try {
-                    suite.runMatrixScan(ctx);
+                    long sandboxPid = sandboxPlayer.getPlayerId();
+                    Long cur = cn.game.core.guard.MailboxExecutionScope.currentEntityId();
+                    if (cur == null || cur.longValue() != sandboxPid) {
+                        cn.game.core.guard.MailboxExecutionScope.callWithEntity(sandboxPid, () -> {
+                            suite.runMatrixScan(ctx);
+                            return null;
+                        });
+                    } else {
+                        suite.runMatrixScan(ctx);
+                    }
                 } catch (Throwable t) {
                     cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
                     if (invariant != null) {

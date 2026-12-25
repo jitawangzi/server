@@ -163,6 +163,9 @@ public final class FrozenBaselineStore {
 			rejectUnknownFields(item, ALLOWED_EXEMPT_FIELDS, "approvedExempts", i, source);
 			String ownerClass = requireNonBlankNoWildcard(item, "ownerClass", i);
 			String memberSignature = requireNonBlankNoWildcard(item, "memberSignature", i);
+			if (ownerClass.contains("|") || memberSignature.contains("|")) {
+				throw new IllegalStateException("静态架构冻结基线 approvedExempts 键禁止包含 '|' 分隔符 index=" + i);
+			}
 			String reason = requireNonBlank(item, "reason", i);
 			if (ArchitectureBytecodeScanner.isWeakExemptReason(reason)) {
 				throw new IllegalStateException("静态架构冻结基线 approvedExempts reason 至少 10 个有效字符且禁止占位套话 index=" + i);
@@ -184,7 +187,9 @@ public final class FrozenBaselineStore {
 				if (!ArchitectureBytecodeScanner.KNOWN_EXEMPT_RULES.contains(ruleName)) {
 					throw new IllegalStateException("静态架构冻结基线 approvedExempts rules 包含未知规则 index=" + i + ", value=" + ruleName);
 				}
-				allowedRules.add(ruleName);
+				if (!allowedRules.add(ruleName)) {
+					throw new IllegalStateException("静态架构冻结基线 approvedExempts rules 存在重复项 index=" + i + ", value=" + ruleName);
+				}
 			}
 			String allowKey = ownerClass + "|" + memberSignature;
 			if (approvedExemptRules.putIfAbsent(allowKey, allowedRules) != null) {

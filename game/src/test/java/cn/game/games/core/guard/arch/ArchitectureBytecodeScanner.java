@@ -106,6 +106,10 @@ public final class ArchitectureBytecodeScanner {
 			"Ljava/util/IdentityHashMap;",
 			"Ljava/util/EnumMap;",
 			"Ljava/util/AbstractMap;",
+			"Ljava/util/AbstractList;",
+			"Ljava/util/AbstractSet;",
+			"Ljava/util/AbstractQueue;",
+			"Ljava/util/AbstractCollection;",
 			"Ljava/util/Hashtable;",
 			"Ljava/util/ArrayList;",
 			"Ljava/util/LinkedList;",
@@ -122,6 +126,7 @@ public final class ArchitectureBytecodeScanner {
 			"Ljava/text/DecimalFormat;",
 			"Ljava/util/Date;",
 			"Ljava/util/Calendar;",
+			"Ljava/util/GregorianCalendar;",
 			"Ljava/lang/StringBuilder;",
 			"Ljava/lang/StringBuffer;",
 			"Lcom/google/common/collect/ArrayListMultimap;",
@@ -1238,6 +1243,10 @@ public final class ArchitectureBytecodeScanner {
 					return -1;
 				}
 			}
+			// 整型槽位若被 IINC 原地修改，此前 Store 的常量值已失效
+			if (!refStore && inst instanceof java.lang.classfile.instruction.IncrementInstruction inc && inc.slot() == slot) {
+				return -1;
+			}
 			if (inst instanceof BranchInstruction
 					|| inst instanceof TableSwitchInstruction
 					|| inst instanceof LookupSwitchInstruction
@@ -1647,7 +1656,15 @@ public final class ArchitectureBytecodeScanner {
 			return !hasMutableStaticStateInInterfaceHierarchy(targetInternal, index);
 		}
 		if ((flags & ClassFile.ACC_ENUM) != 0) {
-			return !hasMutableEnumOrStaticState(target);
+			if (hasMutableEnumOrStaticState(target)) {
+				return false;
+			}
+			for (ClassEntry iface : target.interfaces()) {
+				if (hasMutableStaticStateInInterfaceHierarchy(iface.asInternalName(), index)) {
+					return false;
+				}
+			}
+			return true;
 		}
 		if (isHandlerType(targetInternal, index)) {
 			return false;
@@ -1931,16 +1948,28 @@ public final class ArchitectureBytecodeScanner {
 				if (selfInternal.equals(target)) {
 					continue;
 				}
-				if (FORBIDDEN_PROD_TEST_TARGETS.contains(target)) {
+				if (isForbiddenProdTestTarget(target)) {
 					violations.add(new ArchViolation(
 							GuardRuleId.ARCH_PROD_TEST_ISOLATION,
 							ownerClass,
 							memberSig,
 							target.replace('/', '.'),
-							"生产代码严禁引用 GmDispatcher、TestHelper、ProtocolSimulationService 或验收沙盒内部组件"));
+							"生产代码严禁引用 GmDispatcher、TestHelper、ProtocolSimulationService 或验收沙盒内部组件（含公开嵌套类）"));
 				}
 			}
 		}
+	}
+
+	private static boolean isForbiddenProdTestTarget(String target) {
+		if (FORBIDDEN_PROD_TEST_TARGETS.contains(target)) {
+			return true;
+		}
+		for (String forbidden : FORBIDDEN_PROD_TEST_TARGETS) {
+			if (target.startsWith(forbidden + "$")) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	private static Map<String, String> buildDbEntityMapperMap(Map<String, ClassModel> index) {
@@ -2196,20 +2225,27 @@ public final class ArchitectureBytecodeScanner {
 		try {
 			// 全称（AND）校验：汇合标签处所有 GOTO 前驱分支都必须恒返 null
 			List<Integer> gotoSources = cfg.incomingGotoSources().get(consumerIndex);
-			if (gotoSources != null) {
+			if (gotoSources != null && !gotoSources.isEmpty()) {
 				for (int gotoIdx : gotoSources) {
 					if (!isGuaranteedNullProducer(instructions, cfg, gotoIdx, paramSlots, visitedSlots, visitedConsumers)) {
 						return false;
 					}
 				}
+				// 前一条指令若为无条件跳转/返回/抛异常，则 fallthrough 边在 JVM CFG 中不可达，避免误判 return false
+				if (consumerIndex > 0 && isUnconditionalControlTransfer(instructions.get(consumerIndex - 1))) {
+					return true;
+				}
 			}
 			for (int j = consumerIndex - 1; j >= 0; j--) {
 				List<Integer> midGotoSources = cfg.incomingGotoSources().get(j + 1);
-				if (midGotoSources != null && (j + 1) != consumerIndex) {
+				if (midGotoSources != null && !midGotoSources.isEmpty() && (j + 1) != consumerIndex) {
 					for (int gotoIdx : midGotoSources) {
 						if (!isGuaranteedNullProducer(instructions, cfg, gotoIdx, paramSlots, visitedSlots, visitedConsumers)) {
 							return false;
 						}
+					}
+					if (isUnconditionalControlTransfer(instructions.get(j))) {
+						return true;
 					}
 				}
 				Instruction prev = instructions.get(j);
@@ -2294,20 +2330,26 @@ public final class ArchitectureBytecodeScanner {
 		try {
 			// 全称（AND）校验：汇合标签处所有 GOTO 前驱分支都必须恒返 false（ICONST_0）
 			List<Integer> gotoSources = cfg.incomingGotoSources().get(consumerIndex);
-			if (gotoSources != null) {
+			if (gotoSources != null && !gotoSources.isEmpty()) {
 				for (int gotoIdx : gotoSources) {
 					if (!isGuaranteedFalseProducer(instructions, cfg, gotoIdx, paramSlots, visitedSlots, visitedConsumers)) {
 						return false;
 					}
 				}
+				if (consumerIndex > 0 && isUnconditionalControlTransfer(instructions.get(consumerIndex - 1))) {
+					return true;
+				}
 			}
 			for (int j = consumerIndex - 1; j >= 0; j--) {
 				List<Integer> midGotoSources = cfg.incomingGotoSources().get(j + 1);
-				if (midGotoSources != null && (j + 1) != consumerIndex) {
+				if (midGotoSources != null && !midGotoSources.isEmpty() && (j + 1) != consumerIndex) {
 					for (int gotoIdx : midGotoSources) {
 						if (!isGuaranteedFalseProducer(instructions, cfg, gotoIdx, paramSlots, visitedSlots, visitedConsumers)) {
 							return false;
 						}
+					}
+					if (isUnconditionalControlTransfer(instructions.get(j))) {
+						return true;
 					}
 				}
 				Instruction prev = instructions.get(j);
@@ -2351,6 +2393,15 @@ public final class ArchitectureBytecodeScanner {
 		} finally {
 			visitedConsumers.remove(consumerIndex);
 		}
+	}
+
+	private static boolean isUnconditionalControlTransfer(Instruction inst) {
+		Opcode op = inst.opcode();
+		return op == Opcode.GOTO || op == Opcode.GOTO_W
+				|| op == Opcode.ATHROW
+				|| inst instanceof ReturnInstruction
+				|| inst instanceof TableSwitchInstruction
+				|| inst instanceof LookupSwitchInstruction;
 	}
 
 	private static List<Instruction> extractInstructions(CodeModel codeModel) {
@@ -2734,8 +2785,11 @@ public final class ArchitectureBytecodeScanner {
 			throw new IllegalArgumentException("请显式指定 --export=<基线输出路径>");
 		}
 		Path repoRoot = Path.of(".").toAbsolutePath().normalize();
-		if (!Files.isDirectory(repoRoot.resolve("game"))) {
+		while (repoRoot != null && !Files.isDirectory(repoRoot.resolve("game"))) {
 			repoRoot = repoRoot.getParent();
+		}
+		if (repoRoot == null) {
+			throw new IllegalStateException("未能向上定位包含 game/ 子目录的仓库根目录");
 		}
 		Map<String, Set<String>> existingApprovedRules = Collections.emptyMap();
 		List<FrozenBaselineStore.ApprovedExemptEntry> existingApprovedEntries = List.of();

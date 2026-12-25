@@ -456,6 +456,7 @@ public class ProtocolSimulationService {
 		}
 
 		boolean completed = false;
+		boolean interrupted = false;
 		try {
 			readyLatch.await(3, TimeUnit.SECONDS);
 			startLatch.countDown();
@@ -466,6 +467,7 @@ public class ProtocolSimulationService {
 						playerId, waitMs, doneLatch.getCount());
 			}
 		} catch (InterruptedException ie) {
+			interrupted = true;
 			Thread.currentThread().interrupt();
 			log.warn("等待并发协议连发测试完成被中断 playerId={}", playerId, ie);
 		}
@@ -533,7 +535,8 @@ public class ProtocolSimulationService {
 		}
 
 		Map<String, Object> summary = new LinkedHashMap<>();
-		summary.put("ok", true);
+		summary.put("ok", completed && !interrupted);
+		summary.put("timedOut", !completed);
 		summary.put("playerId", playerId);
 		summary.put("msgId", resolvedMsgId);
 		summary.put("msgIdHex", HexUtil.toHexString(resolvedMsgId));

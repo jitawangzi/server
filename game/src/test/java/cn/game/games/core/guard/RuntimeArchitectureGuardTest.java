@@ -3326,5 +3326,29 @@ public class RuntimeArchitectureGuardTest {
 				PersistenceAuditSnapshotter.toDeterministicSnapshot(bigIntArr, 0, new java.util.IdentityHashMap<>()),
 				PersistenceAuditSnapshotter.toDeterministicSnapshot(bigIntArr2, 0, new java.util.IdentityHashMap<>()),
 				"原始数组超过 MAX_ELEMENTS 的尾部变更必须通过确定性摘要检出");
+
+		// 16) Round 16: P1-05 executeSql 写口径统一；P2-12 int[]/byte[] 归一化 Long；P2-13 异构 Set 稳定排序；P2-14 ByteString 叶子处理
+		Assertions.assertTrue(RequestInvariantAuditor.isKnownWriteDaoMethod("executeSql"),
+				"executeSql 在 DataFixManager 用于 DDL 写入，必须纳入写方法口径");
+		@SuppressWarnings("unchecked")
+		List<Object> intArrSnap = (List<Object>) PersistenceAuditSnapshotter.toDeterministicSnapshot(
+				new int[] { 1, 2 }, 0, new java.util.IdentityHashMap<>());
+		Assertions.assertEquals(List.of(1L, 2L), intArrSnap,
+				"int[] 快速通道元素必须归一化为 Long 以对齐 CBOR 反序列化后的 ArrayList->Long");
+		@SuppressWarnings("unchecked")
+		List<Object> byteArrSnap = (List<Object>) PersistenceAuditSnapshotter.toDeterministicSnapshot(
+				new byte[] { 3, 4 }, 0, new java.util.IdentityHashMap<>());
+		Assertions.assertEquals(List.of(3L, 4L), byteArrSnap,
+				"byte[] 快速通道元素必须归一化为 Long");
+		java.util.Set<Object> heteroA = new java.util.LinkedHashSet<>(List.of(1L, "1"));
+		java.util.Set<Object> heteroB = new java.util.LinkedHashSet<>(List.of("1", 1L));
+		Assertions.assertEquals(
+				PersistenceAuditSnapshotter.toDeterministicSnapshot(heteroA, 0, new java.util.IdentityHashMap<>()),
+				PersistenceAuditSnapshotter.toDeterministicSnapshot(heteroB, 0, new java.util.IdentityHashMap<>()),
+				"异构 Set(1L 与 \"1\") 必须按类型前缀稳定排序消除桶序差异");
+		Object bsSnap = PersistenceAuditSnapshotter.toDeterministicSnapshot(
+				com.google.protobuf.ByteString.copyFromUtf8("abc"), 0, new java.util.IdentityHashMap<>());
+		Assertions.assertTrue(String.valueOf(bsSnap).startsWith("ByteString:"),
+				"ByteString 必须作为不可变字节叶子节点处理避免惰性 hash 字段误报");
 	}
 }

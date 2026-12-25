@@ -34,6 +34,7 @@ public class AcceptanceContext {
 
     private int processedMatrixRows = 0;
     private int consecutiveFixtureFailures = 0;
+    private int consecutiveInvariantFailures = 0;
     private boolean circuitBroken = false;
     private boolean matrixTruncated = false;
 
@@ -236,16 +237,23 @@ public class AcceptanceContext {
                 arrangeAndPreCheck.run();
             }
             consecutiveFixtureFailures = 0;
+            consecutiveInvariantFailures = 0;
             arrangeSuccess = true;
         } catch (Throwable t) {
             cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
             if (invariant != null) {
+                consecutiveInvariantFailures++;
                 status = AcceptanceCaseStatus.ASSERTION_FAILED;
                 defectCategory = "[ARCHITECTURE_INVARIANT_VIOLATION]";
                 message = invariant.getMessage() != null ? invariant.getMessage() : invariant.getInvariantCode();
                 stackExcerpt = extractStackExcerpt(invariant);
-                log.error("矩阵扫描造数阶段触发架构不变量违背: caseId={}, table={}, id={}, code={}",
-                        caseId, configTable, configId, invariant.getInvariantCode(), invariant);
+                log.error("矩阵扫描造数阶段触发架构不变量违背: caseId={}, table={}, id={}, code={}, consecutiveInvariantFailures={}",
+                        caseId, configTable, configId, invariant.getInvariantCode(), consecutiveInvariantFailures, invariant);
+                if (consecutiveInvariantFailures >= 3) {
+                    circuitBroken = true;
+                    warnings.add("造数阶段连续 3 次触发架构不变量违背，已触发熔断器中止后续矩阵扫描");
+                    log.warn("触发造数架构不变量连续失败熔断器: consecutiveInvariantFailures={}", consecutiveInvariantFailures);
+                }
             } else {
                 consecutiveFixtureFailures++;
                 if (t instanceof AcceptanceFixtureException) {
@@ -270,12 +278,12 @@ public class AcceptanceContext {
 
         Map<String, Object> invokeResult = null;
         if (arrangeSuccess) {
-            // 阶段 SUT_ACT：非邮箱线程通过 supplyUnbound 临时解绑驱动作用域以严格等待真实邮箱执行
+            // 阶段 SUT_ACT：仅在真实 MailboxProcessor 邮箱线程直接执行；驱动线程即使外层绑定了 ScopedValue，也经 supplyUnbound 临时解绑以严格等待真实邮箱执行
             try {
-                Long currentEntityId = cn.game.core.guard.MailboxExecutionScope.currentEntityId();
+                Long realMailboxEntityId = cn.game.core.execute.MailboxProcessor.currentEntityId();
                 boolean isMailboxThread = sandboxPlayer != null
-                        && currentEntityId != null
-                        && currentEntityId.longValue() == sandboxPlayer.getPlayerId();
+                        && realMailboxEntityId != null
+                        && realMailboxEntityId.longValue() == sandboxPlayer.getPlayerId();
                 invokeResult = isMailboxThread
                         ? sutAct.get()
                         : cn.game.core.guard.MailboxExecutionScope.supplyUnbound(sutAct);

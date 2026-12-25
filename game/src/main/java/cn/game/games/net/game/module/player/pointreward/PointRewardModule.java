@@ -108,6 +108,9 @@ public class PointRewardModule extends BasePlayerModule {
 
 		List<RewardInfo> totalRewards = new ArrayList<>();
 
+		if (index == null || index.length == 0) {
+			return ResultObject.fail(ErrorMsgEnum.illegal_request.getId());
+		}
 		// Check if index is -1 to indicate all rewards
 		if (index[0] == -1) {
 			for (int i = 0; i < conditionStage.length; i++) {
@@ -130,9 +133,12 @@ public class PointRewardModule extends BasePlayerModule {
 				}
 			}
 		} else {
-			// 先校验全部请求索引未重复且已满足领奖条件，避免传入 [0, 0] 时先发第 1 次奖励再报 repeat_request 错误
+			// 先校验全部请求索引合法、未重复且已满足领奖条件，避免传入 [0, 0] 或越界索引时异常或半截发奖
 			java.util.Set<Integer> seenIndices = new java.util.HashSet<>(index.length);
 			for (int ix : index) {
+				if (ix < 0 || ix >= conditionStage.length) {
+					return ResultObject.fail(ErrorMsgEnum.illegal_request.getId());
+				}
 				if (!seenIndices.add(ix) || activeRewardList.contains(ix)) {
 					return ResultObject.fail(ErrorMsgEnum.repeat_request.getId());
 				}
@@ -170,27 +176,14 @@ public class PointRewardModule extends BasePlayerModule {
 	 * @return
 	 */
 	public boolean canReward(PointRewardType type, int subType, long count, boolean isLocalPoint, int... index) {
-
+		if (index == null || index.length == 0) {
+			return false;
+		}
 		PointRewardData data = PointRewardData.valueOf(player, type, subType);
 		int[] conditionStage = data.conditionStage;
 		int[] randomRewardStage = data.randomRewardStage;
 		int[][] fixRewardStage = data.fixRewardStage;
 		int pointType = data.pointType;
-
-		if (fixRewardStage != null) {
-			for (int ix : index) {
-				if (ix >= fixRewardStage.length) {
-					return false;
-				}
-			}
-		}
-		if (randomRewardStage != null) {
-			for (int ix : index) {
-				if (ix >= randomRewardStage.length) {
-					return false;
-				}
-			}
-		}
 
 		List<Integer> activeRewardList = getActiveRewardList(type, subType);
 
@@ -205,19 +198,29 @@ public class PointRewardModule extends BasePlayerModule {
 					}
 				}
 			}
-		} else {
+			return true;
+		}
+		for (int ix : index) {
+			if (ix < 0 || ix >= conditionStage.length) {
+				return false;
+			}
+			if (fixRewardStage != null && ix >= fixRewardStage.length) {
+				return false;
+			}
+			if (randomRewardStage != null && ix >= randomRewardStage.length) {
+				return false;
+			}
+		}
 
-			for (int ix : index) {
-
-				if (activeRewardList.contains(ix)) {
+		for (int ix : index) {
+			if (activeRewardList.contains(ix)) {
+				return false;
+			}
+			if (isLocalPoint) {
+				long point = count > 0 ? count : player.getCurrencyModule().getCount(pointType);
+				int needPoint = conditionStage[ix];
+				if (point < needPoint) {
 					return false;
-				}
-				if (isLocalPoint) {
-					long point = count > 0 ? count : player.getCurrencyModule().getCount(pointType);
-					int needPoint = conditionStage[ix];
-					if (point < needPoint) {
-						return false;
-					}
 				}
 			}
 		}

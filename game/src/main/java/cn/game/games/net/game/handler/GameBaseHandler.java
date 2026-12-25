@@ -139,6 +139,7 @@ public abstract class GameBaseHandler extends BaseHandler {
                 } finally {
                     try {
                         if (stack != null) {
+                            cn.game.core.guard.ArchitectureInvariantError firstInvariant = null;
                             while (stack.size() > depth) {
                                 try {
                                     stack.pop().close();
@@ -148,11 +149,19 @@ public abstract class GameBaseHandler extends BaseHandler {
                                     if (invariant != null) {
                                         log.error("关闭 PlayerWriteGuard.Scope 触发架构不变量违背 playerId={} cmd={}",
                                                 playerId, protocol != null ? protocol.getMsgID() : 0, invariant);
-                                        throw invariant;
+                                        if (firstInvariant == null) {
+                                            firstInvariant = invariant;
+                                        } else if (firstInvariant != invariant) {
+                                            firstInvariant.addSuppressed(invariant);
+                                        }
+                                    } else {
+                                        log.error("关闭 PlayerWriteGuard.Scope 异常 playerId={} cmd={}",
+                                                playerId, protocol != null ? protocol.getMsgID() : 0, closeErr);
                                     }
-                                    log.error("关闭 PlayerWriteGuard.Scope 异常 playerId={} cmd={}",
-                                            playerId, protocol != null ? protocol.getMsgID() : 0, closeErr);
                                 }
+                            }
+                            if (firstInvariant != null) {
+                                throw firstInvariant;
                             }
                         }
                     } finally {

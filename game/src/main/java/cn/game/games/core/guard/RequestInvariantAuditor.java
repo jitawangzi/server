@@ -58,14 +58,14 @@ public final class RequestInvariantAuditor {
 	/** 奖励数量出现负数的不变量码 */
 	public static final String CODE_REWARD_NEGATIVE_COUNT = "REWARD_NEGATIVE_COUNT";
 
-	/** 明确属于写库语义的 Mapper 方法名前缀白名单（替代易误判 batchSelect/batchGet 的裸 batch 前缀） */
+	/** 明确属于写库语义的 Mapper 方法名前缀白名单（替代易误判 batchSelect/batchGet 的裸 batch 前缀；executeSql 实际用于 DataFixManager DDL 写入） */
 	private static final String[] DAO_WRITE_METHOD_PREFIXES = {
 			"insert", "update", "delete", "save", "replace", "merge", "upsert",
 			"batchinsert", "batchupdate", "batchdelete", "batchsave", "batchreplace", "batchmerge", "batchupsert",
-			"remove", "clear", "del", "discard", "addjson", "setjson", "addtojsonarray"
+			"remove", "clear", "del", "discard", "executesql", "addjson", "setjson", "addtojsonarray"
 	};
 
-	/** 已知只读 Mapper 方法名前缀（用于区分只读与未知命名告警；PlayerDataMapper#executeSql 属原生 SQL 查询且热修复已禁用） */
+	/** 已知只读 Mapper 方法名前缀（用于区分只读与未知命名告警） */
 	private static final String[] DAO_READ_METHOD_PREFIXES = {
 			"select", "get", "find", "count", "query", "list", "load", "exists", "has", "check", "search"
 	};
@@ -294,6 +294,14 @@ public final class RequestInvariantAuditor {
 		if (session == null || session.closed || mapperClass == null || method == null) {
 			return;
 		}
+		// 先在锁内确认会话活跃且已进入 invoker，避免关闭后或重放前对未识别 DAO 方法误打 WARN 和无效小写转换
+		boolean active;
+		synchronized (session) {
+			active = !session.closed && session.invokerEntered;
+		}
+		if (!active) {
+			return;
+		}
 		String lower = method.toLowerCase(Locale.ROOT);
 		boolean isWrite = matchesAnyPrefix(lower, DAO_WRITE_METHOD_PREFIXES);
 		boolean isRead = !isWrite && isKnownReadDaoMethod(method);
@@ -301,15 +309,26 @@ public final class RequestInvariantAuditor {
 			log.warn("未识别的 DAO Mapper 方法命名，按只读处理避免误放行独立表写校验 mapper={} method={}",
 					mapperClass.getName(), method);
 		}
-		// 将 closed/invokerEntered 判定与 recordedWriteMappers.add 合并至同一锁区间，关闭并发 check-then-act 窗口
-		synchronized (session) {
-			if (session.closed || !session.invokerEntered) {
-				return;
-			}
-			if (isWrite) {
-				session.recordedWriteMappers.add(mapperClass);
+		if (isWrite) {
+			synchronized (session) {
+				if (!session.closed && session.invokerEntered) {
+					session.recordedWriteMappers.add(mapperClass);
+				}
 			}
 		}
+	}
+
+	/**
+	 * 检查 Mapper 方法名是否命中已知写前缀白名单（与 {@link #isKnownReadDaoMethod(String)} 共同构成单一口径）。
+	 *
+	 * @param methodName Mapper 接口方法名
+	 * @return true 表示明确属于写方法
+	 */
+	public static boolean isKnownWriteDaoMethod(String methodName) {
+		if (methodName == null || methodName.isBlank()) {
+			return false;
+		}
+		return matchesAnyPrefix(methodName.toLowerCase(Locale.ROOT), DAO_WRITE_METHOD_PREFIXES);
 	}
 
 	/**

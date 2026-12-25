@@ -20,6 +20,16 @@ public final class MailboxExecutionScope {
 	}
 
 	/**
+	 * 判断当前运行模式是否启用了邮箱串行域作用域绑定（{@code PRODUCTION}/{@code PRESSURE} 物理短路零开销）。
+	 *
+	 * @return true 表示非生产态，需执行 ScopedValue 绑定
+	 */
+	public static boolean isActive() {
+		return GuardEnforcementMode.resolveWriteMode(
+				cn.game.core.base.ServerContext.getInstance().getRunMode()) != GuardEnforcementMode.DISABLED;
+	}
+
+	/**
 	 * 在指定实体邮箱串行域内执行无返回值动作。
 	 *
 	 * @param entityId 目标实体 ID；小于等于 0 时显式解绑当前作用域，避免嵌套调用误继承外层实体 ID
@@ -27,6 +37,10 @@ public final class MailboxExecutionScope {
 	 */
 	public static void runWithEntity(long entityId, Runnable action) {
 		if (action == null) {
+			return;
+		}
+		if (!isActive()) {
+			action.run();
 			return;
 		}
 		if (entityId <= 0L) {
@@ -51,6 +65,9 @@ public final class MailboxExecutionScope {
 		if (action == null) {
 			return null;
 		}
+		if (!isActive()) {
+			return action.call();
+		}
 		if (entityId <= 0L) {
 			return ScopedValue.where(CURRENT_ENTITY_ID, null).where(ACTIVE_EXEMPTION, null).call(action::call);
 		}
@@ -69,6 +86,9 @@ public final class MailboxExecutionScope {
 		if (action == null) {
 			return null;
 		}
+		if (!isActive()) {
+			return action.get();
+		}
 		// 同步解除实体绑定与框架豁免，防止与外层 INIT_AND_LOAD 组合后放行越界写入
 		return ScopedValue.where(CURRENT_ENTITY_ID, null).where(ACTIVE_EXEMPTION, null).call(action::get);
 	}
@@ -83,7 +103,7 @@ public final class MailboxExecutionScope {
 		if (action == null) {
 			return;
 		}
-		if (reason == null) {
+		if (reason == null || !isActive()) {
 			action.run();
 			return;
 		}
@@ -103,7 +123,7 @@ public final class MailboxExecutionScope {
 		if (action == null) {
 			return null;
 		}
-		if (reason == null) {
+		if (reason == null || !isActive()) {
 			return action.call();
 		}
 		return ScopedValue.where(ACTIVE_EXEMPTION, reason).call(action::call);

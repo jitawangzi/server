@@ -274,6 +274,11 @@ public class SandboxExecutionGuard {
         try {
             player.initPlayerModule();
         } catch (Throwable t) {
+            cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
+            if (invariant != null) {
+                log.error("沙盒角色初始化模块触发架构不变量违背: playerId={} code={}", effectiveId, invariant.getInvariantCode(), invariant);
+                throw invariant;
+            }
             log.warn("沙盒角色初始化模块警告: playerId={}", effectiveId, t);
         }
 
@@ -317,16 +322,31 @@ public class SandboxExecutionGuard {
                 cn.game.games.net.game.manager.GameClientManager.getInstance().removeGameClient(player.getGameClient(), cn.game.core.net.client.LogoutType.ServerClose);
             }
         } catch (Throwable t) {
+            cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
+            if (invariant != null) {
+                log.error("从客户端管理器删除沙盒连接触发架构不变量违背: playerId={} code={}", pid, invariant.getInvariantCode(), invariant);
+                throw invariant;
+            }
             log.warn("从客户端管理器删除沙盒连接失败: playerId={}", pid, t);
         }
         try {
             player.cancelAllTimer();
         } catch (Throwable t) {
+            cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
+            if (invariant != null) {
+                log.error("取消沙盒角色定时器触发架构不变量违背: playerId={} code={}", pid, invariant.getInvariantCode(), invariant);
+                throw invariant;
+            }
             log.warn("取消沙盒角色定时器失败: playerId={}", pid, t);
         }
         try {
             PlayerManager.getInstance().deletePlayer(player);
         } catch (Throwable t) {
+            cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
+            if (invariant != null) {
+                log.error("从玩家管理器删除沙盒角色触发架构不变量违背: playerId={} code={}", pid, invariant.getInvariantCode(), invariant);
+                throw invariant;
+            }
             log.warn("从玩家管理器删除沙盒角色失败: playerId={}", pid, t);
         }
     }

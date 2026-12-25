@@ -377,65 +377,87 @@ public class Player {
 
 	@SuppressWarnings("unchecked")
 	public void initPlayerModule() {
-		cn.game.core.guard.MailboxExecutionScope.runWithExemption(cn.game.core.guard.ExemptionReason.INIT_AND_LOAD, () -> {
-			HashMap<String, BasePlayerModule> modules = null;
-			byte[] modules2 = getData().getModules();
-			if (modules2 != null && modules2.length > 0) {
-				modules = CborSnappyUtil.decompress(modules2);
-			}
-			initModule(modules);
-		});
+		if (cn.game.core.guard.MailboxExecutionScope.isActive()) {
+			cn.game.core.guard.MailboxExecutionScope.runWithExemption(cn.game.core.guard.ExemptionReason.INIT_AND_LOAD,
+					this::initPlayerModuleInternal);
+		} else {
+			initPlayerModuleInternal();
+		}
+	}
+
+	@SuppressWarnings("unchecked")
+	private void initPlayerModuleInternal() {
+		HashMap<String, BasePlayerModule> modules = null;
+		byte[] modules2 = getData().getModules();
+		if (modules2 != null && modules2.length > 0) {
+			modules = CborSnappyUtil.decompress(modules2);
+		}
+		initModule(modules);
 	}
 
 	public void initModule(HashMap<String, BasePlayerModule> modulesFromDb) {
-		cn.game.core.guard.MailboxExecutionScope.runWithExemption(cn.game.core.guard.ExemptionReason.INIT_AND_LOAD, () -> {
-			for (Class<? extends BasePlayerModule> clazz : allModuleClass) {
-				try {
-					BasePlayerModule instance = createBasePlayerModuleInstance(clazz, modulesFromDb);
-					if (!instance.isComplete()) {
-						continue;
-					}
-					instance.initDefault(this);
-					modules.put(clazz.getName(), instance);
-					if (instance instanceof GoodsModule) {
-						GoodsModule goodsModule = (GoodsModule) instance;
-						GoodsTypeEnum goodsTypeEnum = goodsModule.getGoodsTypeEnum();
-						goodsModules.put(goodsTypeEnum.getId(), goodsModule);
-					}
-				} catch (Exception e) {
-					cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(e);
-					if (invariant != null) {
-						log.error("初始化玩家模块触发架构不变量违背 module={} code={}", clazz.getName(), invariant.getInvariantCode(), invariant);
-						throw invariant;
-					}
-					log.error("初始化玩家模块失败 module={}", clazz.getName(), e);
-					throw new RuntimeException(e);
+		if (cn.game.core.guard.MailboxExecutionScope.isActive()) {
+			cn.game.core.guard.MailboxExecutionScope.runWithExemption(cn.game.core.guard.ExemptionReason.INIT_AND_LOAD,
+					() -> initModuleInternal(modulesFromDb));
+		} else {
+			initModuleInternal(modulesFromDb);
+		}
+	}
+
+	private void initModuleInternal(HashMap<String, BasePlayerModule> modulesFromDb) {
+		for (Class<? extends BasePlayerModule> clazz : allModuleClass) {
+			try {
+				BasePlayerModule instance = createBasePlayerModuleInstance(clazz, modulesFromDb);
+				if (!instance.isComplete()) {
+					continue;
 				}
+				instance.initDefault(this);
+				modules.put(clazz.getName(), instance);
+				if (instance instanceof GoodsModule) {
+					GoodsModule goodsModule = (GoodsModule) instance;
+					GoodsTypeEnum goodsTypeEnum = goodsModule.getGoodsTypeEnum();
+					goodsModules.put(goodsTypeEnum.getId(), goodsModule);
+				}
+			} catch (Exception e) {
+				cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(e);
+				if (invariant != null) {
+					log.error("初始化玩家模块触发架构不变量违背 module={} code={}", clazz.getName(), invariant.getInvariantCode(), invariant);
+					throw invariant;
+				}
+				log.error("初始化玩家模块失败 module={}", clazz.getName(), e);
+				throw new RuntimeException(e);
 			}
-		});
+		}
 	}
 	public void initModuleCheck(HashMap<String, BasePlayerModule> modulesFromDb) {
-		cn.game.core.guard.MailboxExecutionScope.runWithExemption(cn.game.core.guard.ExemptionReason.INIT_AND_LOAD, () -> {
-			for (Class<? extends BasePlayerModule> clazz : allModuleClass) {
-				try {
-					BasePlayerModule instance = createBasePlayerModuleInstance(clazz, modulesFromDb);
-					modules.put(clazz.getName(), instance);
-					if (instance instanceof GoodsModule) {
-						GoodsModule goodsModule = (GoodsModule) instance;
-						GoodsTypeEnum goodsTypeEnum = goodsModule.getGoodsTypeEnum();
-						goodsModules.put(goodsTypeEnum.getId(), goodsModule);
-					}
-				} catch (Exception e) {
-					cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(e);
-					if (invariant != null) {
-						log.error("校验初始化玩家模块触发架构不变量违背 module={} code={}", clazz.getName(), invariant.getInvariantCode(), invariant);
-						throw invariant;
-					}
-					log.error("校验初始化玩家模块失败 module={}", clazz.getName(), e);
-					throw new RuntimeException(e);
+		if (cn.game.core.guard.MailboxExecutionScope.isActive()) {
+			cn.game.core.guard.MailboxExecutionScope.runWithExemption(cn.game.core.guard.ExemptionReason.INIT_AND_LOAD,
+					() -> initModuleCheckInternal(modulesFromDb));
+		} else {
+			initModuleCheckInternal(modulesFromDb);
+		}
+	}
+
+	private void initModuleCheckInternal(HashMap<String, BasePlayerModule> modulesFromDb) {
+		for (Class<? extends BasePlayerModule> clazz : allModuleClass) {
+			try {
+				BasePlayerModule instance = createBasePlayerModuleInstance(clazz, modulesFromDb);
+				modules.put(clazz.getName(), instance);
+				if (instance instanceof GoodsModule) {
+					GoodsModule goodsModule = (GoodsModule) instance;
+					GoodsTypeEnum goodsTypeEnum = goodsModule.getGoodsTypeEnum();
+					goodsModules.put(goodsTypeEnum.getId(), goodsModule);
 				}
+			} catch (Exception e) {
+				cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(e);
+				if (invariant != null) {
+					log.error("校验初始化玩家模块触发架构不变量违背 module={} code={}", clazz.getName(), invariant.getInvariantCode(), invariant);
+					throw invariant;
+				}
+				log.error("校验初始化玩家模块失败 module={}", clazz.getName(), e);
+				throw new RuntimeException(e);
 			}
-		});
+		}
 	}
 
 	public BasePlayerModule createBasePlayerModuleInstance(Class<? extends BasePlayerModule> clazz,
@@ -514,6 +536,9 @@ public class Player {
 	}
 
 	public GmPlayerInfo toGmProto() {
+		if (!cn.game.core.guard.MailboxExecutionScope.isActive()) {
+			return toGmProtoInternal();
+		}
 		try {
 			return cn.game.core.guard.MailboxExecutionScope.callWithExemption(
 					cn.game.core.guard.ExemptionReason.GM_AND_INSPECT,

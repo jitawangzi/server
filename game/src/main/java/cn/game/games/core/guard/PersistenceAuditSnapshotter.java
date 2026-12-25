@@ -409,6 +409,10 @@ public final class PersistenceAuditSnapshotter {
 		if (value instanceof Message protoMessage) {
 			return "Proto:" + protoMessage.getClass().getName() + ":" + Base64.getEncoder().encodeToString(toDeterministicProtoBytes(protoMessage));
 		}
+		if (value instanceof com.google.protobuf.ByteString byteString) {
+			// ByteString 含非 transient 惰性缓存字段 hash，作为不可变字节叶子节点处理防误报
+			return "ByteString:" + Base64.getEncoder().encodeToString(byteString.toByteArray());
+		}
 		if (value instanceof Player || value instanceof Logger) {
 			return "<skipped:" + value.getClass().getSimpleName() + ">";
 		}
@@ -526,11 +530,12 @@ public final class PersistenceAuditSnapshotter {
 
 	private static List<Object> convertSet(Set<?> set, int depth, IdentityHashMap<Object, Boolean> activeAncestors) {
 		List<Object> converted = new ArrayList<>(Math.min(set.size(), MAX_ELEMENTS + 1));
-		// 统一预计算 (sortKey, snapshot) 避免 Comparator 重复执行 toString()，并消除 LinkedHashSet/HashSet 顺序差异假阳性
+		// 统一预计算 (类型前缀 sortKey, snapshot) 避免 Comparator 重复执行 toString()，并消除异构 Set（如 1L vs "1"）与 LinkedHashSet/HashSet 顺序差异假阳性
 		List<Map.Entry<String, Object>> keyedItems = new ArrayList<>(set.size());
 		for (Object item : set) {
 			Object snap = toDeterministicSnapshot(item, depth + 1, activeAncestors);
-			keyedItems.add(new java.util.AbstractMap.SimpleImmutableEntry<>(String.valueOf(snap), snap));
+			String typedKey = formatTypedSetKey(snap);
+			keyedItems.add(new java.util.AbstractMap.SimpleImmutableEntry<>(typedKey, snap));
 		}
 		keyedItems.sort(Comparator.comparing(Map.Entry::getKey));
 		long digest = 1469598103934665603L;
@@ -547,6 +552,25 @@ public final class PersistenceAuditSnapshotter {
 					"_digest", Long.toUnsignedString(digest, 16)));
 		}
 		return converted;
+	}
+
+	private static String formatTypedSetKey(Object snap) {
+		if (snap == null) {
+			return "<null>";
+		}
+		if (snap instanceof String s) {
+			return "S:" + s;
+		}
+		if (snap instanceof Number n) {
+			return "N:" + n;
+		}
+		if (snap instanceof Boolean b) {
+			return "B:" + b;
+		}
+		if (snap instanceof Character c) {
+			return "C:" + c;
+		}
+		return "O:" + snap.getClass().getName() + ":" + snap;
 	}
 
 	private static List<Object> convertCollection(Collection<?> collection, int depth, IdentityHashMap<Object, Boolean> activeAncestors) {
@@ -578,10 +602,10 @@ public final class PersistenceAuditSnapshotter {
 		int limit = Math.min(length, MAX_ELEMENTS);
 		List<Object> result = new ArrayList<>(limit + (length > MAX_ELEMENTS ? 1 : 0));
 		long digest = 1469598103934665603L;
-		// 对常见原始类型数组走无装箱快速通道，降低大数组快照与尾部摘要开销
+		// 对常见原始类型数组走无装箱/归一化快速通道（int/byte 统一归一化为 Long 对齐 toDeterministicSnapshot，防 CBOR 往返误报）
 		if (array instanceof int[] arr) {
 			for (int i = 0; i < length; i++) {
-				int v = arr[i];
+				long v = arr[i];
 				if (i < limit) {
 					digest = mixDigest(digest, String.valueOf(v));
 					result.add(v);
@@ -601,7 +625,7 @@ public final class PersistenceAuditSnapshotter {
 			}
 		} else if (array instanceof byte[] arr) {
 			for (int i = 0; i < length; i++) {
-				byte v = arr[i];
+				long v = arr[i];
 				if (i < limit) {
 					digest = mixDigest(digest, String.valueOf(v));
 					result.add(v);
@@ -1041,7 +1065,17 @@ public final class PersistenceAuditSnapshotter {
 		return matched;
 	}
 
+	/** 独立表实体反射失败退避冷却时间（60 秒），防止确定性构造异常在每次请求上重复 newInstance() 与刷屏告警 */
+	private static final long ENTITY_MAPPER_RETRY_COOLDOWN_NANOS = 60_000_000_000L;
+	/** 按实体类记录下次允许重试反射解析的单调时间戳 */
+	private static final ConcurrentHashMap<Class<?>, Long> ENTITY_MAPPER_NEXT_RETRY_NANOS = new ConcurrentHashMap<>();
+
 	private static Class<?> resolveEntityMapperUncached(Class<?> entityClass, Field field) {
+		long nowNanos = System.nanoTime();
+		Long nextRetry = ENTITY_MAPPER_NEXT_RETRY_NANOS.get(entityClass);
+		if (nextRetry != null && nowNanos - nextRetry < 0L) {
+			return null;
+		}
 		try {
 			Constructor<?> ctor = entityClass.getDeclaredConstructor();
 			if (!ctor.trySetAccessible()) {
@@ -1050,6 +1084,7 @@ public final class PersistenceAuditSnapshotter {
 				return NO_MAPPER;
 			}
 			DbEntity sample = (DbEntity) ctor.newInstance();
+			ENTITY_MAPPER_NEXT_RETRY_NANOS.remove(entityClass);
 			Class<?> resolved = sample.getMapperClass();
 			return resolved != null ? resolved : NO_MAPPER;
 		} catch (NoSuchMethodException | InstantiationException | IllegalAccessException e) {
@@ -1058,8 +1093,9 @@ public final class PersistenceAuditSnapshotter {
 			return NO_MAPPER;
 		} catch (ReflectiveOperationException | RuntimeException e) {
 			rethrowIfInvariant(e);
-			// 暂态或构造体异常不写入缓存，防止暂态失败永久毒化后续独立表审计
-			log.warn("解析独立表实体 Mapper 失败 entity={} field={}", entityClass.getName(), field.getName(), e);
+			// 暂态或构造体异常不永久毒化缓存，但设置 60 秒退避冷却避免每请求重试与 WARN 刷屏
+			ENTITY_MAPPER_NEXT_RETRY_NANOS.put(entityClass, nowNanos + ENTITY_MAPPER_RETRY_COOLDOWN_NANOS);
+			log.warn("解析独立表实体 Mapper 失败（60s 内冷却跳过重试） entity={} field={}", entityClass.getName(), field.getName(), e);
 			return null;
 		}
 	}
