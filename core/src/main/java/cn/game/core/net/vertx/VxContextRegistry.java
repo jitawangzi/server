@@ -89,6 +89,10 @@ public class VxContextRegistry {
 		ctx.runOnContext(v -> {
 			try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
 				task.run();
+			} catch (Throwable e) {
+				log.error("Context task failed for objectId={}: {}\n{}", objectId,
+						cn.game.util.log.LogContext.maskSensitiveText(e.getMessage()),
+						cn.game.util.log.LogContext.formatMaskedThrowable(e));
 			}
 		});
 	}
@@ -115,7 +119,7 @@ public class VxContextRegistry {
 		// 当 objectId == 0 时，直接在“当前线程”执行。
 		Context ctx = null;
 		if (objectId == 0) {
-			ctx = VxHolder.vertx.getOrCreateContext();
+			ctx = VxHolder.vertx != null ? VxHolder.vertx.getOrCreateContext() : null;
 		} else {
 			ctx = getContext(objectId);
 		}
@@ -158,14 +162,15 @@ public class VxContextRegistry {
 	 * 带超时等待 eventloop 线程中的所有任务完成
 	 */
 	public void waitAllTaskFinish(long timeoutSeconds) {
-		if (contexts == null || contexts.length == 0 || timeoutSeconds <= 0L) {
+		final Context[] snapshot = this.contexts;
+		if (snapshot == null || snapshot.length == 0 || timeoutSeconds <= 0L) {
 			return;
 		}
 		long start = System.currentTimeMillis();
 
-		CountDownLatch latch = new CountDownLatch(contexts.length);
+		CountDownLatch latch = new CountDownLatch(snapshot.length);
 
-		for (Context ctx : contexts) {
+		for (Context ctx : snapshot) {
 			if (ctx != null) {
 				try {
 					ctx.runOnContext(v -> {

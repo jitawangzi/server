@@ -25,8 +25,13 @@ public class VertxFutureConverter {
 	// 全局固定参数
 	private static final long DEFAULT_TIMEOUT_MS = 30000;
 	private static final JdkFutureMode DEFAULT_MODE = JdkFutureMode.POLLING; // 或 THREAD_POOL
-	/** 先声明一个线程池 */
-	private static final ExecutorService EXECUTOR = Executors.newCachedThreadPool();
+	private static final class ExecutorHolder {
+		static final ExecutorService EXECUTOR = Executors.newCachedThreadPool(r -> {
+			Thread t = new Thread(r, "vertx-future-converter");
+			t.setDaemon(true);
+			return t;
+		});
+	}
 	// 线程池/轮询两种模式
 	public enum JdkFutureMode {
 		POLLING, THREAD_POOL
@@ -54,20 +59,25 @@ public class VertxFutureConverter {
 	};
 	/** JDK Future转换器的静态单例实现 */
 	private static final Function<?, ?> jdkFutureConverter = (Function<java.util.concurrent.Future<?>, Future<?>>) jdkFuture -> {
+		if (jdkFuture == null) {
+			return Future.failedFuture("JDK Future is null");
+		}
 		Promise<Object> promise = Promise.promise();
 		final cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
 
 		if (jdkFuture instanceof CompletableFuture) {
 			CompletableFuture<?> cf = (CompletableFuture<?>) jdkFuture;
 			// 超时控制（记录 timerId，提前完成时取消，避免定时器泄漏）
-			final long timeoutTimerId = VxHolder.vertx.setTimer(DEFAULT_TIMEOUT_MS, id -> {
+			final long timeoutTimerId = VxHolder.vertx != null ? VxHolder.vertx.setTimer(DEFAULT_TIMEOUT_MS, id -> {
 				try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
 					promise.tryFail(new TimeoutException("Timeout after " + DEFAULT_TIMEOUT_MS + "ms"));
 				}
-			});
+			}) : -1L;
 			cf.whenComplete((result, error) -> {
 				try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
-					VxHolder.vertx.cancelTimer(timeoutTimerId);
+					if (timeoutTimerId >= 0L && VxHolder.vertx != null) {
+						VxHolder.vertx.cancelTimer(timeoutTimerId);
+					}
 					if (error != null) {
 						promise.tryFail(error);
 					} else {
@@ -79,7 +89,7 @@ public class VertxFutureConverter {
 		}
 		// 其他 JDK Future
 		if (DEFAULT_MODE == JdkFutureMode.THREAD_POOL) {
-			EXECUTOR.submit(() -> {
+			ExecutorHolder.EXECUTOR.submit(() -> {
 				try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
 					try {
 						Object result = jdkFuture.get(DEFAULT_TIMEOUT_MS, TimeUnit.MILLISECONDS);

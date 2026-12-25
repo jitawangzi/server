@@ -1589,4 +1589,52 @@ public class LogContextAndJsonLayoutTest {
 		Assertions.assertFalse(cn.game.util.RedisUtil.maskKey("signing_key:TOPSECRET123456").contains("TOPSECRET"));
 		Assertions.assertFalse(cn.game.util.RedisUtil.maskKey("authorized_keys_TOPSECRET123456").contains("TOPSECRET"));
 	}
+
+	@Test
+	public void testRound43JavaSoeSeparatorsBearerRule5AndNestedCookie() {
+		// P1 #2: 5000 空格 / 3000 %20 / 2000 %2520 / 2500 Bearer %20 在 Java 端不触发 SOE 且不返回 <redacted:regex-overflow>
+		String spaces5k = "token" + " ".repeat(5000) + "=SUPERSECRET123";
+		String outSpaces = LogContext.maskSensitiveText(spaces5k);
+		Assertions.assertFalse(outSpaces.contains("regex-overflow"), "SOE on 5000 spaces");
+		Assertions.assertFalse(outSpaces.contains("SUPERSECRET123"), "leaked secret after 5000 spaces");
+
+		String pct20_3k = "token" + "%20".repeat(3000) + "=SUPERSECRET123";
+		String outPct20 = LogContext.maskSensitiveText(pct20_3k);
+		Assertions.assertFalse(outPct20.contains("regex-overflow"), "SOE on 3000 %20");
+		Assertions.assertFalse(outPct20.contains("SUPERSECRET123"), "leaked secret after 3000 %20");
+
+		String pct2520_2k = "token" + "%2520".repeat(2000) + "=SUPERSECRET123";
+		String outPct2520 = LogContext.maskSensitiveText(pct2520_2k);
+		Assertions.assertFalse(outPct2520.contains("regex-overflow"), "SOE on 2000 %2520");
+		Assertions.assertFalse(outPct2520.contains("SUPERSECRET123"), "leaked secret after 2000 %2520");
+
+		String bearerPct20 = "Bearer" + "%20".repeat(2500) + "%3ASUPERSECRET123";
+		String outBearer = LogContext.maskSensitiveText(bearerPct20);
+		Assertions.assertFalse(outBearer.contains("regex-overflow"), "SOE on Bearer 2500 %20");
+		Assertions.assertFalse(outBearer.contains("SUPERSECRET123"), "leaked Bearer secret");
+
+		// P1 #3: 裸 Bearer 冒号/等号/编码无空格
+		Assertions.assertEquals("Bearer:***", LogContext.maskSensitiveText("Bearer:SECRET_TOKEN_12345"));
+		Assertions.assertEquals("Bearer%3A***", LogContext.maskSensitiveText("Bearer%3ASECRET_TOKEN_12345"));
+		Assertions.assertEquals("Bearer%253A***", LogContext.maskSensitiveText("Bearer%253ASECRET_TOKEN_12345"));
+		Assertions.assertEquals("Bearer=***", LogContext.maskSensitiveText("Bearer=SECRET_TOKEN_12345"));
+		Assertions.assertEquals("Bearer%3D***", LogContext.maskSensitiveText("Bearer%3DSECRET_TOKEN_12345"));
+		Assertions.assertEquals("Bearer: expired", LogContext.maskSensitiveText("Bearer: expired"));
+
+		// P1 #4: Rule #5 字面引号数组内含 \u0022 不再泄露后续元素
+		Assertions.assertEquals("{\"tokens\":[\"***\"]}", LogContext.maskSensitiveText("{\"tokens\":[\"sec1\\u0022\",\"sec2\"]}"));
+		Assertions.assertFalse(LogContext.maskSensitiveText("\"tokens\"\\u003a\\u005b\\u0027SECRET1\\u0027,\\u0027SECRET2\\u0027\\u005d").contains("SECRET"));
+
+		// P1 #5: 未闭合深度 >= 2 嵌套 Cookie JSON 完整脱敏，闭合态保留后续字段
+		Assertions.assertEquals("cookie: ***", LogContext.maskSensitiveText("cookie: {\"a\":{\"sid\":\"SECRET_D2\""));
+		Assertions.assertEquals("set-cookie: ***", LogContext.maskSensitiveText("set-cookie: {\"a\":{\"b\":{\"sid\":\"SECRET_SC3\""));
+		Assertions.assertEquals("Cookie: ***, \"ok\":1", LogContext.maskSensitiveText("Cookie: {\"a\":{\"b\":{\"c\":\"SEC1\"}}}, \"ok\":1"));
+
+		// P2 #12: RedisUtil.maskKey 复数敏感键名
+		Assertions.assertFalse(cn.game.util.RedisUtil.maskKey("credentials:TOPSECRET123456").contains("TOPSECRET"));
+		Assertions.assertFalse(cn.game.util.RedisUtil.maskKey("secrets:TOPSECRET123456").contains("TOPSECRET"));
+		Assertions.assertFalse(cn.game.util.RedisUtil.maskKey("api_keys:TOPSECRET123456").contains("TOPSECRET"));
+		Assertions.assertFalse(cn.game.util.RedisUtil.maskKey("private_keys:TOPSECRET123456").contains("TOPSECRET"));
+		Assertions.assertFalse(cn.game.util.RedisUtil.maskKey("session_ids:TOPSECRET123456").contains("TOPSECRET"));
+	}
 }

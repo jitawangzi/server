@@ -58,7 +58,7 @@ public class GameSSLogger extends DeprecatedLogger {
 
 
     //数数SDK相关
-    private TDAnalytics te;
+    private volatile TDAnalytics te;
 
     private String ssLogDir = "F:\\party\\ideaserver\\logs\\cylog\\QYK2";
 
@@ -333,22 +333,25 @@ public class GameSSLogger extends DeprecatedLogger {
     }
 
     public void teFlush() {
-        if (te == null) {
+        TDAnalytics client = this.te;
+        if (client == null) {
             return;
         }
         try {
-            te.flush();
+            client.flush();
         } catch (Exception e) {
             SystemLogger.error("[SSLobbyLog][teFlush]Error", e);
         }
     }
 
     public void teClose() {
-        if (te == null) {
+        TDAnalytics client = this.te;
+        if (client == null) {
             return;
         }
+        this.te = null;
         try {
-            te.close();
+            client.close();
         } catch (Exception e) {
             SystemLogger.error("[SSLobbyLog][teClose]Error", e);
         }

@@ -501,7 +501,11 @@ public class GameServer implements GameServerMBean {
 				LoggerType.Stdout.logger.error("GmWebConsoleServer stop fail", e);
 			}
 			// 通知玩家退出
-			GameClientManager.getInstance().notifyLogoutAllClients();
+			try {
+				GameClientManager.getInstance().notifyLogoutAllClients();
+			} catch (Throwable e) {
+				LoggerType.Stdout.logger.error("notifyLogoutAllClients fail", e);
+			}
 			stopWatch.split();
 			LoggerType.Stdout.logger.info("Game Server notifyLogoutAllClients complete, use time {} ms", stopWatch.getSplitTime());
 			try {
@@ -512,7 +516,7 @@ public class GameServer implements GameServerMBean {
 						AsyncUtils.await(VxHolder.vertx.undeploy(wsVerticle), remSec, TimeUnit.SECONDS);
 					}
 				}
-			} catch (Exception e) {
+			} catch (Throwable e) {
 				LoggerType.Stdout.logger.error("undeploy wsVerticle fail", e);
 			}
 			stopWatch.split();
@@ -520,11 +524,21 @@ public class GameServer implements GameServerMBean {
 
 			LoggerType.Stdout.logger.info("start storeAllPlayers on shutdown");
 			// 先同步存储并登出所有玩家（期间 PlayerHelper 会提交离线微信通知，须在关闭 SchedulerService/TaskManager/VxContextRegistry 之前完成）
-			GameClientManager.getInstance().storeAllPlayers();
+			try {
+				long storeBudgetSec = Math.min(Config.shutdownWaitTimeSeconds,
+						Math.max(5L, remainingShutdownSeconds(shutdownDeadlineNs) - 5L));
+				GameClientManager.getInstance().storeAllPlayers(storeBudgetSec);
+			} catch (Throwable e) {
+				LoggerType.Stdout.logger.error("storeAllPlayers fail on shutdown", e);
+			}
 			stopWatch.split();
 			LoggerType.Stdout.logger.info("Game Server storeAllPlayers complete, use time {} ms", stopWatch.getSplitTime());
 			// 这里也先清除下所有id
-			IdCache.clearAllCurrentServerId();
+			try {
+				IdCache.clearAllCurrentServerId();
+			} catch (Throwable e) {
+				LoggerType.Stdout.logger.error("IdCache.clearAllCurrentServerId fail on shutdown", e);
+			}
 
 			try {
 				cn.game.core.task.SchedulerService.getInstance().shutdown();
@@ -568,8 +582,12 @@ public class GameServer implements GameServerMBean {
 			}
 			LoggerType.Stdout.logger.info("start close vertx on shutdown");
 			if (VxHolder.vertx != null) {
-				long remSec = Math.min(20L, Math.max(2L, remainingShutdownSeconds(shutdownDeadlineNs)));
-				AsyncUtils.await(VxHolder.vertx.close(), remSec, TimeUnit.SECONDS); // 受共享 50s deadline 约束，至少保留 2s 等待防止与 LogManager.shutdown() 竞态
+				try {
+					long remSec = Math.min(20L, Math.max(2L, remainingShutdownSeconds(shutdownDeadlineNs)));
+					AsyncUtils.await(VxHolder.vertx.close(), remSec, TimeUnit.SECONDS); // 受共享 50s deadline 约束，至少保留 2s 等待防止与 LogManager.shutdown() 竞态
+				} catch (Throwable e) {
+					LoggerType.Stdout.logger.error("close vertx fail on shutdown", e);
+				}
 			}
 			stopWatch.split();
 			LoggerType.Stdout.logger.info("close vertx complete, use time {} ms", stopWatch.getSplitTime());

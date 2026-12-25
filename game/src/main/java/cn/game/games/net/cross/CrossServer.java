@@ -224,8 +224,12 @@ public class CrossServer {
 				LoggerType.Stdout.logger.error("Failed to shutdown ServerContext on CrossServer shutdown", e);
 			}
 			if (VxHolder.vertx != null) {
-				long remSec = Math.min(15L, Math.max(2L, remainingShutdownSeconds(shutdownDeadlineNs)));
-				AsyncUtils.await(VxHolder.vertx.close(), remSec, TimeUnit.SECONDS); // 受共享 50s deadline 约束，至少保留 2s 等待防止与 LogManager.shutdown() 竞态
+				try {
+					long remSec = Math.min(15L, Math.max(2L, remainingShutdownSeconds(shutdownDeadlineNs)));
+					AsyncUtils.await(VxHolder.vertx.close(), remSec, TimeUnit.SECONDS); // 受共享 50s deadline 约束，至少保留 2s 等待防止与 LogManager.shutdown() 竞态
+				} catch (Throwable e) {
+					LoggerType.Stdout.logger.error("Failed to close vertx on CrossServer shutdown", e);
+				}
 			}
 
 			stopWatch.stop();

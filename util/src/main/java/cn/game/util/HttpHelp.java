@@ -172,6 +172,9 @@ public class HttpHelp {
 		if (v != null) {
 			try {
 				v.close().toCompletionStage().toCompletableFuture().get(3, java.util.concurrent.TimeUnit.SECONDS);
+			} catch (InterruptedException ie) {
+				Thread.currentThread().interrupt();
+				log.warn("HttpHelp vertx close interrupted");
 			} catch (Throwable e) {
 				log.warn("HttpHelp vertx close warning: {}", LogContext.maskSensitiveText(e.getMessage()));
 			}

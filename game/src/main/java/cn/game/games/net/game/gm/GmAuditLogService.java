@@ -15,7 +15,6 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.locks.ReentrantLock;
-import java.util.regex.Pattern;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -38,8 +37,6 @@ public final class GmAuditLogService {
 	public static final String DEFAULT_AUDIT_FILE = "logs/gm-console-audit.jsonl";
 	private static final int MAX_IN_MEMORY_RECORDS = 500;
 	private static final int MAX_ARGS_SUMMARY_LEN = 500;
-	private static final Pattern SENSITIVE_FIELD_PATTERN = Pattern.compile(
-			"(?i)(\\\\*\"(?:token|password|passwd|pwd|secret|opsToken|api[-_]?key|access[-_]?key|private[-_]?key|credential|authorization|cookie|session[-_]?id)\"\\s*:\\s*\\\\*\")[^\"\\\\]*+(?:\\\\.[^\"\\\\]*+)*+(\\\\*\"|\\s*)");
 
 	private static final GmAuditLogService INSTANCE = new GmAuditLogService();
 
@@ -219,7 +216,6 @@ public final class GmAuditLogService {
 		}
 		try {
 			String json = (args instanceof String s) ? s : MAPPER.writeValueAsString(args);
-			json = SENSITIVE_FIELD_PATTERN.matcher(json).replaceAll("$1***$2");
 			json = cn.game.util.log.LogContext.maskSensitiveText(json);
 			return truncate(json, MAX_ARGS_SUMMARY_LEN);
 		} catch (Exception | StackOverflowError e) {

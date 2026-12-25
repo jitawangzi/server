@@ -379,10 +379,15 @@ public class GameClient extends AbstractNetClient {
 	@Override
 	public void close() {
 		if (channel != null) {
+			final cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
 			channel.close().onSuccess(r -> {
-				log.info("client[{}] close success", this);
+				try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
+					log.info("client[{}] close success", this);
+				}
 			}).onFailure(e -> {
-				log.info("client[{}] close fail", this, e);
+				try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
+					log.info("client[{}] close fail", this, e);
+				}
 			});
 		} else {
 			log.info("virtual client[{}] close ignored", this);

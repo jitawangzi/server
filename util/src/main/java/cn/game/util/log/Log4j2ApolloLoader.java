@@ -229,11 +229,16 @@ public class Log4j2ApolloLoader extends ApolloLoader {
 			// 直接基于 Apollo 内存内容加载，脱离父类 ApolloLoader 对 /opt/data 的磁盘转写依赖
 			load(null);
 
-			// 刷新所有日志（仅游戏服/未指定服务类型时预热 BI 流水文件，避免 LoginServer/CrossServer 误刷）
-			if (shouldFlushBiLogs(System.getProperty("LOG_SERVICE"))) {
-				LoggerManager.flushBiLoggers();
+			synchronized (reloadLock) {
+				if (shuttingDown) {
+					return;
+				}
+				// 刷新所有日志（仅游戏服/未指定服务类型时预热 BI 流水文件，避免 LoginServer/CrossServer 误刷）
+				if (shouldFlushBiLogs(System.getProperty("LOG_SERVICE"))) {
+					LoggerManager.flushBiLoggers();
+				}
+				LoggerManager.markInitialized();
 			}
-			LoggerManager.markInitialized();
 		} catch (Throwable t) {
 			initialized.set(false);
 			throw t;

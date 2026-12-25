@@ -181,8 +181,18 @@ public class GameClientManager {
 	 * 同步持久化所有玩家的数据，一般用在服务器关闭时
 	 */
 	public void storeAllPlayers() {
-		final long perLogoutTimeoutSec = Math.min(10, Config.shutdownWaitTimeSeconds / 10);
-		final long overallTimeoutSec = Config.shutdownWaitTimeSeconds;
+		storeAllPlayers(Config.shutdownWaitTimeSeconds);
+	}
+
+	/**
+	 * 同步持久化所有玩家的数据，受外部停服预算约束。
+	 *
+	 * @param maxWaitSeconds 总等待预算（秒，至少 1 秒）
+	 */
+	public void storeAllPlayers(long maxWaitSeconds) {
+		final long overallTimeoutSec = Math.max(1L, maxWaitSeconds);
+		final long perLogoutTimeoutSec = Math.max(1L, Math.min(10L, overallTimeoutSec / 10L));
+		final long overallDeadlineNs = System.nanoTime() + TimeUnit.SECONDS.toNanos(overallTimeoutSec);
 
 		final List<GameClient> snapshot = new ArrayList<>(players.values());
 		final int total = snapshot.size();
@@ -208,57 +218,95 @@ public class GameClientManager {
 
 		for (GameClient gc : snapshot) {
 			long pid = gc.getPlayerId();
+			boolean acquired = false;
+			final java.util.concurrent.atomic.AtomicBoolean completed = new java.util.concurrent.atomic.AtomicBoolean(false);
 			try {
-				// 获取许可，阻塞直到有空位
-				semaphore.acquire();
-				
-				ServerContext.getInstance().getProcessor().process(pid, () -> {
-					Future<?> f = logout(gc, LogoutType.ServerClose).timeout(perLogoutTimeoutSec, TimeUnit.SECONDS);
+				long remNs = overallDeadlineNs - System.nanoTime();
+				if (remNs <= 0L) {
+					log.warn("storeAllPlayers: overall budget ({}s) exhausted before scheduling player {}", overallTimeoutSec, pid);
+					break;
+				}
+				// 获取许可，受共享停服总预算约束，避免异常任务耗尽许可导致永久阻塞
+				if (!semaphore.tryAcquire(remNs, TimeUnit.NANOSECONDS)) {
+					log.warn("storeAllPlayers: semaphore acquire timed out within overall budget ({}s) for player {}", overallTimeoutSec, pid);
+					break;
+				}
+				acquired = true;
 
-					f.onComplete(ar -> {
-						// ===== 完成后释放许可 =====
-						semaphore.release();
-						
-						int done = finished.incrementAndGet();
-						if (ar.succeeded()) {
-							succeeded.incrementAndGet();
-						} else {
-							if (ar.cause() instanceof java.util.concurrent.TimeoutException) {
+				ServerContext.getInstance().getProcessor().process(pid, () -> {
+					try {
+						Future<?> f = logout(gc, LogoutType.ServerClose).timeout(perLogoutTimeoutSec, TimeUnit.SECONDS);
+						f.onComplete(ar -> {
+							if (!completed.compareAndSet(false, true)) {
+								return;
+							}
+							// ===== 完成后精确释放一次许可 =====
+							semaphore.release();
+
+							int done = finished.incrementAndGet();
+							if (ar.succeeded()) {
+								succeeded.incrementAndGet();
+							} else if (ar.cause() instanceof java.util.concurrent.TimeoutException) {
 								timeouts.incrementAndGet();
 								log.warn("storeAllPlayers: logout timeout for player {}", pid);
 							} else {
 								failed.incrementAndGet();
 								log.warn("storeAllPlayers: logout failed for player {}", pid, ar.cause());
 							}
-						}
 
-						if (done % 50 == 0 || done == total) {
-							log.info("storeAllPlayers progress {}/{}", done, total);
-						}
+							if (done % 50 == 0 || done == total) {
+								log.info("storeAllPlayers progress {}/{}", done, total);
+							}
 
-						if (done == total && !allDone.future().isComplete()) {
-							allDone.complete();
+							if (done == total && !allDone.future().isComplete()) {
+								allDone.tryComplete();
+							}
+						});
+					} catch (Throwable syncErr) {
+						if (completed.compareAndSet(false, true)) {
+							semaphore.release();
+							int done = finished.incrementAndGet();
+							failed.incrementAndGet();
+							log.warn("storeAllPlayers: synchronous logout failed for player {}", pid, syncErr);
+							if (done % 50 == 0 || done == total) {
+								log.info("storeAllPlayers progress {}/{}", done, total);
+							}
+							if (done == total && !allDone.future().isComplete()) {
+								allDone.tryComplete();
+							}
 						}
-					});
+					}
 				});
 			} catch (Throwable t) {
-				// 提交失败也要释放许可
-				semaphore.release();
-				
-				int done = finished.incrementAndGet();
-				failed.incrementAndGet();
-				log.warn("storeAllPlayers: schedule logout failed for player {}", pid, t);
-				if (done == total && !allDone.future().isComplete()) {
-					allDone.complete();
+				if (t instanceof InterruptedException) {
+					Thread.currentThread().interrupt();
+				}
+				// 仅在已成功获取许可且尚未完成时释放一次，防止中断时超额释放
+				if (completed.compareAndSet(false, true)) {
+					if (acquired) {
+						semaphore.release();
+					}
+					int done = finished.incrementAndGet();
+					failed.incrementAndGet();
+					log.warn("storeAllPlayers: schedule logout failed for player {}", pid, t);
+					if (done == total && !allDone.future().isComplete()) {
+						allDone.tryComplete();
+					}
 				}
 			}
 		}
 
-		try {
-			AsyncUtils.await(allDone.future().timeout(overallTimeoutSec, TimeUnit.SECONDS));
-		} catch (Exception e) {
-			log.warn("storeAllPlayers overall wait ended with {}: finished={}/{} (ok={}, timeout={}, fail={})",
-					e.getClass().getSimpleName(), finished.get(), total, succeeded.get(), timeouts.get(), failed.get());
+		long remainingMs = TimeUnit.NANOSECONDS.toMillis(overallDeadlineNs - System.nanoTime());
+		if (remainingMs > 0L && !allDone.future().isComplete()) {
+			try {
+				AsyncUtils.await(allDone.future().timeout(remainingMs, TimeUnit.MILLISECONDS));
+			} catch (Exception e) {
+				log.warn("storeAllPlayers overall wait ended with {}: finished={}/{} (ok={}, timeout={}, fail={})",
+						e.getClass().getSimpleName(), finished.get(), total, succeeded.get(), timeouts.get(), failed.get());
+			}
+		} else if (!allDone.future().isComplete()) {
+			log.warn("storeAllPlayers overall budget ({}s) reached before all tasks completed: finished={}/{} (ok={}, timeout={}, fail={})",
+					overallTimeoutSec, finished.get(), total, succeeded.get(), timeouts.get(), failed.get());
 		}
 		watch.stop();
 		log.info("Store GameClient Total Size : [{}] usedTime[{}]ms, finished={}/{}, ok={}, timeout={}, fail={}", total, watch.getTime(),
@@ -267,7 +315,11 @@ public class GameClientManager {
 
 	public void notifyLogoutAllClients() {
 		for (GameClient gameClient : clients.values()) {
-			gameClient.sendProtocol(PlayerLogoutPush_01100030.getDefaultInstance());
+			try {
+				gameClient.sendProtocol(PlayerLogoutPush_01100030.getDefaultInstance());
+			} catch (Throwable e) {
+				log.warn("notifyLogoutAllClients failed for player {}", gameClient != null ? gameClient.getPlayerId() : 0L, e);
+			}
 		}
 	}
 

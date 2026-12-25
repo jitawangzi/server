@@ -47,6 +47,7 @@ import io.vertx.core.Vertx;
  * @create: 2025-02-06 15:00 @Version 1.0
  */
 public class GuildHelper {
+	private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(GuildHelper.class);
 	private static final long DEFAULT_PREFIX = 88L;
 
 	public static long createGuildId() {
@@ -79,19 +80,25 @@ public class GuildHelper {
 
 	public static Future<SimpleGuild> getSimpleGuildAsync(long guildId) {
 		Promise<SimpleGuild> promise = Promise.promise();
+		final cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
 		List<Long> keys = new ArrayList<>();
 		keys.add(guildId);
 		getSimpleGuildListAsync(keys).thenAccept(list -> {
-			if (list == null || list.size() == 0) {
-				promise.complete(null);
-				return;
+			try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
+				if (list == null || list.size() == 0) {
+					promise.tryComplete(null);
+					return;
+				}
+				SimpleGuild simpleGuild = (SimpleGuild) list.get(0);
+				promise.tryComplete(simpleGuild);
 			}
-			SimpleGuild simpleGuild = (SimpleGuild) list.get(0);
-			promise.complete(simpleGuild);
-
 		}).exceptionally(e -> {
-			e.printStackTrace();
-			promise.complete(null);
+			try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
+				log.warn("getSimpleGuildAsync failed guildId={} err={}\n{}", guildId,
+						e != null ? cn.game.util.log.LogContext.maskSensitiveText(e.getMessage()) : "",
+						cn.game.util.log.LogContext.formatMaskedThrowable(e));
+				promise.tryComplete(null);
+			}
 			return null;
 		});
 		return promise.future();

@@ -755,8 +755,14 @@ public class GmWebConsoleServer {
 			final boolean targetRequireLive = requireLiveCluster;
 
 			final cn.game.util.log.LogContext.Snapshot acceptLogSnap = cn.game.util.log.LogContext.capture();
+			final String acceptTraceId = ctx.get("traceId");
+			final String acceptSafePath = ctx.get("safePath");
+			final String acceptMsgName = acceptSafePath != null ? (ctx.request().method() + " " + acceptSafePath) : null;
+			final String acceptServerId = ServerContext.getInstance().getServerId();
 			Thread.startVirtualThread(() -> {
-				try (cn.game.util.log.LogContext.Scope logScope = acceptLogSnap.attach()) {
+				try (cn.game.util.log.LogContext.Scope logScope = !acceptLogSnap.isEmpty()
+						? acceptLogSnap.attach()
+						: cn.game.util.log.LogContext.replace(null, null, acceptServerId, acceptTraceId, null, acceptMsgName)) {
 					try {
 						ModuleAcceptanceReport report = ModuleAcceptanceEngine.getInstance().runSuite(
 								targetModuleId, targetMode, targetCaseId, targetMaxRows, targetRequireLive);
@@ -3143,8 +3149,13 @@ public class GmWebConsoleServer {
 	private static boolean isSensitiveAuditKey(String key) {
 		String low = key.toLowerCase(Locale.ROOT);
 		return low.contains("token") || low.contains("secret") || low.contains("password") || low.contains("passwd")
-				|| low.contains("pwd") || low.contains("apikey") || low.contains("api_key") || low.contains("access_key")
-				|| low.contains("private_key") || low.contains("credential") || low.contains("authorization")
+				|| low.contains("pwd") || low.contains("passphrase") || low.contains("jwt")
+				|| low.contains("apikey") || low.contains("api_key") || low.contains("api-key")
+				|| low.contains("access_key") || low.contains("access-key")
+				|| low.contains("private_key") || low.contains("private-key")
+				|| low.contains("mch_key") || low.contains("mch-key")
+				|| low.contains("pay_sig") || low.contains("pay-sig")
+				|| low.contains("credential") || low.contains("authorization")
 				|| low.contains("cookie") || low.contains("session");
 	}
 

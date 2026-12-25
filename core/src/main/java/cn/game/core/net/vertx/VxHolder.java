@@ -235,6 +235,12 @@ public class VxHolder {
 			try (LogContext.Scope logScope = logSnap.attach()) {
 				log.info("部署Verticle[{}]成功： ", verticle);
 			}
+		}).onFailure(e -> {
+			try (LogContext.Scope logScope = logSnap.attach()) {
+				log.error("部署Verticle[{}]失败: {}\n{}", verticle,
+						e != null ? LogContext.maskSensitiveText(e.getMessage()) : "",
+						LogContext.formatMaskedThrowable(e));
+			}
 		});
 	}
 
@@ -538,6 +544,9 @@ public class VxHolder {
 			if (atIdx >= authStart) {
 				base = base.substring(0, authStart) + "***@" + base.substring(atIdx + 1);
 			}
+		}
+		if (cut >= 0) {
+			base = LogContext.maskTrailingTruncatedUrlUserinfo(base);
 		}
 		return LogContext.maskSensitiveText(base);
 	}

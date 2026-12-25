@@ -42,7 +42,12 @@ public class DataServer {
 	public static void main(String args[]) {
 
 		try {
-			LoggerManager.init(null, ServerType.Data);
+			if ("apollo".equalsIgnoreCase(System.getProperty("log4j2.source"))) {
+				LoggerManager.prepareProperties(null, ServerType.Data);
+				cn.game.util.log.Log4j2ApolloLoader.getInstance().init();
+			} else {
+				LoggerManager.init(null, ServerType.Data);
+			}
 			Thread.setDefaultUncaughtExceptionHandler(new cn.game.util.ThreadUncaughtExceptionHandler());
 			SpringApolloLoader springApolloLoader = new SpringApolloLoader();
 			springApolloLoader.init();

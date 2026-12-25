@@ -306,10 +306,10 @@ public class VertxRouterConfig {
 		StringBuilder sb = new StringBuilder(Math.min(masked.length(), 256));
 		for (int i = 0; i < masked.length() && sb.length() < 256; i++) {
 			char c = masked.charAt(i);
-			if (c >= 0x20 && c != 0x7F) {
-				sb.append(c);
-			} else {
+			if (c < 0x20 || (c >= 0x7F && c <= 0x9F) || c == '\u2028' || c == '\u2029') {
 				sb.append(' ');
+			} else {
+				sb.append(c);
 			}
 		}
 		if (masked.length() > 256) {
