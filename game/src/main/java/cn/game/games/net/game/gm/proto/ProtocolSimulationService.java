@@ -526,9 +526,12 @@ public class ProtocolSimulationService {
 			attempts.add(attemptSummary);
 		}
 
+		boolean timedOut = !completed && !interrupted;
 		List<String> warnings = new ArrayList<>();
-		if (!completed) {
+		if (timedOut) {
 			warnings.add("并发任务未全部在超时窗口内结束，剩余未完成数: " + doneLatch.getCount());
+		} else if (interrupted) {
+			warnings.add("等待并发任务完成期间线程被中断");
 		}
 		if (successCount > 1) {
 			warnings.add("并发 " + n + " 次请求中有 " + successCount + " 次返回成功；若目标接口属于限购/领奖/消耗类一次性操作，请排查并发锁或幂等防刷机制");
@@ -536,7 +539,8 @@ public class ProtocolSimulationService {
 
 		Map<String, Object> summary = new LinkedHashMap<>();
 		summary.put("ok", completed && !interrupted);
-		summary.put("timedOut", !completed);
+		summary.put("timedOut", timedOut);
+		summary.put("interrupted", interrupted);
 		summary.put("playerId", playerId);
 		summary.put("msgId", resolvedMsgId);
 		summary.put("msgIdHex", HexUtil.toHexString(resolvedMsgId));

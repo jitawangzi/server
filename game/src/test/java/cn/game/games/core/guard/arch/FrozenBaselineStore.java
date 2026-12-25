@@ -134,6 +134,9 @@ public final class FrozenBaselineStore {
 			String ownerClass = requireNonBlankNoWildcard(item, "ownerClass", i);
 			String memberSignature = requireNonBlankNoWildcard(item, "memberSignature", i);
 			String targetSymbol = requireNonBlank(item, "targetSymbol", i);
+			if (ownerClass.contains("|") || memberSignature.contains("|") || targetSymbol.contains("|")) {
+				throw new IllegalStateException("静态架构冻结基线 entries 指纹字段禁止包含 '|' 分隔符 index=" + i);
+			}
 			if (targetSymbol.startsWith("INVALID_EXEMPT:")) {
 				throw new IllegalStateException("静态架构冻结基线严禁冻结非法豁免注解 INVALID_EXEMPT index=" + i
 						+ ", ownerClass=" + ownerClass + ", targetSymbol=" + targetSymbol);

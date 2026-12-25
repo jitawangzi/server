@@ -102,12 +102,19 @@ public final class PersistenceAuditSnapshotter {
 			"cn.game.games.net.game.module.mail.MailModule#notice");
 
 	/** 独立表实体类 -> Mapper 类惰性缓存（ClassValue 避免动态 ClassLoader 泄漏；仅在解析成功时写入，防止暂态异常永久毒化） */
-	private static final ClassValue<AtomicReference<Class<?>>> ENTITY_MAPPER_CACHE = new ClassValue<>() {
+	private static final ClassValue<EntityMapperCacheEntry> ENTITY_MAPPER_CACHE = new ClassValue<>() {
 		@Override
-		protected AtomicReference<Class<?>> computeValue(Class<?> type) {
-			return new AtomicReference<>();
+		protected EntityMapperCacheEntry computeValue(Class<?> type) {
+			return new EntityMapperCacheEntry();
 		}
 	};
+
+	/** 独立表实体 Mapper 缓存与退避状态（随 ClassValue 随热更新类加载器自动回收，零强引用泄漏） */
+	private static final class EntityMapperCacheEntry {
+		final AtomicReference<Class<?>> mapper = new AtomicReference<>();
+		final java.util.concurrent.atomic.AtomicLong nextRetryNanos = new java.util.concurrent.atomic.AtomicLong(0L);
+		final java.util.concurrent.atomic.AtomicBoolean hasRetryCooldown = new java.util.concurrent.atomic.AtomicBoolean(false);
+	}
 	/** 无对应 Mapper 时的缓存哨兵类 */
 	private static final Class<?> NO_MAPPER = Void.class;
 	/** 已告警过的未声明 Mapper 的存量独立表字段，避免重复刷屏 */
@@ -562,7 +569,7 @@ public final class PersistenceAuditSnapshotter {
 			return "S:" + s;
 		}
 		if (snap instanceof Number n) {
-			return "N:" + n;
+			return "N:" + n.getClass().getSimpleName() + ":" + n;
 		}
 		if (snap instanceof Boolean b) {
 			return "B:" + b;
@@ -785,6 +792,9 @@ public final class PersistenceAuditSnapshotter {
 		if (value instanceof Message protoMessage) {
 			long h = mixDigest(hash, protoMessage.getClass().getName());
 			return mixBytes(h, toDeterministicProtoBytes(protoMessage));
+		}
+		if (value instanceof com.google.protobuf.ByteString byteString) {
+			return mixBytes(mixDigest(hash, "ByteString"), byteString.toByteArray());
 		}
 		if (value instanceof Player || value instanceof Logger) {
 			return mixDigest(hash, "<skipped:" + value.getClass().getSimpleName() + ">");
@@ -1050,12 +1060,12 @@ public final class PersistenceAuditSnapshotter {
 		}
 		Set<Class<?>> matched = new LinkedHashSet<>();
 		for (Class<?> entityClass : entityClasses) {
-			AtomicReference<Class<?>> ref = ENTITY_MAPPER_CACHE.get(entityClass);
-			Class<?> mapper = ref.get();
+			EntityMapperCacheEntry entry = ENTITY_MAPPER_CACHE.get(entityClass);
+			Class<?> mapper = entry.mapper.get();
 			if (mapper == null) {
-				mapper = resolveEntityMapperUncached(entityClass, field);
+				mapper = resolveEntityMapperUncached(entityClass, field, entry);
 				if (mapper != null) {
-					ref.compareAndSet(null, mapper);
+					entry.mapper.compareAndSet(null, mapper);
 				}
 			}
 			if (mapper != null && mapper != NO_MAPPER && declaredMappers.contains(mapper)) {
@@ -1067,13 +1077,10 @@ public final class PersistenceAuditSnapshotter {
 
 	/** 独立表实体反射失败退避冷却时间（60 秒），防止确定性构造异常在每次请求上重复 newInstance() 与刷屏告警 */
 	private static final long ENTITY_MAPPER_RETRY_COOLDOWN_NANOS = 60_000_000_000L;
-	/** 按实体类记录下次允许重试反射解析的单调时间戳 */
-	private static final ConcurrentHashMap<Class<?>, Long> ENTITY_MAPPER_NEXT_RETRY_NANOS = new ConcurrentHashMap<>();
 
-	private static Class<?> resolveEntityMapperUncached(Class<?> entityClass, Field field) {
+	private static Class<?> resolveEntityMapperUncached(Class<?> entityClass, Field field, EntityMapperCacheEntry entry) {
 		long nowNanos = System.nanoTime();
-		Long nextRetry = ENTITY_MAPPER_NEXT_RETRY_NANOS.get(entityClass);
-		if (nextRetry != null && nowNanos - nextRetry < 0L) {
+		if (entry.hasRetryCooldown.get() && nowNanos - entry.nextRetryNanos.get() < 0L) {
 			return null;
 		}
 		try {
@@ -1084,7 +1091,7 @@ public final class PersistenceAuditSnapshotter {
 				return NO_MAPPER;
 			}
 			DbEntity sample = (DbEntity) ctor.newInstance();
-			ENTITY_MAPPER_NEXT_RETRY_NANOS.remove(entityClass);
+			entry.hasRetryCooldown.set(false);
 			Class<?> resolved = sample.getMapperClass();
 			return resolved != null ? resolved : NO_MAPPER;
 		} catch (NoSuchMethodException | InstantiationException | IllegalAccessException e) {
@@ -1094,7 +1101,8 @@ public final class PersistenceAuditSnapshotter {
 		} catch (ReflectiveOperationException | RuntimeException e) {
 			rethrowIfInvariant(e);
 			// 暂态或构造体异常不永久毒化缓存，但设置 60 秒退避冷却避免每请求重试与 WARN 刷屏
-			ENTITY_MAPPER_NEXT_RETRY_NANOS.put(entityClass, nowNanos + ENTITY_MAPPER_RETRY_COOLDOWN_NANOS);
+			entry.nextRetryNanos.set(nowNanos + ENTITY_MAPPER_RETRY_COOLDOWN_NANOS);
+			entry.hasRetryCooldown.set(true);
 			log.warn("解析独立表实体 Mapper 失败（60s 内冷却跳过重试） entity={} field={}", entityClass.getName(), field.getName(), e);
 			return null;
 		}

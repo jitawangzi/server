@@ -933,6 +933,7 @@ public final class ArchitectureBytecodeScanner {
 	private record ControlFlowInfo(
 			Set<Integer> branchTargets,
 			Map<Integer, List<Integer>> incomingGotoSources,
+			Set<Integer> nonGotoTargetIndices,
 			List<int[]> backEdges) {
 	}
 
@@ -968,7 +969,14 @@ public final class ArchitectureBytecodeScanner {
 			}
 		}
 		Map<Integer, List<Integer>> incomingGotoSources = new HashMap<>();
+		Set<Integer> nonGotoTargetIndices = new HashSet<>();
 		List<int[]> backEdges = new ArrayList<>();
+		for (var eh : codeModel.exceptionHandlers()) {
+			Integer tgt = labelToIndex.get(eh.handler());
+			if (tgt != null) {
+				nonGotoTargetIndices.add(tgt);
+			}
+		}
 		int srcIdx = 0;
 		for (CodeElement elem : codeModel) {
 			if (elem instanceof BranchInstruction bi) {
@@ -976,37 +984,43 @@ public final class ArchitectureBytecodeScanner {
 				if (tgt != null) {
 					if (bi.opcode() == Opcode.GOTO || bi.opcode() == Opcode.GOTO_W) {
 						incomingGotoSources.computeIfAbsent(tgt, ignored -> new ArrayList<>()).add(srcIdx);
+					} else {
+						nonGotoTargetIndices.add(tgt);
 					}
 					if (tgt <= srcIdx) {
 						backEdges.add(new int[] { srcIdx, tgt });
 					}
 				}
 			} else if (elem instanceof TableSwitchInstruction tsi) {
-				recordSwitchBackEdges(tsi.defaultTarget(), labelToIndex, srcIdx, backEdges);
+				recordSwitchTarget(tsi.defaultTarget(), labelToIndex, srcIdx, nonGotoTargetIndices, backEdges);
 				for (var c : tsi.cases()) {
-					recordSwitchBackEdges(c.target(), labelToIndex, srcIdx, backEdges);
+					recordSwitchTarget(c.target(), labelToIndex, srcIdx, nonGotoTargetIndices, backEdges);
 				}
 			} else if (elem instanceof LookupSwitchInstruction lsi) {
-				recordSwitchBackEdges(lsi.defaultTarget(), labelToIndex, srcIdx, backEdges);
+				recordSwitchTarget(lsi.defaultTarget(), labelToIndex, srcIdx, nonGotoTargetIndices, backEdges);
 				for (var c : lsi.cases()) {
-					recordSwitchBackEdges(c.target(), labelToIndex, srcIdx, backEdges);
+					recordSwitchTarget(c.target(), labelToIndex, srcIdx, nonGotoTargetIndices, backEdges);
 				}
 			}
 			if (elem instanceof Instruction) {
 				srcIdx++;
 			}
 		}
-		return new ControlFlowInfo(targetIndices, incomingGotoSources, backEdges);
+		return new ControlFlowInfo(targetIndices, incomingGotoSources, nonGotoTargetIndices, backEdges);
 	}
 
-	private static void recordSwitchBackEdges(
+	private static void recordSwitchTarget(
 			java.lang.classfile.Label target,
 			Map<java.lang.classfile.Label, Integer> labelToIndex,
 			int srcIdx,
+			Set<Integer> nonGotoTargetIndices,
 			List<int[]> backEdges) {
 		Integer tgt = labelToIndex.get(target);
-		if (tgt != null && tgt <= srcIdx) {
-			backEdges.add(new int[] { srcIdx, tgt });
+		if (tgt != null) {
+			nonGotoTargetIndices.add(tgt);
+			if (tgt <= srcIdx) {
+				backEdges.add(new int[] { srcIdx, tgt });
+			}
 		}
 	}
 
@@ -2231,8 +2245,10 @@ public final class ArchitectureBytecodeScanner {
 						return false;
 					}
 				}
-				// 前一条指令若为无条件跳转/返回/抛异常，则 fallthrough 边在 JVM CFG 中不可达，避免误判 return false
-				if (consumerIndex > 0 && isUnconditionalControlTransfer(instructions.get(consumerIndex - 1))) {
+				// 仅当前一条为无条件控制转移且该汇合标签不存在非-GOTO 入边（IF*/switch/异常处理器）时才可直接 return true
+				if (consumerIndex > 0
+						&& !cfg.nonGotoTargetIndices().contains(consumerIndex)
+						&& isUnconditionalControlTransfer(instructions.get(consumerIndex - 1))) {
 					return true;
 				}
 			}
@@ -2244,7 +2260,8 @@ public final class ArchitectureBytecodeScanner {
 							return false;
 						}
 					}
-					if (isUnconditionalControlTransfer(instructions.get(j))) {
+					if (!cfg.nonGotoTargetIndices().contains(j + 1)
+							&& isUnconditionalControlTransfer(instructions.get(j))) {
 						return true;
 					}
 				}
@@ -2336,7 +2353,9 @@ public final class ArchitectureBytecodeScanner {
 						return false;
 					}
 				}
-				if (consumerIndex > 0 && isUnconditionalControlTransfer(instructions.get(consumerIndex - 1))) {
+				if (consumerIndex > 0
+						&& !cfg.nonGotoTargetIndices().contains(consumerIndex)
+						&& isUnconditionalControlTransfer(instructions.get(consumerIndex - 1))) {
 					return true;
 				}
 			}
@@ -2348,7 +2367,8 @@ public final class ArchitectureBytecodeScanner {
 							return false;
 						}
 					}
-					if (isUnconditionalControlTransfer(instructions.get(j))) {
+					if (!cfg.nonGotoTargetIndices().contains(j + 1)
+							&& isUnconditionalControlTransfer(instructions.get(j))) {
 						return true;
 					}
 				}

@@ -161,6 +161,9 @@ public abstract class GameBaseHandler extends BaseHandler {
                                 }
                             }
                             if (firstInvariant != null) {
+                                if (thrown != null && thrown != firstInvariant) {
+                                    firstInvariant.addSuppressed(thrown);
+                                }
                                 throw firstInvariant;
                             }
                         }

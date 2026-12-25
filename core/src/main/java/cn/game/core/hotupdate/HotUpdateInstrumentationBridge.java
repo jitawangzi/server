@@ -302,6 +302,7 @@ public final class HotUpdateInstrumentationBridge implements ClassRedefiner {
 
 		final String targetInternalName = targetClass.getName().replace('.', '/');
 		final AtomicReference<byte[]> captured = new AtomicReference<>();
+		final java.util.concurrent.atomic.AtomicBoolean retransformAttempted = new java.util.concurrent.atomic.AtomicBoolean(false);
 		final ClassFileTransformer transformer = new ClassFileTransformer() {
 			@Override
 			public byte[] transform(
@@ -314,6 +315,7 @@ public final class HotUpdateInstrumentationBridge implements ClassRedefiner {
 						&& targetInternalName.equals(className)
 						&& classfileBuffer != null
 						&& classfileBuffer.length > 0) {
+					retransformAttempted.set(true);
 					captured.compareAndSet(null, classfileBuffer.clone());
 				}
 				return null;
@@ -327,13 +329,12 @@ public final class HotUpdateInstrumentationBridge implements ClassRedefiner {
 		}
 		int prevDepth = active.getOrDefault(targetClass, 0);
 		boolean transformerAdded = false;
-		boolean retransformAttempted = false;
 		active.put(targetClass, prevDepth + 1);
 		try {
 			inst.addTransformer(transformer, true);
 			transformerAdded = true;
 			inst.retransformClasses(targetClass);
-			retransformAttempted = true;
+			retransformAttempted.set(true);
 		} finally {
 			if (transformerAdded) {
 				inst.removeTransformer(transformer);
@@ -347,8 +348,8 @@ public final class HotUpdateInstrumentationBridge implements ClassRedefiner {
 			if (active.isEmpty()) {
 				CAPTURING_RAW_BYTECODE.remove();
 			}
-			// 退出当前目标类最外层原始字节码抓取且首次 retransform 已执行成功后，立即触发守卫重织
-			if (remaining <= 0 && retransformAttempted) {
+			// 退出当前目标类最外层原始字节码抓取且回调已触发或首次 retransform 完成后，立即触发守卫重织
+			if (remaining <= 0 && retransformAttempted.get()) {
 				java.util.function.Predicate<Class<?>> predicate = postCaptureRetransformPredicate;
 				if (predicate != null && predicate.test(targetClass)) {
 					try {

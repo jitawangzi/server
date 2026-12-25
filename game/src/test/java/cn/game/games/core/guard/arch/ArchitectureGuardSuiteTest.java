@@ -1939,13 +1939,16 @@ public class ArchitectureGuardSuiteTest {
 				"cn.game.games.net.game.module.sample.R15CrossIfaceCaller", "R15SubIface", ""),
 				"跨服目标父接口包含可变静态数组时必须拦截");
 
-		// Round 16: P1-08 5 个 JDK 可变容器类型、P1-09 跨服枚举父接口可变静态数组、P1-10 公开嵌套测试类隔离、P2-19e FrozenBaselineStore 校验
+		// Round 16/17: 全部 5 个 JDK 可变容器类型、跨服枚举父接口可变静态数组、公开嵌套测试类隔离、FrozenBaselineStore '|' 与重复 rules 校验
 		Map<String, byte[]> r16Samples = new LinkedHashMap<>();
 		r16Samples.put("cn/game/games/net/game/manager/sample/R16JdkContainersManager",
 				CF.build(ClassDesc.of("cn.game.games.net.game.manager.sample.R16JdkContainersManager"), cb -> {
 					cb.withFlags(ClassFile.ACC_PUBLIC);
 					cb.withField("cal", ClassDesc.of("java.util.GregorianCalendar"), ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
 					cb.withField("list", ClassDesc.of("java.util.AbstractList"), ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+					cb.withField("set", ClassDesc.of("java.util.AbstractSet"), ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+					cb.withField("queue", ClassDesc.of("java.util.AbstractQueue"), ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+					cb.withField("col", ClassDesc.of("java.util.AbstractCollection"), ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
 					cb.withMethodBody("getInstance",
 							MethodTypeDesc.of(ClassDesc.of("cn.game.games.net.game.manager.sample.R16JdkContainersManager")),
 							ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC, code -> code.aconst_null().areturn());
@@ -1971,18 +1974,38 @@ public class ArchitectureGuardSuiteTest {
 							ClassFile.ACC_PRIVATE);
 				}));
 		List<ArchViolation> r16Violations = ArchitectureBytecodeScanner.scanInMemory(r16Samples, Map.of());
-		Assertions.assertTrue(hasRuleTarget(r16Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
-				"cn.game.games.net.game.manager.sample.R16JdkContainersManager", "cal", ""),
-				"必须拦截单例上的 final GregorianCalendar");
-		Assertions.assertTrue(hasRuleTarget(r16Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
-				"cn.game.games.net.game.manager.sample.R16JdkContainersManager", "list", ""),
-				"必须拦截单例上的 final AbstractList");
+		for (String f : List.of("cal", "list", "set", "queue", "col")) {
+			Assertions.assertTrue(hasRuleTarget(r16Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+					"cn.game.games.net.game.manager.sample.R16JdkContainersManager", f, ""),
+					"必须拦截单例上的 final JDK 可变容器字段: " + f);
+		}
 		Assertions.assertTrue(hasRuleTarget(r16Violations, GuardRuleId.ARCH_CROSS_BOUNDARY,
 				"cn.game.games.net.game.module.sample.R16CrossEnumAndNestedCaller", "R16CrossEnum", ""),
 				"跨服枚举实现带可变静态字段的接口时必须拦截");
 		Assertions.assertTrue(hasRuleTarget(r16Violations, GuardRuleId.ARCH_PROD_TEST_ISOLATION,
 				"cn.game.games.net.game.module.sample.R16CrossEnumAndNestedCaller", "InlineSandboxProcessor", ""),
 				"生产代码引用禁止测试/沙盒类的公开嵌套类必须拦截");
+
+		// Round 17: FrozenBaselineStore 拒绝 entries '|' 与 approvedExempts 重复 rules
+		try {
+			Path tmpDir = Files.createTempDirectory("agp-r17-baseline");
+			try {
+				Path badEntryPipe = tmpDir.resolve("bad-entry-pipe.json");
+				Files.writeString(badEntryPipe,
+						"{\"entries\":[{\"ruleId\":\"ARCH_FORBIDDEN_API\",\"ownerClass\":\"a|b\",\"memberSignature\":\"m()V\",\"targetSymbol\":\"t\",\"maxAllowedCount\":1,\"reason\":\"valid reason for test\"}],\"approvedExempts\":[]}");
+				Assertions.assertThrows(IllegalStateException.class, () -> FrozenBaselineStore.load(badEntryPipe),
+						"entries 键字段包含 '|' 必须拒绝");
+				Path dupRule = tmpDir.resolve("dup-rule.json");
+				Files.writeString(dupRule,
+						"{\"entries\":[],\"approvedExempts\":[{\"ownerClass\":\"a.B\",\"memberSignature\":\"<class>\",\"rules\":[\"ARCH_FORBIDDEN_API\",\"ARCH_FORBIDDEN_API\"],\"reason\":\"valid reason for test\"}]}");
+				Assertions.assertThrows(IllegalStateException.class, () -> FrozenBaselineStore.load(dupRule),
+						"approvedExempts.rules 包含重复项必须拒绝");
+			} finally {
+				deleteDirectoryRecursively(tmpDir);
+			}
+		} catch (java.io.IOException e) {
+			throw new RuntimeException("创建 Round 17 临时基线测试文件失败", e);
+		}
 	}
 
 	private static boolean hasRuleTarget(

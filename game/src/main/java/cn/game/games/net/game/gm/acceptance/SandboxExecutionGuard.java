@@ -89,8 +89,9 @@ public class SandboxExecutionGuard {
         if (method == null) {
             return false;
         }
-        // 复用审计器的只读前缀定义，避免 query/list/load/exists/has/check/search 被误判为写操作静默旁路
-        boolean isWriteMethod = !cn.game.games.core.guard.RequestInvariantAuditor.isKnownReadDaoMethod(method);
+        // 复用审计器的读写前缀单一口径；对未识别自定义方法维持 Fail-Safe 旁路防止沙盒误写生产库
+        boolean isWriteMethod = cn.game.games.core.guard.RequestInvariantAuditor.isKnownWriteDaoMethod(method)
+                || !cn.game.games.core.guard.RequestInvariantAuditor.isKnownReadDaoMethod(method);
         if (!isWriteMethod) {
             return false;
         }
@@ -317,6 +318,7 @@ public class SandboxExecutionGuard {
     private static void releaseSandboxPlayerInternal(Player player, long pid) {
         enableConditionBypass(pid, false);
         unregisterLiveClusterRouting(pid);
+        cn.game.core.guard.ArchitectureInvariantError firstInvariant = null;
         try {
             if (player.getGameClient() != null) {
                 cn.game.games.net.game.manager.GameClientManager.getInstance().removeGameClient(player.getGameClient(), cn.game.core.net.client.LogoutType.ServerClose);
@@ -325,9 +327,10 @@ public class SandboxExecutionGuard {
             cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
             if (invariant != null) {
                 log.error("从客户端管理器删除沙盒连接触发架构不变量违背: playerId={} code={}", pid, invariant.getInvariantCode(), invariant);
-                throw invariant;
+                firstInvariant = invariant;
+            } else {
+                log.warn("从客户端管理器删除沙盒连接失败: playerId={}", pid, t);
             }
-            log.warn("从客户端管理器删除沙盒连接失败: playerId={}", pid, t);
         }
         try {
             player.cancelAllTimer();
@@ -335,9 +338,14 @@ public class SandboxExecutionGuard {
             cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
             if (invariant != null) {
                 log.error("取消沙盒角色定时器触发架构不变量违背: playerId={} code={}", pid, invariant.getInvariantCode(), invariant);
-                throw invariant;
+                if (firstInvariant == null) {
+                    firstInvariant = invariant;
+                } else if (firstInvariant != invariant) {
+                    firstInvariant.addSuppressed(invariant);
+                }
+            } else {
+                log.warn("取消沙盒角色定时器失败: playerId={}", pid, t);
             }
-            log.warn("取消沙盒角色定时器失败: playerId={}", pid, t);
         }
         try {
             PlayerManager.getInstance().deletePlayer(player);
@@ -345,9 +353,17 @@ public class SandboxExecutionGuard {
             cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
             if (invariant != null) {
                 log.error("从玩家管理器删除沙盒角色触发架构不变量违背: playerId={} code={}", pid, invariant.getInvariantCode(), invariant);
-                throw invariant;
+                if (firstInvariant == null) {
+                    firstInvariant = invariant;
+                } else if (firstInvariant != invariant) {
+                    firstInvariant.addSuppressed(invariant);
+                }
+            } else {
+                log.warn("从玩家管理器删除沙盒角色失败: playerId={}", pid, t);
             }
-            log.warn("从玩家管理器删除沙盒角色失败: playerId={}", pid, t);
+        }
+        if (firstInvariant != null) {
+            throw firstInvariant;
         }
     }
 }

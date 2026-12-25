@@ -399,23 +399,4 @@ public final class RewardLedgerNormalizer {
 		}
 		mergeExact(ledger, overflowExact, key, count);
 	}
-
-	private static void add(
-			Map<String, Long> ledger,
-			String key,
-			long count,
-			BiConsumer<String, Long> negativeHandler) {
-		if (count == 0L) {
-			return;
-		}
-		if (count < 0L) {
-			if (negativeHandler != null) {
-				negativeHandler.accept(key, count);
-			} else {
-				log.warn("奖励数量为负数但未绑定违规回调，已忽略 rewardKey={}, count={}", key, count);
-			}
-			return;
-		}
-		ledger.merge(key, count, RewardLedgerNormalizer::saturatedSum);
-	}
 }

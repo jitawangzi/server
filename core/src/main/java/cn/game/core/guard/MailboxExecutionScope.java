@@ -29,6 +29,11 @@ public final class MailboxExecutionScope {
 				cn.game.core.base.ServerContext.getInstance().getRunMode()) != GuardEnforcementMode.DISABLED;
 	}
 
+	private static boolean shouldShortCircuit() {
+		// 仅在非生产守卫关闭且当前线程无残留 ScopedValue 绑定时短路，兼顾生产零开销与单测运行期切模式干净解绑
+		return !isActive() && !CURRENT_ENTITY_ID.isBound() && !ACTIVE_EXEMPTION.isBound();
+	}
+
 	/**
 	 * 在指定实体邮箱串行域内执行无返回值动作。
 	 *
@@ -39,7 +44,7 @@ public final class MailboxExecutionScope {
 		if (action == null) {
 			return;
 		}
-		if (!isActive()) {
+		if (shouldShortCircuit()) {
 			action.run();
 			return;
 		}
@@ -65,7 +70,7 @@ public final class MailboxExecutionScope {
 		if (action == null) {
 			return null;
 		}
-		if (!isActive()) {
+		if (shouldShortCircuit()) {
 			return action.call();
 		}
 		if (entityId <= 0L) {
@@ -86,7 +91,7 @@ public final class MailboxExecutionScope {
 		if (action == null) {
 			return null;
 		}
-		if (!isActive()) {
+		if (shouldShortCircuit()) {
 			return action.get();
 		}
 		// 同步解除实体绑定与框架豁免，防止与外层 INIT_AND_LOAD 组合后放行越界写入
@@ -103,7 +108,7 @@ public final class MailboxExecutionScope {
 		if (action == null) {
 			return;
 		}
-		if (reason == null || !isActive()) {
+		if (reason == null || shouldShortCircuit()) {
 			action.run();
 			return;
 		}
@@ -123,7 +128,7 @@ public final class MailboxExecutionScope {
 		if (action == null) {
 			return null;
 		}
-		if (reason == null || !isActive()) {
+		if (reason == null || shouldShortCircuit()) {
 			return action.call();
 		}
 		return ScopedValue.where(ACTIVE_EXEMPTION, reason).call(action::call);

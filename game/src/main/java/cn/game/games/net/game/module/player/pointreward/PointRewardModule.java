@@ -108,44 +108,39 @@ public class PointRewardModule extends BasePlayerModule {
 
 		List<RewardInfo> totalRewards = new ArrayList<>();
 
-		if (index == null || index.length == 0) {
-			return ResultObject.fail(ErrorMsgEnum.illegal_request.getId());
-		}
-		// Check if index is -1 to indicate all rewards
 		if (index[0] == -1) {
 			for (int i = 0; i < conditionStage.length; i++) {
-				if (!activeRewardList.contains(i)) {
-					long point = count > 0 ? count : player.getCurrencyModule().getCount(pointType);
-					int needPoint = conditionStage[i];
-					if (point >= needPoint) {
-						List<RewardInfo> reward;
-						if (randomRewardStage != null) {
-							reward = PlayerHelper.addReward(player, randomRewardStage[i], welfareValue, opType);
-						} else if (fixRewardStage != null) {
-							reward = PlayerHelper.addResources(player, GameUtil.arrayAddition(fixRewardStage[i], welfareValue), opType);
-						} else {
-							throw new IllegalArgumentException(
-									MessageFormat.format("Invalid reward type,type[{}]subType[{}]index[{}]", type, subType, index));
-						}
-						totalRewards.addAll(reward);
-						activeRewardList.add(i);
+				if (activeRewardList.contains(i)) {
+					continue;
+				}
+				if (fixRewardStage != null && i >= fixRewardStage.length) {
+					continue;
+				}
+				if (randomRewardStage != null && i >= randomRewardStage.length) {
+					continue;
+				}
+				long point = count > 0 ? count : player.getCurrencyModule().getCount(pointType);
+				int needPoint = conditionStage[i];
+				if (point >= needPoint) {
+					List<RewardInfo> reward;
+					if (randomRewardStage != null) {
+						reward = PlayerHelper.addReward(player, randomRewardStage[i], welfareValue, opType);
+					} else if (fixRewardStage != null) {
+						reward = PlayerHelper.addResources(player, GameUtil.arrayAddition(fixRewardStage[i], welfareValue), opType);
+					} else {
+						throw new IllegalArgumentException(
+								MessageFormat.format("Invalid reward type,type[{}]subType[{}]index[{}]", type, subType, index));
 					}
+					totalRewards.addAll(reward);
+					activeRewardList.add(i);
 				}
 			}
 		} else {
-			// 先校验全部请求索引合法、未重复且已满足领奖条件，避免传入 [0, 0] 或越界索引时异常或半截发奖
+			// 先校验全部请求索引未重复，避免传入 [0, 0] 时先发第 1 次奖励再报 repeat_request 错误
 			java.util.Set<Integer> seenIndices = new java.util.HashSet<>(index.length);
 			for (int ix : index) {
-				if (ix < 0 || ix >= conditionStage.length) {
-					return ResultObject.fail(ErrorMsgEnum.illegal_request.getId());
-				}
-				if (!seenIndices.add(ix) || activeRewardList.contains(ix)) {
+				if (!seenIndices.add(ix)) {
 					return ResultObject.fail(ErrorMsgEnum.repeat_request.getId());
-				}
-				long point = count > 0 ? count : player.getCurrencyModule().getCount(pointType);
-				int needPoint = conditionStage[ix];
-				if (point < needPoint && isLocalPoint) {
-					return ResultObject.fail(ErrorMsgEnum.illegal_request.getId());
 				}
 			}
 
@@ -187,18 +182,30 @@ public class PointRewardModule extends BasePlayerModule {
 
 		List<Integer> activeRewardList = getActiveRewardList(type, subType);
 
-		// Check if index is -1 to indicate all rewards
+		// -1 表示一键领取所有满足条件的未领档位：须仅传单个 -1，且存在至少一个未越界、满足积分条件的未领档位
 		if (index[0] == -1) {
+			if (index.length != 1) {
+				return false;
+			}
+			boolean hasClaimable = false;
 			for (int i = 0; i < conditionStage.length; i++) {
-				if (!activeRewardList.contains(i)) {
-					long point = count > 0 ? count : player.getCurrencyModule().getCount(pointType);
-					int needPoint = conditionStage[i];
-					if (point < needPoint && isLocalPoint) {
-						return false;
-					}
+				if (activeRewardList.contains(i)) {
+					continue;
+				}
+				if (fixRewardStage != null && i >= fixRewardStage.length) {
+					continue;
+				}
+				if (randomRewardStage != null && i >= randomRewardStage.length) {
+					continue;
+				}
+				long point = count > 0 ? count : player.getCurrencyModule().getCount(pointType);
+				int needPoint = conditionStage[i];
+				if (!isLocalPoint || point >= needPoint) {
+					hasClaimable = true;
+					break;
 				}
 			}
-			return true;
+			return hasClaimable;
 		}
 		for (int ix : index) {
 			if (ix < 0 || ix >= conditionStage.length) {

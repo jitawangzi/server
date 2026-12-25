@@ -276,15 +276,11 @@ public abstract class AbstractActivityManager {
 	@Deprecated
 	public List<RewardInfo> receive(int id, int subId) {
 		ActivityBase activityBase = this.activities.get(id);
-		List<RewardInfo> rewards = new ArrayList<>();
 		if (activityBase instanceof PlayerActivityBase playerActivity) {
-			rewards = playerActivity.receive(subId);
-			rewards.addAll(rewards);
-			if (rewards != null && rewards.size() > 0) {
-//				update(id);
-			}
+			List<RewardInfo> received = playerActivity.receive(subId);
+			return received != null ? received : new ArrayList<>();
 		}
-		return rewards;
+		return new ArrayList<>();
 	}
 
 	protected ActivityBase createActivity(ActivityConfig config) {
@@ -400,10 +396,13 @@ public abstract class AbstractActivityManager {
 	}
 
 	public void setActivities(Map<Integer, ActivityBase> activities) {
-		this.activities.clear();
-		if (activities != null) {
-			this.activities.putAll(activities);
+		// 先合并再移除过期键，消除 clear()+putAll() 造成的并发读空窗，同时保留既有 Map 实例兼容外部测试与验收套件
+		if (activities == null || activities.isEmpty()) {
+			this.activities.clear();
+			return;
 		}
+		this.activities.putAll(activities);
+		this.activities.keySet().retainAll(activities.keySet());
 	}
 
 	// 抽象方法，由子类实现
