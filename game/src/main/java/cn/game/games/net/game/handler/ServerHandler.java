@@ -249,7 +249,13 @@ public class ServerHandler extends GameBaseHandler {
 		GameOpResponse_7d000374 resp = GameOpResponse_7d000374.getDefaultInstance();
 		int opType = req.getOpType();
 		if (opType == 1) {
-			CompletableFuture.runAsync(() -> System.exit(0));
+			final cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
+			CompletableFuture.runAsync(() -> {
+				try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
+					log.warn("收到远程 gameOp 停服指令: opType={}, serverId={}", opType, ServerContext.getInstance().getServerId());
+					System.exit(0);
+				}
+			});
 		} else if (opType == 2) {
 			try {
 				ProcessBuilder pb = new ProcessBuilder("/bin/sh", "/server/bin/restart_background.sh");

@@ -1234,13 +1234,13 @@ public class GmWebConsoleServer {
 					Map<String, Object> res = ar.result();
 					boolean ok = Boolean.TRUE.equals(res.get("ok"));
 					GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/cluster/action",
-							"ops.cluster." + (op != null ? op : ""), 0L, false, params, ok,
+							"ops.cluster." + (op != null ? op : ""), 0L, false, sanitizeAuditArgs(json), ok,
 							ok ? 0 : ErrorMsgEnum.unknown.getId(), String.valueOf(res.getOrDefault("message", ok ? "ok" : "failed")), 0, 0L);
 					sendJson(ctx, GmResult.success("ok", res));
 				} else {
-					log.error("执行跨服联调动作异常 op={}", op, ar.cause());
+					log.error("执行跨服联调动作异常 op={}", sanitizeForLog(op), ar.cause());
 					GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/cluster/action",
-							"ops.cluster." + (op != null ? op : ""), 0L, false, params, false,
+							"ops.cluster." + (op != null ? op : ""), 0L, false, sanitizeAuditArgs(json), false,
 							ErrorMsgEnum.unknown.getId(), ar.cause().getMessage(), 0, 0L);
 					sendJson(ctx, GmResult.fail(ErrorMsgEnum.unknown, "执行跨服联调异常: " + ar.cause().getMessage()));
 				}
@@ -1376,7 +1376,7 @@ public class GmWebConsoleServer {
 							res.getErrorCode(), res.getSummary(), diffCnt, elapsedMs);
 					sendJson(ctx, res);
 				} else {
-					log.error("执行在线修数 HTTP 请求异常 repairId={}, playerId={}", repairId, playerId, ar.cause());
+					log.error("执行在线修数 HTTP 请求异常 repairId={}, playerId={}", sanitizeForLog(repairId), playerId, ar.cause());
 					GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/repair/execute",
 							"repair." + repairId, playerId, dryRun, auditArgs, false,
 							ErrorMsgEnum.unknown.getId(), ar.cause().getMessage(), 0, elapsedMs);
@@ -1470,7 +1470,7 @@ public class GmWebConsoleServer {
 							res.getErrorCode(), res.getSummary(), 0, elapsedMs);
 					sendJson(ctx, res);
 				} else {
-					log.error("提交批量修数任务异常 repairId={}", repairId, ar.cause());
+					log.error("提交批量修数任务异常 repairId={}", sanitizeForLog(repairId), ar.cause());
 					GmAuditLogService.getInstance().record(principal, "/gm-console/api/ops/repair/batch",
 							"repair.submitBatch", 0L, dryRun, auditArgs, false,
 							ErrorMsgEnum.unknown.getId(), ar.cause().getMessage(), 0, elapsedMs);
@@ -1988,7 +1988,7 @@ public class GmWebConsoleServer {
 							res.isOk(), res.getErrorCode(), res.getSummary(), 0, elapsedMs);
 					sendJson(ctx, res);
 				} else {
-					log.error("提交超大规模分批修数作业异常 repairId={}", repairId, ar.cause());
+					log.error("提交超大规模分批修数作业异常 repairId={}", sanitizeForLog(repairId), ar.cause());
 					sendJson(ctx, GmResult.fail(ErrorMsgEnum.unknown, "提交万级分批修数异常: " + ar.cause().getMessage()));
 				}
 			});
@@ -3112,10 +3112,7 @@ public class GmWebConsoleServer {
 			}
 		}
 		String masked = cn.game.util.log.LogContext.maskSensitiveText(sb.toString());
-		if (masked.length() > 256) {
-			return masked.substring(0, 256) + "...";
-		}
-		return masked;
+		return cn.game.util.log.LogContext.truncateSafely(masked, 256, "...", true);
 	}
 
 	private static <T> io.vertx.core.Future<T> executeBlockingWithLogContext(
@@ -3151,10 +3148,14 @@ public class GmWebConsoleServer {
 		return low.contains("token") || low.contains("secret") || low.contains("password") || low.contains("passwd")
 				|| low.contains("pwd") || low.contains("passphrase") || low.contains("jwt")
 				|| low.contains("apikey") || low.contains("api_key") || low.contains("api-key")
-				|| low.contains("access_key") || low.contains("access-key")
-				|| low.contains("private_key") || low.contains("private-key")
+				|| low.contains("accesskey") || low.contains("access_key") || low.contains("access-key")
+				|| low.contains("privatekey") || low.contains("private_key") || low.contains("private-key")
+				|| low.contains("master_key") || low.contains("master-key")
+				|| low.contains("encryption_key") || low.contains("encryption-key")
+				|| low.contains("signing_key") || low.contains("signing-key")
 				|| low.contains("mch_key") || low.contains("mch-key")
 				|| low.contains("pay_sig") || low.contains("pay-sig")
+				|| low.contains("ticket") || low.contains("receipt")
 				|| low.contains("credential") || low.contains("authorization")
 				|| low.contains("cookie") || low.contains("session");
 	}

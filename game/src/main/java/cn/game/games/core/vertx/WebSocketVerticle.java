@@ -42,7 +42,7 @@ public class WebSocketVerticle extends AbstractVerticle {
 	}
 
 	@Override
-	public void start() throws Exception {
+	public void start(io.vertx.core.Promise<Void> startPromise) throws Exception {
 		log.debug("Starting WebSocketVerticle on thread: " + Thread.currentThread().getName());
 
 		Processor processor = (Processor) SpringContextLoader.getContext().getBean("processor");
@@ -77,7 +77,10 @@ public class WebSocketVerticle extends AbstractVerticle {
 								log.warn("session[{}]新连接，但是没有先发登录请求，msgID[{}]", ws, msgID);
 								return;
 							}
-							client.setIp(ws.remoteAddress().host());
+							io.vertx.core.net.SocketAddress remoteAddr = ws.remoteAddress();
+							if (remoteAddr != null) {
+								client.setIp(remoteAddr.host());
+							}
 						}
 						if (client.getPlayerId() > 0) {
 							cn.game.util.log.LogContext.updatePlayer(client.getPlayerId(), null, null);
@@ -118,19 +121,12 @@ public class WebSocketVerticle extends AbstractVerticle {
 					if (r == null) {
 						preview = "null";
 					} else {
-						int inputEnd = Math.min(r.length(), 32768);
-						if (inputEnd < r.length() && Character.isHighSurrogate(r.charAt(inputEnd - 1))) {
-							inputEnd--;
-						}
-						String input = inputEnd < r.length() ? r.substring(0, inputEnd) : r;
+						String input = cn.game.util.log.LogContext.truncateSafely(r, 32768, null, false);
+						boolean inputTruncated = input.length() < r.length();
 						String masked = cn.game.util.log.LogContext.maskSensitiveText(input);
 						if (masked.length() > 256) {
-							int cut = 256;
-							if (Character.isHighSurrogate(masked.charAt(cut - 1))) {
-								cut--;
-							}
-							preview = cn.game.util.log.LogContext.maskTrailingTruncatedUrlUserinfo(masked.substring(0, cut)) + "...";
-						} else if (inputEnd < r.length()) {
+							preview = cn.game.util.log.LogContext.truncateSafely(masked, 256, "...", true);
+						} else if (inputTruncated) {
 							preview = cn.game.util.log.LogContext.maskTrailingTruncatedUrlUserinfo(masked) + "...";
 						} else {
 							preview = masked;
@@ -173,10 +169,10 @@ public class WebSocketVerticle extends AbstractVerticle {
 			}
 		}).listen(port).onSuccess(r -> {
 			log.debug("websocket listen on {} success ", port);
+			startPromise.complete();
 		}).onFailure(e -> {
 			log.error("websocket start error : port  " + port, e);
-			ServerContext.getInstance().handleStartFail(e);
-//			throw new RuntimeException("websocket start error");
+			startPromise.fail(e);
 		});
 	}
 

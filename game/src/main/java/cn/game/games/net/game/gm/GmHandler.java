@@ -438,6 +438,16 @@ public class GmHandler extends GmBaseHandler {
 	 * @param errMsg 错误消息枚举，如果为null则表示没有错误
 	 * @param optMsg 操作消息，可以为null
 	 */
+	private static final int MAX_GM_OPT_RECORD_CHARS = 8192;
+
+	private static String sanitizeGmOptText(String raw) {
+		if (raw == null) {
+			return "null";
+		}
+		String masked = cn.game.util.log.LogContext.maskSensitiveText(raw);
+		return cn.game.util.log.LogContext.truncateSafely(masked, MAX_GM_OPT_RECORD_CHARS, "...(truncated)", true);
+	}
+
 	private void sendAndRecordOpt(NetClient client, Message request, Message response, ErrorMsgEnum errMsg, String optMsg) {
 		if (errMsg != null) {
 			client.sendProtocol(response, errMsg.getId());
@@ -445,25 +455,34 @@ public class GmHandler extends GmBaseHandler {
 			client.sendProtocol(response);
 		}
 		String responseStr = TextFormat.printer().escapingNonAscii(false).printToString(response);
-		String result = errMsg == null ? responseStr : errMsg.getDesc();
+		String result = sanitizeGmOptText(errMsg == null ? responseStr : errMsg.getDesc());
 		Player player = PlayerManager.getInstance().getPlayer(client.getPlayerId());
 		if (VxHolder.vertx == null || player == null || player.getAccount() == null) {
 			return;
 		}
-		String requestStr = TextFormat.printer().escapingNonAscii(false).printToString(request);
+		String requestStr = sanitizeGmOptText(TextFormat.printer().escapingNonAscii(false).printToString(request));
+		String playerName = (player.getData() != null && player.getData().getName() != null) ? player.getData().getName() : "null";
 		ServerMsg.GmOptRecordRequest_7d000052.Builder req = ServerMsg.GmOptRecordRequest_7d000052.newBuilder();
-		req.setOptmsg(optMsg == null ? "null" : optMsg)
+		req.setOptmsg(optMsg == null ? "null" : sanitizeGmOptText(optMsg))
 				.setOptParam(requestStr)
-				.setOptPid(player.getAccount().accountId + ":" + client.getPlayerId() + ":" + player.getData().getName())
+				.setOptPid(player.getAccount().accountId + ":" + client.getPlayerId() + ":" + playerName)
 				.setOptResult(result);
+		final cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
 		VxHolder.requestRemoteServer(ServerType.Login, req.build()).onComplete(r -> {
-		}).onFailure(e -> log.error("记录0x77 GM操作日志失败", e));
+		}).onFailure(e -> {
+			try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
+				log.error("记录0x77 GM操作日志失败", e);
+			}
+		});
 	}
 
 	private void shutdown(NetClient client, Object message) {
+		final cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
 		CompletableFuture.runAsync(() -> {
-			log.warn("收到0x77 GM停服指令: operatorPlayerId={}, runMode={}", client != null ? client.getPlayerId() : 0L, GmSecurityPolicy.currentRunMode());
-			System.exit(0);
+			try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
+				log.warn("收到0x77 GM停服指令: operatorPlayerId={}, runMode={}", client != null ? client.getPlayerId() : 0L, GmSecurityPolicy.currentRunMode());
+				System.exit(0);
+			}
 		});
 	}
 
@@ -511,46 +530,53 @@ public class GmHandler extends GmBaseHandler {
 			}
 		}
 		List<Long> pids = new ArrayList<>();
+		final cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
 		VxHolder.vertx.executeBlocking(() -> {
-			boolean allSucceeded = true;
-			for (long playerId : targetPids) {
-				ForbidAccount forbidAccount = PlayerManager.getInstance()
-						.forbidAccount(playerId, reason, unblockTime * 1000L + "", type);
-				if (forbidAccount != null) {
-					pids.add(forbidAccount.getPlayerId());
-					if (request.getEndTime() < 0) {// 希望修复永久封停不可用问题，同时对账号附带清榜效果
-						RankService.getInstance().removeRankAsync(playerId);
+			try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
+				boolean allSucceeded = true;
+				for (long playerId : targetPids) {
+					ForbidAccount forbidAccount = PlayerManager.getInstance()
+							.forbidAccount(playerId, reason, unblockTime * 1000L + "", type);
+					if (forbidAccount != null) {
+						pids.add(forbidAccount.getPlayerId());
+						if (request.getEndTime() < 0) {// 希望修复永久封停不可用问题，同时对账号附带清榜效果
+							RankService.getInstance().removeRankAsync(playerId);
+						}
+					} else {
+						allSucceeded = false;
 					}
-				} else {
-					allSucceeded = false;
-				}
-				if (PlayerManager.getInstance().isForbidAccount(playerId)) {
-					Player optPlayer = PlayerManager.getInstance().getPlayer(playerId);
-					if (optPlayer != null) {
-						GameClientManager.getInstance().logout(playerId, LogoutType.GMKick);
+					if (PlayerManager.getInstance().isForbidAccount(playerId)) {
+						Player optPlayer = PlayerManager.getInstance().getPlayer(playerId);
+						if (optPlayer != null) {
+							GameClientManager.getInstance().logout(playerId, LogoutType.GMKick);
+						}
 					}
 				}
+				// 通知其他game节点添加封号记录
+				if (!pids.isEmpty()) {
+					VxHolder.broadcastRemoteServer(ServerType.Game,
+							ServerMsg.NotifyGmAddForbidAccountRequest_7d000054.newBuilder()
+									.setReason(request.getReason())
+									.setTimer(unblockTime * 1000L)
+									.addAllPids(pids)
+									.setType(request.getType())
+									.build());
+				}
+				return allSucceeded;
 			}
-			// 通知其他game节点添加封号记录
-			if (!pids.isEmpty()) {
-				VxHolder.broadcastRemoteServer(ServerType.Game,
-						ServerMsg.NotifyGmAddForbidAccountRequest_7d000054.newBuilder()
-								.setReason(request.getReason())
-								.setTimer(unblockTime * 1000L)
-								.addAllPids(pids)
-								.setType(request.getType())
-								.build());
-			}
-			return allSucceeded;
 		}).onSuccess(allSucceeded -> {
-			if (Boolean.TRUE.equals(allSucceeded)) {
-				sendAndRecordOpt(client, request, response.build(), "封号");
-			} else {
-				sendAndRecordOpt(client, request, response.build(), ErrorMsgEnum.unknown, reason);
+			try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
+				if (Boolean.TRUE.equals(allSucceeded)) {
+					sendAndRecordOpt(client, request, response.build(), "封号");
+				} else {
+					sendAndRecordOpt(client, request, response.build(), ErrorMsgEnum.unknown, reason);
+				}
 			}
 		}).onFailure(e -> {
-			log.error("0x77 forbidAccount 执行失败: pids={}", targetPids, e);
-			sendAndRecordOpt(client, request, response.build(), ErrorMsgEnum.unknown, reason);
+			try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
+				log.error("0x77 forbidAccount 执行失败: pids={}", targetPids, e);
+				sendAndRecordOpt(client, request, response.build(), ErrorMsgEnum.unknown, reason);
+			}
 		});
 	}
 

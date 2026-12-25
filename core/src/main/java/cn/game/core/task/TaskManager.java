@@ -106,6 +106,9 @@ public class TaskManager {
 			mainExecutor.execute(() -> {
 				try (LogContext.Scope s = logSnap.attach()) {
 					runnable.run();
+				} catch (Throwable e) {
+					log.error("taskManager main task run error: {}\n{}",
+							LogContext.maskSensitiveText(e.getMessage()), LogContext.formatMaskedThrowable(e));
 				}
 			});
 		} catch (Throwable e) {
@@ -122,6 +125,9 @@ public class TaskManager {
 			workerExecutor.execute(() -> {
 				try (LogContext.Scope s = logSnap.attach()) {
 					runnable.run();
+				} catch (Throwable e) {
+					log.error("taskManager worker task run error: {}\n{}",
+							LogContext.maskSensitiveText(e.getMessage()), LogContext.formatMaskedThrowable(e));
 				}
 			});
 		} catch (Throwable e) {
@@ -138,6 +144,9 @@ public class TaskManager {
 			asyncExecutor.execute(() -> {
 				try (LogContext.Scope s = logSnap.attach()) {
 					runnable.run();
+				} catch (Throwable e) {
+					log.error("taskManager async task run error: {}\n{}",
+							LogContext.maskSensitiveText(e.getMessage()), LogContext.formatMaskedThrowable(e));
 				}
 			});
 		} catch (Throwable e) {
@@ -373,6 +382,9 @@ public class TaskManager {
 			return scheduledThreadPool.schedule(() -> {
 				try (LogContext.Scope s = logSnap.attach()) {
 					r.run();
+				} catch (Throwable e) {
+					log.error("taskManager scheduleGeneral task error: {}\n{}",
+							LogContext.maskSensitiveText(e.getMessage()), LogContext.formatMaskedThrowable(e));
 				}
 			}, delay, TimeUnit.MILLISECONDS);
 		} catch (RejectedExecutionException e) {
@@ -396,6 +408,9 @@ public class TaskManager {
 			return scheduledThreadPool.scheduleAtFixedRate(() -> {
 				try (LogContext.Scope s = LogContext.emptySnapshot().attach()) {
 					command.run();
+				} catch (Throwable e) {
+					log.error("taskManager scheduleGeneralAtFixedRate task error: {}\n{}",
+							LogContext.maskSensitiveText(e.getMessage()), LogContext.formatMaskedThrowable(e));
 				}
 			}, initialDelay, period, TimeUnit.MILLISECONDS);
 		} catch (RejectedExecutionException e) {

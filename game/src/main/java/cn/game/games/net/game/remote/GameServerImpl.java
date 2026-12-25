@@ -46,6 +46,8 @@ import io.vertx.core.Promise;
 @Component
 public class GameServerImpl implements GameServerInterface {
 
+	private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(GameServerImpl.class);
+
 	@Override
 	public boolean addFriend(long playerId, long friendId, String serverId) {
 
@@ -95,8 +97,12 @@ public class GameServerImpl implements GameServerInterface {
 
 	@Override
 	public void shutdown() {
+		final cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
 		CompletableFuture.runAsync(() -> {
-			System.exit(0);
+			try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
+				log.warn("收到远程 RPC GameServerImpl.shutdown 停服指令: serverId={}", ServerContext.getInstance().getServerId());
+				System.exit(0);
+			}
 		});
 	}
 

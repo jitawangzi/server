@@ -40,11 +40,13 @@ public class GmSelectOrderReq implements BaseVertxHandler {
             playerId = null;
         }
 
-        Integer status = Integer.parseInt(context.request().getParam("status")); //订单状态
-        Integer page = Integer.parseInt(context.request().getParam("page")); //页数
-        Integer pageSize = Integer.parseInt(context.request().getParam("pageSize")); //每页数量
-        page = page == null ? 0 : page - 1;
-        pageSize = pageSize == null ? 10 : pageSize;
+        String statusParam = context.request().getParam("status");
+        String pageParam = context.request().getParam("page");
+        String pageSizeParam = context.request().getParam("pageSize");
+        Integer status = Integer.parseInt(statusParam); //订单状态
+        int rawPage = (pageParam == null || pageParam.trim().isEmpty()) ? 1 : Integer.parseInt(pageParam.trim()); //页数
+        int page = Math.max(0, rawPage - 1);
+        int pageSize = (pageSizeParam == null || pageSizeParam.trim().isEmpty()) ? 10 : Math.max(1, Integer.parseInt(pageSizeParam.trim())); //每页数量
         PayOrderMapper mapper = SpringContextLoader.getContext().getBean(PayOrderMapper.class);
         Integer finalPage = page * pageSize;
         Integer finalPageSize = pageSize;
@@ -69,13 +71,17 @@ public class GmSelectOrderReq implements BaseVertxHandler {
                         resJson = JsonUtil.toJsonStr(arrJson);
                     }
                     result.put("data", resJson);
-                    response.end(result.toString());
+                    if (!response.ended() && !response.closed()) {
+                        response.end(result.toString());
+                    }
                 } else {
                     log.error("GmSelectOrderReq selectOrderList failed, errClass={}\n{}",
                             res.cause() != null ? res.cause().getClass().getName() : "unknown",
                             LogContext.formatMaskedThrowable(res.cause()));
                     result.put("result","fail");
-                    response.end(result.toString());
+                    if (!response.ended() && !response.closed()) {
+                        response.end(result.toString());
+                    }
                 }
             }
         });

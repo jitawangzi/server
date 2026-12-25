@@ -129,8 +129,9 @@ public class AsyncUtils {
 			logger.error("Timeout waiting for async result after {} {}", timeout, unit, e);
 			throw new RuntimeException(e);
 		} catch (ExecutionException e) {
-			logger.error("Async execution failed", e.getCause());
-			throw new RuntimeException(e.getCause());
+			Throwable cause = e.getCause() != null ? e.getCause() : e;
+			logger.error("Async execution failed", cause);
+			throw new RuntimeException(cause);
 		} catch (Exception e) {
 			logger.error("Async operation failed", e);
 			throw new RuntimeException(e);

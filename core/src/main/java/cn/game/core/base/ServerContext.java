@@ -464,8 +464,9 @@ public class ServerContext {
 	 * @throws Exception
 	 */
 	public CompletionStage<String> getCurrentLeaderAsync() {
+		final cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
 		return CompletableFuture.supplyAsync(() -> {
-			try {
+			try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
 				return getCurrentLeader();
 			} catch (Exception e) {
 				throw new RuntimeException(e);

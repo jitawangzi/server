@@ -229,9 +229,6 @@ public final class GmAuditLogService {
 		if (s == null) {
 			return "";
 		}
-		if (s.length() <= maxLen) {
-			return s;
-		}
-		return s.substring(0, maxLen) + "...(truncated)";
+		return cn.game.util.log.LogContext.truncateSafely(s, maxLen, "...(truncated)", true);
 	}
 }

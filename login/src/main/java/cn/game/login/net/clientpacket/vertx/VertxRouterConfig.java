@@ -360,6 +360,9 @@ class SecurityHandler implements Handler<RoutingContext> {
 	}
 
 	private void sendBlockResponse(RoutingContext ctx, int code, String message) {
+		if (ctx == null || ctx.response().ended() || ctx.response().headWritten()) {
+			return;
+		}
 		ctx.response()
 				.setStatusCode(code)
 				.putHeader("Content-Type", "application/json")

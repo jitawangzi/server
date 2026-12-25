@@ -58,6 +58,7 @@ public class GameSSLogger extends DeprecatedLogger {
 
 
     //数数SDK相关
+    private final java.util.concurrent.locks.ReentrantReadWriteLock teLock = new java.util.concurrent.locks.ReentrantReadWriteLock();
     private volatile TDAnalytics te;
 
     private String ssLogDir = "F:\\party\\ideaserver\\logs\\cylog\\QYK2";
@@ -67,15 +68,20 @@ public class GameSSLogger extends DeprecatedLogger {
      */
     public void init() {
         //按照标准日志300MB切割，按天生成。
-    	String rootPath = ConfigUtil.getConfig("SEVER_PATH");
-    	ssLogDir = rootPath + File.separator + "logs" + File.separator + "sslog";
+        String rootPath = ConfigUtil.getConfig("SEVER_PATH");
+        ssLogDir = rootPath + File.separator + "logs" + File.separator + "sslog";
         TDLoggerConsumer.Config config = new TDLoggerConsumer.Config(ssLogDir, 300);
         //config默认8K缓存再写入，暂时不修改
         //config.setBufferSize(4096);
         //默认不定时写入，采用有数据产生再写入。
         //config.setAutoFlush(true);
         //config.setInterval(300);//单位：秒，每5分钟定时flush写入一次。
-        te = new TDAnalytics(new TDLoggerConsumer(config), false);
+        teLock.writeLock().lock();
+        try {
+            te = new TDAnalytics(new TDLoggerConsumer(config), false);
+        } finally {
+            teLock.writeLock().unlock();
+        }
     }
 
     /**
@@ -148,7 +154,8 @@ public class GameSSLogger extends DeprecatedLogger {
      * @return
      */
     private String getDeviceId(Player player) {
-        return player.getData().getDeviceId() != null ? player.getData().getDeviceId() : "null";
+        return (player != null && player.getData() != null && player.getData().getDeviceId() != null)
+                ? player.getData().getDeviceId() : "null";
     }
 
 
@@ -177,7 +184,8 @@ public class GameSSLogger extends DeprecatedLogger {
      * @return
      */
     private String getRoleName(Player player) {
-        return player.getData().getName() == null ? "null" : player.getData().getName();
+        return (player == null || player.getData() == null || player.getData().getName() == null)
+                ? "null" : player.getData().getName();
     }
 
     /**
@@ -243,8 +251,10 @@ public class GameSSLogger extends DeprecatedLogger {
         Map<String, Object> event = teInitEvent(logType, stepNumId);
         event.put("rolelevel", getPlayerLevel(player));
         event.put("rolename", getRoleName(player));
-        event.put("valueamount", player.getCurrencyModule().getCount(Asset.diamond.ID));
-        event.put("factionid", String.valueOf(player.getGuildId()));
+        long diamond = (player != null && player.getCurrencyModule() != null)
+                ? player.getCurrencyModule().getCount(Asset.diamond.ID) : 0L;
+        event.put("valueamount", diamond);
+        event.put("factionid", String.valueOf(player != null ? player.getGuildId() : 0L));
         event.put("login_server_id", getServerId());
         return event;
     }
@@ -256,11 +266,15 @@ public class GameSSLogger extends DeprecatedLogger {
      * @param event
      */
     private void uploadTEEvent(long roleId, String distinctId, Map<String, Object> event) {
-        TDAnalytics client = this.te;
-        if (client == null || event == null) {
+        if (event == null) {
             return;
         }
+        teLock.readLock().lock();
         try {
+            TDAnalytics client = this.te;
+            if (client == null) {
+                return;
+            }
             Object rawName = event.remove(BI_MODULE_EVENT_NAME);
             if (rawName == null) {
                 return;
@@ -268,15 +282,21 @@ public class GameSSLogger extends DeprecatedLogger {
             client.track(String.valueOf(roleId), distinctId, rawName.toString(), event);
         } catch (Exception e) {
             SystemLogger.error("[SSLobbyLog][uploadTEEvent]track Error", e);
+        } finally {
+            teLock.readLock().unlock();
         }
     }
 
     private void uploadTEEvent(String roleId, String distinctId, Map<String, Object> event) {
-        TDAnalytics client = this.te;
-        if (client == null || event == null) {
+        if (event == null) {
             return;
         }
+        teLock.readLock().lock();
         try {
+            TDAnalytics client = this.te;
+            if (client == null) {
+                return;
+            }
             Object rawName = event.remove(BI_MODULE_EVENT_NAME);
             if (rawName == null) {
                 return;
@@ -284,6 +304,8 @@ public class GameSSLogger extends DeprecatedLogger {
             client.track(roleId, distinctId, rawName.toString(), event);
         } catch (Exception e) {
             SystemLogger.error("[SSLobbyLog][uploadTEEvent]track Error", e);
+        } finally {
+            teLock.readLock().unlock();
         }
     }
 
@@ -295,26 +317,32 @@ public class GameSSLogger extends DeprecatedLogger {
      * @param userSet
      */
     private void uploadTEUserSet(String roleId, String distinctId, Map<String, Object> userSet) {
-        TDAnalytics client = this.te;
-        if (client == null) {
-            return;
-        }
+        teLock.readLock().lock();
         try {
+            TDAnalytics client = this.te;
+            if (client == null) {
+                return;
+            }
             client.userSet(roleId, distinctId, userSet);
         } catch (Exception e) {
             SystemLogger.error("[SSLobbyLog][uploadTEUserSet]userSet Error", e);
+        } finally {
+            teLock.readLock().unlock();
         }
     }
 
     private void uploadTEUserSet(long roleId, String distinctId, Map<String, Object> userSet) {
-        TDAnalytics client = this.te;
-        if (client == null) {
-            return;
-        }
+        teLock.readLock().lock();
         try {
+            TDAnalytics client = this.te;
+            if (client == null) {
+                return;
+            }
             client.userSet(String.valueOf(roleId), distinctId, userSet);
         } catch (Exception e) {
             SystemLogger.error("[SSLobbyLog][uploadTEUserSet]userSet Error", e);
+        } finally {
+            teLock.readLock().unlock();
         }
     }
 
@@ -326,39 +354,51 @@ public class GameSSLogger extends DeprecatedLogger {
      * @param userSetOnce
      */
     private void uploadTEUserSetOnce(String roleId, String distinctId, Map<String, Object> userSetOnce) {
-        TDAnalytics client = this.te;
-        if (client == null) {
-            return;
-        }
+        teLock.readLock().lock();
         try {
+            TDAnalytics client = this.te;
+            if (client == null) {
+                return;
+            }
             client.userSetOnce(roleId, distinctId, userSetOnce);
         } catch (Exception e) {
             SystemLogger.error("[SSLobbyLog][uploadTEUserSetOnce]userSetOnce Error", e);
+        } finally {
+            teLock.readLock().unlock();
         }
     }
 
     public void teFlush() {
-        TDAnalytics client = this.te;
-        if (client == null) {
-            return;
-        }
+        teLock.readLock().lock();
         try {
+            TDAnalytics client = this.te;
+            if (client == null) {
+                return;
+            }
             client.flush();
         } catch (Exception e) {
             SystemLogger.error("[SSLobbyLog][teFlush]Error", e);
+        } finally {
+            teLock.readLock().unlock();
         }
     }
 
     public void teClose() {
-        TDAnalytics client = this.te;
-        if (client == null) {
-            return;
-        }
-        this.te = null;
+        TDAnalytics client;
+        teLock.writeLock().lock();
         try {
-            client.close();
-        } catch (Exception e) {
-            SystemLogger.error("[SSLobbyLog][teClose]Error", e);
+            client = this.te;
+            if (client == null) {
+                return;
+            }
+            this.te = null;
+            try {
+                client.close();
+            } catch (Exception e) {
+                SystemLogger.error("[SSLobbyLog][teClose]Error", e);
+            }
+        } finally {
+            teLock.writeLock().unlock();
         }
         LoggerType.Stdout.logger.info("[SSLobbyLog][teClose]Call Finish!!!");
     }

@@ -19,9 +19,9 @@ public class SpringContextLoader extends ThreadGroup
 {
 	private static final Logger						log	= LoggerFactory.getLogger(SpringContextLoader.class);
 	// ApplicationContext 实例，也就是spring实例，使用xml文件初始化
-	private static FileSystemXmlApplicationContext appContext;
+	private static volatile FileSystemXmlApplicationContext appContext;
 	/** 直接使用配置文件内容初始化 */
-	private static GenericXmlApplicationContext appContextGeneric;
+	private static volatile GenericXmlApplicationContext appContextGeneric;
 
 	public SpringContextLoader()
 	{
@@ -141,28 +141,28 @@ public class SpringContextLoader extends ThreadGroup
 	 * @throws Exception
 	 *             异常
 	 */
-	public static void close() throws Exception {
+	public static synchronized void close() throws Exception {
 		Throwable first = null;
-		if (appContextGeneric != null) {
+		GenericXmlApplicationContext genericCtx = appContextGeneric;
+		appContextGeneric = null;
+		if (genericCtx != null) {
 			try {
-				appContextGeneric.close();
+				genericCtx.close();
 			} catch (Throwable t) {
 				first = t;
-			} finally {
-				appContextGeneric = null;
 			}
 		}
-		if (appContext != null) {
+		FileSystemXmlApplicationContext fileCtx = appContext;
+		appContext = null;
+		if (fileCtx != null) {
 			try {
-				appContext.close();
+				fileCtx.close();
 			} catch (Throwable t) {
 				if (first == null) {
 					first = t;
 				} else {
 					first.addSuppressed(t);
 				}
-			} finally {
-				appContext = null;
 			}
 		}
 		if (first instanceof Exception ex) {

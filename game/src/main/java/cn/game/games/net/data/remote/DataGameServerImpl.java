@@ -32,10 +32,7 @@ public class DataGameServerImpl implements DataGameServerInterface {
 		try {
 			String raw = JSON.toJSONString(obj, serializeConfig);
 			String masked = cn.game.util.log.LogContext.maskSensitiveText(raw);
-			if (masked != null && masked.length() > 8192) {
-				return masked.substring(0, 8192) + "...(truncated)";
-			}
-			return masked;
+			return cn.game.util.log.LogContext.truncateSafely(masked, 8192, "...(truncated)", true);
 		} catch (Throwable t) {
 			return "<serialize-error:" + t.getClass().getSimpleName() + ">";
 		}

@@ -67,6 +67,10 @@ public class VertxFutureConverter {
 
 		if (jdkFuture instanceof CompletableFuture) {
 			CompletableFuture<?> cf = (CompletableFuture<?>) jdkFuture;
+			if (cf.isDone()) {
+				handleCompletedFutureRaw(cf, promise);
+				return promise.future();
+			}
 			// 超时控制（记录 timerId，提前完成时取消，避免定时器泄漏）
 			final long timeoutTimerId = VxHolder.vertx != null ? VxHolder.vertx.setTimer(DEFAULT_TIMEOUT_MS, id -> {
 				try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
@@ -97,7 +101,7 @@ public class VertxFutureConverter {
 					} catch (TimeoutException e) {
 						promise.tryFail(e);
 					} catch (ExecutionException e) {
-						promise.tryFail(e.getCause());
+						promise.tryFail(e.getCause() != null ? e.getCause() : e);
 					} catch (InterruptedException e) {
 						Thread.currentThread().interrupt();
 						promise.tryFail(e);
@@ -168,7 +172,7 @@ public class VertxFutureConverter {
 			Thread.currentThread().interrupt();
 			promise.tryFail(e);
 		} catch (ExecutionException e) {
-			promise.tryFail(e.getCause());
+			promise.tryFail(e.getCause() != null ? e.getCause() : e);
 		} catch (CancellationException e) {
 			promise.tryFail("Future cancelled");
 		}

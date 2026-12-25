@@ -57,7 +57,14 @@ public class VertxRPCService<T> extends AbstractMessageHandlerService implements
 
 	@Override
 	public void handleMessage(Message<Object> message) {
-		Command command = (Command) message.body();
+		Object body = message != null ? message.body() : null;
+		if (!(body instanceof Command command)) {
+			log.error("Invalid RPC payload type: {}", body != null ? body.getClass().getName() : "null");
+			if (message != null) {
+				message.fail(ReplyFailure.ERROR.toInt(), "Invalid RPC payload");
+			}
+			return;
+		}
 		long objectId = command.getObjectId();
 		String traceId = message.headers().get(LogContext.HDR_TRACE_ID);
 		String cleanedTraceId = sanitizeTraceHeader(traceId);
@@ -96,7 +103,8 @@ public class VertxRPCService<T> extends AbstractMessageHandlerService implements
 									.addHeader(LogContext.HDR_TRACE_ID, effectiveTraceId);
 							message.reply(cause, replyOptions);
 						} else {
-							log.error("Error invoking RPC method", r.cause());
+							log.error("Error invoking RPC method: object={}, command={}\n{}", objectId, rpcMsgName,
+									LogContext.formatMaskedThrowable(r.cause()));
 							int code = !invocationStarted.get() && r.cause() instanceof TaskNotExecutedException
 									? ErrorMsgEnum.system_overload.getId() : ReplyFailure.ERROR.toInt();
 							String causeMsg = r.cause().getMessage();
@@ -105,7 +113,8 @@ public class VertxRPCService<T> extends AbstractMessageHandlerService implements
 					} else {
 						String errString = "";
 						if (r.result() instanceof Exception ex) {
-							log.warn("Error invoking RPC method", ex);
+							log.warn("Error invoking RPC method: object={}, command={}\n{}", objectId, rpcMsgName,
+									LogContext.formatMaskedThrowable(ex));
 							errString = ex.getMessage() != null ? LogContext.maskSensitiveText(ex.getMessage()) : "";
 						}
 						message.fail(ReplyFailure.ERROR.toInt(), errString);
@@ -133,8 +142,7 @@ public class VertxRPCService<T> extends AbstractMessageHandlerService implements
 			try (LogContext.Scope logScope = LogContext.replaceFromHeaders(effectiveTraceId, effectivePlayerId, effectiveAccountId, effectiveServerId, null, rpcMsgName)) {
 				try {
 					result = invokeCommand(command);
-				} catch (Exception e) {
-					log.warn("RPC invocation failed for object {}, command {}", objectId, rpcMsgName, e);
+				} catch (Throwable e) {
 					result = new RPCServiceImpl.RPCException("Error invoking RPC method", e);
 				}
 				rpcService.handleResult(result, promise);

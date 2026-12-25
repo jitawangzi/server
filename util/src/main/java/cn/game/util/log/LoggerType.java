@@ -123,24 +123,34 @@ public enum LoggerType {
             return null;
         }
         StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < objects.length; i++) {
-            if (i > 0) {
-                sb.append(delimiter);
+        boolean[] hasWritten = new boolean[] { false };
+        appendSpliced(sb, objects, hasWritten);
+        return sb.toString();
+    }
+
+    private static void appendSpliced(StringBuilder sb, Object[] objects, boolean[] hasWritten) {
+        for (Object obj : objects) {
+            if (obj instanceof Object[] nested) {
+                appendSpliced(sb, nested, hasWritten);
+                continue;
             }
-            Object obj = objects[i];
+            if (hasWritten[0]) {
+                sb.append(delimiter);
+            } else {
+                hasWritten[0] = true;
+            }
             if (obj == null) {
                 continue;
             }
             String s = obj.toString();
             if (s != null) {
-                // 仅清洗换行符（保留已嵌套 splice 产生的 \x01 分隔符，防止破坏 BI 前缀列契约）
-                if (s.indexOf('\r') >= 0 || s.indexOf('\n') >= 0) {
-                    s = s.replace('\r', ' ').replace('\n', ' ');
+                // 清洗叶子字段内的 \x01 / \r / \n，防止 BI 日志列偏移注入与多行撕裂
+                if (s.indexOf(delimiter) >= 0 || s.indexOf('\r') >= 0 || s.indexOf('\n') >= 0) {
+                    s = s.replace(delimiter, ' ').replace('\r', ' ').replace('\n', ' ');
                 }
                 sb.append(s);
             }
         }
-        return sb.toString();
     }
 
     public final Logger logger;

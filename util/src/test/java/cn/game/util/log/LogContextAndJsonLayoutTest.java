@@ -1291,10 +1291,10 @@ public class LogContextAndJsonLayoutTest {
 			Assertions.assertEquals(k + "=[\"***\"]", LogContext.maskSensitiveText(k + "=[\"s1\",\"s2\"]"), k);
 		}
 
-		// 6. LoggerType.splice 清洗换行且保留嵌套 \x01 分隔符
-		String prefix = LoggerType.splice(new Object[] { "2026-12-25", "game", "v1" });
-		String full = LoggerType.splice(new Object[] { prefix, "nick\r\nline2" });
-		Assertions.assertEquals("2026-12-25\u0001game\u0001v1\u0001nick  line2", full);
+		// 6. LoggerType.splice 展平嵌套 Object[] 前缀并清洗叶子字段中的 \x01 / \r / \n，防止 BI 列偏移注入
+		Object[] prefix = new Object[] { "2026-12-25", "game", "v1\u0001injected" };
+		String full = LoggerType.splice(new Object[] { prefix, "nick\r\nline2\u0001col" });
+		Assertions.assertEquals("2026-12-25\u0001game\u0001v1 injected\u0001nick  line2 col", full);
 	}
 
 	@Test
@@ -1727,5 +1727,71 @@ public class LogContextAndJsonLayoutTest {
 		String maskedBigAuth = LogContext.maskSensitiveText(bigAuth);
 		Assertions.assertFalse(maskedBigAuth.contains("<redacted:regex-overflow>"));
 		Assertions.assertEquals("Authorization: Digest ***", maskedBigAuth);
+	}
+
+	@Test
+	public void testRound46RedosPipeCookiePemUnicodeAndTruncateSafely() {
+		// P1-1: 跨行与同行 '][' 均保持线性耗时，无 O(n²) 退化
+		String crossLine = "token=[".repeat(800) + "]\n[";
+		String sameLine = "token=[".repeat(800) + "][";
+		long t0 = System.nanoTime();
+		LogContext.maskSensitiveText(crossLine);
+		LogContext.maskSensitiveText(sameLine);
+		long elapsedMs = (System.nanoTime() - t0) / 1_000_000L;
+		Assertions.assertTrue(elapsedMs < 500L, "Expected linear runtime, got " + elapsedMs + "ms");
+		Assertions.assertEquals("token=[***", LogContext.maskSensitiveText("token=[a, [b], [c"));
+		Assertions.assertEquals("tokens=[***\r\nnext_line=ok", LogContext.maskSensitiveText("tokens=[\"sec1\", \"sec2\"\r\nnext_line=ok"));
+
+		// P1-2: 管道符 '|' 边界防跨规则吃键
+		Assertions.assertEquals("token=***|Authorization: Basic ***",
+				LogContext.maskSensitiveText("token=TOK_SEC2|Authorization: Basic BASIC_SEC1"));
+		Assertions.assertEquals("Cookie: ***|Set-Cookie: ***",
+				LogContext.maskSensitiveText("Cookie: sid=COOKIE_SEC1|Set-Cookie: sid=SETCOOKIE_SEC1; Path=/"));
+		Assertions.assertEquals("Cookie: ***|cookies=***",
+				LogContext.maskSensitiveText("Cookie: sid=COOKIE_SEC1|cookies={\"a\":\"COBJ_SEC2\"}"));
+
+		// P1-3 / P1-4 / P1-5: Cookie 未闭合引号与分号续接交互
+		Assertions.assertEquals("Cookie: ***", LogContext.maskSensitiveText("Cookie: sid=\"SECRET1"));
+		Assertions.assertEquals("Cookie: ***", LogContext.maskSensitiveText("Cookie: sid='SECRET1"));
+		Assertions.assertEquals("Set-Cookie: ***", LogContext.maskSensitiveText("Set-Cookie: sid=\"SECRET1"));
+		Assertions.assertEquals("Cookie: ***\nplayerId=10086", LogContext.maskSensitiveText("Cookie: sid=\"SECRET1\nplayerId=10086"));
+		Assertions.assertEquals("Cookie: ***", LogContext.maskSensitiveText("Cookie: sid=COOKIE1; \"token\": \"SECRET2\""));
+		Assertions.assertEquals("Cookie: ***", LogContext.maskSensitiveText("Cookie: sid=COOKIE1; \"password\"=\"SECRET2\""));
+		Assertions.assertEquals("Cookie: ***; cookies=***",
+				LogContext.maskSensitiveText("Cookie: sid=COOKIE_SEC1; cookies={\"a\":\"COBJ_SEC2\"}"));
+
+		// P1-6: 未闭合 PEM 支持 >256 行、JSON \n 与裸 \r
+		Assertions.assertEquals("-----BEGIN RSA PRIVATE KEY-----***",
+				LogContext.maskSensitiveText("-----BEGIN RSA PRIVATE KEY-----\rAAAA\rBBBB\rCCCC"));
+		StringBuilder pemEsc = new StringBuilder("-----BEGIN RSA PRIVATE KEY-----");
+		StringBuilder pem400 = new StringBuilder("-----BEGIN RSA PRIVATE KEY-----\n");
+		String line64 = "A".repeat(64);
+		for (int i = 0; i < 260; i++) {
+			pemEsc.append("\\n").append(line64);
+		}
+		pemEsc.append("\\nplayerId=10086");
+		for (int i = 0; i < 400; i++) {
+			pem400.append(line64).append('\n');
+		}
+		pem400.append("playerId=10086");
+		Assertions.assertEquals("-----BEGIN RSA PRIVATE KEY-----***\\nplayerId=10086",
+				LogContext.maskSensitiveText(pemEsc.toString()));
+		Assertions.assertEquals("-----BEGIN RSA PRIVATE KEY-----***\nplayerId=10086",
+				LogContext.maskSensitiveText(pem400.toString()));
+
+		// P2-1 / P2-4 / P2-5 / A-R4-02: Unicode URL \u0040、截断 \u003a\u002f\u002f、JWT \u002e 与无 ?/# 截断 URL
+		Assertions.assertEquals("https\\u003a\\u002f\\u002fuser\\u003a***\\u0040example.com/api",
+				LogContext.maskSensitiveText("https\\u003a\\u002f\\u002fuser\\u003aSECRET123\\u0040example.com/api"));
+		Assertions.assertEquals("https\\u003a\\u002f\\u002fadmin\\u003a***",
+				LogContext.maskTrailingTruncatedUrlUserinfo("https\\u003a\\u002f\\u002fadmin\\u003aTRUNC_SECRET"));
+		Assertions.assertEquals("http://user:***",
+				LogContext.sanitizeUrlForLog("http://user:TRUNC_SECRET"));
+		Assertions.assertEquals("***",
+				LogContext.maskSensitiveText("eyJhbGciOiJIUzI1NiJ9\\u002eeyJzdWIiOiIxMjM0NTY3ODkwIn0\\u002eabc123456789"));
+
+		// 共享安全截断：不拆分 UTF-16 代理对且补脱敏尾部 URL
+		String emoji = "\uD83D\uDE00";
+		Assertions.assertEquals("a...", LogContext.truncateSafely("a" + emoji + "b", 2, "...", false));
+		Assertions.assertEquals("http://u:***...", LogContext.truncateSafely("http://u:SECRET123@host", 15, "...", true));
 	}
 }

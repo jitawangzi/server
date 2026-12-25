@@ -24,7 +24,7 @@ public class AsyncRetry {
 	 */
 	public static <T> CompletableFuture<AttemptResult<T>> execute(Function<Integer, CompletionStage<T>> operation, RetryConfig config) {
 
-		return executeWithRetryInternal(operation, config, 0);
+		return executeWithRetryInternal(operation, config, 0, cn.game.util.log.LogContext.capture());
 	}
 
 	/** 
@@ -35,7 +35,7 @@ public class AsyncRetry {
 	 */
 	public static <T> CompletableFuture<AttemptResult<T>> executeWithDelay(Function<Integer, CompletionStage<T>> operation) {
 
-		return executeWithRetryInternal(operation, defaultConfig, 0);
+		return executeWithRetryInternal(operation, defaultConfig, 0, cn.game.util.log.LogContext.capture());
 	}
 
 	/** 
@@ -45,40 +45,72 @@ public class AsyncRetry {
 	 * @param delay
 	 * @return
 	 */
-	private static <T> CompletableFuture<T> delayedExecution(Supplier<CompletableFuture<T>> task, Duration delay) {
+	private static <T> CompletableFuture<T> delayedExecution(Supplier<CompletableFuture<T>> task, Duration delay,
+			cn.game.util.log.LogContext.Snapshot logSnap) {
 		CompletableFuture<T> future = new CompletableFuture<>();
-
-		SchedulerService.getInstance().scheduleTask(() -> task.get().thenAccept(future::complete).exceptionally(ex -> {
-			future.completeExceptionally(ex);
-			return null;
-		}), delay.toMillis(), TimeUnit.MILLISECONDS);
+		try {
+			SchedulerService.getInstance().scheduleTask(() -> {
+				try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
+					CompletableFuture<T> next = task.get();
+					if (next == null) {
+						future.completeExceptionally(new NullPointerException("AsyncRetry delayed task returned null"));
+						return;
+					}
+					next.whenComplete((res, ex) -> {
+						if (ex != null) {
+							future.completeExceptionally(ex);
+						} else {
+							future.complete(res);
+						}
+					});
+				} catch (Throwable t) {
+					future.completeExceptionally(t);
+				}
+			}, delay.toMillis(), TimeUnit.MILLISECONDS);
+		} catch (Throwable t) {
+			future.completeExceptionally(t);
+		}
 
 		return future;
 	}
 
 	private static <T> CompletableFuture<AttemptResult<T>> executeWithRetryInternal(Function<Integer, CompletionStage<T>> operation,
-			RetryConfig config, int attempt) {
+			RetryConfig config, int attempt, cn.game.util.log.LogContext.Snapshot logSnap) {
 
 		return CompletableFuture.supplyAsync(() -> attempt).thenCompose(currentAttempt -> {
-			if (currentAttempt >= config.maxAttempts) {
-				return CompletableFuture.completedFuture(
-						new AttemptResult.Builder<T>().success(false).message("Max attempts reached").attemptCount(currentAttempt).build());
+			try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
+				if (currentAttempt >= config.maxAttempts) {
+					return CompletableFuture.completedFuture(
+							new AttemptResult.Builder<T>().success(false).message("Max attempts reached").attemptCount(currentAttempt).build());
+				}
+
+				CompletionStage<T> stage;
+				try {
+					stage = operation.apply(currentAttempt);
+				} catch (Throwable t) {
+					stage = CompletableFuture.failedFuture(t);
+				}
+				if (stage == null) {
+					stage = CompletableFuture.failedFuture(new NullPointerException("AsyncRetry operation returned null"));
+				}
+				return stage
+						.thenApply(result -> new AttemptResult.Builder<T>().success(true).data(result).attemptCount(currentAttempt + 1).build())
+						.exceptionally(throwable -> new AttemptResult.Builder<T>().success(false)
+								.error(throwable)
+								.attemptCount(currentAttempt + 1)
+								.build())
+						.thenCompose(result -> {
+							try (cn.game.util.log.LogContext.Scope retryScope = logSnap.attach()) {
+								boolean shouldRetry = !result.isSuccess() || !config.resultPredicate.test(result.getData());
+
+								if (shouldRetry) {
+									return delayedExecution(() -> executeWithRetryInternal(operation, config, currentAttempt + 1, logSnap),
+											config.delay, logSnap);
+								}
+								return CompletableFuture.completedFuture(result);
+							}
+						});
 			}
-
-			return operation.apply(currentAttempt)
-					.thenApply(result -> new AttemptResult.Builder<T>().success(true).data(result).attemptCount(currentAttempt + 1).build())
-					.exceptionally(throwable -> new AttemptResult.Builder<T>().success(false)
-							.error(throwable)
-							.attemptCount(currentAttempt + 1)
-							.build())
-					.thenCompose(result -> {
-						boolean shouldRetry = !result.isSuccess() || !config.resultPredicate.test(result.getData());
-
-						if (shouldRetry) {
-							return delayedExecution(() -> executeWithRetryInternal(operation, config, currentAttempt + 1), config.delay);
-						}
-						return CompletableFuture.completedFuture(result);
-					});
 		});
 	}
 

@@ -111,7 +111,7 @@ public class GuildHelper {
 	 * @param msgId 消息号
 	 */
 	public static void notifyMsgToPlayer(long playerId, Message msg, int msgId) {
-		if (VxHolder.vertx == null || cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(playerId)) {
+		if (msg == null || VxHolder.vertx == null || cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(playerId)) {
 			return;
 		}
 		ServerMsg.NotifyGuildMsgToGame_7d000047.Builder builder = ServerMsg.NotifyGuildMsgToGame_7d000047.newBuilder();
@@ -122,7 +122,7 @@ public class GuildHelper {
 		VxHolder.vertx.executeBlocking(() -> {
 			try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
 				String serverId = IdCache.getPlayerServerId(playerId);
-				String msgType = msg != null ? msg.getClass().getSimpleName() : "null";
+				String msgType = msg.getClass().getSimpleName();
 				GuildManager.log.info("notifyMsgToPlayer playerId={} serverId={} msgId={} msgType={}",
 						playerId, serverId, msgId, msgType);
 				if (org.apache.commons.lang3.StringUtils.isEmpty(serverId)) {
@@ -142,11 +142,12 @@ public class GuildHelper {
 	 * @param notifyPlayerId
 	 */
 	public static void broadcastNotifyMsgToPlayer(Message msg, int msgId, List<Long> notifyPlayerId) {
+		if (msg == null || notifyPlayerId == null || notifyPlayerId.isEmpty() || VxHolder.vertx == null) {
+			return;
+		}
 		ServerMsg.NotifyGuildMsgToGame_7d000047.Builder builder = ServerMsg.NotifyGuildMsgToGame_7d000047.newBuilder();
 		builder.setMsgId(msgId);
 		builder.setData(msg.toByteString());
-		if (notifyPlayerId.size() == 0)
-			return;
 		Set<String> serverIdList = new HashSet<>();
 		StringBuilder pidSb = new StringBuilder("pid:[");
 		for (long playerId : notifyPlayerId) {

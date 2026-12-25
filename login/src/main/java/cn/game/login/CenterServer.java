@@ -96,11 +96,7 @@ public class CenterServer {
 			}
 			logger().error("中心服启动失败", e);
 			try {
-				cn.game.util.log.Log4j2ApolloLoader.prepareShutdown();
-			} catch (Throwable ignored) {
-			}
-			try {
-				org.apache.logging.log4j.LogManager.shutdown();
+				CenterServer.getInstance().shutdown();
 			} catch (Throwable ignored) {
 			}
 			System.exit(1);

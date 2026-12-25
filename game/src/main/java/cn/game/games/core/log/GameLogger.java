@@ -172,7 +172,7 @@ public class GameLogger extends DeprecatedLogger {
 
 		try {
 			Object[] array = new Object[] {
-					LoggerType.splice(GameLogAssistant.buildLogCYPrefix(player, LoggerType.login.name(), LoggerType.login.version, "2050")),
+					GameLogAssistant.buildLogCYPrefix(player, LoggerType.login.name(), LoggerType.login.version, "2050"),
 					player.getData().getName() == null ? "null" : player.getData().getName(),
 					player.getGameClient().getIp(), player.getCurrencyModule().getCount(Asset.diamond.ID)
 			        ,player.getHeroModule().list().size(),0,
@@ -191,7 +191,7 @@ public class GameLogger extends DeprecatedLogger {
 		Account account = player.getAccount();
 		try {
 			Object[] array = new Object[] {
-					LoggerType.splice(GameLogAssistant.buildLogCYPrefix(player, LoggerType.login_wxxcx.name(), LoggerType.login_wxxcx.version, "2051")),
+					GameLogAssistant.buildLogCYPrefix(player, LoggerType.login_wxxcx.name(), LoggerType.login_wxxcx.version, "2051"),
 					player.getData().getName() == null ? "null" : player.getData().getName(), player.getGameClient().getIp(),
 					player.getCurrencyModule().getCount(Asset.diamond.ID),
 					account.unionid,
@@ -213,7 +213,7 @@ public class GameLogger extends DeprecatedLogger {
 	public static void rolebuild(Player player) {
 		try {
 			Object[] array = new Object[] {
-					LoggerType.splice(GameLogAssistant.buildLogCYPrefix(player, LoggerType.rolebuild.name(), LoggerType.rolebuild.version, "3025")),
+					GameLogAssistant.buildLogCYPrefix(player, LoggerType.rolebuild.name(), LoggerType.rolebuild.version, "3025"),
 					player.getData().getName() == null ? "null" : player.getData().getName(), player.getData().getGender() ? 1 : 2,
 					player.getAccount().unionid,
 					player.getAccount().openid,
@@ -234,7 +234,7 @@ public class GameLogger extends DeprecatedLogger {
 	public static void rolelogin(Player player) {
 		try {
 			Object[] array = new Object[] {
-					LoggerType.splice(GameLogAssistant.buildLogCYPrefix(player, LoggerType.rolelogin.name(), LoggerType.rolelogin.version, "3030")),
+					GameLogAssistant.buildLogCYPrefix(player, LoggerType.rolelogin.name(), LoggerType.rolelogin.version, "3030"),
 					player.getData().getName() == null ? "null" : player.getData().getName(), player.getCurrencyModule().getCount(Asset.diamond.ID),
 					getMonthCardInfo(player),
 					player.getAccount().unionid,
@@ -256,7 +256,7 @@ public class GameLogger extends DeprecatedLogger {
 	public static void logout(Player player) {
 		try {
 			Object[] array = new Object[] {
-					LoggerType.splice(GameLogAssistant.buildLogCYPrefix(player, LoggerType.logout.name(), LoggerType.logout.version, "9999")),
+					GameLogAssistant.buildLogCYPrefix(player, LoggerType.logout.name(), LoggerType.logout.version, "9999"),
 					player.getData().getName(),
 					player.getCurrencyModule().getCount(Asset.diamond.ID), GameLogAssistant.calculatePlayerOnlineDurationSecond(player),
 					player.getVipLevel(),
@@ -280,7 +280,7 @@ public class GameLogger extends DeprecatedLogger {
 	public static void levelUp(Player player) {
 		try {
 			Object[] array = new Object[] {
-					LoggerType.splice(GameLogAssistant.buildLogCYPrefix(player, LoggerType.levelup.name(), LoggerType.levelup.version, "6010")),
+					GameLogAssistant.buildLogCYPrefix(player, LoggerType.levelup.name(), LoggerType.levelup.version, "6010"),
 					player.getData().getName(), player.getLevel(), Math.max(0, player.getLevel() - 1),
 					0// 默认
 					};
@@ -295,7 +295,7 @@ public class GameLogger extends DeprecatedLogger {
 		try {
 			HeroConfig heroConfig = HeroManager.instance().get(hero.getConfigId());
 			Object[] array = new Object[] {
-					LoggerType.splice(GameLogAssistant.buildLogCYPrefix(player, LoggerType.gethero.name(), LoggerType.gethero.version, "B8110")),
+					GameLogAssistant.buildLogCYPrefix(player, LoggerType.gethero.name(), LoggerType.gethero.version, "B8110"),
 					hero.getConfigId(), hero.getId(), opType, player.getHeroModule().list().size()
 					,0//默认值
 					};
@@ -324,8 +324,7 @@ public class GameLogger extends DeprecatedLogger {
 			if (operatetype == 3) {
 				step = "B8212";
 			}
-			Object[] array = new Object[] { LoggerType
-					.splice(GameLogAssistant.buildLogCYPrefix(player, LoggerType.heroraise.name(), LoggerType.heroraise.version, step)),
+			Object[] array = new Object[] { GameLogAssistant.buildLogCYPrefix(player, LoggerType.heroraise.name(), LoggerType.heroraise.version, step),
 					hero.getConfigId(), operatetype,"null",1, addvalue <= 0 ? 1 : addvalue, endvalue,"null"
 					};
 			LoggerType.heroraise.logger.info(LoggerType.splice(array));
@@ -361,7 +360,7 @@ public class GameLogger extends DeprecatedLogger {
 				costCount = buyParam[2];
 			}
 			Object[] array = new Object[] {
-					LoggerType.splice(GameLogAssistant.buildLogCYPrefix(player, LoggerType.shoptrade.name(), LoggerType.shoptrade.version, "7010")), itemType,
+					GameLogAssistant.buildLogCYPrefix(player, LoggerType.shoptrade.name(), LoggerType.shoptrade.version, "7010"), itemType,
 					itemId, itemCount*count, costId, costCount*count, shopId, player.getVipLevel()};
 			LoggerType.shoptrade.logger.info(LoggerType.splice(array));
 			GameSSLogger.getInstance().logshoptrade(player,itemType, itemId, itemCount, costId, costCount, shopId);
@@ -398,7 +397,7 @@ public class GameLogger extends DeprecatedLogger {
 	public static void money(Player player, int id, long count, OpType opType, boolean isIncrease) {
 		try {
 			Object[] array = new Object[] {
-					LoggerType.splice(GameLogAssistant.buildLogCYPrefix(player, LoggerType.money.name(), LoggerType.money.version, "8010")),
+					GameLogAssistant.buildLogCYPrefix(player, LoggerType.money.name(), LoggerType.money.version, "8010"),
 					opType.name(), count, player.getCurrencyModule().getCount(id), id, player.getVipLevel(),
 					"null", isIncrease ? 1 : -1 };
 			LoggerType.money.logger.info(LoggerType.splice(array));
@@ -419,7 +418,7 @@ public class GameLogger extends DeprecatedLogger {
 			int type = ItemHelper.getGoodsType(id);
 
 			Object[] array = new Object[] {
-					LoggerType.splice(GameLogAssistant.buildLogCYPrefix(player, LoggerType.item.name(), LoggerType.item.version, "B2110")), type, id,
+					GameLogAssistant.buildLogCYPrefix(player, LoggerType.item.name(), LoggerType.item.version, "B2110"), type, id,
 					opType.name(), count, player.getVipLevel(),
 					"null", isAdd ? 1 : -1, player.getGoodsModule(id).getCount(id),
 				 };
@@ -443,9 +442,8 @@ public class GameLogger extends DeprecatedLogger {
 //			int cur = "CNY".equals(currency) ? 11 : 1;
 			int cur = 1;
 			int stepNum = payItem.getPayType().getId() + 5000;
-			Object[] array = new Object[] { LoggerType
-					.splice(GameLogAssistant
-							.buildLogCYPrefix(player, LoggerType.recharge.name(), LoggerType.recharge.version, stepNum + "")),
+			Object[] array = new Object[] { GameLogAssistant
+							.buildLogCYPrefix(player, LoggerType.recharge.name(), LoggerType.recharge.version, stepNum + ""),
 					payItem.getRmb(), player.getAccount().sdkPayChannel, payItem.getAddCount(), cur, player.getGameClient().getIp(),
 					payItem.getAddId() > 0 ? player.getGoodsModule(payItem.getAddId()).getCount(payItem.getAddId())
 							: player.getCurrencyModule().getCount(Asset.diamond.ID),
@@ -473,8 +471,7 @@ public class GameLogger extends DeprecatedLogger {
 	 */
 	public static void activity(Player player, int activityId, long subId) {
 		try {
-			Object[] array = new Object[] { LoggerType
-					.splice(GameLogAssistant.buildLogCYPrefix(player, LoggerType.activity.name(), LoggerType.activity.version, "B6110")),
+			Object[] array = new Object[] { GameLogAssistant.buildLogCYPrefix(player, LoggerType.activity.name(), LoggerType.activity.version, "B6110"),
 					activityId, subId };
 			LoggerType.activity.logger.info(LoggerType.splice(array));
 		//	GameSSLogger.getInstance().logActivity(player,activityId ,subId );
@@ -626,8 +623,7 @@ public class GameLogger extends DeprecatedLogger {
 			QuestConfig questConfig = QuestManager.instance().get(taskId);
 
 			Object[] array = new Object[] {
-					LoggerType
-							.splice(GameLogAssistant.buildLogCYPrefix(player, LoggerType.task.name(), LoggerType.task.version, stepnumid)),
+					GameLogAssistant.buildLogCYPrefix(player, LoggerType.task.name(), LoggerType.task.version, stepnumid),
 					taskId, "1", questConfig.Type + ""};
 			LoggerType.task.logger.info(LoggerType.splice(array));
 			GameSSLogger.getInstance().logTask(player,stepnumid,taskId, questConfig.Type);
@@ -647,9 +643,8 @@ public class GameLogger extends DeprecatedLogger {
 			ConditionConfig conditionConfig = ConditionManager.instance().get(questConfig.Condition);
 			ConditionTypeEnum conditionTypeEnum = ConditionTypeEnum.get(conditionConfig.type);
 			Object[] array = new Object[] {
-					LoggerType
-							.splice(GameLogAssistant
-									.buildLogCYPrefix(player, LoggerType.achievement.name(), LoggerType.achievement.version, "B5110")),
+					GameLogAssistant
+									.buildLogCYPrefix(player, LoggerType.achievement.name(), LoggerType.achievement.version, "B5110"),
 					taskId, conditionTypeEnum.name()
 					,0//默认值
 					 };
@@ -666,9 +661,8 @@ public class GameLogger extends DeprecatedLogger {
 	public static void invite(Player player, long invitePid) {
 		try {
 			Object[] array = new Object[] {
-					LoggerType
-							.splice(GameLogAssistant
-							.buildLogCYPrefix(player, LoggerType.invite.name(), LoggerType.invite.version, "C0103"))
+					GameLogAssistant
+							.buildLogCYPrefix(player, LoggerType.invite.name(), LoggerType.invite.version, "C0103")
 					 ,invitePid};
 			LoggerType.invite.logger.info(LoggerType.splice(array));
 		} catch (Exception e) {
@@ -689,7 +683,7 @@ public class GameLogger extends DeprecatedLogger {
 			List<Integer> heroList = battleHeros.stream().map(r -> r.getConfigId()).collect(toList());
 
 			Object[] array = new Object[] {
-					LoggerType.splice(GameLogAssistant.buildLogCYPrefix(player, LoggerType.pvefight.name(), LoggerType.pvefight.version, "B4100")), stageId,
+					GameLogAssistant.buildLogCYPrefix(player, LoggerType.pvefight.name(), LoggerType.pvefight.version, "B4100"), stageId,
 					type,  "null",result?1:2,  subId>0?subId:"null","null", "null", time, player.getAttrModule().getPower(),
 					0,0,
 					heroList.size() > 0 ? heroList.get(0) : "null",
@@ -721,7 +715,7 @@ public class GameLogger extends DeprecatedLogger {
 			String stepnumid = startFlag? "B8310" : "B8320";
 
 			Object[] array = new Object[] {
-					LoggerType.splice(GameLogAssistant.buildLogCYPrefix(player, LoggerType.pvpfight.name(), LoggerType.pvpfight.version, stepnumid)),
+					GameLogAssistant.buildLogCYPrefix(player, LoggerType.pvpfight.name(), LoggerType.pvpfight.version, stepnumid),
 					player.getAttrModule().getPower(), //上阵英雄战力
 					0, //战斗前排名
 					0, //战斗后排名
@@ -747,8 +741,7 @@ public class GameLogger extends DeprecatedLogger {
 	public static void recruit(Player player, int id ,int count, int beishu,int costId,int costCount) {
 		try {
 
-			Object[] array = new Object[] { LoggerType
-					.splice(GameLogAssistant.buildLogCYPrefix(player, LoggerType.recruit.name(), LoggerType.recruit.version, "B9210")),
+			Object[] array = new Object[] { GameLogAssistant.buildLogCYPrefix(player, LoggerType.recruit.name(), LoggerType.recruit.version, "B9210"),
 					0,0,0,beishu,"null",0,id,count,"null",0,"null",costId,costCount
 					};
 			LoggerType.recruit.logger.info(LoggerType.splice(array));
@@ -771,8 +764,7 @@ public class GameLogger extends DeprecatedLogger {
 			int step = 4000 + big * 10;
 			small = big * 1000 + small;
 			String stepNum = String.valueOf(step);
-			Object[] array = new Object[] { LoggerType
-					.splice(GameLogAssistant.buildLogCYPrefix(player, LoggerType.newstages.name(), LoggerType.newstages.version, stepNum)),
+			Object[] array = new Object[] { GameLogAssistant.buildLogCYPrefix(player, LoggerType.newstages.name(), LoggerType.newstages.version, stepNum),
 					small ,0,0};
 			LoggerType.newstages.logger.info(LoggerType.splice(array));
 			GameSSLogger.getInstance().logNewStages(player, stepNum,small);
@@ -943,7 +935,7 @@ public class GameLogger extends DeprecatedLogger {
 
         try {
             Object[] array = new Object[]{
-                    LoggerType.splice(GameLogAssistant.buildLogCYPrefix(player, LoggerType.adwatching.name(), LoggerType.adwatching.version, "B9410")),
+                    GameLogAssistant.buildLogCYPrefix(player, LoggerType.adwatching.name(), LoggerType.adwatching.version, "B9410"),
                     player.getPlayerName(), player.getVipLevel(), info.get(0), info.get(1), info.get(2), info.get(3), info.get(4), info.get(5), info.get(6), info.get(7), info.get(8), info.get(9), info.get(10),
             };
             LoggerType.adwatching.logger.info(LoggerType.splice(array));
@@ -1057,9 +1049,8 @@ public class GameLogger extends DeprecatedLogger {
 	public static void gemtowerbuff(Player player, int buffId) {
 		try {
 			Object[] array = new Object[] {
-					LoggerType
-							.splice(GameLogAssistant
-							.buildLogCYPrefix(player, LoggerType.gemtowerbuff.name(), LoggerType.gemtowerbuff.version, "C0200"))
+					GameLogAssistant
+							.buildLogCYPrefix(player, LoggerType.gemtowerbuff.name(), LoggerType.gemtowerbuff.version, "C0200")
 					, buffId};
 			LoggerType.gemtowerbuff.logger.info(LoggerType.splice(array));
 			GameSSLogger.getInstance().loggemtowerbuff(player, buffId);
@@ -1074,9 +1065,8 @@ public class GameLogger extends DeprecatedLogger {
 	public static void gemtowersweep(Player player, int towerType,int floor, int sweepTotal, int sweepCount, int sweepCountLeft) {
 		try {
 			Object[] array = new Object[] {
-					LoggerType
-							.splice(GameLogAssistant
-							.buildLogCYPrefix(player, LoggerType.gemtowersweep.name(), LoggerType.gemtowersweep.version, "C0201"))
+					GameLogAssistant
+							.buildLogCYPrefix(player, LoggerType.gemtowersweep.name(), LoggerType.gemtowersweep.version, "C0201")
 					,towerType,floor, sweepTotal, sweepCount, sweepCountLeft};
 			LoggerType.gemtowersweep.logger.info(LoggerType.splice(array));
 			GameSSLogger.getInstance().loggemtowersweep(player, towerType, floor, sweepTotal, sweepCount, sweepCountLeft);
@@ -1091,9 +1081,8 @@ public class GameLogger extends DeprecatedLogger {
 	public static void equiptowerassist(Player player,int floor,long help) {
 		try {
 			Object[] array = new Object[] {
-					LoggerType
-							.splice(GameLogAssistant
-							.buildLogCYPrefix(player, LoggerType.equiptowerassist.name(), LoggerType.equiptowerassist.version, "C0300"))
+					GameLogAssistant
+							.buildLogCYPrefix(player, LoggerType.equiptowerassist.name(), LoggerType.equiptowerassist.version, "C0300")
 					, floor ,help};
 			LoggerType.equiptowerassist.logger.info(LoggerType.splice(array));
 			GameSSLogger.getInstance().logequiptowerassist(player, floor, help);
@@ -1108,9 +1097,8 @@ public class GameLogger extends DeprecatedLogger {
 	public static void equiptowerassistbox(Player player, int floor) {
 		try {
 			Object[] array = new Object[] {
-					LoggerType
-							.splice(GameLogAssistant
-							.buildLogCYPrefix(player, LoggerType.equiptowerassistbox.name(), LoggerType.equiptowerassistbox.version, "C0301"))
+					GameLogAssistant
+							.buildLogCYPrefix(player, LoggerType.equiptowerassistbox.name(), LoggerType.equiptowerassistbox.version, "C0301")
 					,floor};
 			LoggerType.equiptowerassistbox.logger.info(LoggerType.splice(array));
 			GameSSLogger.getInstance().logequiptowerassistbox(player, floor);
@@ -1125,9 +1113,8 @@ public class GameLogger extends DeprecatedLogger {
 	public static void equiptowerassistvideo(Player player, int battleId, int time) {
 		try {
 			Object[] array = new Object[] {
-					LoggerType
-							.splice(GameLogAssistant
-							.buildLogCYPrefix(player, LoggerType.equiptowerassistvideo.name(), LoggerType.equiptowerassistvideo.version, "C0302"))
+					GameLogAssistant
+							.buildLogCYPrefix(player, LoggerType.equiptowerassistvideo.name(), LoggerType.equiptowerassistvideo.version, "C0302")
 					,battleId, time};
 			LoggerType.equiptowerassistvideo.logger.info(LoggerType.splice(array));
 			GameSSLogger.getInstance().logequiptowerassistvideo(player, battleId, time);
@@ -1142,9 +1129,8 @@ public class GameLogger extends DeprecatedLogger {
 	public static void patrolmountainend(Player player, int battleId, int type, int time) {
 		try {
 			Object[] array = new Object[] {
-					LoggerType
-							.splice(GameLogAssistant
-							.buildLogCYPrefix(player, LoggerType.patrolmountainend.name(), LoggerType.patrolmountainend.version, "C0400"))
+					GameLogAssistant
+							.buildLogCYPrefix(player, LoggerType.patrolmountainend.name(), LoggerType.patrolmountainend.version, "C0400")
 					,battleId, type, time};
 			LoggerType.patrolmountainend.logger.info(LoggerType.splice(array));
 		} catch (Exception e) {
@@ -1174,9 +1160,8 @@ public class GameLogger extends DeprecatedLogger {
 	public static void RSGTreeGrow(Player player, int type,int num) {
 		try {
 			Object[] array = new Object[] {
-					LoggerType
-							.splice(GameLogAssistant
-							.buildLogCYPrefix(player, LoggerType.rsgtreegrow.name(), LoggerType.rsgtreegrow.version, "C0600"))
+					GameLogAssistant
+							.buildLogCYPrefix(player, LoggerType.rsgtreegrow.name(), LoggerType.rsgtreegrow.version, "C0600")
 					,type, num};
 			LoggerType.rsgtreegrow.logger.info(LoggerType.splice(array));
 			GameSSLogger.getInstance().logrsgtreegrow(player, type, num);
@@ -1240,9 +1225,8 @@ public class GameLogger extends DeprecatedLogger {
 	public static void DemonSweep(Player player,int count, int battleId, List<RewardMsg.RewardInfo> reward) {
 		try {
 			Object[] array = new Object[] {
-					LoggerType
-							.splice(GameLogAssistant
-							.buildLogCYPrefix(player, LoggerType.demonsweep.name(), LoggerType.demonsweep.version, "C0800"))
+					GameLogAssistant
+							.buildLogCYPrefix(player, LoggerType.demonsweep.name(), LoggerType.demonsweep.version, "C0800")
 					,count,0, battleId,"null"};
 			LoggerType.demonsweep.logger.info(LoggerType.splice(array));
 			GameSSLogger.getInstance().logdemonsweep(player, count, battleId, reward);
@@ -1257,9 +1241,8 @@ public class GameLogger extends DeprecatedLogger {
 	public static void LingShanPurchase(Player player, int count, int cost) {
 		try {
 			Object[] array = new Object[] {
-					LoggerType
-							.splice(GameLogAssistant
-							.buildLogCYPrefix(player, LoggerType.lingshanpurchase.name(), LoggerType.lingshanpurchase.version, "C0900"))
+					GameLogAssistant
+							.buildLogCYPrefix(player, LoggerType.lingshanpurchase.name(), LoggerType.lingshanpurchase.version, "C0900")
 					,count, cost};
 			LoggerType.lingshanpurchase.logger.info(LoggerType.splice(array));
 			GameSSLogger.getInstance().loglingshanpurchase(player, count, cost);
@@ -1274,9 +1257,8 @@ public class GameLogger extends DeprecatedLogger {
 	public static void LingShanSweep(Player player, int count, int battleId, List<RewardMsg.RewardInfo> reward) {
 		try {
 			Object[] array = new Object[] {
-					LoggerType
-							.splice(GameLogAssistant
-							.buildLogCYPrefix(player, LoggerType.lingshansweep.name(), LoggerType.lingshansweep.version, "C0902"))
+					GameLogAssistant
+							.buildLogCYPrefix(player, LoggerType.lingshansweep.name(), LoggerType.lingshansweep.version, "C0902")
 					,count, battleId,"null"};
 			LoggerType.lingshansweep.logger.info(LoggerType.splice(array));
 			GameSSLogger.getInstance().loglingshansweep(player, count, battleId, reward);
@@ -1309,9 +1291,8 @@ public class GameLogger extends DeprecatedLogger {
 	public static void DaShengPurchase(Player player, int count, int cost) {
 		try {
 			Object[] array = new Object[] {
-					LoggerType
-							.splice(GameLogAssistant
-							.buildLogCYPrefix(player, LoggerType.dashengpurchase.name(), LoggerType.dashengpurchase.version, "C1000"))
+					GameLogAssistant
+							.buildLogCYPrefix(player, LoggerType.dashengpurchase.name(), LoggerType.dashengpurchase.version, "C1000")
 					,count,cost};
 			LoggerType.dashengpurchase.logger.info(LoggerType.splice(array));
 			GameSSLogger.getInstance().logdashengpurchase(player, count, cost);
@@ -1328,9 +1309,8 @@ public class GameLogger extends DeprecatedLogger {
 		String playerIdStr = split[split.length-1];
 		try {
 			Object[] array = new Object[] {
-					LoggerType
-							.splice(GameLogAssistant
-							.buildLogCYPrefix(player, LoggerType.dashengchallenge.name(), LoggerType.dashengchallenge.version, "C1001"))
+					GameLogAssistant
+							.buildLogCYPrefix(player, LoggerType.dashengchallenge.name(), LoggerType.dashengchallenge.version, "C1001")
 					,playerIdStr, report.toString()};
 			LoggerType.dashengchallenge.logger.info(LoggerType.splice(array));
 			GameSSLogger.getInstance().logdashengchallenge(player, playerId, report);
@@ -1346,9 +1326,8 @@ public class GameLogger extends DeprecatedLogger {
 	public static void HeroBook(Player player, int getScore, long totalScore,  int heroID) {
 		try {
 			Object[] array = new Object[] {
-					LoggerType
-							.splice(GameLogAssistant
-							.buildLogCYPrefix(player, LoggerType.herobook.name(), LoggerType.herobook.version, "C1200"))
+					GameLogAssistant
+							.buildLogCYPrefix(player, LoggerType.herobook.name(), LoggerType.herobook.version, "C1200")
 					,getScore, totalScore, heroID};
 			LoggerType.herobook.logger.info(LoggerType.splice(array));
 			GameSSLogger.getInstance().logherobook(player, getScore, totalScore, heroID);
@@ -1363,9 +1342,8 @@ public class GameLogger extends DeprecatedLogger {
 	public static void guildCreate(Player player, long guildId, String name, int flag) {
 		try {
 			Object[] array = new Object[] {
-					LoggerType
-							.splice(GameLogAssistant
-							.buildLogCYPrefix(player, LoggerType.guildcreate.name(), LoggerType.guildcreate.version, "C1300"))
+					GameLogAssistant
+							.buildLogCYPrefix(player, LoggerType.guildcreate.name(), LoggerType.guildcreate.version, "C1300")
 					,guildId, name, flag};
 			LoggerType.guildcreate.logger.info(LoggerType.splice(array));
 			GameSSLogger.getInstance().logguildcreate(player, guildId, name, flag);
@@ -1380,9 +1358,8 @@ public class GameLogger extends DeprecatedLogger {
 	public static void guildJoin(Player player, long guildId,int type) {
 		try {
 			Object[] array = new Object[] {
-					LoggerType
-							.splice(GameLogAssistant
-							.buildLogCYPrefix(player, LoggerType.guildjoin.name(), LoggerType.guildjoin.version, "C1301"))
+					GameLogAssistant
+							.buildLogCYPrefix(player, LoggerType.guildjoin.name(), LoggerType.guildjoin.version, "C1301")
 					,guildId,type};
 			LoggerType.guildjoin.logger.info(LoggerType.splice(array));
 			GameSSLogger.getInstance().logguildjoin(player, guildId,type);
@@ -1397,9 +1374,8 @@ public class GameLogger extends DeprecatedLogger {
 	public static void guildDisband(Player player, long guildId, String name) {
 		try {
 			Object[] array = new Object[] {
-					LoggerType
-							.splice(GameLogAssistant
-							.buildLogCYPrefix(player, LoggerType.guilddisband.name(), LoggerType.guilddisband.version, "C1302"))
+					GameLogAssistant
+							.buildLogCYPrefix(player, LoggerType.guilddisband.name(), LoggerType.guilddisband.version, "C1302")
 					,guildId, name};
 			LoggerType.guilddisband.logger.info(LoggerType.splice(array));
 		} catch (Exception e) {
@@ -1413,9 +1389,8 @@ public class GameLogger extends DeprecatedLogger {
 	public static void guildExit(Player player, long guildId, String name) {
 		try {
 			Object[] array = new Object[] {
-					LoggerType
-							.splice(GameLogAssistant
-							.buildLogCYPrefix(player, LoggerType.guildexit.name(), LoggerType.guildexit.version, "C1303"))
+					GameLogAssistant
+							.buildLogCYPrefix(player, LoggerType.guildexit.name(), LoggerType.guildexit.version, "C1303")
 					,guildId, name};
 			LoggerType.guildexit.logger.info(LoggerType.splice(array));
 
@@ -1430,9 +1405,8 @@ public class GameLogger extends DeprecatedLogger {
 	public static void guildInfoChange(Player player, long guildId  ,String name, int flag) {
 		try {
 			Object[] array = new Object[] {
-					LoggerType
-							.splice(GameLogAssistant
-							.buildLogCYPrefix(player, LoggerType.guildinfochange.name(), LoggerType.guildinfochange.version, "C1304"))
+					GameLogAssistant
+							.buildLogCYPrefix(player, LoggerType.guildinfochange.name(), LoggerType.guildinfochange.version, "C1304")
 					,guildId, name,flag};
 			LoggerType.guildinfochange.logger.info(LoggerType.splice(array));
 			GameSSLogger.getInstance().logguildinfochange(player, guildId, name, flag);
@@ -1447,9 +1421,8 @@ public class GameLogger extends DeprecatedLogger {
 	public static void guildMemberPositionChange(Player player, long guildId  ,int beforePosition, int afterPosition) {
 		try {
 			Object[] array = new Object[] {
-					LoggerType
-							.splice(GameLogAssistant
-							.buildLogCYPrefix(player, LoggerType.guildmemberpositionchange.name(), LoggerType.guildmemberpositionchange.version, "C1305"))
+					GameLogAssistant
+							.buildLogCYPrefix(player, LoggerType.guildmemberpositionchange.name(), LoggerType.guildmemberpositionchange.version, "C1305")
 					,guildId, beforePosition,afterPosition};
 			LoggerType.guildmemberpositionchange.logger.info(LoggerType.splice(array));
 			GameSSLogger.getInstance().logguildmemberpositionchange(player, guildId,beforePosition, afterPosition);
@@ -1464,9 +1437,8 @@ public class GameLogger extends DeprecatedLogger {
 	public static void guildUpgrade(Player player, int exp, int level) {
 		try {
 			Object[] array = new Object[] {
-					LoggerType
-							.splice(GameLogAssistant
-							.buildLogCYPrefix(player, LoggerType.guildupgrade.name(), LoggerType.guildupgrade.version, "C1306"))
+					GameLogAssistant
+							.buildLogCYPrefix(player, LoggerType.guildupgrade.name(), LoggerType.guildupgrade.version, "C1306")
 					, exp, level};
 			LoggerType.guildupgrade.logger.info(LoggerType.splice(array));
 			GameSSLogger.getInstance().logguildupgrade(player, exp, level);
@@ -1481,9 +1453,8 @@ public class GameLogger extends DeprecatedLogger {
 	public static void guildShop(Player player,  long guildId, int itemId) {
 		try {
 			Object[] array = new Object[] {
-					LoggerType
-							.splice(GameLogAssistant
-							.buildLogCYPrefix(player, LoggerType.guildshop.name(), LoggerType.guildshop.version, "C1307"))
+					GameLogAssistant
+							.buildLogCYPrefix(player, LoggerType.guildshop.name(), LoggerType.guildshop.version, "C1307")
 					,guildId,itemId};
 			LoggerType.guildshop.logger.info(LoggerType.splice(array));
 		} catch (Exception e) {
@@ -1497,9 +1468,8 @@ public class GameLogger extends DeprecatedLogger {
 	public static void guildBargain(Player player,  long guildId, int num ,int bargainNum, int bargainPrice) {
 		try {
 			Object[] array = new Object[] {
-					LoggerType
-							.splice(GameLogAssistant
-							.buildLogCYPrefix(player, LoggerType.guildbargain.name(), LoggerType.guildbargain.version, "C1308"))
+					GameLogAssistant
+							.buildLogCYPrefix(player, LoggerType.guildbargain.name(), LoggerType.guildbargain.version, "C1308")
 					,guildId, num, bargainNum, bargainPrice};
 			LoggerType.guildbargain.logger.info(LoggerType.splice(array));
 			GameSSLogger.getInstance().logguildbargain(player, guildId, num, bargainNum, bargainPrice);
@@ -1514,9 +1484,8 @@ public class GameLogger extends DeprecatedLogger {
 	public static void guildBargainPurchase(Player player, int itemId, int num) {
 		try {
 			Object[] array = new Object[] {
-					LoggerType
-							.splice(GameLogAssistant
-							.buildLogCYPrefix(player, LoggerType.guildbargainpurchase.name(), LoggerType.guildbargainpurchase.version, "C1309"))
+					GameLogAssistant
+							.buildLogCYPrefix(player, LoggerType.guildbargainpurchase.name(), LoggerType.guildbargainpurchase.version, "C1309")
 					,itemId, num};
 			LoggerType.guildbargainpurchase.logger.info(LoggerType.splice(array));
 			GameSSLogger.getInstance().logguildbargainpurchase(player, itemId, num);
@@ -1531,9 +1500,8 @@ public class GameLogger extends DeprecatedLogger {
 	public static void GuildDonate(Player player, int type, int num, int contribute, long playerId) {
 		try {
 			Object[] array = new Object[] {
-					LoggerType
-							.splice(GameLogAssistant
-							.buildLogCYPrefix(player, LoggerType.guilddonate.name(), LoggerType.guilddonate.version, "C1310"))
+					GameLogAssistant
+							.buildLogCYPrefix(player, LoggerType.guilddonate.name(), LoggerType.guilddonate.version, "C1310")
 					,type, num, contribute, playerId};
 			LoggerType.guilddonate.logger.info(LoggerType.splice(array));
 			GameSSLogger.getInstance().logguilddonate(player, type, num, contribute, playerId);
@@ -1548,9 +1516,8 @@ public class GameLogger extends DeprecatedLogger {
 	public static void GuildQuest(Player player ,int taskId, int rewardId, int num, int rewardNum) {
 		try {
 			Object[] array = new Object[]{
-					LoggerType
-							.splice(GameLogAssistant
-							.buildLogCYPrefix(player, LoggerType.guildquest.name(), LoggerType.guildquest.version, "C1311"))
+					GameLogAssistant
+							.buildLogCYPrefix(player, LoggerType.guildquest.name(), LoggerType.guildquest.version, "C1311")
 					, taskId, rewardId, num, rewardNum};
 			LoggerType.guildquest.logger.info(LoggerType.splice(array));
 		} catch (Exception e) {
@@ -1564,9 +1531,8 @@ public class GameLogger extends DeprecatedLogger {
 	public static void ComonLevelUp(Player player, int expId, int level) {
 		try {
 			Object[] array = new Object[] {
-					LoggerType
-							.splice(GameLogAssistant
-							.buildLogCYPrefix(player, LoggerType.commonlevelup.name(), LoggerType.commonlevelup.version, "C1312"))
+					GameLogAssistant
+							.buildLogCYPrefix(player, LoggerType.commonlevelup.name(), LoggerType.commonlevelup.version, "C1312")
 					,expId, level};
 			LoggerType.commonlevelup.logger.info(LoggerType.splice(array));
 			GameSSLogger.getInstance().logcommonlevelup(player, expId, level);

@@ -340,7 +340,7 @@ public class GameClientManager {
 	 * @param logoutType
 	 */
 	public void logoutAll(LogoutType logoutType) {
-		log.info("All GameClient[{}]start logout," + logoutType);
+		log.info("All GameClient[{}] start logout, type={}", clients.size(), logoutType);
 		for (GameClient gameClient : clients.values()) {
 			logout(gameClient, logoutType);
 		}

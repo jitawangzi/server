@@ -61,14 +61,7 @@ public class GmResult {
 			r.summary = "failed";
 		} else {
 			String masked = cn.game.util.log.LogContext.maskSensitiveText(summary);
-			if (masked.length() > MAX_FAIL_SUMMARY_CHARS) {
-				int cut = MAX_FAIL_SUMMARY_CHARS;
-				if (Character.isHighSurrogate(masked.charAt(cut - 1))) {
-					cut--;
-				}
-				masked = cn.game.util.log.LogContext.maskTrailingTruncatedUrlUserinfo(masked.substring(0, cut)) + "...";
-			}
-			r.summary = masked;
+			r.summary = cn.game.util.log.LogContext.truncateSafely(masked, MAX_FAIL_SUMMARY_CHARS, "...", true);
 		}
 		return r;
 	}

@@ -16,21 +16,23 @@ public class EventLoopHealthChecker {
                 long start = System.currentTimeMillis();
                 
                 vertx.runOnContext(v -> {
-                    long delay = System.currentTimeMillis() - start;
-                    if (delay > 100) {
-                    	LOGGER.warn("EventLoop-{} 响应延迟: {}ms", index, delay);
-                        
-                        // 检查是否有同步 RPC 调用
-                        Thread.getAllStackTraces().forEach((thread, stack) -> {
-                            if (thread.getName().contains("eventloop-thread-" + index)) {
-                                for (StackTraceElement element : stack) {
-                                    if (element.getClassName().contains("RpcClient") &&
-                                        element.getMethodName().contains("handleSyncCall")) {
-                                    	LOGGER.error("发现 EventLoop 上的同步 RPC 调用！");
+                    try (cn.game.util.log.LogContext.Scope logScope = cn.game.util.log.LogContext.emptySnapshot().attach()) {
+                        long delay = System.currentTimeMillis() - start;
+                        if (delay > 100) {
+                        	LOGGER.warn("EventLoop-{} 响应延迟: {}ms", index, delay);
+                            
+                            // 检查是否有同步 RPC 调用
+                            Thread.getAllStackTraces().forEach((thread, stack) -> {
+                                if (thread.getName().contains("eventloop-thread-" + index)) {
+                                    for (StackTraceElement element : stack) {
+                                        if (element.getClassName().contains("RpcClient") &&
+                                            element.getMethodName().contains("handleSyncCall")) {
+                                        	LOGGER.error("发现 EventLoop 上的同步 RPC 调用！");
+                                        }
                                     }
                                 }
-                            }
-                        });
+                            });
+                        }
                     }
                 });
             }

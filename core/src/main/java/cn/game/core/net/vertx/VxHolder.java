@@ -651,7 +651,7 @@ public class VxHolder {
 	}
 
 	public static <T> Future<T> toVertxFuture(CompletionStage<T> future) {
-		return Future.fromCompletionStage(future);
+		return cn.game.core.util.VertxFutureConverter.<T>completionStageConverter().apply(future);
 	}
 
 	/** 

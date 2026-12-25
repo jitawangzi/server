@@ -45,13 +45,17 @@ public class GameLogAssistant extends DeprecatedLogger {
 	 * 账号id，角色id，角色等级，班级id，设备唯一标识
 	 */
 	static Object[] buildLogCYPrefix(Player player, String logName, String logVersion, String stepNum) {
-		Account account = player.getAccount();
+		Account account = player != null ? player.getAccount() : null;
+		cn.game.games.cache.entity.PlayerData data = player != null ? player.getData() : null;
 
-		return new Object[] { getCurrentTimeLogText(), Config.APP_KEY, account.version != null ? account.version : "null", logName, logVersion, stepNum,
-				ServerContext.getInstance().getServerId(), account.adChannel != null ? account.adChannel : "null",
-				player.getAccount().accountId != null ? player.getAccount().accountId : "null",
-				player.getPlayerId(), player.getLevel(), player.getGuildId(),
-				player.getData().getDeviceId() != null ? player.getData().getDeviceId() : "null" };
+		return new Object[] { getCurrentTimeLogText(), Config.APP_KEY,
+				(account != null && account.version != null) ? account.version : "null", logName, logVersion, stepNum,
+				ServerContext.getInstance().getServerId(),
+				(account != null && account.adChannel != null) ? account.adChannel : "null",
+				(account != null && account.accountId != null) ? account.accountId : "null",
+				player != null ? player.getPlayerId() : 0L, player != null ? player.getLevel() : 0,
+				player != null ? player.getGuildId() : 0L,
+				(data != null && data.getDeviceId() != null) ? data.getDeviceId() : "null" };
 	}
 	/**
 	 * 构造畅游日志前缀

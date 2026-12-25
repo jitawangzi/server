@@ -53,7 +53,17 @@ public class VxContextRegistry {
 	 * @param context 该Verticle的event loop context
 	 */
 	public void registerContext(int index, Context context) {
-		contexts[index] = context;
+		Context[] arr = this.contexts;
+		if (arr == null) {
+			throw new IllegalStateException("VxContextRegistry not initialized before registerContext");
+		}
+		if (context == null) {
+			throw new IllegalArgumentException("context must not be null");
+		}
+		if (index < 0 || index >= arr.length) {
+			throw new IndexOutOfBoundsException("Context index out of range: " + index + ", capacity=" + arr.length);
+		}
+		arr[index] = context;
 		log.debug("Registered context for index={}, thread={}", index, Thread.currentThread().getName());
 	}
 
@@ -75,7 +85,13 @@ public class VxContextRegistry {
 		// 当 objectId == 0 时，直接在“当前线程”执行。
 		// 需要注意， 如果是服务器之间的消息通讯产生的任务，可能导致分配到一个context中。
 		if (objectId == 0) {
-			task.run();
+			try {
+				task.run();
+			} catch (Throwable e) {
+				log.error("Context task failed for objectId=0: {}\n{}",
+						cn.game.util.log.LogContext.maskSensitiveText(e.getMessage()),
+						cn.game.util.log.LogContext.formatMaskedThrowable(e));
+			}
 			return;
 		}
 		// 否则，正常走 (id % n) → Context 逻辑

@@ -61,44 +61,44 @@ public class DataServer {
 				log.error("发送Data服务器启动失败邮件异常", e1);
 			}
 			log.error("Data服务器启动失败", e);
+			shutdownResources();
+			System.exit(1);
+		}
+
+		Runtime.getRuntime().addShutdownHook(new Thread(DataServer::shutdownResources, "data-server-shutdown"));
+		logger().info("数据服启动成功");
+//		testDB();
+
+	}
+
+	private static final java.util.concurrent.atomic.AtomicBoolean shuttingDown = new java.util.concurrent.atomic.AtomicBoolean(false);
+
+	private static void shutdownResources() {
+		if (!shuttingDown.compareAndSet(false, true)) {
+			return;
+		}
+		try {
+			cn.game.util.log.Log4j2ApolloLoader.prepareShutdown();
+		} catch (Throwable ignored) {
+		}
+		try {
+			cn.game.core.task.TaskManager.getInstance().shutdown(5L);
+		} catch (Throwable ignored) {
+		}
+		try {
+			SpringContextLoader.close();
+		} catch (Throwable closeErr) {
+			logger().error("Data服务器关闭Spring异常", closeErr);
+		} finally {
 			try {
-				cn.game.util.log.Log4j2ApolloLoader.prepareShutdown();
+				cn.game.util.HttpHelp.shutdown();
 			} catch (Throwable ignored) {
 			}
 			try {
 				org.apache.logging.log4j.LogManager.shutdown();
 			} catch (Throwable ignored) {
 			}
-			System.exit(1);
 		}
-
-		Runtime.getRuntime().addShutdownHook(new Thread(() -> {
-			try {
-				cn.game.util.log.Log4j2ApolloLoader.prepareShutdown();
-			} catch (Throwable ignored) {
-			}
-			try {
-				cn.game.core.task.TaskManager.getInstance().shutdown(5L);
-			} catch (Throwable ignored) {
-			}
-			try {
-				SpringContextLoader.close();
-			} catch (Throwable closeErr) {
-				logger().error("Data服务器关闭Spring异常", closeErr);
-			} finally {
-				try {
-					cn.game.util.HttpHelp.shutdown();
-				} catch (Throwable ignored) {
-				}
-				try {
-					org.apache.logging.log4j.LogManager.shutdown();
-				} catch (Throwable ignored) {
-				}
-			}
-		}, "data-server-shutdown"));
-		logger().info("数据服启动成功");
-//		testDB();
-
 	}
 
 	public static void testDB() {
