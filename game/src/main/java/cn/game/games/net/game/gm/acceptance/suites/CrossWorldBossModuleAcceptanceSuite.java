@@ -475,9 +475,8 @@ public class CrossWorldBossModuleAcceptanceSuite implements ModuleAcceptanceSuit
 				ServerHelper.getCrossActivityProxy(existingUid);
 				return existingUid;
 			} catch (CrossActivityRouteMissingException e) {
-				log.warn("沙盒跨服世界Boss路由已失效，清理旧目录并重建: activityId={}, oldUid={}", activityId, existingUid, e);
-				RedisCrossActivityDirectory.getInstance()
-						.removeIfMatch(activityId, DefaultActivityScopeResolver.SANDBOX_SCOPE_KEY, existingUid);
+				log.warn("沙盒跨服世界Boss路由已失效，清理旧目录与本地/Redis路由缓存并重建: activityId={}, oldUid={}", activityId, existingUid, e);
+				cleanupDeadSandboxRoute(activityId, existingUid);
 			}
 		}
 		CrossActivityCreateResult createRes = ServerHelper.getCrossActivityBalanceProxy()
@@ -488,6 +487,26 @@ public class CrossWorldBossModuleAcceptanceSuite implements ModuleAcceptanceSuit
 					+ ", msg=" + (createRes != null ? createRes.getErrorMsg() : "null"), false);
 		}
 		return createRes.getActivityUid();
+	}
+
+	/**
+	 * 清理失效沙盒目录与本地/Redis路由缓存（与跨服宗门争霸/跨服矿战保持一致，防止重复运行残留孤儿路由键）
+	 */
+	private void cleanupDeadSandboxRoute(int activityId, long uid) {
+		if (uid <= 0L) {
+			return;
+		}
+		RedisCrossActivityDirectory.getInstance()
+				.removeIfMatch(activityId, DefaultActivityScopeResolver.SANDBOX_SCOPE_KEY, uid);
+		var idManager = cn.game.core.cache.id.IdCache.getManager(cn.game.core.cache.id.DistributedObjectType.CROSS_ACTIVITY);
+		if (idManager != null) {
+			idManager.clearServerId(uid);
+			idManager.invalidateServerId(uid);
+		}
+		if (cn.game.util.RedisUtil.getRedis() != null) {
+			cn.game.util.RedisUtil.delete(cn.game.core.cache.id.IdCache.generateRedisKey(
+					cn.game.core.cache.id.DistributedObjectType.CROSS_ACTIVITY, uid));
+		}
 	}
 
 	/**

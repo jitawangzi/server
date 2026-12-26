@@ -125,6 +125,8 @@ public class SandboxExecutionGuard {
     private static final Set<Long> SANDBOX_GUILD_IDS = ConcurrentHashMap.newKeySet();
     /** 按沙盒玩家维度索引其关联的沙盒公会 ID，在释放沙盒玩家时同步回收防内存泄漏 */
     private static final java.util.Map<Long, Set<Long>> SANDBOX_PLAYER_GUILDS = new ConcurrentHashMap<>();
+    /** 沙盒公会 ID -> 归属沙盒玩家 ID 反向索引，确保 unregisterSandboxGuild 同步回收 SANDBOX_PLAYER_GUILDS */
+    private static final java.util.Map<Long, Long> SANDBOX_GUILD_OWNER = new ConcurrentHashMap<>();
     /** 跨服活动沙盒专用 scopeKey 固定清单（与自动化验收套件隔离战区一致） */
     private static final Set<String> SANDBOX_ACTIVITY_SCOPE_KEYS = Set.of("group_9999", "group_9998", "group_9997");
     /** 记录沙盒跨服活动实例 UID，确保 deleteByPrimaryKey(activityUid) 异步/跨服线程也能精准旁路 */
@@ -134,7 +136,7 @@ public class SandboxExecutionGuard {
 
     private static boolean isGuildMapper(Class<?> mapperClass) {
         if (mapperClass == null) {
-            return true;
+            return false;
         }
         String simpleName = mapperClass.getSimpleName();
         return simpleName.contains("Guild") || simpleName.contains("Union");
@@ -142,7 +144,7 @@ public class SandboxExecutionGuard {
 
     private static boolean isActivityMapper(Class<?> mapperClass) {
         if (mapperClass == null) {
-            return true;
+            return false;
         }
         return mapperClass.getSimpleName().contains("Activity");
     }
@@ -172,12 +174,13 @@ public class SandboxExecutionGuard {
         }
         SANDBOX_GUILD_IDS.add(guildId);
         if (sandboxPlayerId > 0L) {
+            SANDBOX_GUILD_OWNER.put(guildId, sandboxPlayerId);
             SANDBOX_PLAYER_GUILDS.computeIfAbsent(sandboxPlayerId, ignored -> ConcurrentHashMap.newKeySet()).add(guildId);
         }
     }
 
     /**
-     * 注销已解散的跨服沙盒公会 ID，防止内存长期滞留。
+     * 注销已解散的跨服沙盒公会 ID，并同步清理归属玩家索引防止内存长期滞留。
      *
      * @param guildId 已解散的公会 ID
      */
@@ -186,6 +189,16 @@ public class SandboxExecutionGuard {
             return;
         }
         SANDBOX_GUILD_IDS.remove(guildId);
+        Long ownerPid = SANDBOX_GUILD_OWNER.remove(guildId);
+        if (ownerPid != null) {
+            Set<Long> owned = SANDBOX_PLAYER_GUILDS.get(ownerPid);
+            if (owned != null) {
+                owned.remove(guildId);
+                if (owned.isEmpty()) {
+                    SANDBOX_PLAYER_GUILDS.remove(ownerPid, owned);
+                }
+            }
+        }
     }
 
     /**
@@ -224,12 +237,17 @@ public class SandboxExecutionGuard {
         Set<Long> ownedGuildIds = SANDBOX_PLAYER_GUILDS.remove(sandboxPlayerId);
         if (ownedGuildIds != null && !ownedGuildIds.isEmpty()) {
             SANDBOX_GUILD_IDS.removeAll(ownedGuildIds);
+            for (Long gid : ownedGuildIds) {
+                if (gid != null) {
+                    SANDBOX_GUILD_OWNER.remove(gid);
+                }
+            }
         }
         if (player != null) {
             try {
                 cn.game.games.net.game.module.guild.GuildModule guildModule = player.getGuildModule();
                 if (guildModule != null && guildModule.getGuildId() > 0L) {
-                    SANDBOX_GUILD_IDS.remove(guildModule.getGuildId());
+                    unregisterSandboxGuild(guildModule.getGuildId());
                 }
             } catch (Throwable t) {
                 cn.game.core.guard.ArchitectureInvariantError invariant =
@@ -294,9 +312,12 @@ public class SandboxExecutionGuard {
             if (gd.getId() > 0 && SANDBOX_GUILD_IDS.contains(gd.getId())) {
                 return true;
             }
-            if (gd.getName() != null && gd.getName().startsWith("沙盒")) {
-                Long currentPid = cn.game.core.guard.MailboxExecutionScope.currentEntityId();
-                long ownerPid = currentPid != null && PlayerSaveCoordinator.isSandboxPlayerId(currentPid) ? currentPid : 0L;
+            // 仅在当前线程确属沙盒玩家作用域或沙盒静音态时才允许按"沙盒"前缀兜底登记，杜绝真实公会同名误杀与 ownerPid=0 泄漏
+            Long currentPid = cn.game.core.guard.MailboxExecutionScope.currentEntityId();
+            boolean inSandboxPlayerContext = currentPid != null && PlayerSaveCoordinator.isSandboxPlayerId(currentPid);
+            if (gd.getName() != null && gd.getName().startsWith("沙盒")
+                    && (inSandboxPlayerContext || isSandboxThreadMuted())) {
+                long ownerPid = inSandboxPlayerContext ? currentPid : 0L;
                 recordSandboxGuild(ownerPid, gd.getId());
                 return true;
             }
@@ -308,29 +329,52 @@ public class SandboxExecutionGuard {
                 return false;
             }
             try {
+                boolean hasSandbox = false;
+                boolean hasRealDbEntity = false;
                 if (arg instanceof Iterable<?> iterable) {
                     for (Object item : iterable) {
-                        if (isSandboxEntity(mapperClass, item, depth + 1, seen)) {
-                            return true;
+                        boolean itemSandbox = isSandboxEntity(mapperClass, item, depth + 1, seen);
+                        if (itemSandbox) {
+                            hasSandbox = true;
+                        } else if (item instanceof cn.game.games.cache.base.DbEntity) {
+                            hasRealDbEntity = true;
+                        }
+                        if (hasSandbox && hasRealDbEntity) {
+                            throw new IllegalStateException("禁止在单次批量 DAO 写入中混入沙盒实体与真实玩家实体 mapper="
+                                    + (mapperClass != null ? mapperClass.getSimpleName() : "unknown"));
                         }
                     }
-                    return false;
+                    return hasSandbox;
                 }
                 if (arg instanceof Object[] arr) {
                     for (Object item : arr) {
-                        if (isSandboxEntity(mapperClass, item, depth + 1, seen)) {
-                            return true;
+                        boolean itemSandbox = isSandboxEntity(mapperClass, item, depth + 1, seen);
+                        if (itemSandbox) {
+                            hasSandbox = true;
+                        } else if (item instanceof cn.game.games.cache.base.DbEntity) {
+                            hasRealDbEntity = true;
+                        }
+                        if (hasSandbox && hasRealDbEntity) {
+                            throw new IllegalStateException("禁止在单次批量 DAO 写入中混入沙盒实体与真实玩家实体 mapper="
+                                    + (mapperClass != null ? mapperClass.getSimpleName() : "unknown"));
                         }
                     }
-                    return false;
+                    return hasSandbox;
                 }
                 java.util.Map<?, ?> map = (java.util.Map<?, ?>) arg;
                 for (Object val : map.values()) {
-                    if (isSandboxEntity(mapperClass, val, depth + 1, seen)) {
-                        return true;
+                    boolean itemSandbox = isSandboxEntity(mapperClass, val, depth + 1, seen);
+                    if (itemSandbox) {
+                        hasSandbox = true;
+                    } else if (val instanceof cn.game.games.cache.base.DbEntity) {
+                        hasRealDbEntity = true;
+                    }
+                    if (hasSandbox && hasRealDbEntity) {
+                        throw new IllegalStateException("禁止在单次批量 DAO 写入中混入沙盒实体与真实玩家实体 mapper="
+                                + (mapperClass != null ? mapperClass.getSimpleName() : "unknown"));
                     }
                 }
-                return false;
+                return hasSandbox;
             } finally {
                 seen.remove(arg);
             }

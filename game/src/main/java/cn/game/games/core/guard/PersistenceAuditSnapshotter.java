@@ -608,7 +608,61 @@ public final class PersistenceAuditSnapshotter {
 		if (snap instanceof Character c) {
 			return "C:" + c;
 		}
+		if (snap instanceof Map<?, ?> map) {
+			StringBuilder sb = new StringBuilder("M:{");
+			for (Map.Entry<?, ?> entry : map.entrySet()) {
+				sb.append(formatTypedSetKey(entry.getKey())).append("=>").append(formatTypedSetKey(entry.getValue())).append(';');
+			}
+			sb.append('}');
+			return sb.toString();
+		}
+		if (snap instanceof List<?> list) {
+			StringBuilder sb = new StringBuilder("L:[");
+			for (Object elem : list) {
+				sb.append(formatTypedSetKey(elem)).append(',');
+			}
+			sb.append(']');
+			return sb.toString();
+		}
 		return "O:" + snap.getClass().getName() + ":" + snap;
+	}
+
+	/**
+	 * 对已规范化的快照树（null/String/Number/Boolean/Map/List 等）按显式类型标签递归混合 FNV-1a 摘要，
+	 * 彻底杜绝截断尾部中 {@code Long(1)} vs {@code "1"}、{@code null} vs {@code "null"}、{@code true} vs {@code "true"} 碰撞。
+	 */
+	private static long mixCanonicalDigest(long hash, Object snap) {
+		if (snap == null) {
+			return mixDigest(hash, "<null>");
+		}
+		if (snap instanceof String s) {
+			return mixDigest(mixDigest(hash, "S"), s);
+		}
+		if (snap instanceof Number n) {
+			return mixDigest(mixDigest(mixDigest(hash, "N"), n.getClass().getSimpleName()), String.valueOf(n));
+		}
+		if (snap instanceof Boolean b) {
+			return mixDigest(hash, b ? "B:1" : "B:0");
+		}
+		if (snap instanceof Character c) {
+			return mixLong(mixDigest(hash, "C"), c);
+		}
+		if (snap instanceof Map<?, ?> map) {
+			long h = mixLong(mixDigest(hash, "M"), map.size());
+			for (Map.Entry<?, ?> entry : map.entrySet()) {
+				h = mixCanonicalDigest(h, entry.getKey());
+				h = mixCanonicalDigest(h, entry.getValue());
+			}
+			return mixDigest(h, "/M");
+		}
+		if (snap instanceof List<?> list) {
+			long h = mixLong(mixDigest(hash, "L"), list.size());
+			for (Object elem : list) {
+				h = mixCanonicalDigest(h, elem);
+			}
+			return mixDigest(h, "/L");
+		}
+		return mixDigest(mixDigest(mixDigest(hash, "O"), snap.getClass().getName()), String.valueOf(snap));
 	}
 
 	private static List<Object> convertCollection(Collection<?> collection, int depth, IdentityHashMap<Object, Boolean> activeAncestors) {
@@ -619,7 +673,7 @@ public final class PersistenceAuditSnapshotter {
 		for (Object item : collection) {
 			if (count < MAX_ELEMENTS) {
 				Object snap = toDeterministicSnapshot(item, depth + 1, activeAncestors);
-				digest = mixDigest(digest, String.valueOf(snap));
+				digest = mixCanonicalDigest(digest, snap);
 				result.add(snap);
 			} else {
 				// 尾部截断区间改走无分配流式 FNV-1a 摘要，避免大容器全量构造临时快照树与 String
@@ -856,9 +910,9 @@ public final class PersistenceAuditSnapshotter {
 		if (activeAncestors.containsKey(value)) {
 			return mixDigest(hash, "<circular:" + value.getClass().getSimpleName() + ">");
 		}
-		// 无序容器（Map/Set）尾部复用规范快照以严格保持跨 CBOR 往返排序确定性
+		// 无序容器（Map/Set）尾部复用规范快照并按递归类型标签混合摘要，严格保持跨 CBOR 往返排序确定性且杜绝类型碰撞
 		if (value instanceof Map<?, ?> || value instanceof Set<?>) {
-			return mixDigest(hash, String.valueOf(toDeterministicSnapshot(value, depth, activeAncestors)));
+			return mixCanonicalDigest(hash, toDeterministicSnapshot(value, depth, activeAncestors));
 		}
 		activeAncestors.put(value, Boolean.TRUE);
 		try {
@@ -879,7 +933,7 @@ public final class PersistenceAuditSnapshotter {
 				return h;
 			}
 			if (value instanceof io.vertx.core.json.JsonObject jsonObj) {
-				return mixDigest(h, formatTypedSetKey(convertMap(jsonObj.getMap(), depth, activeAncestors)));
+				return mixCanonicalDigest(h, convertMap(jsonObj.getMap(), depth, activeAncestors));
 			}
 			if (value instanceof io.vertx.core.json.JsonArray jsonArr) {
 				return mixObjectDigest(h, jsonArr.getList(), depth + 1, activeAncestors);
@@ -1000,7 +1054,7 @@ public final class PersistenceAuditSnapshotter {
 					}
 				}
 				digest = mixDigest(digest, snapshotKey);
-				digest = mixDigest(digest, formatTypedSetKey(fieldSnap));
+				digest = mixCanonicalDigest(digest, fieldSnap);
 				if (fieldCount < MAX_ELEMENTS) {
 					result.put(snapshotKey, fieldSnap);
 				} else {

@@ -2461,6 +2461,137 @@ public class ArchitectureGuardSuiteTest {
 			log.warn("写入临时基线文件失败", e);
 			Assertions.fail("写入临时基线文件失败", e);
 		}
+
+		// Round 23: 多参三元栈回退(needed>=2)、cn/game/util 跨模块静态工厂、局部变量 Collector/Supplier、collectingAndThen 与 3 参 Stream.collect
+		Map<String, byte[]> r23 = new LinkedHashMap<>();
+		ClassDesc r23UtilFactory = ClassDesc.of("cn.game.util.sample.R23UtilMapFactory");
+		r23.put("cn/game/util/sample/R23UtilMapFactory", CF.build(r23UtilFactory, cb -> {
+			cb.withFlags(ClassFile.ACC_PUBLIC);
+			cb.withSuperclass(objectDesc);
+			cb.withMethodBody("createMap", MethodTypeDesc.of(mapDesc),
+					ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC, code -> code
+							.new_(hashMapDesc).dup()
+							.invokespecial(hashMapDesc, "<init>", MethodTypeDesc.of(ConstantDescs.CD_void))
+							.areturn());
+		}));
+		ClassDesc r23Mgr = ClassDesc.of("cn.game.games.net.game.manager.sample.R23ScannerRegressionManager");
+		ClassDesc biConsumerDesc = ClassDesc.of("java.util.function.BiConsumer");
+		ClassDesc functionDesc = ClassDesc.of("java.util.function.Function");
+		r23.put("cn/game/games/net/game/manager/sample/R23ScannerRegressionManager", CF.build(r23Mgr, cb -> {
+			cb.withFlags(ClassFile.ACC_PUBLIC);
+			cb.withSuperclass(objectDesc);
+			cb.withField("multiArgTernary", mapDesc, ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+			cb.withField("utilFactoryMap", mapDesc, ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+			cb.withField("localCollectorList", listDesc, ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+			cb.withField("collectingAndThenList", listDesc, ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+			cb.withField("threeArgCollectMap", mapDesc, ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+			cb.withField("localSupplierMap", mapDesc, ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+			cb.withMethodBody("getInstance", MethodTypeDesc.of(r23Mgr),
+					ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC, code -> code.aconst_null().areturn());
+			cb.withMethodBody("fmt", MethodTypeDesc.of(stringDesc, stringDesc, stringDesc),
+					ClassFile.ACC_PRIVATE | ClassFile.ACC_STATIC, code -> code.aload(0).areturn());
+			cb.withMethodBody("<init>", MethodTypeDesc.of(ConstantDescs.CD_void, ConstantDescs.CD_boolean),
+					ClassFile.ACC_PUBLIC, code -> {
+						code.aload(0).invokespecial(objectDesc, "<init>", MethodTypeDesc.of(ConstantDescs.CD_void));
+						java.lang.constant.DirectMethodHandleDesc metafactory = java.lang.constant.MethodHandleDesc.ofMethod(
+								java.lang.constant.DirectMethodHandleDesc.Kind.STATIC,
+								ClassDesc.of("java.lang.invoke.LambdaMetafactory"),
+								"metafactory",
+								MethodTypeDesc.of(
+										ClassDesc.of("java.lang.invoke.CallSite"),
+										ClassDesc.of("java.lang.invoke.MethodHandles$Lookup"),
+										stringDesc,
+										ClassDesc.of("java.lang.invoke.MethodType"),
+										ClassDesc.of("java.lang.invoke.MethodType"),
+										ClassDesc.of("java.lang.invoke.MethodHandle"),
+										ClassDesc.of("java.lang.invoke.MethodType")));
+						java.lang.constant.DirectMethodHandleDesc hashMapCtor = java.lang.constant.MethodHandleDesc.ofConstructor(hashMapDesc);
+						java.lang.constant.DynamicCallSiteDesc supplierCallSite = java.lang.constant.DynamicCallSiteDesc.of(
+								metafactory,
+								"get",
+								MethodTypeDesc.of(supplierDesc),
+								MethodTypeDesc.of(objectDesc),
+								hashMapCtor,
+								MethodTypeDesc.of(hashMapDesc));
+						// 1. Objects.requireNonNull(new HashMap<>(), fmt("x", flag ? "a" : "b")) — needed==2 处含三元合流点
+						java.lang.classfile.Label falseLbl = code.newLabel();
+						java.lang.classfile.Label endLbl = code.newLabel();
+						code.aload(0)
+								.new_(hashMapDesc).dup().invokespecial(hashMapDesc, "<init>", MethodTypeDesc.of(ConstantDescs.CD_void))
+								.ldc("x")
+								.iload(1).ifeq(falseLbl).ldc("a").goto_(endLbl)
+								.labelBinding(falseLbl).ldc("b")
+								.labelBinding(endLbl)
+								.invokestatic(r23Mgr, "fmt", MethodTypeDesc.of(stringDesc, stringDesc, stringDesc))
+								.invokestatic(objectsDesc, "requireNonNull",
+										MethodTypeDesc.of(objectDesc, objectDesc, stringDesc))
+								.checkcast(mapDesc)
+								.putfield(r23Mgr, "multiArgTernary", mapDesc);
+						// 2. 跨模块 cn/game/util 静态工厂
+						code.aload(0)
+								.invokestatic(r23UtilFactory, "createMap", MethodTypeDesc.of(mapDesc))
+								.putfield(r23Mgr, "utilFactoryMap", mapDesc);
+						// 3. 局部变量 Collector 中转
+						code.invokestatic(collectorsDesc, "toList", MethodTypeDesc.of(collectorDesc))
+								.astore(2)
+								.aload(0)
+								.invokestatic(streamDesc, "empty", MethodTypeDesc.of(streamDesc))
+								.aload(2)
+								.invokeinterface(streamDesc, "collect", MethodTypeDesc.of(objectDesc, collectorDesc))
+								.checkcast(listDesc)
+								.putfield(r23Mgr, "localCollectorList", listDesc);
+						// 4. Collectors.collectingAndThen(Collectors.toList(), Function.identity())
+						code.aload(0)
+								.invokestatic(streamDesc, "empty", MethodTypeDesc.of(streamDesc))
+								.invokestatic(collectorsDesc, "toList", MethodTypeDesc.of(collectorDesc))
+								.invokestatic(functionDesc, "identity", MethodTypeDesc.of(functionDesc))
+								.invokestatic(collectorsDesc, "collectingAndThen",
+										MethodTypeDesc.of(collectorDesc, collectorDesc, functionDesc))
+								.invokeinterface(streamDesc, "collect", MethodTypeDesc.of(objectDesc, collectorDesc))
+								.checkcast(listDesc)
+								.putfield(r23Mgr, "collectingAndThenList", listDesc);
+						// 5. 3 参 Stream.collect(HashMap::new, null, null)
+						code.aload(0)
+								.invokestatic(streamDesc, "empty", MethodTypeDesc.of(streamDesc))
+								.invokedynamic(supplierCallSite)
+								.aconst_null()
+								.aconst_null()
+								.invokeinterface(streamDesc, "collect",
+										MethodTypeDesc.of(objectDesc, supplierDesc, biConsumerDesc, biConsumerDesc))
+								.checkcast(mapDesc)
+								.putfield(r23Mgr, "threeArgCollectMap", mapDesc);
+						// 6. 局部变量 Supplier 中转至 requireNonNullElseGet
+						code.invokedynamic(supplierCallSite)
+								.astore(3)
+								.aload(0)
+								.aconst_null()
+								.aload(3)
+								.invokestatic(objectsDesc, "requireNonNullElseGet",
+										MethodTypeDesc.of(objectDesc, objectDesc, supplierDesc))
+								.checkcast(mapDesc)
+								.putfield(r23Mgr, "localSupplierMap", mapDesc);
+						code.return_();
+					});
+		}));
+		List<ArchViolation> r23Violations = ArchitectureBytecodeScanner.scanInMemory(r23, Map.of());
+		Assertions.assertTrue(hasRuleMemberTarget(r23Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+				"cn.game.games.net.game.manager.sample.R23ScannerRegressionManager", "multiArgTernary:", "FINAL_MUTABLE_UNSAFE_CONTAINER"),
+				"多参内嵌三元表达式 fmt(\"x\", flag ? \"a\" : \"b\") 必须按 needed>=2 栈回退命中 ARCH_STATELESS_SINGLETON");
+		Assertions.assertTrue(hasRuleMemberTarget(r23Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+				"cn.game.games.net.game.manager.sample.R23ScannerRegressionManager", "utilFactoryMap:", "FINAL_MUTABLE_UNSAFE_CONTAINER"),
+				"cn/game/util 跨模块静态工厂返回 new HashMap<>() 必须命中 ARCH_STATELESS_SINGLETON");
+		Assertions.assertTrue(hasRuleMemberTarget(r23Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+				"cn.game.games.net.game.manager.sample.R23ScannerRegressionManager", "localCollectorList:", "FINAL_MUTABLE_UNSAFE_CONTAINER"),
+				"局部变量中转的 Collectors.toList() 必须命中 ARCH_STATELESS_SINGLETON");
+		Assertions.assertTrue(hasRuleMemberTarget(r23Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+				"cn.game.games.net.game.manager.sample.R23ScannerRegressionManager", "collectingAndThenList:", "FINAL_MUTABLE_UNSAFE_CONTAINER"),
+				"Collectors.collectingAndThen(Collectors.toList(), ...) 必须命中 ARCH_STATELESS_SINGLETON");
+		Assertions.assertTrue(hasRuleMemberTarget(r23Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+				"cn.game.games.net.game.manager.sample.R23ScannerRegressionManager", "threeArgCollectMap:", "FINAL_MUTABLE_UNSAFE_CONTAINER"),
+				"3 参 Stream.collect(HashMap::new, ...) 必须命中 ARCH_STATELESS_SINGLETON");
+		Assertions.assertTrue(hasRuleMemberTarget(r23Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+				"cn.game.games.net.game.manager.sample.R23ScannerRegressionManager", "localSupplierMap:", "FINAL_MUTABLE_UNSAFE_CONTAINER"),
+				"局部变量中转的 HashMap::new Supplier 传入 requireNonNullElseGet 必须命中 ARCH_STATELESS_SINGLETON");
 	}
 
 	private static boolean hasRuleMemberTarget(

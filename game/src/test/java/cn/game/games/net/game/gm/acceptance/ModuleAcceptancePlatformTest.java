@@ -473,9 +473,19 @@ public class ModuleAcceptancePlatformTest {
         cn.game.games.cache.entity.GuildData dummyGuildData = new cn.game.games.cache.entity.GuildData();
         dummyGuildData.setId(889999999L);
         dummyGuildData.setName("沙盒测试旁路");
-        Assertions.assertTrue(SandboxExecutionGuard.shouldBypassDaoMethod("insert", dummyGuildData));
-        Assertions.assertTrue(SandboxExecutionGuard.shouldBypassDaoMethod("deleteByPrimaryKey", 889999999L),
-                "已登记在 SANDBOX_GUILD_IDS 中的沙盒公会主键按 Long 执行 deleteByPrimaryKey 必须被旁路");
+        try {
+            cn.game.core.guard.MailboxExecutionScope.runWithEntity(PlayerSaveCoordinator.SANDBOX_PLAYER_ID_MIN + 1L, () -> {
+                Assertions.assertTrue(SandboxExecutionGuard.shouldBypassDaoMethod(
+                        cn.game.games.net.data.mapper.GuildDataMapper.class, "insert", dummyGuildData));
+            });
+            Assertions.assertTrue(SandboxExecutionGuard.shouldBypassDaoMethod(
+                            cn.game.games.net.data.mapper.GuildDataMapper.class, "deleteByPrimaryKey", 889999999L),
+                    "已登记在 SANDBOX_GUILD_IDS 中的沙盒公会主键按 GuildDataMapper 执行 deleteByPrimaryKey 必须被旁路");
+            Assertions.assertFalse(SandboxExecutionGuard.shouldBypassDaoMethod((Class<?>) null, "deleteByPrimaryKey", 889999999L),
+                    "未传 Mapper 类型时不得因沙盒公会主键发生跨表数值碰撞误拦");
+        } finally {
+            SandboxExecutionGuard.unregisterSandboxGuild(889999999L);
+        }
     }
 
     /**

@@ -85,7 +85,7 @@ public class DAO {
 	 * @param blockingCode 
 	 * @return 执行结果（沙盒静音上下文下旁路返回 null）
 	 */
-	public static <T> T executeSync(Callable<T> blockingCode) {
+	public static <T> @Nullable T executeSync(Callable<T> blockingCode) {
 		if (cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted()) {
 			log.warn("DAO.executeSync(Callable) 命中沙盒静音上下文，已旁路跳过真实数据库调用");
 			return null;

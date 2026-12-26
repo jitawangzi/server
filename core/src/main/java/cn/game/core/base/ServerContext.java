@@ -332,7 +332,10 @@ public class ServerContext {
 			String pid = runtimeName.split("@")[0];
 			attacher.attachAndLoad(pid, agentPath);
 			if (!HotUpdateInstrumentationBridge.syncAfterDynamicAttach()) {
-				HotUpdateRuntimeState.markAgentmainActive(HotUpdateInstrumentationBridge.PRIMARY_AGENT_CLASS, System.currentTimeMillis());
+				String err = "Dynamic attach finished but Instrumentation probe returned absent";
+				HotUpdateRuntimeState.markAttachFailed(err);
+				log.warn("受控动态 Attach 后未能探测到有效 Instrumentation，已标记为 ATTACH_FAILED, pid={}", pid);
+				return HotUpdateRuntimeState.getStatus();
 			}
 			log.info("受控动态 Attach 热更新代理成功, pid={}, mode={}, agent={}",
 					pid, HotUpdateRuntimeState.getAttachMode(), HotUpdateRuntimeState.getAgentClassName());

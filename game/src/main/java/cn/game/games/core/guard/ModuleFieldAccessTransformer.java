@@ -230,6 +230,8 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 					installOtherFailureClasses.add(className);
 				}
 			}
+			// 向热更新桥接上报单类转换失败，避免抓包恢复 retransform / redefine 因返回 null 而误判恢复成功
+			cn.game.core.hotupdate.HotUpdateInstrumentationBridge.reportGuardTransformFailure(className);
 			// 单类解析或织入异常仅记录告警并跳过，防止阻塞其他模块或 JVM 类加载
 			log.warn("字节码守卫转换类失败，已跳过 class={}", className, t);
 			return null;

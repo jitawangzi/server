@@ -3897,9 +3897,158 @@ public class RuntimeArchitectureGuardTest {
 						cn.game.core.hotupdate.HotUpdateInstrumentationBridge.getFailedRecoveryClasses()
 								.contains(GuardProbeModule.class.getName()),
 						"连续恢复失败的类名必须登记至 getFailedRecoveryClasses() 供健康检查诊断");
+
+				// Round 23 P1-#1: 模拟 ModuleFieldAccessTransformer 吞异常返回 null 时，恢复 retransformClasses 与 redefineClasses 均不得误判成功
+				cn.game.core.hotupdate.HotUpdateInstrumentationBridge.clearFailedRecoveryClassesForTest();
+				AtomicInteger silentFailCalls = new AtomicInteger(0);
+				java.util.concurrent.atomic.AtomicReference<java.lang.instrument.ClassFileTransformer> silentAdded =
+						new java.util.concurrent.atomic.AtomicReference<>();
+				java.lang.instrument.Instrumentation silentFailInst = (java.lang.instrument.Instrumentation) java.lang.reflect.Proxy.newProxyInstance(
+						java.lang.instrument.Instrumentation.class.getClassLoader(),
+						new Class<?>[] { java.lang.instrument.Instrumentation.class },
+						(proxy, method, args) -> {
+							String mName = method.getName();
+							if ("isRetransformClassesSupported".equals(mName)
+									|| "isRedefineClassesSupported".equals(mName)
+									|| "isModifiableClass".equals(mName)
+									|| "removeTransformer".equals(mName)) {
+								return Boolean.TRUE;
+							}
+							if ("addTransformer".equals(mName) && args != null && args.length > 0) {
+								silentAdded.set((java.lang.instrument.ClassFileTransformer) args[0]);
+								return null;
+							}
+							if ("retransformClasses".equals(mName)) {
+								int callNo = silentFailCalls.incrementAndGet();
+								if (callNo == 1) {
+									silentAdded.get().transform(
+											GuardProbeModule.class.getClassLoader(),
+											GuardProbeModule.class.getName().replace('.', '/'),
+											GuardProbeModule.class,
+											null,
+											new byte[] { 9, 8, 7, 6 });
+									return null;
+								}
+								// 恢复重转换正常返回（未抛异常），但守卫转换器内部吞异常并上报了失败
+								cn.game.core.hotupdate.HotUpdateInstrumentationBridge.reportGuardTransformFailure(
+										GuardProbeModule.class.getName().replace('.', '/'));
+								return null;
+							}
+							if ("redefineClasses".equals(mName)) {
+								cn.game.core.hotupdate.HotUpdateInstrumentationBridge.reportGuardTransformFailure(
+										GuardProbeModule.class.getName().replace('.', '/'));
+								return null;
+							}
+							return null;
+						});
+				captureHelper.invoke(null, silentFailInst, GuardProbeModule.class, GuardProbeModule.class.getClassLoader());
+				Assertions.assertEquals(3, silentFailCalls.get(),
+						"守卫转换器吞异常返回 null 时恢复重转换也必须重试 1 次（1 次抓包 + 2 次恢复）");
+				Assertions.assertTrue(
+						cn.game.core.hotupdate.HotUpdateInstrumentationBridge.getFailedRecoveryClasses()
+								.contains(GuardProbeModule.class.getName()),
+						"守卫转换器吞异常返回 null 时不得误判恢复成功，必须登记至 getFailedRecoveryClasses()");
+
+				cn.game.core.hotupdate.HotUpdateInstrumentationBridge.clearFailedRecoveryClassesForTest();
+				java.lang.reflect.Method redefineHelper = cn.game.core.hotupdate.HotUpdateInstrumentationBridge.class.getDeclaredMethod(
+						"redefineClassesWithInstrumentation",
+						java.lang.instrument.Instrumentation.class,
+						java.lang.instrument.ClassDefinition[].class);
+				redefineHelper.setAccessible(true);
+				redefineHelper.invoke(null, silentFailInst,
+						new java.lang.instrument.ClassDefinition[] {
+								new java.lang.instrument.ClassDefinition(GuardProbeModule.class, new byte[] { 1 })
+						});
+				Assertions.assertTrue(
+						cn.game.core.hotupdate.HotUpdateInstrumentationBridge.getFailedRecoveryClasses()
+								.contains(GuardProbeModule.class.getName()),
+						"redefineClasses 期间守卫转换器吞异常返回 null 时也必须登记至 getFailedRecoveryClasses()");
 			} finally {
 				cn.game.core.hotupdate.HotUpdateInstrumentationBridge.setPostCaptureRetransformPredicate(prevPred);
 				cn.game.core.hotupdate.HotUpdateInstrumentationBridge.clearFailedRecoveryClassesForTest();
+			}
+
+			// Round 23: SandboxExecutionGuard 混合 DbEntity 批 fail-fast、多参 SQL 兼容、真实同名"沙盒"公会不误杀与反向清理
+			cn.game.games.cache.entity.PlayerData sandboxPd = new cn.game.games.cache.entity.PlayerData();
+			sandboxPd.setPlayerId(GUARD_TEST_PLAYER_ID);
+			cn.game.games.cache.entity.PlayerData realPd = new cn.game.games.cache.entity.PlayerData();
+			realPd.setPlayerId(10001L);
+			Assertions.assertThrows(IllegalStateException.class,
+					() -> SandboxExecutionGuard.shouldBypassDaoMethod(
+							cn.game.games.net.data.mapper.PlayerDataMapper.class,
+							"insertBatch",
+							java.util.List.of(sandboxPd, realPd)),
+					"单次批量写混入沙盒与真实 DbEntity 时必须 fail-fast 抛异常而非静默丢弃真实玩家数据");
+			Assertions.assertTrue(
+					SandboxExecutionGuard.shouldBypassDaoMethod(
+							cn.game.games.net.data.mapper.FriendMapper.class,
+							"updateFriendGifted",
+							GUARD_TEST_PLAYER_ID, 10001L, Boolean.TRUE),
+					"多参单条 SQL 写调用 (sandboxPid, realFriendId, true) 必须正常旁路，不得误判为混合批");
+			cn.game.games.cache.entity.GuildData realGuildNamedSandbox = new cn.game.games.cache.entity.GuildData();
+			realGuildNamedSandbox.setId(6600123L);
+			realGuildNamedSandbox.setName("沙盒帝国");
+			Assertions.assertFalse(
+					SandboxExecutionGuard.shouldBypassDaoMethod(
+							cn.game.games.net.data.mapper.GuildDataMapper.class, "insert", realGuildNamedSandbox),
+					"非沙盒玩家作用域下的真实公会即使命名为\"沙盒*\"也不得被误拦截写入");
+			Assertions.assertFalse(SandboxExecutionGuard.isSandboxGuildId(6600123L),
+					"真实公会不得被误写入 SANDBOX_GUILD_IDS");
+			SandboxExecutionGuard.recordSandboxGuild(GUARD_TEST_PLAYER_ID, 6600124L);
+			SandboxExecutionGuard.unregisterSandboxGuild(6600124L);
+			Field playerGuildsField = SandboxExecutionGuard.class.getDeclaredField("SANDBOX_PLAYER_GUILDS");
+			playerGuildsField.setAccessible(true);
+			@SuppressWarnings("unchecked")
+			Map<Long, java.util.Set<Long>> playerGuildsMap = (Map<Long, java.util.Set<Long>>) playerGuildsField.get(null);
+			Assertions.assertTrue(
+					playerGuildsMap.get(GUARD_TEST_PLAYER_ID) == null
+							|| !playerGuildsMap.get(GUARD_TEST_PLAYER_ID).contains(6600124L),
+					"unregisterSandboxGuild 必须同步清理 SANDBOX_PLAYER_GUILDS 残留 ID");
+
+			// Round 23 P2-#6: List 截断尾部（>200）中的 Map 与 Vert.x JsonObject 必须按递归类型标签混合摘要，区分 Long(1) 与 "1"
+			List<Object> tailListLong = new ArrayList<>();
+			List<Object> tailListString = new ArrayList<>();
+			List<Object> tailJsonLong = new ArrayList<>();
+			List<Object> tailJsonString = new ArrayList<>();
+			for (int i = 0; i < 205; i++) {
+				if (i == 204) {
+					tailListLong.add(java.util.Map.of("k", Long.valueOf(1L)));
+					tailListString.add(java.util.Map.of("k", "1"));
+					tailJsonLong.add(new io.vertx.core.json.JsonObject().put("k", 1L));
+					tailJsonString.add(new io.vertx.core.json.JsonObject().put("k", "1"));
+				} else {
+					tailListLong.add(i);
+					tailListString.add(i);
+					tailJsonLong.add(i);
+					tailJsonString.add(i);
+				}
+			}
+			Assertions.assertNotEquals(
+					PersistenceAuditSnapshotter.toDeterministicSnapshot(tailListLong, 1, new java.util.IdentityHashMap<>()),
+					PersistenceAuditSnapshotter.toDeterministicSnapshot(tailListString, 1, new java.util.IdentityHashMap<>()),
+					"List 截断尾部 Map 中的 Long(1) 与 \"1\" 必须产出不同 _digest");
+			Assertions.assertNotEquals(
+					PersistenceAuditSnapshotter.toDeterministicSnapshot(tailJsonLong, 1, new java.util.IdentityHashMap<>()),
+					PersistenceAuditSnapshotter.toDeterministicSnapshot(tailJsonString, 1, new java.util.IdentityHashMap<>()),
+					"List 截断尾部 JsonObject 中的 Long(1) 与 \"1\" 必须产出不同 _digest");
+
+			// Round 23 P2-#5: ServerContext.runDynamicAttachSync 在探针未检测到代理时必须标记 ATTACH_FAILED 而非 AGENTMAIN_ACTIVE
+			if (!cn.game.core.hotupdate.HotUpdateInstrumentationBridge.probeAgent().isPresent()) {
+				try {
+					cn.game.core.hotupdate.HotUpdateRuntimeState.resetStatusForTest();
+					cn.game.core.hotupdate.HotUpdateRuntimeState.AttachStatus attachStatus =
+							ServerContext.getInstance().runDynamicAttachSync(
+									() -> "/fake/noop-agent.jar",
+									(pid, path) -> {
+										// no-op 模拟附加未生效
+									});
+					Assertions.assertEquals(
+							cn.game.core.hotupdate.HotUpdateRuntimeState.AttachStatus.ATTACH_FAILED,
+							attachStatus,
+							"syncAfterDynamicAttach 返回 false 时必须标记 ATTACH_FAILED 而非误报 AGENTMAIN_ACTIVE");
+				} finally {
+					cn.game.core.hotupdate.HotUpdateRuntimeState.resetStatusForTest();
+				}
 			}
 		}
 	}

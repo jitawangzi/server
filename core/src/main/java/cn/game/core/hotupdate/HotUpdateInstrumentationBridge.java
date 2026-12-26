@@ -46,10 +46,29 @@ public final class HotUpdateInstrumentationBridge implements ClassRedefiner {
 	/** 记录退出原始字节码抓取后恢复串行域守卫重转换失败的类名，便于健康检查与单测诊断 */
 	private static final java.util.Set<String> FAILED_RECOVERY_CLASSES =
 			java.util.concurrent.ConcurrentHashMap.newKeySet();
+	/** 线程局部记录当前恢复 retransformClasses / redefineClasses 期间守卫转换器内部吞掉异常的类名 */
+	private static final ThreadLocal<java.util.Set<String>> ACTIVE_TRANSFORM_FAILURES = new ThreadLocal<>();
+	/** 一旦探测到已附加且有效的热更新代理，缓存其不可变探测结果避免重复反射 */
+	private static volatile ProbeResult cachedActiveProbe;
 	/** 原始字节码抓取结束后用于恢复运行时字节码守卫的可选回调（避免 core 依赖 game，生产/压测态保持 null 零开销） */
 	private static volatile java.util.function.Predicate<Class<?>> postCaptureRetransformPredicate;
 
 	private HotUpdateInstrumentationBridge() {
+	}
+
+	/**
+	 * 由运行时字节码守卫转换器在吞掉单类转换异常并返回 {@code null} 时回调登记，
+	 * 避免热更新恢复 {@code retransformClasses} 或 {@code redefineClasses} 误判为恢复成功而静默剥离守卫。
+	 *
+	 * @param className 转换失败的类名（支持内部名 {@code a/b/C} 或全限定名 {@code a.b.C}）
+	 */
+	public static void reportGuardTransformFailure(String className) {
+		java.util.Set<String> failures = ACTIVE_TRANSFORM_FAILURES.get();
+		if (failures == null || className == null || className.isBlank()) {
+			return;
+		}
+		failures.add(className);
+		failures.add(className.replace('/', '.'));
 	}
 
 	/**
@@ -188,10 +207,15 @@ public final class HotUpdateInstrumentationBridge implements ClassRedefiner {
 	 * @return 探测结果
 	 */
 	public static ProbeResult probeAgent() {
+		ProbeResult cached = cachedActiveProbe;
+		if (cached != null && cached.isPresent()) {
+			return cached;
+		}
 		ClassLoader sysLoader = ClassLoader.getSystemClassLoader();
 		for (String className : CANDIDATE_AGENT_CLASSES) {
 			ProbeResult result = probeSingleClass(className, sysLoader);
 			if (result.isPresent()) {
+				cachedActiveProbe = result;
 				return result;
 			}
 		}
@@ -390,11 +414,23 @@ public final class HotUpdateInstrumentationBridge implements ClassRedefiner {
 					java.util.function.Predicate<Class<?>> predicate = postCaptureRetransformPredicate;
 					if (predicate != null && predicate.test(targetClass)) {
 						Throwable recoveryFailure = null;
+						boolean silentTransformFailed = false;
 						for (int attempt = 0; attempt < 2; attempt++) {
+							java.util.Set<String> prevFailures = ACTIVE_TRANSFORM_FAILURES.get();
+							java.util.Set<String> currentFailures = new java.util.HashSet<>();
+							ACTIVE_TRANSFORM_FAILURES.set(currentFailures);
 							try {
 								inst.retransformClasses(targetClass);
+								if (currentFailures.contains(targetInternalName)
+										|| currentFailures.contains(targetClass.getName())) {
+									silentTransformFailed = true;
+									recoveryFailure = new IllegalStateException(
+											"Guard transformer swallowed exception during recovery retransform: " + targetClass.getName());
+									continue;
+								}
 								FAILED_RECOVERY_CLASSES.remove(targetClass.getName());
 								recoveryFailure = null;
+								silentTransformFailed = false;
 								break;
 							} catch (Throwable t) {
 								cn.game.core.guard.ArchitectureInvariantError invariant =
@@ -407,9 +443,15 @@ public final class HotUpdateInstrumentationBridge implements ClassRedefiner {
 									throw invariant;
 								}
 								recoveryFailure = t;
+							} finally {
+								if (prevFailures != null) {
+									ACTIVE_TRANSFORM_FAILURES.set(prevFailures);
+								} else {
+									ACTIVE_TRANSFORM_FAILURES.remove();
+								}
 							}
 						}
-						if (recoveryFailure != null) {
+						if (recoveryFailure != null || silentTransformFailed) {
 							FAILED_RECOVERY_CLASSES.add(targetClass.getName());
 							log.error("热更新抓取原始字节码后恢复串行域守卫重转换连续失败（已登记降级诊断） class={}",
 									targetClass.getName(), recoveryFailure);
@@ -438,8 +480,38 @@ public final class HotUpdateInstrumentationBridge implements ClassRedefiner {
 		if (!inst.isRedefineClassesSupported()) {
 			throw new IllegalStateException("当前 JVM Instrumentation 不支持 redefineClasses");
 		}
+		redefineClassesWithInstrumentation(inst, definitions);
+	}
+
+	private static void redefineClassesWithInstrumentation(
+			Instrumentation inst,
+			ClassDefinition... definitions) throws Exception {
 		synchronized (CAPTURE_LOCK) {
-			inst.redefineClasses(definitions);
+			java.util.Set<String> prevFailures = ACTIVE_TRANSFORM_FAILURES.get();
+			java.util.Set<String> currentFailures = new java.util.HashSet<>();
+			ACTIVE_TRANSFORM_FAILURES.set(currentFailures);
+			try {
+				inst.redefineClasses(definitions);
+				for (ClassDefinition def : definitions) {
+					if (def == null || def.getDefinitionClass() == null) {
+						continue;
+					}
+					String dottedName = def.getDefinitionClass().getName();
+					String internalName = dottedName.replace('.', '/');
+					if (currentFailures.contains(dottedName) || currentFailures.contains(internalName)) {
+						FAILED_RECOVERY_CLASSES.add(dottedName);
+						log.error("热更新 redefineClasses 期间串行域守卫转换失败，目标类可能已静默丢失织入（已登记降级诊断） class={}", dottedName);
+					} else {
+						FAILED_RECOVERY_CLASSES.remove(dottedName);
+					}
+				}
+			} finally {
+				if (prevFailures != null) {
+					ACTIVE_TRANSFORM_FAILURES.set(prevFailures);
+				} else {
+					ACTIVE_TRANSFORM_FAILURES.remove();
+				}
+			}
 		}
 	}
 }

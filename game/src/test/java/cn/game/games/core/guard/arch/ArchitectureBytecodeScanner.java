@@ -1310,14 +1310,23 @@ public final class ArchitectureBytecodeScanner {
 					}
 					if (ii.opcode() == Opcode.INVOKEINTERFACE
 							&& "java/util/stream/Stream".equals(owner)
-							&& "collect".equals(name)
-							&& "(Ljava/util/stream/Collector;)Ljava/lang/Object;".equals(desc)
-							&& j > 0
-							&& instructions.get(j - 1) instanceof InvokeInstruction collectorCall
-							&& collectorCall.opcode() == Opcode.INVOKESTATIC
-							&& "java/util/stream/Collectors".equals(collectorCall.owner().asInternalName())
-							&& UNSAFE_STREAM_COLLECTORS.contains(collectorCall.name().stringValue())) {
-						return true;
+							&& "collect".equals(name)) {
+						if ("(Ljava/util/stream/Collector;)Ljava/lang/Object;".equals(desc)
+								&& isUnsafeCollectorProducerAt(instructions, cfg, j, isStaticMethod, new HashSet<>())) {
+							return true;
+						}
+						// 3 参 Stream.collect(Supplier, BiConsumer, BiConsumer)：连续回退 combiner 与 accumulator 后校验第 1 参数 Supplier
+						if ("(Ljava/util/function/Supplier;Ljava/util/function/BiConsumer;Ljava/util/function/BiConsumer;)Ljava/lang/Object;".equals(desc)) {
+							int accConsumer = rewindSingleStackValueProducer(instructions, cfg, j);
+							int supplierConsumer = accConsumer > 0
+									? rewindSingleStackValueProducer(instructions, cfg, accConsumer)
+									: -1;
+							if (supplierConsumer > 0
+									&& isUnsafeSupplierProducerAt(model, internalName, instructions, cfg, supplierConsumer,
+											isStaticMethod, index, visitedMethods, new HashSet<>())) {
+								return true;
+							}
+						}
 					}
 					if (ii.opcode() == Opcode.INVOKESTATIC) {
 						if (UNSAFE_CONTAINER_STATIC_FACTORIES.contains(owner + "." + name)) {
@@ -1338,12 +1347,13 @@ public final class ArchitectureBytecodeScanner {
 											isStaticMethod, index, visitedSlots, visitedMethods, visitedFields, visitedConsumers)) {
 								return true;
 							}
-							// requireNonNullElseGet(obj, supplier)：检查第 2 参数 Supplier 方法引用或 lambda 是否返回不安全可变容器
+							// requireNonNullElseGet(obj, supplier)：检查第 2 参数 Supplier（支持局部槽回溯与方法引用/lambda）是否返回不安全可变容器
 							if ("requireNonNullElseGet".equals(name)
-									&& isUnsafeSupplierProducerAt(model, internalName, instructions, j, index, visitedMethods)) {
+									&& isUnsafeSupplierProducerAt(model, internalName, instructions, cfg, j,
+											isStaticMethod, index, visitedMethods, new HashSet<>())) {
 								return true;
 							}
-							// 反向平衡消费第 2 参数完整表达式（支持 lambda 捕获、方法调用、字符串拼接与三元条件表达式）
+							// 反向平衡消费第 2 参数完整表达式（支持 lambda 捕获、方法调用、字符串拼接与多参三元条件表达式）
 							int firstArgConsumer = rewindSingleStackValueProducer(instructions, cfg, j);
 							if (firstArgConsumer > 0) {
 								return isUnsafeContainerProducerAt(model, internalName, instructions, cfg, firstArgConsumer,
@@ -1352,12 +1362,12 @@ public final class ArchitectureBytecodeScanner {
 							return false;
 						}
 					}
-					// 递归追踪同类私有/静态工厂方法，以及项目内跨类静态工厂方法（1 跳起防循环）
+					// 递归追踪同类私有/静态工厂方法，以及全项目（cn/game/）跨类静态工厂方法（受 index 与 visitedMethods 保护防循环）
 					boolean sameClassHelper = internalName.equals(owner)
 							&& (ii.opcode() == Opcode.INVOKESTATIC || ii.opcode() == Opcode.INVOKESPECIAL || ii.opcode() == Opcode.INVOKEVIRTUAL);
 					boolean crossClassStaticHelper = !sameClassHelper
 							&& ii.opcode() == Opcode.INVOKESTATIC
-							&& owner.startsWith("cn/game/games/")
+							&& owner.startsWith("cn/game/")
 							&& index.containsKey(owner);
 					if (sameClassHelper || crossClassStaticHelper) {
 						ClassModel targetModel = sameClassHelper ? model : index.get(owner);
@@ -1381,16 +1391,14 @@ public final class ArchitectureBytecodeScanner {
 	}
 
 	/**
-	 * 检查 {@code Objects.requireNonNullElseGet(obj, supplier)} 的第 2 参数 {@code Supplier}
-	 * （方法引用如 {@code HashMap::new} / {@code Maps::newHashMap} 或本类/项目内 lambda）是否返回非线程安全可变容器。
+	 * 检查 {@code Stream.collect(Collector)} 实参是否为非线程安全可变容器收集器（支持局部槽中转与 {@code Collectors.collectingAndThen} 透传）。
 	 */
-	private static boolean isUnsafeSupplierProducerAt(
-			ClassModel model,
-			String internalName,
+	private static boolean isUnsafeCollectorProducerAt(
 			List<Instruction> instructions,
+			ControlFlowInfo cfg,
 			int consumerIndex,
-			Map<String, ClassModel> index,
-			Set<String> visitedMethods) {
+			boolean isStaticMethod,
+			Set<Integer> visitedSlots) {
 		int idx = consumerIndex - 1;
 		while (idx >= 0
 				&& instructions.get(idx) instanceof java.lang.classfile.instruction.TypeCheckInstruction tci
@@ -1400,7 +1408,102 @@ public final class ArchitectureBytecodeScanner {
 		if (idx < 0) {
 			return false;
 		}
-		if (instructions.get(idx) instanceof InvokeDynamicInstruction idi) {
+		Instruction prev = instructions.get(idx);
+		if (prev instanceof LoadInstruction ld && isReferenceLoad(ld)) {
+			int slot = ld.slot();
+			if ((!isStaticMethod && slot == 0) || !visitedSlots.add(slot)) {
+				return false;
+			}
+			try {
+				int dominatingStore = findSameBlockDominatingStore(instructions, cfg.branchTargets(), idx, slot, true);
+				if (dominatingStore >= 0) {
+					return isUnsafeCollectorProducerAt(instructions, cfg, dominatingStore, isStaticMethod, visitedSlots);
+				}
+				for (int k = 0; k < instructions.size(); k++) {
+					if (k >= idx && !hasBackEdgeReaching(cfg.backEdges(), k, idx)) {
+						continue;
+					}
+					if (instructions.get(k) instanceof StoreInstruction st
+							&& isReferenceStore(st) && st.slot() == slot
+							&& isUnsafeCollectorProducerAt(instructions, cfg, k, isStaticMethod, visitedSlots)) {
+						return true;
+					}
+				}
+				return false;
+			} finally {
+				visitedSlots.remove(slot);
+			}
+		}
+		if (prev instanceof InvokeInstruction collectorCall
+				&& collectorCall.opcode() == Opcode.INVOKESTATIC
+				&& "java/util/stream/Collectors".equals(collectorCall.owner().asInternalName())) {
+			String cName = collectorCall.name().stringValue();
+			if (UNSAFE_STREAM_COLLECTORS.contains(cName)) {
+				return true;
+			}
+			if ("collectingAndThen".equals(cName)) {
+				int downstreamConsumer = rewindSingleStackValueProducer(instructions, cfg, idx);
+				if (downstreamConsumer > 0) {
+					return isUnsafeCollectorProducerAt(instructions, cfg, downstreamConsumer, isStaticMethod, visitedSlots);
+				}
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * 检查 {@code Objects.requireNonNullElseGet(obj, supplier)} 或 3 参 {@code Stream.collect(supplier, ...)} 的 {@code Supplier}
+	 * 参数（支持局部槽中转、方法引用如 {@code HashMap::new} / {@code Maps::newHashMap} 或全项目 {@code cn/game/} lambda/静态方法）
+	 * 是否返回非线程安全可变容器。
+	 */
+	private static boolean isUnsafeSupplierProducerAt(
+			ClassModel model,
+			String internalName,
+			List<Instruction> instructions,
+			ControlFlowInfo cfg,
+			int consumerIndex,
+			boolean isStaticMethod,
+			Map<String, ClassModel> index,
+			Set<String> visitedMethods,
+			Set<Integer> visitedSlots) {
+		int idx = consumerIndex - 1;
+		while (idx >= 0
+				&& instructions.get(idx) instanceof java.lang.classfile.instruction.TypeCheckInstruction tci
+				&& tci.opcode() == Opcode.CHECKCAST) {
+			idx--;
+		}
+		if (idx < 0) {
+			return false;
+		}
+		Instruction prev = instructions.get(idx);
+		if (prev instanceof LoadInstruction ld && isReferenceLoad(ld)) {
+			int slot = ld.slot();
+			if ((!isStaticMethod && slot == 0) || !visitedSlots.add(slot)) {
+				return false;
+			}
+			try {
+				int dominatingStore = findSameBlockDominatingStore(instructions, cfg.branchTargets(), idx, slot, true);
+				if (dominatingStore >= 0) {
+					return isUnsafeSupplierProducerAt(model, internalName, instructions, cfg, dominatingStore,
+							isStaticMethod, index, visitedMethods, visitedSlots);
+				}
+				for (int k = 0; k < instructions.size(); k++) {
+					if (k >= idx && !hasBackEdgeReaching(cfg.backEdges(), k, idx)) {
+						continue;
+					}
+					if (instructions.get(k) instanceof StoreInstruction st
+							&& isReferenceStore(st) && st.slot() == slot
+							&& isUnsafeSupplierProducerAt(model, internalName, instructions, cfg, k,
+									isStaticMethod, index, visitedMethods, visitedSlots)) {
+						return true;
+					}
+				}
+				return false;
+			} finally {
+				visitedSlots.remove(slot);
+			}
+		}
+		if (prev instanceof InvokeDynamicInstruction idi) {
 			for (Object bsmArg : idi.bootstrapArgs()) {
 				if (bsmArg instanceof DirectMethodHandleDesc handle) {
 					String ownerDesc = handle.owner().descriptorString();
@@ -1420,7 +1523,7 @@ public final class ArchitectureBytecodeScanner {
 					}
 					ClassModel targetModel = internalName.equals(targetOwner)
 							? model
-							: (targetOwner.startsWith("cn/game/games/") ? index.get(targetOwner) : null);
+							: (targetOwner.startsWith("cn/game/") ? index.get(targetOwner) : null);
 					if (targetModel != null) {
 						String methodKey = targetOwner + "#" + targetMethod + targetDesc;
 						if (visitedMethods.add(methodKey)) {
@@ -1442,7 +1545,7 @@ public final class ArchitectureBytecodeScanner {
 	/**
 	 * 从 {@code consumerIndex - 1} 反向按操作数栈净效应平衡消费 1 个位于栈顶的值表达式，
 	 * 返回该表达式起始指令下标（调用方随后以其作为 consumerIndex 继续向前追踪前一参数）。
-	 * 支持常见栈重排指令以及单/嵌套三元条件表达式回溯；遇到无法安全判定的复杂控制流返回 {@code -1}。
+	 * 支持常见栈重排指令以及单/嵌套/多参内嵌三元条件表达式回溯；遇到无法安全判定的复杂控制流返回 {@code -1}。
 	 */
 	private static int rewindSingleStackValueProducer(
 			List<Instruction> instructions,
@@ -1461,13 +1564,13 @@ public final class ArchitectureBytecodeScanner {
 		for (int i = consumerIndex - 1; i >= 0; i--) {
 			if (cfg.branchTargets().contains(i + 1)) {
 				List<Integer> gotoSources = cfg.incomingGotoSources().get(i + 1);
-				if (needed == 1 && branchDepth < 4 && gotoSources != null && !gotoSources.isEmpty()) {
+				if (needed >= 1 && branchDepth < 4 && gotoSources != null && gotoSources.size() == 1) {
 					int gotoIdx = gotoSources.get(0);
 					int branchStart = rewindStackValues(instructions, cfg, gotoIdx, 1, branchDepth + 1);
 					if (branchStart > 0 && instructions.get(branchStart - 1) instanceof BranchInstruction condBranch) {
 						int condPop = countConditionalBranchOperands(condBranch.opcode());
 						if (condPop > 0) {
-							return rewindStackValues(instructions, cfg, branchStart - 1, condPop, branchDepth + 1);
+							return rewindStackValues(instructions, cfg, branchStart - 1, condPop + (needed - 1), branchDepth + 1);
 						}
 					}
 				}
