@@ -621,6 +621,64 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 							builder.lreturn();
 						}));
 			}
+			if ("F".equals(retDesc) && ri.opcode() == Opcode.FRETURN) {
+				return List.of(new CandidateMutation(
+						MutationOperator.RETURN_VALUES,
+						"FRETURN(float)",
+						"FADD_1_FRETURN(float+1.0f)",
+						builder -> {
+							builder.fconst_1();
+							builder.fadd();
+							builder.freturn();
+						}));
+			}
+			if ("D".equals(retDesc) && ri.opcode() == Opcode.DRETURN) {
+				return List.of(new CandidateMutation(
+						MutationOperator.RETURN_VALUES,
+						"DRETURN(double)",
+						"DADD_1_DRETURN(double+1.0d)",
+						builder -> {
+							builder.dconst_1();
+							builder.dadd();
+							builder.dreturn();
+						}));
+			}
+			if ("B".equals(retDesc) && ri.opcode() == Opcode.IRETURN) {
+				return List.of(new CandidateMutation(
+						MutationOperator.RETURN_VALUES,
+						"IRETURN(byte)",
+						"IADD_1_I2B_IRETURN((byte)(val+1))",
+						builder -> {
+							builder.iconst_1();
+							builder.iadd();
+							builder.i2b();
+							builder.ireturn();
+						}));
+			}
+			if ("S".equals(retDesc) && ri.opcode() == Opcode.IRETURN) {
+				return List.of(new CandidateMutation(
+						MutationOperator.RETURN_VALUES,
+						"IRETURN(short)",
+						"IADD_1_I2S_IRETURN((short)(val+1))",
+						builder -> {
+							builder.iconst_1();
+							builder.iadd();
+							builder.i2s();
+							builder.ireturn();
+						}));
+			}
+			if ("C".equals(retDesc) && ri.opcode() == Opcode.IRETURN) {
+				return List.of(new CandidateMutation(
+						MutationOperator.RETURN_VALUES,
+						"IRETURN(char)",
+						"IADD_1_I2C_IRETURN((char)(val+1))",
+						builder -> {
+							builder.iconst_1();
+							builder.iadd();
+							builder.i2c();
+							builder.ireturn();
+						}));
+			}
 		}
 
 		return Collections.emptyList();
@@ -1004,17 +1062,31 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 			case IADD -> Opcode.ISUB;
 			case ISUB -> Opcode.IADD;
 			case IMUL -> Opcode.IADD;
+			case IDIV -> Opcode.IMUL;
+			case IREM -> Opcode.IMUL;
 			case LADD -> Opcode.LSUB;
 			case LSUB -> Opcode.LADD;
 			case LMUL -> Opcode.LADD;
+			case LDIV -> Opcode.LMUL;
+			case LREM -> Opcode.LMUL;
 			case FADD -> Opcode.FSUB;
 			case FSUB -> Opcode.FADD;
+			case FMUL -> Opcode.FADD;
+			case FDIV -> Opcode.FMUL;
 			case DADD -> Opcode.DSUB;
 			case DSUB -> Opcode.DADD;
+			case DMUL -> Opcode.DADD;
+			case DDIV -> Opcode.DMUL;
 			case IAND -> Opcode.IOR;
 			case IOR -> Opcode.IAND;
 			case LAND -> Opcode.LOR;
 			case LOR -> Opcode.LAND;
+			case ISHL -> Opcode.ISHR;
+			case ISHR -> Opcode.ISHL;
+			case IUSHR -> Opcode.ISHL;
+			case LSHL -> Opcode.LSHR;
+			case LSHR -> Opcode.LSHL;
+			case LUSHR -> Opcode.LSHL;
 			default -> null;
 		};
 	}

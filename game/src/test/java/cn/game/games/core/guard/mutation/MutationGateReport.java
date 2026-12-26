@@ -12,6 +12,9 @@ import java.util.Map;
  */
 public final class MutationGateReport {
 
+	/** 启用 TIMED_OUT 异常占比守卫的最小变异点基数，避免针对单点看门狗夹具（1~2 个变异点）误报。 */
+	public static final int MIN_MUTANTS_FOR_TIMED_OUT_RATIO_GUARD = 3;
+
 	private final String probeName;
 	private final int baselineExecutedCases;
 	private final long baselineDurationMillis;
@@ -25,6 +28,9 @@ public final class MutationGateReport {
 	private final List<MutantOutcome> criticalSurvivors;
 	private final double mutationScore;
 	private final double minMutationScore;
+	private final double timedOutRatio;
+	private final double maxTimedOutRatio;
+	private final boolean timedOutRatioOk;
 	private final boolean enforceZeroCriticalSurvivors;
 	private final boolean bytecodeRestoredCleanly;
 	private final boolean gatePassed;
@@ -90,6 +96,12 @@ public final class MutationGateReport {
 				? 0.0
 				: ((double) (killed + timedOut)) / ((double) this.totalMutants);
 		this.minMutationScore = config.minMutationScore();
+		this.timedOutRatio = this.totalMutants == 0
+				? 0.0
+				: ((double) timedOut) / ((double) this.totalMutants);
+		this.maxTimedOutRatio = config.maxTimedOutRatio();
+		this.timedOutRatioOk = this.totalMutants < MIN_MUTANTS_FOR_TIMED_OUT_RATIO_GUARD
+				|| this.timedOutRatio <= this.maxTimedOutRatio + 1e-9;
 		this.enforceZeroCriticalSurvivors = config.enforceZeroCriticalSurvivors();
 		this.bytecodeRestoredCleanly = bytecodeRestoredCleanly;
 
@@ -97,7 +109,7 @@ public final class MutationGateReport {
 		boolean scoreOk = (this.totalMutants == 0 && !config.failOnZeroMutants())
 				|| (this.mutationScore + 1e-9 >= this.minMutationScore);
 		boolean criticalOk = !this.enforceZeroCriticalSurvivors || this.criticalSurvivors.isEmpty();
-		this.gatePassed = bytecodeRestoredCleanly && nonZeroCheck && scoreOk && criticalOk;
+		this.gatePassed = bytecodeRestoredCleanly && nonZeroCheck && scoreOk && criticalOk && this.timedOutRatioOk;
 	}
 
 	public String getProbeName() {
@@ -148,6 +160,18 @@ public final class MutationGateReport {
 		return mutationScore;
 	}
 
+	public double getTimedOutRatio() {
+		return timedOutRatio;
+	}
+
+	public double getMaxTimedOutRatio() {
+		return maxTimedOutRatio;
+	}
+
+	public boolean isTimedOutRatioOk() {
+		return timedOutRatioOk;
+	}
+
 	public boolean isBytecodeRestoredCleanly() {
 		return bytecodeRestoredCleanly;
 	}
@@ -157,7 +181,7 @@ public final class MutationGateReport {
 	}
 
 	/**
-	 * 断言变异反证门禁通过；若存在高危领域变异存活或总杀死率未达标，立即抛出带脱敏盲区清单的 {@link AssertionError}。
+	 * 断言变异反证门禁通过；若存在高危领域变异存活、超时占比异常或总杀死率未达标，立即抛出带脱敏盲区清单的 {@link AssertionError}。
 	 */
 	public void assertGatePassed() {
 		if (!gatePassed) {
@@ -174,7 +198,7 @@ public final class MutationGateReport {
 		StringBuilder sb = new StringBuilder();
 		sb.append(String.format(
 				Locale.ROOT,
-				"[MUTATION_GATE_%s] probe=%s score=%.2f%% (required>=%.2f%%) total=%d killed=%d(archGuard=%d) timedOut=%d survived=%d(critical=%d) restored=%s",
+				"[MUTATION_GATE_%s] probe=%s score=%.2f%% (required>=%.2f%%) total=%d killed=%d(archGuard=%d) timedOut=%d(%.2f%%<=%.2f%%) survived=%d(critical=%d) restored=%s",
 				gatePassed ? "PASS" : "FAIL",
 				probeName,
 				mutationScore * 100.0,
@@ -183,9 +207,20 @@ public final class MutationGateReport {
 				killedCount,
 				archGuardKilledCount,
 				timedOutCount,
+				timedOutRatio * 100.0,
+				maxTimedOutRatio * 100.0,
 				survivedCount,
 				criticalSurvivors.size(),
 				bytecodeRestoredCleanly));
+		if (!timedOutRatioOk) {
+			sb.append(String.format(
+					Locale.ROOT,
+					"\n  超时占比异常阻断：timedOut=%d/%d (%.2f%% > 上限 %.2f%%)，疑似 perMutantTimeoutMillis 过短或测试探针阻塞，拒绝按高分放行。",
+					timedOutCount,
+					totalMutants,
+					timedOutRatio * 100.0,
+					maxTimedOutRatio * 100.0));
+		}
 		if (!criticalSurvivors.isEmpty()) {
 			sb.append("\n  高危游戏领域存活变异（CRITICAL，零容忍阻断）：");
 			for (MutantOutcome o : criticalSurvivors) {
@@ -215,6 +250,9 @@ public final class MutationGateReport {
 		map.put("killedCount", killedCount);
 		map.put("archGuardKilledCount", archGuardKilledCount);
 		map.put("timedOutCount", timedOutCount);
+		map.put("timedOutRatio", timedOutRatio);
+		map.put("maxTimedOutRatio", maxTimedOutRatio);
+		map.put("timedOutRatioOk", timedOutRatioOk);
 		map.put("survivedCount", survivedCount);
 		map.put("criticalSurvivorCount", criticalSurvivors.size());
 		map.put("mutationScore", mutationScore);

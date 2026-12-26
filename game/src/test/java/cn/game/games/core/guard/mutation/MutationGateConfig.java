@@ -15,6 +15,7 @@ import java.util.Set;
  * @param perMutantTimeoutMillis 单个变异点的死循环看门狗超时预算（毫秒，默认 {@code 2500ms}）
  * @param maxMutantsPerClass 单类最大变异点采样上限（{@code <= 0} 表示不限制全量遍历）
  * @param failOnZeroMutants 当目标类未发现任何可变异指令时是否按 Fail-Closed 报错阻断
+ * @param maxTimedOutRatio 当变异总数达到阈值时允许的最大 {@code TIMED_OUT} 占比上限（默认 {@code 0.50}，防超时预算过短导致假绿）
  */
 public record MutationGateConfig(
 		List<Class<?>> targetClasses,
@@ -25,7 +26,37 @@ public record MutationGateConfig(
 		boolean enforceZeroCriticalSurvivors,
 		long perMutantTimeoutMillis,
 		int maxMutantsPerClass,
-		boolean failOnZeroMutants) {
+		boolean failOnZeroMutants,
+		double maxTimedOutRatio) {
+
+	/** 默认允许的最大超时变异占比上限（50%），避免全量超时仍因计入分子拿 100% 假绿。 */
+	public static final double DEFAULT_MAX_TIMED_OUT_RATIO = 0.50;
+
+	/**
+	 * 兼容 9 参构造器，默认启用 {@link #DEFAULT_MAX_TIMED_OUT_RATIO} 超时占比上限。
+	 */
+	public MutationGateConfig(
+			List<Class<?>> targetClasses,
+			VerificationProbe probe,
+			Set<String> allowedTargetMethods,
+			Set<MutationOperator> enabledOperators,
+			double minMutationScore,
+			boolean enforceZeroCriticalSurvivors,
+			long perMutantTimeoutMillis,
+			int maxMutantsPerClass,
+			boolean failOnZeroMutants) {
+		this(
+				targetClasses,
+				probe,
+				allowedTargetMethods,
+				enabledOperators,
+				minMutationScore,
+				enforceZeroCriticalSurvivors,
+				perMutantTimeoutMillis,
+				maxMutantsPerClass,
+				failOnZeroMutants,
+				DEFAULT_MAX_TIMED_OUT_RATIO);
+	}
 
 	/**
 	 * 校验配置参数合法性。
@@ -40,6 +71,9 @@ public record MutationGateConfig(
 		if (!Double.isFinite(minMutationScore) || minMutationScore <= 0.0 || minMutationScore > 1.0) {
 			throw new IllegalArgumentException("minMutationScore 必须为位于 (0.0, 1.0] 区间的有限数值: " + minMutationScore);
 		}
+		if (!Double.isFinite(maxTimedOutRatio) || maxTimedOutRatio <= 0.0 || maxTimedOutRatio > 1.0) {
+			throw new IllegalArgumentException("maxTimedOutRatio 必须为位于 (0.0, 1.0] 区间的有限数值: " + maxTimedOutRatio);
+		}
 		targetClasses = List.copyOf(targetClasses);
 		allowedTargetMethods = allowedTargetMethods == null ? Set.of() : Set.copyOf(allowedTargetMethods);
 		enabledOperators = (enabledOperators == null || enabledOperators.isEmpty())
@@ -49,7 +83,7 @@ public record MutationGateConfig(
 	}
 
 	/**
-	 * 构建标准默认门禁配置（80% 总杀死率阈值 + 高危游戏领域算子零存活 + 空变异 Fail-Closed）。
+	 * 构建标准默认门禁配置（80% 总杀死率阈值 + 高危游戏领域算子零存活 + 空变异 Fail-Closed + 50% 超时占比上限）。
 	 *
 	 * @param targetClasses 被测业务目标类
 	 * @param probe 验证探针
@@ -65,6 +99,7 @@ public record MutationGateConfig(
 				true,
 				2500L,
 				0,
-				true);
+				true,
+				DEFAULT_MAX_TIMED_OUT_RATIO);
 	}
 }

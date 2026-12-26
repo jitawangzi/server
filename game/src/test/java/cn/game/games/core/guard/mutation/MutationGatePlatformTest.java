@@ -908,6 +908,84 @@ public class MutationGatePlatformTest {
 		IllegalStateException linkageEx = Assertions.assertThrows(IllegalStateException.class,
 				() -> InJvmMutationEngine.execute(linkageCfg));
 		Assertions.assertTrue(linkageEx.getMessage().contains("INVALID_MUTANT_BYTECODE"));
+
+		// 9. P3 算子扩容：IDIV/IREM/FMUL/DMUL/位移 与 F/D/B/S/C 原生返回值变异均须生成且可被强断言 100% 杀死
+		VerificationProbe numericMathProbe = new VerificationProbe() {
+			@Override
+			public String getProbeName() {
+				return "P3NumericAndMathProbe";
+			}
+
+			@Override
+			public ProbeExecutionResult execute() {
+				try {
+					Assertions.assertEquals(45, P3NumericAndMathFixture.calcDiscountAndMod(200, 5, 7));
+					Assertions.assertEquals(15.0f, P3NumericAndMathFixture.scaleFloat(6.0f, 5.0f, 2.0f), 1e-5f);
+					Assertions.assertEquals(20.0d, P3NumericAndMathFixture.scaleDouble(8.0d, 5.0d, 2.0d), 1e-9d);
+					Assertions.assertEquals((byte) 16, P3NumericAndMathFixture.shiftByte(4, 2));
+					Assertions.assertEquals((short) 5, P3NumericAndMathFixture.modShort(25L, 10L));
+					Assertions.assertEquals('C', P3NumericAndMathFixture.shiftChar(268L, 2));
+					return ProbeExecutionResult.success(6);
+				} catch (Throwable t) {
+					return ProbeExecutionResult.failure(6, "p3NumericMath", t);
+				}
+			}
+		};
+		MutationGateConfig numericMathCfg = new MutationGateConfig(
+				List.of(P3NumericAndMathFixture.class),
+				numericMathProbe,
+				Set.of(),
+				Set.of(MutationOperator.MATH_AND_INCREMENTS, MutationOperator.RETURN_VALUES),
+				1.00,
+				true,
+				1500L,
+				0,
+				true);
+		MutationGateReport numericMathReport = InJvmMutationEngine.execute(numericMathCfg);
+		numericMathReport.assertGatePassed();
+		Assertions.assertTrue(numericMathReport.getTotalMutants() >= 15,
+				"扩展后的除模/浮点乘/位移与 F/D/B/S/C 返回值算子应至少产出 15 个变异点，实际=" + numericMathReport.getTotalMutants());
+
+		// 10. P3 超时占比上限防假绿守卫：>= 3 个变异点全量超时即使 score=1.00 也必须阻断门禁；非法上限配置须被拒绝
+		Assertions.assertThrows(IllegalArgumentException.class, () -> new MutationGateConfig(
+				List.of(P3NumericAndMathFixture.class), okProbe, Set.of(), Set.of(), 0.80, true, 500L, 0, true, Double.NaN));
+		Assertions.assertThrows(IllegalArgumentException.class, () -> new MutationGateConfig(
+				List.of(P3NumericAndMathFixture.class), okProbe, Set.of(), Set.of(), 0.80, true, 500L, 0, true, 0.0));
+		VerificationProbe allTimeoutProbe = new VerificationProbe() {
+			private boolean baseline = true;
+
+			@Override
+			public String getProbeName() {
+				return "AllTimeoutFalseGreenProbe";
+			}
+
+			@Override
+			public ProbeExecutionResult execute() {
+				if (baseline) {
+					baseline = false;
+					return ProbeExecutionResult.success(1);
+				}
+				return ProbeExecutionResult.failure(1, "forcedTimeout", new MutationTimeoutError("synthetic timeout"));
+			}
+		};
+		MutationGateConfig timeoutRatioCfg = new MutationGateConfig(
+				List.of(P3NumericAndMathFixture.class),
+				allTimeoutProbe,
+				Set.of("calcDiscountAndMod"),
+				Set.of(MutationOperator.MATH_AND_INCREMENTS, MutationOperator.RETURN_VALUES),
+				0.80,
+				true,
+				500L,
+				0,
+				true,
+				0.50);
+		MutationGateReport timeoutRatioReport = InJvmMutationEngine.execute(timeoutRatioCfg);
+		Assertions.assertTrue(timeoutRatioReport.getTotalMutants() >= 3);
+		Assertions.assertEquals(1.00, timeoutRatioReport.getMutationScore(), 1e-6);
+		Assertions.assertFalse(timeoutRatioReport.isTimedOutRatioOk(), "100% 超时占比必须触发异常超时拦截");
+		Assertions.assertFalse(timeoutRatioReport.isGatePassed(), "超过 maxTimedOutRatio 必须阻断假绿放行");
+		AssertionError ratioErr = Assertions.assertThrows(AssertionError.class, timeoutRatioReport::assertGatePassed);
+		Assertions.assertTrue(ratioErr.getMessage().contains("超时占比异常阻断"));
 	}
 
 	@SuppressWarnings("unchecked")
@@ -969,6 +1047,38 @@ public class MutationGatePlatformTest {
 				Thread.currentThread().interrupt();
 			}
 			return 1;
+		}
+	}
+
+	/**
+	 * P3 数值与算术算子扩容回归夹具（覆盖除/模/浮点乘/位移与 float/double/byte/short/char 返回值）。
+	 */
+	public static class P3NumericAndMathFixture {
+
+		public static int calcDiscountAndMod(int price, int divisor, int mod) {
+			int q = price / divisor;
+			int r = q % mod;
+			return q + r;
+		}
+
+		public static float scaleFloat(float a, float b, float c) {
+			return (a * b) / c;
+		}
+
+		public static double scaleDouble(double a, double b, double c) {
+			return (a * b) / c;
+		}
+
+		public static byte shiftByte(int value, int shift) {
+			return (byte) (value << shift);
+		}
+
+		public static short modShort(long a, long b) {
+			return (short) (a % b);
+		}
+
+		public static char shiftChar(long value, int shift) {
+			return (char) (value >>> shift);
 		}
 	}
 
