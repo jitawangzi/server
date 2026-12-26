@@ -60,6 +60,9 @@ public class PlayerNameManager {
 	}
 
 	public RFuture<Boolean> tryCreateUser(String username) {
+		if (cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted()) {
+			return new org.redisson.misc.CompletableFutureWrapper<>(Boolean.TRUE);
+		}
 		String key = getUsernameKey(username);
 		RSetAsync<String> set = RedisUtil.getRedis().getSet(key);
 		return set.addAsync(username);
@@ -76,6 +79,9 @@ public class PlayerNameManager {
 	}
 
 	public boolean addExistingUsername(String username) {
+		if (cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted()) {
+			return true;
+		}
 		String key = getUsernameKey(username);
 		RSet<String> set = RedisUtil.getRedis().getSet(key);
 		return set.add(username);
@@ -109,6 +115,9 @@ public class PlayerNameManager {
 	 * @return  创建成功的用户名
 	 */
 	public CompletionStage<String> createUserName(String username) {
+		if (cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted()) {
+			return CompletableFuture.completedFuture(username);
+		}
 		return tryCreateUsername(username, 0);
 	}
 
@@ -129,6 +138,9 @@ public class PlayerNameManager {
 	}
 
 	public CompletionStage<String> createUserNameRetry(String username) {
+		if (cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted()) {
+			return CompletableFuture.completedFuture(username);
+		}
 		RetryConfig config = new RetryConfig.Builder().maxAttempts(3)
 				.retryIf(success -> !((Boolean) success)) // 当添加失败时重试
 				.build();
@@ -152,6 +164,11 @@ public class PlayerNameManager {
 	}
 
 	public Future<PlayerData> saveName2Id(PlayerData player) {
+		if (player == null
+				|| cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(player.getPlayerId())
+				|| cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted()) {
+			return Future.succeededFuture(player);
+		}
 		String key = getUsernameIdKey(player.getName());
 		RMap<String, Long> map = RedisUtil.getRedis().getMap(key);
 		RFuture<Long> putAsync = map.putAsync(player.getName(), player.getPlayerId());
@@ -159,6 +176,10 @@ public class PlayerNameManager {
 	}
 
 	public RFuture<Long> saveName2Id(String name, long playerId) {
+		if (cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(playerId)
+				|| cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted()) {
+			return new org.redisson.misc.CompletableFutureWrapper<>((Long) null);
+		}
 		String key = getUsernameIdKey(name);
 		RMap<String, Long> map = RedisUtil.getRedis().getMap(key);
 		RFuture<Long> putAsync = map.putAsync(name, playerId);
@@ -166,6 +187,10 @@ public class PlayerNameManager {
 	}
 
 	public Long saveName2IdSync(String name, long playerId) {
+		if (cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(playerId)
+				|| cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted()) {
+			return null;
+		}
 		String key = getUsernameIdKey(name);
 		RMap<String, Long> map = RedisUtil.getRedis().getMap(key);
 		return map.put(name, playerId);
@@ -177,6 +202,9 @@ public class PlayerNameManager {
 	 * @return
 	 */
 	public CompletionStage<Long> removeName(String name) {
+		if (cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted()) {
+			return CompletableFuture.completedFuture(0L);
+		}
 		String key = getUsernameKey(name);
 		String keyId = getUsernameIdKey(name);
 

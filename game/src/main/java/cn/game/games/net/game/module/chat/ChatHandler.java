@@ -46,6 +46,21 @@ public class ChatHandler extends GameBaseHandler {
 		putInvoker(PbProtocol.ServerChatMessagePush_31000010, this::chatPush);
 	}
 	
+	private static boolean isSandboxSimplePlayer(SimplePlayerInfo sendPlayer) {
+		if (sendPlayer == null) {
+			return false;
+		}
+		String idStr = sendPlayer.getId();
+		if (idStr == null || idStr.isBlank()) {
+			return false;
+		}
+		try {
+			return cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(Long.parseLong(idStr));
+		} catch (NumberFormatException e) {
+			return false;
+		}
+	}
+
 	protected void chatPush(NetClient client, Object message) {
 
 		ServerChatMessagePush_31000010 req = (ServerChatMessagePush_31000010) message;
@@ -55,6 +70,10 @@ public class ChatHandler extends GameBaseHandler {
 		String serverId = req.getServerId();
 		ProtocolStringList atPlayerIdsList = req.getAtPlayerIdsList();
 		SimplePlayerInfo sendPlayer = req.getSendPlayer();
+		if (cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted()
+				|| isSandboxSimplePlayer(sendPlayer)) {
+			return;
+		}
 //		String sendServerId = sendPlayer.getServerId();
 //		Set<Long> atPlayerIdsSet = atPlayerIdsList.stream().map(Long::valueOf).collect(Collectors.toSet());
 		
@@ -146,6 +165,7 @@ public class ChatHandler extends GameBaseHandler {
 					boolean sandboxTarget = cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(targetPid);
 					if (!PlayerManager.getInstance().isOnline(targetPid)) {
 						errorCode = ErrorMsgEnum.player_not_online.getId();
+						break;
 					}
 					if (!sandboxMuted && sandboxSender == sandboxTarget) {
 						ChatMessageInfo.Builder messageBuilder = ChatMessageInfo.newBuilder();

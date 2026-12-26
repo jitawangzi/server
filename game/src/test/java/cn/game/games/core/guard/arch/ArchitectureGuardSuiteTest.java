@@ -56,9 +56,12 @@ public class ArchitectureGuardSuiteTest {
 			Assertions.assertTrue(entry.maxAllowedCount() >= 1, "基线 maxAllowedCount 必须 >= 1: " + entry.ownerClass());
 		}
 
-		// 执行全工程 5 模块真实 target/classes 静态扫描并校验零新增违规
+		// 执行全工程 5 模块真实 target/classes 静态扫描并校验零新增违规，同时确认前向 CFG 栈帧分析零中止
+		ArchitectureBytecodeScanner.resetStackAbortCount();
 		List<ArchViolation> realViolations = ArchitectureBytecodeScanner.scanDefaultModules(
 				repoRoot, baseline.getApprovedExemptRulesByKey());
+		Assertions.assertEquals(0, ArchitectureBytecodeScanner.getStackAbortCount(),
+				"全仓前向 CFG 操作数栈分析不得发生步数超限或未支持指令静默中止");
 		FrozenBaselineStore.ComparisonResult comparison = baseline.compare(realViolations);
 		if (comparison.hasNewViolations()) {
 			StringBuilder detail = new StringBuilder("检出超出冻结基线的新增架构违规:");
@@ -2880,6 +2883,7 @@ public class ArchitectureGuardSuiteTest {
 			cb.withField("collectorOfMap", mapDesc, ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
 			cb.withField("teeingList", listDesc, ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
 			cb.withField("groupingConcurrentMap", mapDesc, ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+			cb.withField("groupingConcurrent1ArgMap", mapDesc, ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
 			cb.withMethodBody("getInstance", MethodTypeDesc.of(r26Mgr),
 					ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC, code -> code.aconst_null().areturn());
 			java.lang.constant.DirectMethodHandleDesc r26Meta = java.lang.constant.MethodHandleDesc.ofMethod(
@@ -2940,15 +2944,23 @@ public class ArchitectureGuardSuiteTest {
 								MethodTypeDesc.of(collectorDesc, functionDesc, collectorDesc))
 						.invokeinterface(streamDesc, "collect", MethodTypeDesc.of(objectDesc, collectorDesc))
 						.checkcast(mapDesc).putfield(r26Mgr, "groupingConcurrentMap", mapDesc);
+				// 5. Round 27 P2-1: 1 参 Stream.empty().collect(Collectors.groupingByConcurrent(fn))（默认 ArrayList 下游）
+				code.aload(0)
+						.invokestatic(streamDesc, "empty", MethodTypeDesc.of(streamDesc))
+						.aconst_null()
+						.invokestatic(collectorsDesc, "groupingByConcurrent",
+								MethodTypeDesc.of(collectorDesc, functionDesc))
+						.invokeinterface(streamDesc, "collect", MethodTypeDesc.of(objectDesc, collectorDesc))
+						.checkcast(mapDesc).putfield(r26Mgr, "groupingConcurrent1ArgMap", mapDesc);
 				code.return_();
 			});
 		}));
 		List<ArchViolation> r26Violations = ArchitectureBytecodeScanner.scanInMemory(r26, Map.of());
 		String r26Owner = "cn.game.games.net.game.manager.sample.R26ScannerRegressionManager";
-		for (String expectedField : List.of("intStreamMap:", "collectorOfMap:", "teeingList:", "groupingConcurrentMap:")) {
+		for (String expectedField : List.of("intStreamMap:", "collectorOfMap:", "teeingList:", "groupingConcurrentMap:", "groupingConcurrent1ArgMap:")) {
 			Assertions.assertTrue(hasRuleMemberTarget(r26Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
 					r26Owner, expectedField, "FINAL_MUTABLE_UNSAFE_CONTAINER"),
-					"Round 26 静态扫描必须检出字段 " + expectedField + "，实际=" + r26Violations);
+					"Round 26/27 静态扫描必须检出字段 " + expectedField + "，实际=" + r26Violations);
 		}
 	}
 

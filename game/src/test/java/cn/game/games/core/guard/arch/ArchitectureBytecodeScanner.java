@@ -1687,13 +1687,15 @@ public final class ArchitectureBytecodeScanner {
 						return isUnsafeCollectorProducerAt(model, internalName, instructions, cfg, idx,
 								isStaticMethod, index, visitedMethods, visitedSlots, visitedFields, visitedConsumers, true);
 					}
-					// Collectors.groupingByConcurrent(fn, [mapFactory,] downstream)：检查下游 Collector 与可选 mapFactory Supplier
+					// Collectors.groupingByConcurrent(fn[, mapFactory][, downstream])：
+					// 1 参重载默认下游为 Collectors.toList()（非线程安全 ArrayList），2/3 参检查下游 Collector 与可选 mapFactory
 					if ("groupingByConcurrent".equals(cName)) {
-						if (cDesc.contains("Ljava/util/stream/Collector;)")) {
-							if (isUnsafeCollectorProducerAt(model, internalName, instructions, cfg, idx,
-									isStaticMethod, index, visitedMethods, visitedSlots, visitedFields, visitedConsumers, true)) {
-								return true;
-							}
+						if (!cDesc.contains("Ljava/util/stream/Collector;)")) {
+							return true;
+						}
+						if (isUnsafeCollectorProducerAt(model, internalName, instructions, cfg, idx,
+								isStaticMethod, index, visitedMethods, visitedSlots, visitedFields, visitedConsumers, true)) {
+							return true;
 						}
 						if (cDesc.contains("Ljava/util/function/Supplier;Ljava/util/stream/Collector;)")) {
 							for (int mapSupNext : findArgProducerNextIndices(instructions, cfg, idx, 1)) {
@@ -1951,6 +1953,19 @@ public final class ArchitectureBytecodeScanner {
 		return nextIndices;
 	}
 
+	private static final java.util.concurrent.atomic.AtomicInteger STACK_ABORT_COUNT =
+			new java.util.concurrent.atomic.AtomicInteger(0);
+
+	/** 重置前向 CFG 栈帧分析中止计数（供测试套件全仓扫描前清零） */
+	static void resetStackAbortCount() {
+		STACK_ABORT_COUNT.set(0);
+	}
+
+	/** 获取前向 CFG 栈帧分析中止次数（非零说明发生步数超限或未支持指令降级，测试套件须断言为 0） */
+	static int getStackAbortCount() {
+		return STACK_ABORT_COUNT.get();
+	}
+
 	@SuppressWarnings("unchecked")
 	private static List<StackSlot>[] computeEntryStacks(List<Instruction> instructions, ControlFlowInfo cfg) {
 		int size = instructions.size();
@@ -1980,6 +1995,7 @@ public final class ArchitectureBytecodeScanner {
 		int steps = 0;
 		while (!worklist.isEmpty()) {
 			if (++steps > maxSteps) {
+				STACK_ABORT_COUNT.incrementAndGet();
 				log.warn("[ARCH_SCANNER_STACK_ABORT] 前向 CFG 操作数栈分析步数超限 size={} maxSteps={}", size, maxSteps);
 				return null;
 			}
@@ -2170,6 +2186,7 @@ public final class ArchitectureBytecodeScanner {
 					|| inst instanceof java.lang.classfile.instruction.NopInstruction) {
 				// 栈帧不变
 			} else {
+				STACK_ABORT_COUNT.incrementAndGet();
 				log.warn("[ARCH_SCANNER_STACK_ABORT] 前向 CFG 操作数栈分析遇到未支持指令 index={} opcode={}", i, inst.opcode());
 				return null;
 			}

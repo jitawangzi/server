@@ -438,7 +438,7 @@ public final class PersistenceAuditSnapshotter {
 		if (value instanceof Optional<?> optional) {
 			return optional.isPresent()
 					? toDeterministicSnapshot(optional.get(), depth + 1, activeAncestors)
-					: "<optional:empty>";
+					: SnapshotSentinel.OPTIONAL_EMPTY;
 		}
 		if (value instanceof java.nio.ByteBuffer byteBuffer) {
 			return formatByteBufferSnapshot(byteBuffer);
@@ -463,10 +463,14 @@ public final class PersistenceAuditSnapshotter {
 				return convertMap(map, depth, activeAncestors);
 			}
 			if (value instanceof Set<?> set) {
-				return convertSet(set, depth, activeAncestors);
+				return convertUnorderedCollection(set, depth, activeAncestors);
 			}
 			if (value instanceof Collection<?> collection) {
-				return convertCollection(collection, depth, activeAncestors);
+				// 仅 List/SequencedCollection 保留迭代顺序；HashMap.values()/ConcurrentHashMap.values()/PriorityQueue 等无序集合统一排序防假差异
+				if (collection instanceof List<?> || collection instanceof java.util.SequencedCollection<?>) {
+					return convertCollection(collection, depth, activeAncestors);
+				}
+				return convertUnorderedCollection(collection, depth, activeAncestors);
 			}
 			if (value.getClass().isArray()) {
 				return convertArray(value, depth, activeAncestors);
@@ -535,6 +539,10 @@ public final class PersistenceAuditSnapshotter {
 	private record MapEntrySnapshot(String baseKey, Object snap, String snapText) {
 	}
 
+	private enum SnapshotSentinel {
+		OPTIONAL_EMPTY
+	}
+
 	private static String formatTypedMapKey(Object key, int depth, IdentityHashMap<Object, Boolean> activeAncestors) {
 		if (key == null) {
 			return "<null>";
@@ -543,11 +551,12 @@ public final class PersistenceAuditSnapshotter {
 			return "S:" + s;
 		}
 		if (key instanceof Number n) {
-			// 归一化整型宽度、-0.0、整值浮点与 BigDecimal 尾随零，同时与 String("1") 隔离
-			if (n instanceof Byte || n instanceof Short || n instanceof Integer || n instanceof Long) {
+			// 归一化整型宽度、原子数值/Adder、-0.0、整值浮点与 BigDecimal 尾随零，同时与 String("1") 隔离
+			if (n instanceof Byte || n instanceof Short || n instanceof Integer || n instanceof Long
+					|| n instanceof AtomicInteger || n instanceof AtomicLong || n instanceof LongAdder) {
 				return "N:" + n.longValue();
 			}
-			if (n instanceof Double || n instanceof Float) {
+			if (n instanceof Double || n instanceof Float || n instanceof DoubleAdder) {
 				double d = n.doubleValue();
 				if (d == 0.0d) {
 					return "N:0";
@@ -571,9 +580,9 @@ public final class PersistenceAuditSnapshotter {
 		return "O:" + key.getClass().getName() + ":" + snap;
 	}
 
-	private static List<Object> convertSet(Set<?> set, int depth, IdentityHashMap<Object, Boolean> activeAncestors) {
+	private static List<Object> convertUnorderedCollection(Collection<?> set, int depth, IdentityHashMap<Object, Boolean> activeAncestors) {
 		List<Object> converted = new ArrayList<>(Math.min(set.size(), MAX_ELEMENTS + 1));
-		// 统一预计算 (类型前缀 sortKey, snapshot) 避免 Comparator 重复执行 toString()，并消除异构 Set（如 1L vs "1"）与 LinkedHashSet/HashSet 顺序差异假阳性
+		// 统一预计算 (类型前缀 sortKey, snapshot) 避免 Comparator 重复执行 toString()，并消除异构 Set（如 1L vs "1"）与无序集合顺序差异假阳性
 		List<Map.Entry<String, Object>> keyedItems = new ArrayList<>(set.size());
 		for (Object item : set) {
 			Object snap = toDeterministicSnapshot(item, depth + 1, activeAncestors);
@@ -600,6 +609,9 @@ public final class PersistenceAuditSnapshotter {
 	private static String formatTypedSetKey(Object snap) {
 		if (snap == null) {
 			return "<null>";
+		}
+		if (snap instanceof SnapshotSentinel sentinel) {
+			return "<sentinel:" + sentinel.name() + ">";
 		}
 		if (snap instanceof String s) {
 			return "S" + s.length() + ":" + s;
@@ -680,6 +692,9 @@ public final class PersistenceAuditSnapshotter {
 		if (snap == null) {
 			return mixDigest(hash, "<null>");
 		}
+		if (snap instanceof SnapshotSentinel sentinel) {
+			return mixDigest(hash, "<sentinel:" + sentinel.name() + ">");
+		}
 		if (snap instanceof String s) {
 			return mixDigest(mixDigest(hash, "S"), s);
 		}
@@ -739,37 +754,45 @@ public final class PersistenceAuditSnapshotter {
 		int limit = Math.min(length, MAX_ELEMENTS);
 		List<Object> result = new ArrayList<>(limit + (length > MAX_ELEMENTS ? 1 : 0));
 		long digest = 1469598103934665603L;
-		// 对常见原始类型数组走无装箱/归一化快速通道（int/byte 统一归一化为 Long 对齐 toDeterministicSnapshot，防 CBOR 往返误报）
+		// 对常见原始类型数组走无装箱/归一化快速通道：前 MAX_ELEMENTS 走 mixCanonicalDigest 与 convertCollection 严格对齐，防 Map<String,Object> CBOR 往返转 ArrayList 时 _digest 失配
 		if (array instanceof int[] arr) {
 			for (int i = 0; i < length; i++) {
 				long v = arr[i];
-				digest = mixLong(mixLong(digest, DIGEST_TAG_INT), v);
 				if (i < limit) {
+					digest = mixCanonicalDigest(digest, v);
 					result.add(v);
+				} else {
+					digest = mixLong(mixLong(digest, DIGEST_TAG_INT), v);
 				}
 			}
 		} else if (array instanceof long[] arr) {
 			for (int i = 0; i < length; i++) {
 				long v = arr[i];
-				digest = mixLong(mixLong(digest, DIGEST_TAG_INT), v);
 				if (i < limit) {
+					digest = mixCanonicalDigest(digest, v);
 					result.add(v);
+				} else {
+					digest = mixLong(mixLong(digest, DIGEST_TAG_INT), v);
 				}
 			}
 		} else if (array instanceof byte[] arr) {
 			for (int i = 0; i < length; i++) {
 				long v = arr[i];
-				digest = mixLong(mixLong(digest, DIGEST_TAG_INT), v);
 				if (i < limit) {
+					digest = mixCanonicalDigest(digest, v);
 					result.add(v);
+				} else {
+					digest = mixLong(mixLong(digest, DIGEST_TAG_INT), v);
 				}
 			}
 		} else if (array instanceof double[] arr) {
 			for (int i = 0; i < length; i++) {
 				double v = arr[i] == 0.0d ? 0.0d : arr[i];
-				digest = mixLong(mixLong(digest, DIGEST_TAG_FLOAT), Double.doubleToLongBits(v));
 				if (i < limit) {
+					digest = mixCanonicalDigest(digest, v);
 					result.add(v);
+				} else {
+					digest = mixLong(mixLong(digest, DIGEST_TAG_FLOAT), Double.doubleToLongBits(v));
 				}
 			}
 		} else {

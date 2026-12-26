@@ -135,7 +135,7 @@ public class DAO {
 		return VxHolder.executeBlockingWithTimeout(() -> {
 			List<Object> ret = new ArrayList<>();
 			for (DbTask dbTask : effectiveTasks) {
-				Object result = invoke(dbTask.getMapper(), dbTask.getMethod(), dbTask.getArg());
+				Object result = invokeInternal(dbTask.getMapper(), dbTask.getMethod(), false, dbTask.getArg());
 				ret.add(result);
 			}
 			return ret;

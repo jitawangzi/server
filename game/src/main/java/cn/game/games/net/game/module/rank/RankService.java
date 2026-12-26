@@ -624,6 +624,9 @@ public class RankService {
 	 * @return 异步操作的Future
 	 */
 	public void removeRank(RankType type) {
+		if (cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted()) {
+			return;
+		}
 		String[] serverIds = ServerHelper.getServerIds();
 		for (int i = 0; i < serverIds.length; i++) {
 			String serverId = serverIds[i];
@@ -639,6 +642,9 @@ public class RankService {
 	 * @return 异步操作的Future
 	 */
 	public CompletableFuture<Void> removeRankAsync(RankType type) {
+		if (cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted()) {
+			return CompletableFuture.completedFuture(null);
+		}
 		String[] serverIds = ServerHelper.getServerIds();
 		CompletableFuture<Boolean>[] futures = new CompletableFuture[serverIds.length];
 		for (int i = 0; i < futures.length; i++) {
@@ -649,6 +655,9 @@ public class RankService {
 	}
 
 	public CompletableFuture<Boolean> removeRankAsync(RankType type, String serverId) {
+		if (cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted()) {
+			return CompletableFuture.completedFuture(Boolean.FALSE);
+		}
 		String key = getKey(serverId, type);
 
 		RFuture<Boolean> rank = RedisUtil.deleteAsync(key);
@@ -663,6 +672,11 @@ public class RankService {
 	 * @return
 	 */
 	public RFuture<Boolean> removeRankAsync(RankType type, String serverId, long targetId) {
+		if (cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted()
+				|| cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(targetId)
+				|| (type == RankType.Guild && cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxGuildId(targetId))) {
+			return new org.redisson.misc.CompletableFutureWrapper<>(Boolean.FALSE);
+		}
 		RScoredSortedSet<Long> rank = getRankSet(serverId, type);
 		return rank.removeAsync(targetId);
 	}
@@ -673,6 +687,10 @@ public class RankService {
 	 * @return
 	 */
 	public void removeRankAsync(long playerId) {
+		if (cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted()
+				|| cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(playerId)) {
+			return;
+		}
 		PlayerHelper.getServerIdAsync(playerId).map(serverId -> {
 			for (RankType rankType : RankType.values()) {
 				removeRankAsync(rankType, serverId, playerId);
@@ -861,9 +879,19 @@ public class RankService {
 	 * @param rankId
 	 */
 	public void rewardGm(int rankId) {
+		if (ServerContext.getInstance().getRunMode() == null
+				|| ServerContext.getInstance().getRunMode().isProduction()) {
+			throw new cn.game.core.exception.LogicException(cn.game.protocol.manual.ErrorMsgEnum.production_gm_not_allow.ID);
+		}
+		if (cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted()) {
+			return;
+		}
 		reward(rankId,true);
 	}
 	private void reward(int rankId,boolean gm) {
+		if (cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted()) {
+			return;
+		}
 		log.info("pre rank reward,rankId[{}] server[{}]", rankId, ServerContext.getInstance().getServerId());
 
 		RankConfig rankConfig = RankManager.instance().get(rankId);
@@ -963,6 +991,9 @@ public class RankService {
 				});
 	}
 	public CompletionStage<Void> setNpcToRankTest(String serverId) {
+		if (cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted()) {
+			return CompletableFuture.completedFuture(null);
+		}
 		// 准备NPC数据
 		Map<Long, Long> npcScores = new HashMap<>();
 		List<DaShengNPCConfig> list2 = DaShengNPCManager.instance().list();

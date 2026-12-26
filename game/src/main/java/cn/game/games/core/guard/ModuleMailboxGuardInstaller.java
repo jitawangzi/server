@@ -164,7 +164,7 @@ public final class ModuleMailboxGuardInstaller {
 					registeredTransformer = null;
 					HotUpdateInstrumentationBridge.setPostCaptureRetransformPredicate(null);
 					HotUpdateInstrumentationBridge.setPostRedefineCommitHook(null);
-					log.warn("模块串行域字节码守卫重转换失败已熔断并移除转换器 failFast={} candidates={} succeeded={} failed={} woven={} moduleWoven={} moduleSucceeded={} moduleFailures={} moduleFailureClasses={} otherFailures={}",
+					log.error("模块串行域字节码守卫重转换失败已熔断并移除转换器 failFast={} candidates={} succeeded={} failed={} woven={} moduleWoven={} moduleSucceeded={} moduleFailures={} moduleFailureClasses={} otherFailures={}",
 							failFastMode, result.candidateCount, result.succeededCount, result.failedCount, wovenCount, moduleWovenCount, moduleSucceededCount, moduleFailureCount, lastModuleFailureClasses, otherFailureCount);
 					return false;
 				}

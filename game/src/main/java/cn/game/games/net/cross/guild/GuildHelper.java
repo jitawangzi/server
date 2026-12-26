@@ -130,14 +130,25 @@ public class GuildHelper {
 	 * @param notifyPlayerId
 	 */
 	public static void broadcastNotifyMsgToPlayer(Message msg, int msgId, List<Long> notifyPlayerId) {
+		if (VxHolder.vertx == null
+				|| cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted()
+				|| notifyPlayerId == null
+				|| notifyPlayerId.isEmpty()) {
+			return;
+		}
 		ServerMsg.NotifyGuildMsgToGame_7d000047.Builder builder = ServerMsg.NotifyGuildMsgToGame_7d000047.newBuilder();
 		builder.setMsgId(msgId);
 		builder.setData(msg.toByteString());
-		if (notifyPlayerId.size() == 0)
-			return;
 		Set<String> serverIdList = new HashSet<>();
-		StringBuffer pidSb = new StringBuffer("pid:");
-		for (long playerId : notifyPlayerId) {
+		StringBuilder pidSb = new StringBuilder("pid:");
+		for (Long pidObj : notifyPlayerId) {
+			if (pidObj == null) {
+				continue;
+			}
+			long playerId = pidObj;
+			if (cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(playerId)) {
+				continue;
+			}
 			builder.addPlayerId(playerId);
 			String serverId = IdCache.getPlayerServerId(playerId);
 			if (StringUtils.isEmpty(serverId)) {
@@ -145,6 +156,9 @@ public class GuildHelper {
 			}
 			serverIdList.add(serverId);
 			pidSb.append(playerId).append(",");
+		}
+		if (serverIdList.isEmpty() || builder.getPlayerIdCount() == 0) {
+			return;
 		}
 		pidSb.deleteCharAt(pidSb.length() - 1).append("]");
 		GuildManager.log
@@ -161,12 +175,17 @@ public class GuildHelper {
 	 * @param msg
 	 */
 	public static void sendMsgToPlayer(long playerId, Message msg) {
-
+		if (VxHolder.vertx == null
+				|| cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted()
+				|| cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(playerId)) {
+			return;
+		}
 		String serverId = IdCache.getPlayerServerId(playerId);
 		GuildManager.log
 				.info("sendMsgToPlayer playerId : " + playerId + " serverId : " + serverId  + " msg : " + msg);
 		if (org.apache.commons.lang3.StringUtils.isEmpty(serverId)) {
 			VxHolder.sendRemoteServer(ServerType.Game, msg);
+			return;
 		}
 		VxHolder.sendRemoteServer(serverId, msg);
 	}

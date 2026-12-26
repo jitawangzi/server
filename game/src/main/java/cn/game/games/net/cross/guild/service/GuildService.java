@@ -526,11 +526,15 @@ public class GuildService implements RemoteProxy, GuildServiceInterface {
 
 	@Override
 	public void testGuildNewDay() {
+		testGuildNewDay(cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted());
+	}
+
+	@Override
+	public void testGuildNewDay(boolean sandboxOnly) {
 		if (ServerContext.getInstance().getRunMode() == null
 				|| ServerContext.getInstance().getRunMode().isProduction()) {
 			fail(ErrorMsgEnum.production_gm_not_allow);
 		}
-		boolean sandboxOnly = cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted();
 		Collection<Guild> allGuild = GuildManager.getInstance().getAllGuild();
 		for (Guild guild : allGuild) {
 			if (sandboxOnly != cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxGuildId(guild.getId())) {

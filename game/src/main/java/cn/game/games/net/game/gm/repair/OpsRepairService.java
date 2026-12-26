@@ -1583,6 +1583,13 @@ public class OpsRepairService {
 						onlinePlayer, op, params, reason, dryRun, operator, kickAfterRepair, traceId, true,
 						new AtomicBoolean(false), new AtomicBoolean(false), patchBundle));
 			} catch (Throwable t) {
+				cn.game.core.guard.ArchitectureInvariantError invariant =
+						cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
+				if (invariant != null) {
+					log.error("玩家虚拟线程修数触发架构不变量违背 playerId={}, repairId={}, code={}",
+							playerId, op.repairId, invariant.getInvariantCode(), invariant);
+					throw invariant;
+				}
 				log.error("玩家虚拟线程修数执行异常 playerId={}, repairId={}", playerId, op.repairId, t);
 				return GmResult.fail(ErrorMsgEnum.unknown, "在线修数执行异常: " + t.getMessage()).withTraceId(traceId).withDryRun(dryRun);
 			}
@@ -1672,6 +1679,13 @@ public class OpsRepairService {
 					patchId, patchSha256, jarFileName);
 			return remoteResult;
 		} catch (Throwable t) {
+			cn.game.core.guard.ArchitectureInvariantError invariant =
+					cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
+			if (invariant != null) {
+				log.error("跨服点对点转发在线修数触发架构不变量违背 remoteServerId={}, playerId={}, repairId={}, code={}",
+						remoteServerId, playerId, op.repairId, invariant.getInvariantCode(), invariant);
+				throw invariant;
+			}
 			log.error("跨服点对点转发在线修数异常 remoteServerId={}, playerId={}, repairId={}", remoteServerId, playerId, op.repairId, t);
 			String errMsg = "跨服在线修数转发失败(" + remoteServerId + "): " + t.getMessage();
 			writeAudit(traceId, operator, reason, op.repairId, playerId, true, dryRun, params, false, errMsg,
@@ -1845,6 +1859,13 @@ public class OpsRepairService {
 					patchId, patchSha256, jarFileName);
 			return GmResult.fail(code, errorName, "修数算子执行失败: " + msg).withTraceId(traceId).withDryRun(dryRun);
 		} catch (Throwable t) {
+			cn.game.core.guard.ArchitectureInvariantError invariant =
+					cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
+			if (invariant != null) {
+				log.error("修数算子执行触发架构不变量违背 repairId={}, playerId={}, code={}",
+						op.repairId, playerId, invariant.getInvariantCode(), invariant);
+				throw invariant;
+			}
 			log.error("修数算子执行业务异常 repairId={}, playerId={}", op.repairId, playerId, t);
 			writeAudit(traceId, operator, reason, op.repairId, playerId, isOnline, dryRun, params, false, "异常: " + t.getMessage(),
 					Collections.emptyList(), executedServerId, kickAfterRepair, false, false,

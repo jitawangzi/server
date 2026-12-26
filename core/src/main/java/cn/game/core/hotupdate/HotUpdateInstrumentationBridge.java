@@ -505,7 +505,17 @@ public final class HotUpdateInstrumentationBridge implements ClassRedefiner {
 				inst.redefineClasses(definitions);
 				java.util.function.Consumer<ClassDefinition[]> commitHook = postRedefineCommitHook;
 				if (commitHook != null) {
-					commitHook.accept(definitions);
+					try {
+						commitHook.accept(definitions);
+					} catch (Throwable hookErr) {
+						cn.game.core.guard.ArchitectureInvariantError invariant =
+								cn.game.core.guard.ArchitectureInvariantError.findInChain(hookErr);
+						if (invariant != null) {
+							log.error("热更新 redefineClasses 后刷新守卫元数据触发架构不变量违背", invariant);
+							throw invariant;
+						}
+						log.error("热更新 redefineClasses 后刷新守卫元数据钩子异常（继续执行守卫恢复重试检查）", hookErr);
+					}
 				}
 				for (ClassDefinition def : definitions) {
 					if (def == null || def.getDefinitionClass() == null) {

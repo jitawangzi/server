@@ -4353,9 +4353,14 @@ public class RuntimeArchitectureGuardTest {
 					formatSetKeyMethod.invoke(null, new java.math.BigDecimal("100")),
 					formatSetKeyMethod.invoke(null, new java.math.BigDecimal("1E+2")),
 					"BigDecimal(\"100\") 与 BigDecimal(\"1E+2\") 的 formatTypedSetKey 必须统一为 toPlainString");
-			Assertions.assertEquals("<optional:empty>",
+			Object optEmptySnap = PersistenceAuditSnapshotter.toDeterministicSnapshot(
+					java.util.Optional.empty(), 1, new java.util.IdentityHashMap<>());
+			Assertions.assertNotNull(optEmptySnap, "Optional.empty() 必须与 null 区分");
+			Assertions.assertNotEquals("<optional:empty>", optEmptySnap,
+					"Optional.empty() 哨兵不得与字面量字符串 \"<optional:empty>\" 碰撞");
+			Assertions.assertEquals(optEmptySnap,
 					PersistenceAuditSnapshotter.toDeterministicSnapshot(java.util.Optional.empty(), 1, new java.util.IdentityHashMap<>()),
-					"Optional.empty() 必须与 null 区分");
+					"Optional.empty() 快照必须稳定一致");
 
 			// Round 26 P3-7: AcceptanceContext.executeMatrixRow 在 SUT_ACT 连续 3 次触发 ArchitectureInvariantError 必须熔断
 			cn.game.games.net.game.gm.acceptance.AcceptanceContext matrixCtx =
@@ -4373,6 +4378,115 @@ public class RuntimeArchitectureGuardTest {
 			}
 			Assertions.assertTrue(matrixCtx.isCircuitBroken(),
 					"SUT_ACT 阶段连续 3 次触发 ArchitectureInvariantError 必须触发矩阵扫描熔断器");
+
+			// Round 27 P1-4/P1-5/P1-6: GuildHelper、PlayerNameManager、RankService 删榜/结算沙盒短路（离线无 Redis/Vertx 不 NPE）
+			cn.game.games.net.cross.guild.GuildHelper.broadcastNotifyMsgToPlayer(
+					RewardInfo.getDefaultInstance(), 1, java.util.List.of(GUARD_TEST_PLAYER_ID));
+			cn.game.games.net.cross.guild.GuildHelper.sendMsgToPlayer(
+					GUARD_TEST_PLAYER_ID, RewardInfo.getDefaultInstance());
+			cn.game.games.net.game.manager.PlayerNameManager nameMgr =
+					cn.game.games.net.game.manager.PlayerNameManager.getInstance();
+			Assertions.assertNull(nameMgr.saveName2IdSync("沙盒名", GUARD_TEST_PLAYER_ID));
+			Assertions.assertNull(nameMgr.saveName2Id("沙盒名", GUARD_TEST_PLAYER_ID).toCompletableFuture().join());
+			Assertions.assertFalse(rankSvc.removeRankAsync(
+					cn.game.protocol.generated.enume.RankType.Guild, "s1", GUARD_TEST_PLAYER_ID).toCompletableFuture().join());
+			rankSvc.removeRankAsync(GUARD_TEST_PLAYER_ID);
+			SandboxExecutionGuard.setSandboxThreadMuted(true);
+			try {
+				Assertions.assertTrue(nameMgr.tryCreateUser("沙盒静音名").toCompletableFuture().join());
+				Assertions.assertEquals(0L, nameMgr.removeName("沙盒静音名").toCompletableFuture().join());
+				rankSvc.removeRank(cn.game.protocol.generated.enume.RankType.Guild);
+				rankSvc.removeRankAsync(cn.game.protocol.generated.enume.RankType.Guild).join();
+				rankSvc.rewardGm(1);
+				rankSvc.setNpcToRankTest("s1").toCompletableFuture().join();
+			} finally {
+				SandboxExecutionGuard.setSandboxThreadMuted(false);
+			}
+
+			// Round 27 P2-5: postRedefineCommitHook 抛异常时仍必须执行守卫恢复重试
+			{
+				java.util.concurrent.atomic.AtomicInteger hookFailRetryCalls = new java.util.concurrent.atomic.AtomicInteger();
+				java.lang.reflect.Method redefineWithInst = cn.game.core.hotupdate.HotUpdateInstrumentationBridge.class
+						.getDeclaredMethod("redefineClassesWithInstrumentation",
+								java.lang.instrument.Instrumentation.class,
+								java.lang.instrument.ClassDefinition[].class);
+				redefineWithInst.setAccessible(true);
+				java.lang.instrument.Instrumentation hookTestInst = (java.lang.instrument.Instrumentation) java.lang.reflect.Proxy.newProxyInstance(
+						java.lang.instrument.Instrumentation.class.getClassLoader(),
+						new Class<?>[] { java.lang.instrument.Instrumentation.class },
+						(proxy, method, args) -> {
+							String mName = method.getName();
+							if ("redefineClasses".equals(mName)) {
+								cn.game.core.hotupdate.HotUpdateInstrumentationBridge.reportGuardTransformFailure(
+										GuardProbeModule.class.getName().replace('.', '/'));
+								return null;
+							}
+							if ("isRetransformClassesSupported".equals(mName) || "isModifiableClass".equals(mName)) {
+								return Boolean.TRUE;
+							}
+							if ("retransformClasses".equals(mName)) {
+								hookFailRetryCalls.incrementAndGet();
+								return null;
+							}
+							return null;
+						});
+				cn.game.core.hotupdate.HotUpdateInstrumentationBridge.setPostRedefineCommitHook(defs -> {
+					throw new IllegalStateException("simulated commit hook failure");
+				});
+				try {
+					redefineWithInst.invoke(null, hookTestInst,
+							new java.lang.instrument.ClassDefinition[] {
+									new java.lang.instrument.ClassDefinition(GuardProbeModule.class, new byte[] { 1 }) });
+					Assertions.assertEquals(1, hookFailRetryCalls.get(),
+							"postRedefineCommitHook 抛异常不得阻断守卫恢复 retransformClasses 重试");
+				} finally {
+					cn.game.core.hotupdate.HotUpdateInstrumentationBridge.setPostRedefineCommitHook(null);
+				}
+			}
+
+			// Round 27 P2-7 & P3: 大 int[] 与 ArrayList<Long> 摘要完全一致、无序 Collection 排序确定、ByteBuffer 多形态、RewardLedger 实体负 ID
+			int[] r27BigIntArr = new int[205];
+			List<Long> r27BigLongList = new ArrayList<>(205);
+			for (int i = 0; i < 205; i++) {
+				r27BigIntArr[i] = i * 3;
+				r27BigLongList.add((long) (i * 3));
+			}
+			Assertions.assertEquals(
+					PersistenceAuditSnapshotter.toDeterministicSnapshot(r27BigIntArr, 1, new java.util.IdentityHashMap<>()),
+					PersistenceAuditSnapshotter.toDeterministicSnapshot(r27BigLongList, 1, new java.util.IdentityHashMap<>()),
+					"超过 MAX_ELEMENTS 的 int[] 与 CBOR 往返后的 ArrayList<Long> 必须产出完全一致的快照与 _digest");
+			java.util.PriorityQueue<Integer> pqA = new java.util.PriorityQueue<>(java.util.List.of(3, 1, 2));
+			java.util.PriorityQueue<Integer> pqB = new java.util.PriorityQueue<>(java.util.List.of(2, 3, 1));
+			Assertions.assertEquals(
+					PersistenceAuditSnapshotter.toDeterministicSnapshot(pqA, 1, new java.util.IdentityHashMap<>()),
+					PersistenceAuditSnapshotter.toDeterministicSnapshot(pqB, 1, new java.util.IdentityHashMap<>()),
+					"PriorityQueue 等无序集合按确定性排序后不得因堆/桶迭代顺序产生假差异");
+			java.nio.ByteBuffer directBb = java.nio.ByteBuffer.allocateDirect(4);
+			directBb.put(new byte[] { 9, 8, 7, 6 }).flip();
+			java.nio.ByteBuffer roSlice = directBb.asReadOnlyBuffer().position(1).slice();
+			Assertions.assertNotEquals(
+					PersistenceAuditSnapshotter.toDeterministicSnapshot(directBb, 1, new java.util.IdentityHashMap<>()),
+					PersistenceAuditSnapshotter.toDeterministicSnapshot(roSlice, 1, new java.util.IdentityHashMap<>()),
+					"Direct / ReadOnly / Sliced ByteBuffer 必须正确区分且保持原 position 不变");
+			Assertions.assertEquals(0, directBb.position());
+			java.util.concurrent.atomic.DoubleAdder zeroDoubleAdder = new java.util.concurrent.atomic.DoubleAdder();
+			java.lang.reflect.Method formatMapKeyMethod = PersistenceAuditSnapshotter.class
+					.getDeclaredMethod("formatTypedMapKey", Object.class, int.class, java.util.IdentityHashMap.class);
+			formatMapKeyMethod.setAccessible(true);
+			Assertions.assertEquals("N:0",
+					formatMapKeyMethod.invoke(null, zeroDoubleAdder, 1, new java.util.IdentityHashMap<>()),
+					"DoubleAdder(0.0) 作为 Map Key 必须归一化为 N:0");
+			List<String> negEntityRecords = new ArrayList<>();
+			RewardInfo negRoleInfo = RewardInfo.newBuilder()
+					.setRole(cn.game.protocol.protobuf.BaseMsg.HeroInfo.newBuilder().setConfigId(-7))
+					.build();
+			RewardLedgerNormalizer.accumulateWithExact(
+					java.util.List.of(negRoleInfo),
+					new java.util.LinkedHashMap<String, Long>(),
+					new java.util.LinkedHashMap<String, java.math.BigInteger>(),
+					(k, v) -> negEntityRecords.add(k + "=" + v));
+			Assertions.assertTrue(negEntityRecords.contains("ROLE:-7=-7"),
+					"嵌套实体奖励负 configId 必须触发 negativeHandler 回调，实际=" + negEntityRecords);
 		}
 	}
 }

@@ -178,6 +178,13 @@ public interface GuildServiceInterface extends RemoteCrossServerInterface {
 	void testGuildNewDay(); 
 
 	/**
+	 * 公会服务跨天（显式透传沙盒域标志，避免跨服 RPC 丢失调用方 ThreadLocal），仅限非生产环境使用
+	 *
+	 * @param sandboxOnly true 表示仅触发沙盒公会，false 表示仅触发真实公会
+	 */
+	void testGuildNewDay(boolean sandboxOnly);
+
+	/**
 	 * 自动化验收专用：在跨服公会实例上设置当前砍价商品ID并重置已砍价额度
 	 *
 	 * @param guildId 公会ID

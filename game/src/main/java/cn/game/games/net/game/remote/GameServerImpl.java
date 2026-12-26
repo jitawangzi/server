@@ -153,6 +153,8 @@ public class GameServerImpl implements GameServerInterface {
 
 	@Override
 	public Future<?> rename(long playerId, String newName) {
+        final boolean sandboxRename = cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(playerId)
+                || cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted();
         return PlayerManager.getInstance().getPlayerAsync(playerId).compose(player ->
                 PlayerWriteGuard.submitValue(player, () -> {
                     // 同一玩家邮箱内等待外部校验；外部回调不再直接修改玩家字段。
@@ -160,13 +162,17 @@ public class GameServerImpl implements GameServerInterface {
                     if (!cn.game.core.util.AsyncUtils.await(PlayerHelper.checkContextData(player, newName))) {
                         throw new LogicException(ErrorMsgEnum.player_name_illegal.ID);
                     }
-                    if (!cn.game.core.util.AsyncUtils.await(Future.fromCompletionStage(PlayerNameManager.getInstance().tryCreateUser(newName)))) {
-                        throw new LogicException(ErrorMsgEnum.player_name_repeat.ID);
+                    if (!sandboxRename) {
+                        if (!cn.game.core.util.AsyncUtils.await(Future.fromCompletionStage(PlayerNameManager.getInstance().tryCreateUser(newName)))) {
+                            throw new LogicException(ErrorMsgEnum.player_name_repeat.ID);
+                        }
+                        cn.game.core.util.AsyncUtils.await(Future.fromCompletionStage(PlayerNameManager.getInstance().saveName2Id(newName, playerId)));
+                        cn.game.core.util.AsyncUtils.await(Future.fromCompletionStage(PlayerNameManager.getInstance().removeName(oldName)));
                     }
-                    cn.game.core.util.AsyncUtils.await(Future.fromCompletionStage(PlayerNameManager.getInstance().saveName2Id(newName, playerId)));
-                    cn.game.core.util.AsyncUtils.await(Future.fromCompletionStage(PlayerNameManager.getInstance().removeName(oldName)));
                     player.getData().setName(newName);
-                    cn.game.core.util.AsyncUtils.await(PlayerHelper.saveSimplePlayer(player));
+                    if (!sandboxRename) {
+                        cn.game.core.util.AsyncUtils.await(PlayerHelper.saveSimplePlayer(player));
+                    }
                     GameSSLogger.getInstance().logrolename(player, newName);
                     return null;
                 }));

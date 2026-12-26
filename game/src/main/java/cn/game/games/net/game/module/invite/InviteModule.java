@@ -89,13 +89,17 @@ public class InviteModule extends BasePlayerModule {
         if (exp != Asset.playerExp.ID) {
             return;
         }
+        // 在切入异步阻塞线程前于玩家邮箱域内提取局部值，避免工作线程跨线程 GETFIELD 触发串行域读违背
+        final long targetInvitePid = this.invitePid;
+        final long selfPlayerId = this.playerId;
+        final int currentLevel = player.getLevel();
         VxHolder.executeBlockingWithTimeout(()->{
-            String inviteServerId = PlayerManager.getInstance().getServerId(invitePid);
+            String inviteServerId = PlayerManager.getInstance().getServerId(targetInvitePid);
             if (!StringUtils.isEmpty(inviteServerId)){
                 ServerMsg.NotifyInviteBindAndLvUpRequest_7d000041.Builder req = ServerMsg.NotifyInviteBindAndLvUpRequest_7d000041.newBuilder();
-                req.setPid(invitePid);
-                req.setTargetPid(playerId);
-                req.setLv(player.getLevel());
+                req.setPid(targetInvitePid);
+                req.setTargetPid(selfPlayerId);
+                req.setLv(currentLevel);
                 log.info(String.format("notifyLvUpToInvitePlayer req:%s",req));
 //                PlayerHelper.sendRemotePlayer(invitePid,req.build(),true);
                 VxHolder.sendRemoteServer(inviteServerId,req.build());

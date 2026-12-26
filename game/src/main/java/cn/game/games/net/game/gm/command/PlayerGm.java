@@ -130,9 +130,10 @@ public class PlayerGm extends AbstractGm {
 
 	@GmAction(name = "guildnewday", description = "触发跨服公会跨天刷新", security = GmSecurityTier.DEV_TEST_ONLY, scope = GmScope.GLOBAL)
 	public void guildnewday() {
+		boolean sandboxOnly = cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted();
 		List<GuildServiceInterface> allServerInterface = ServerHelper.getAllServerInterface(ServerType.Cross, GuildServiceInterface.class);
 		for (GuildServiceInterface guildServiceInterface : allServerInterface) {
-			guildServiceInterface.testGuildNewDay();
+			guildServiceInterface.testGuildNewDay(sandboxOnly);
 		}
 	}
 

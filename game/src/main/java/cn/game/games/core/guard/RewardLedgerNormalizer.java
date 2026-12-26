@@ -437,31 +437,31 @@ public final class RewardLedgerNormalizer {
 			}
 		}
 		if (info.hasRole()) {
-			addExact(targetLedger, overflowExact, "ROLE:" + info.getRole().getConfigId(), 1L, negativeHandler);
+			addEntityReward(targetLedger, overflowExact, "ROLE", info.getRole().getConfigId(), negativeHandler);
 		}
 		if (info.hasEquip()) {
-			addExact(targetLedger, overflowExact, "EQUIP:" + info.getEquip().getConfigId(), 1L, negativeHandler);
+			addEntityReward(targetLedger, overflowExact, "EQUIP", info.getEquip().getConfigId(), negativeHandler);
 		}
 		if (info.hasFashion()) {
-			addExact(targetLedger, overflowExact, "FASHION:" + info.getFashion().getConfigId(), 1L, negativeHandler);
+			addEntityReward(targetLedger, overflowExact, "FASHION", info.getFashion().getConfigId(), negativeHandler);
 		}
 		if (info.hasGem()) {
-			addExact(targetLedger, overflowExact, "GEM:" + info.getGem().getConfigId(), 1L, negativeHandler);
+			addEntityReward(targetLedger, overflowExact, "GEM", info.getGem().getConfigId(), negativeHandler);
 		}
 		if (info.hasDragon()) {
-			addExact(targetLedger, overflowExact, "DRAGON:" + info.getDragon().getId(), 1L, negativeHandler);
+			addEntityReward(targetLedger, overflowExact, "DRAGON", info.getDragon().getId(), negativeHandler);
 		}
 		if (info.hasDragonSkill()) {
-			addExact(targetLedger, overflowExact, "DRAGON_SKILL:" + info.getDragonSkill().getId(), 1L, negativeHandler);
+			addEntityReward(targetLedger, overflowExact, "DRAGON_SKILL", info.getDragonSkill().getId(), negativeHandler);
 		}
 		if (info.hasSword()) {
-			addExact(targetLedger, overflowExact, "SWORD:" + info.getSword().getConfigId(), 1L, negativeHandler);
+			addEntityReward(targetLedger, overflowExact, "SWORD", info.getSword().getConfigId(), negativeHandler);
 		}
 		if (info.hasMergeEquip()) {
-			addExact(targetLedger, overflowExact, "MERGE_EQUIP:" + info.getMergeEquip().getId(), 1L, negativeHandler);
+			addEntityReward(targetLedger, overflowExact, "MERGE_EQUIP", info.getMergeEquip().getId(), negativeHandler);
 		}
 		if (info.hasHcHero()) {
-			addExact(targetLedger, overflowExact, "HC_HERO:" + info.getHcHero().getConfigId(), 1L, negativeHandler);
+			addEntityReward(targetLedger, overflowExact, "HC_HERO", info.getHcHero().getConfigId(), negativeHandler);
 		}
 		if (info.getHead() > 0) {
 			addExact(targetLedger, overflowExact, "HEAD:" + info.getHead(), 1L, negativeHandler);
@@ -474,10 +474,10 @@ public final class RewardLedgerNormalizer {
 			reportNegative(negativeHandler, "HERO_SKIN:" + info.getHeroSkin(), info.getHeroSkin());
 		}
 		if (info.hasPet()) {
-			addExact(targetLedger, overflowExact, "PET:" + info.getPet().getId(), 1L, negativeHandler);
+			addEntityReward(targetLedger, overflowExact, "PET", info.getPet().getId(), negativeHandler);
 		}
 		if (info.hasSecretscript()) {
-			addExact(targetLedger, overflowExact, "SECRETSCRIPT:" + info.getSecretscript().getId(), 1L, negativeHandler);
+			addEntityReward(targetLedger, overflowExact, "SECRETSCRIPT", info.getSecretscript().getId(), negativeHandler);
 		}
 		if (info.getHeadPortrait() > 0) {
 			addExact(targetLedger, overflowExact, "HEAD_PORTRAIT:" + info.getHeadPortrait(), 1L, negativeHandler);
@@ -490,7 +490,7 @@ public final class RewardLedgerNormalizer {
 			reportNegative(negativeHandler, "FIGURE:" + info.getFigure(), info.getFigure());
 		}
 		if (info.hasDefenceSkin()) {
-			addExact(targetLedger, overflowExact, "DEFENCE_SKIN:" + info.getDefenceSkin().getConfigId(), 1L, negativeHandler);
+			addEntityReward(targetLedger, overflowExact, "DEFENCE_SKIN", info.getDefenceSkin().getConfigId(), negativeHandler);
 		}
 		if (info.getTitle() > 0) {
 			addExact(targetLedger, overflowExact, "TITLE:" + info.getTitle(), 1L, negativeHandler);
@@ -502,6 +502,20 @@ public final class RewardLedgerNormalizer {
 		} else if (info.getChatBox() < 0) {
 			reportNegative(negativeHandler, "CHAT_BOX:" + info.getChatBox(), info.getChatBox());
 		}
+	}
+
+	private static void addEntityReward(
+			Map<String, Long> targetLedger,
+			Map<String, java.math.BigInteger> overflowExact,
+			String prefix,
+			long entityConfigId,
+			BiConsumer<String, Long> negativeHandler) {
+		String key = prefix + ":" + entityConfigId;
+		if (entityConfigId < 0L) {
+			reportNegative(negativeHandler, key, entityConfigId);
+			return;
+		}
+		addExact(targetLedger, overflowExact, key, 1L, negativeHandler);
 	}
 
 	private static void addExact(

@@ -25,6 +25,7 @@ public abstract class AbstractProcessor implements Processor {
 	@Override
 	public void process(final NetClient netClient, final IProtocol<?> protocol) {
 		long start = System.nanoTime();
+		String msgIdHex = protocol != null ? Integer.toHexString(protocol.getMsgID()) : "0";
 		try {
 			dispatcher.dispatch(netClient, protocol);
 		} catch (Throwable e) {
@@ -32,14 +33,13 @@ public abstract class AbstractProcessor implements Processor {
 					cn.game.core.guard.ArchitectureInvariantError.findInChain(e);
 			if (invariant != null) {
 				log.error("{} run msg 0x{} 触发架构不变量违背 code={}",
-						netClient, protocol != null ? Integer.toHexString(protocol.getMsgID()) : "0",
-						invariant.getInvariantCode(), invariant);
+						netClient, msgIdHex, invariant.getInvariantCode(), invariant);
 				throw invariant;
 			}
-			log.error(netClient + "run msg" + "0x" + Integer.toHexString(protocol.getMsgID()) + "err", e);
+			log.error(netClient + "run msg" + "0x" + msgIdHex + "err", e);
 		}
 		if (usetimeLog.isDebugEnabled()) {
-			usetimeLog.debug("{} run msg[{}] use time[{}]ms", netClient, "0x" + Integer.toHexString(protocol.getMsgID()),
+			usetimeLog.debug("{} run msg[{}] use time[{}]ms", netClient, "0x" + msgIdHex,
 					(System.nanoTime() - start) / 1000000f);
 		}
 	}

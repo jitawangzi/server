@@ -712,6 +712,13 @@ public abstract class BasePlayerModule implements Comparable<BasePlayerModule>, 
 							}
 						}
 					} catch (Throwable e) {
+						cn.game.core.guard.ArchitectureInvariantError invariant =
+								cn.game.core.guard.ArchitectureInvariantError.findInChain(e);
+						if (invariant != null) {
+							log.error("resetForTest清理字段触发架构不变量违背 class={} field={} code={}",
+									clazz.getSimpleName(), field.getName(), invariant.getInvariantCode(), invariant);
+							throw invariant;
+						}
 						log.warn("resetForTest清理字段异常 class={} field={}", clazz.getSimpleName(), field.getName(), e);
 					}
 				}
