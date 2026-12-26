@@ -1895,4 +1895,39 @@ public class LogContextAndJsonLayoutTest {
 		Assertions.assertEquals("Authorization: SCRAM-SHA-256 ***, playerId=10086",
 				LogContext.maskSensitiveText("Authorization: SCRAM-SHA-256 sid=abc, playerId=10086"));
 	}
+
+	@Test
+	public void testRound50ScramPlusVapidSignatureAndMultilineQuotedBracket() {
+		// P1-2: SCRAM-SHA-*-PLUS / Vapid / Signature 与防误伤
+		Assertions.assertEquals("Authorization: SCRAM-SHA-256-PLUS ***",
+				LogContext.maskSensitiveText("Authorization: SCRAM-SHA-256-PLUS data=c2VjcmV0MTIz, sid=abc999"));
+		Assertions.assertEquals("Authorization: SCRAM-SHA-1-PLUS ***",
+				LogContext.maskSensitiveText("Authorization: SCRAM-SHA-1-PLUS data=c2VjcmV0MTIz, sid=abc999"));
+		Assertions.assertEquals("Authorization: ***",
+				LogContext.maskSensitiveText("Authorization: Bearer tok111, SCRAM-SHA-256-PLUS data=c2VjcmV0MTIz, sid=abc999"));
+		Assertions.assertEquals("Authorization: Vapid ***",
+				LogContext.maskSensitiveText("Authorization: Vapid t=zzz999888, k=BEl62iUYgSECRET999"));
+		Assertions.assertEquals("Authorization: Signature ***",
+				LogContext.maskSensitiveText("Authorization: Signature keyId=\"rsa-1\", algorithm=\"rsa-sha256\", signature=\"SECRET_LEAK_999\""));
+		Assertions.assertEquals("Authorization: Vapid ***, playerId=10086",
+				LogContext.maskSensitiveText("Authorization: Vapid t=zzz999888, playerId=10086"));
+		Assertions.assertEquals("Authorization: Signature ***, traceId=req999",
+				LogContext.maskSensitiveText("Authorization: Signature keyId=\"rsa-1\", traceId=req999"));
+
+		// P1-3: 多行未闭合列表含引号内 ']' 完整脱敏且不误伤闭合数组
+		Assertions.assertEquals("tokens=[***",
+				LogContext.maskSensitiveText("tokens=[\n  \"aaa\",\n  \"x]y\",\n  \"SECRET_LEAK_999"));
+		Assertions.assertEquals("tokens=[***",
+				LogContext.maskSensitiveText("tokens=[\n  \"aaa\",\n  \"x\\\"]y\",\n  \"SECRET_LEAK_999"));
+		Assertions.assertEquals("tokens=[***",
+				LogContext.maskSensitiveText("tokens=[\n  \"x]y\",\n  \"SECRET_LEAK_999"));
+		Assertions.assertEquals("tokens=[***",
+				LogContext.maskSensitiveText("tokens=[\"x]y\",\n  \"SECRET_LEAK_999"));
+		Assertions.assertEquals("tokens=[***\nnext=ok",
+				LogContext.maskSensitiveText("tokens=[\n  \"aaa\",\n  \"x]y\",\n  \"SECRET_LEAK_999\nnext=ok"));
+		Assertions.assertEquals("[INFO] tokens=[***",
+				LogContext.maskSensitiveText("[INFO] tokens=[\"x]y\",\n  \"SECRET_LEAK_999"));
+		Assertions.assertEquals("tokens=[\n  \"***\"\n]",
+				LogContext.maskSensitiveText("tokens=[\n  \"x]y\",\n  \"SECRET_LEAK_999\"\n]"));
+	}
 }

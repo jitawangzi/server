@@ -130,7 +130,7 @@ public class PlayerNameManager {
 
 	public CompletionStage<String> createUserNameRetry(String username) {
 		RetryConfig config = new RetryConfig.Builder().maxAttempts(3)
-				.retryIf(success -> !((Boolean) success)) // 当添加失败时重试
+				.retryIf(java.util.Objects::nonNull) // 当返回有效用户名时停止，返回 null 时触发重试
 				.build();
 
 		return AsyncRetry.execute(attempt -> {

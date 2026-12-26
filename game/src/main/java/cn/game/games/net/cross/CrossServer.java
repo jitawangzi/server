@@ -113,6 +113,7 @@ public class CrossServer {
 				shutdown();
 			}
 		});
+		ServerContext.getInstance().markShutdownHookRegistered();
 		// 初始化业务与生命周期管理器
 		ServerContext.getInstance().setEventBus(ServerEventBus.getInstance());
 		GameIdManagerInitializer.initialize();

@@ -117,6 +117,7 @@ public class LoginServer {
 				shutdown();
 			}
 		});
+		ServerContext.getInstance().markShutdownHookRegistered();
 
 		LoggerType.Stdout.logger.info("登录服启动成功。耗时[{}]s", (System.currentTimeMillis() - start) / 1000);
 		System.err.println("Login Server startup complete");

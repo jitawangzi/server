@@ -23,7 +23,10 @@ public class AsyncRetry {
 	 * @return 操作结果
 	 */
 	public static <T> CompletableFuture<AttemptResult<T>> execute(Function<Integer, CompletionStage<T>> operation, RetryConfig config) {
-
+		java.util.Objects.requireNonNull(operation, "operation must not be null");
+		java.util.Objects.requireNonNull(config, "config must not be null");
+		java.util.Objects.requireNonNull(config.resultPredicate, "config.resultPredicate must not be null");
+		java.util.Objects.requireNonNull(config.delay, "config.delay must not be null");
 		return executeWithRetryInternal(operation, config, 0, cn.game.util.log.LogContext.capture());
 	}
 
@@ -34,7 +37,7 @@ public class AsyncRetry {
 	 * @return
 	 */
 	public static <T> CompletableFuture<AttemptResult<T>> executeWithDelay(Function<Integer, CompletionStage<T>> operation) {
-
+		java.util.Objects.requireNonNull(operation, "operation must not be null");
 		return executeWithRetryInternal(operation, defaultConfig, 0, cn.game.util.log.LogContext.capture());
 	}
 

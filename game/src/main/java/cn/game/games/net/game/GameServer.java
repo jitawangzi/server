@@ -209,6 +209,7 @@ public class GameServer implements GameServerMBean {
 				shutdown();
 			}
 		});
+		ServerContext.getInstance().markShutdownHookRegistered();
 		initScheduleTask();
 //		initLoadManager();
 

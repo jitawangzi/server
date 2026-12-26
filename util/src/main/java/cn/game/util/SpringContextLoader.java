@@ -36,18 +36,21 @@ public class SpringContextLoader extends ThreadGroup
 	public static void loadWithFile(final String[] args) throws Exception
 	{
 		final java.util.concurrent.atomic.AtomicReference<Throwable> initError = new java.util.concurrent.atomic.AtomicReference<>();
+		final cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
 		Runnable addStarter = new Runnable()
 		{
 			@Override
 			public void run()
 			{
 				// 在这里调用我们自己的程序的入口函数
-				try
+				try (cn.game.util.log.LogContext.Scope ignored = logSnap.attach())
 				{
 					start(args);
 				} catch (Throwable e)
 				{
-					log.error("spring 初始化异常 args={}", cn.game.util.log.LogContext.maskSensitiveText(Arrays.toString(args)), e);
+					try (cn.game.util.log.LogContext.Scope ignored = logSnap.attach()) {
+						log.error("spring 初始化异常 args={}", cn.game.util.log.LogContext.maskSensitiveText(Arrays.toString(args)), e);
+					}
 					initError.set(e);
 				}
 			}
@@ -104,14 +107,17 @@ public class SpringContextLoader extends ThreadGroup
 	 */
 	public static void loadWithContent(String... xmlContent) throws Exception {
 		final java.util.concurrent.atomic.AtomicReference<Throwable> initError = new java.util.concurrent.atomic.AtomicReference<>();
+		final cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
 		Runnable addStarter = new Runnable() {
 			@Override
 			public void run() {
 				// 在这里调用我们自己的程序的入口函数
-				try {
+				try (cn.game.util.log.LogContext.Scope ignored = logSnap.attach()) {
 					startWithContent(xmlContent);
 				} catch (Throwable e) {
-					log.error("spring 初始化异常 xmlCount={}", xmlContent != null ? xmlContent.length : 0, e);
+					try (cn.game.util.log.LogContext.Scope ignored = logSnap.attach()) {
+						log.error("spring 初始化异常 xmlCount={}", xmlContent != null ? xmlContent.length : 0, e);
+					}
 					initError.set(e);
 				}
 			}
@@ -176,12 +182,7 @@ public class SpringContextLoader extends ThreadGroup
 				}
 			}
 		}
-		if (first instanceof Exception ex) {
-			throw ex;
-		}
-		if (first instanceof Error err) {
-			throw err;
-		}
+		rethrowInitError(first);
 	}
 
 	/**

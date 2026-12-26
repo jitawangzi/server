@@ -24,6 +24,12 @@
                 <TimeBasedTriggeringPolicy/>
                 <SizeBasedTriggeringPolicy size="100MB"/>
             </Policies>
+            <DefaultRolloverStrategy max="30">
+                <Delete basePath="${path_system}" maxDepth="2">
+                    <IfFileName glob="*/stdout.*.log"/>
+                    <IfLastModified age="7d"/>
+                </Delete>
+            </DefaultRolloverStrategy>
         </RollingRandomAccessFile>
         
         <!-- 按天滚动的错误日志文件输出 -->
@@ -34,6 +40,12 @@
                 <TimeBasedTriggeringPolicy/>
                 <SizeBasedTriggeringPolicy size="100MB"/>
             </Policies>
+            <DefaultRolloverStrategy max="30">
+                <Delete basePath="${path_system}" maxDepth="2">
+                    <IfFileName glob="*/err.*.log"/>
+                    <IfLastModified age="7d"/>
+                </Delete>
+            </DefaultRolloverStrategy>
             <Filters>
                 <ThresholdFilter level="ERROR" onMatch="ACCEPT" onMismatch="DENY"/>
             </Filters>
@@ -47,6 +59,12 @@
                 <TimeBasedTriggeringPolicy/>
                 <SizeBasedTriggeringPolicy size="100MB"/>
             </Policies>
+            <DefaultRolloverStrategy max="30">
+                <Delete basePath="${path_system}" maxDepth="2">
+                    <IfFileName glob="*/warn.*.log"/>
+                    <IfLastModified age="7d"/>
+                </Delete>
+            </DefaultRolloverStrategy>
             <Filters>
                 <!-- 使用 LevelRangeFilter 来限制只记录 WARN 级别的日志 -->
                 <LevelRangeFilter minLevel="WARN" maxLevel="WARN" onMatch="ACCEPT" onMismatch="DENY"/>
@@ -61,6 +79,12 @@
                 <TimeBasedTriggeringPolicy/>
                 <SizeBasedTriggeringPolicy size="100MB"/>
             </Policies>
+            <DefaultRolloverStrategy max="30">
+                <Delete basePath="${path_system}" maxDepth="2">
+                    <IfFileName glob="*/net.*.log"/>
+                    <IfLastModified age="7d"/>
+                </Delete>
+            </DefaultRolloverStrategy>
         </RollingRandomAccessFile>
         
         <!-- 异步处理 -->
@@ -78,7 +102,7 @@
    	 <logger name="cn.game.core.net.socket.handler" level="FATAL"/>
    	 <logger name="cn.game.simulation.client" level="FATAL"/>
         <!-- 根日志记录器 -->
-        <Root level="warn" includeLocation="false" additivity="false">
+        <Root level="warn" includeLocation="false">
             <AppenderRef ref="Console"/>
             <AppenderRef ref="AsyncStdout"/>
             <AppenderRef ref="AsyncError"/>

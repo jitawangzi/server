@@ -32,7 +32,7 @@ public class RetryConfig {
 		}
 
 		public Builder delay(Duration delay) {
-			this.delay = delay;
+			this.delay = java.util.Objects.requireNonNull(delay, "delay must not be null");
 			return this;
 		}
 
@@ -43,11 +43,13 @@ public class RetryConfig {
 		}
 
 		public Builder retryIf(Predicate<Object> resultPredicate) {
-			this.resultPredicate = resultPredicate;
+			this.resultPredicate = java.util.Objects.requireNonNull(resultPredicate, "resultPredicate must not be null");
 			return this;
 		}
 
 		public RetryConfig build() {
+			java.util.Objects.requireNonNull(this.delay, "delay must not be null");
+			java.util.Objects.requireNonNull(this.resultPredicate, "resultPredicate must not be null");
 			return new RetryConfig(this);
 		}
 	}

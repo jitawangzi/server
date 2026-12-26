@@ -77,6 +77,7 @@ public class CenterServer {
 				shutdown();
 			}
 		});
+		ServerContext.getInstance().markShutdownHookRegistered();
 
 		logger().info("中心服启动成功。耗时[{}]s", (System.currentTimeMillis() - start) / 1000);
 		System.err.println("Center Server startup complete");

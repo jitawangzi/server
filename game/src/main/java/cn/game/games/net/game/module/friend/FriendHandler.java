@@ -237,8 +237,13 @@ public class FriendHandler extends GameBaseHandler {
 
         Player target = findPlayer(playerId);
         if (target != null) {
+            final cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
             submitPlayerMutation(target, () -> FriendHelper.receiveApplication(playerId, applyPlayerId, applyPlayerServer))
-                    .onFailure(failure -> log.warn("跨服好友申请写入失败 playerId={}", playerId, failure));
+                    .onFailure(failure -> {
+                        try (cn.game.util.log.LogContext.Scope ignored = logSnap.attachForEntity(playerId)) {
+                            log.warn("跨服好友申请写入失败 playerId={}", playerId, failure);
+                        }
+                    });
         } else { FriendHelper.receiveApplication(playerId, applyPlayerId, applyPlayerServer); }
 	}
 	protected void remoteAdd(NetClient client, Object message) {
@@ -255,7 +260,12 @@ public class FriendHandler extends GameBaseHandler {
         };
         Player target = findPlayer(playerId);
         if (target != null) {
-            submitPlayerMutation(target, apply).onFailure(failure -> log.warn("跨服添加好友写入失败 playerId={}", playerId, failure));
+            final cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
+            submitPlayerMutation(target, apply).onFailure(failure -> {
+                try (cn.game.util.log.LogContext.Scope ignored = logSnap.attachForEntity(playerId)) {
+                    log.warn("跨服添加好友写入失败 playerId={}", playerId, failure);
+                }
+            });
         } else { apply.run(); }
 
 	}

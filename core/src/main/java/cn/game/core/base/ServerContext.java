@@ -197,6 +197,11 @@ public class ServerContext {
 	}
 
 	private final java.util.concurrent.atomic.AtomicBoolean shuttingDown = new java.util.concurrent.atomic.AtomicBoolean(false);
+	private final java.util.concurrent.atomic.AtomicBoolean shutdownHookRegistered = new java.util.concurrent.atomic.AtomicBoolean(false);
+
+	public void markShutdownHookRegistered() {
+		shutdownHookRegistered.set(true);
+	}
 
 	public void shutdown() {
 		if (!shuttingDown.compareAndSet(false, true)) {
@@ -254,13 +259,15 @@ public class ServerContext {
 			logger().error("发送邮件失败", e1);
 		}
 		logger().error("服务器启动失败 serverType={} serverId={}", typeName, serverId, e);
-		try {
-			cn.game.util.log.Log4j2ApolloLoader.prepareShutdown();
-		} catch (Throwable ignored) {
-		}
-		try {
-			org.apache.logging.log4j.LogManager.shutdown();
-		} catch (Throwable ignored) {
+		if (!shutdownHookRegistered.get()) {
+			try {
+				cn.game.util.log.Log4j2ApolloLoader.prepareShutdown();
+			} catch (Throwable ignored) {
+			}
+			try {
+				org.apache.logging.log4j.LogManager.shutdown();
+			} catch (Throwable ignored) {
+			}
 		}
 		System.exit(1);
 	}
