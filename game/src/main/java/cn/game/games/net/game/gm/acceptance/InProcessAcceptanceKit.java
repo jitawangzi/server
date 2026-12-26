@@ -424,8 +424,13 @@ public class InProcessAcceptanceKit {
         }
         if (!hasReward) {
             Object resp = invokeResult.get("response");
-            if (resp instanceof Map && ((Map<?, ?>) resp).containsKey("rewards")) {
-                hasReward = true;
+            if (resp instanceof Map<?, ?> respMap) {
+                Object rewardsObj = respMap.get("rewards");
+                if (rewardsObj instanceof java.util.Collection<?> col && !col.isEmpty()) {
+                    hasReward = true;
+                } else if (rewardsObj instanceof Map<?, ?> m && !m.isEmpty()) {
+                    hasReward = true;
+                }
             }
         }
         if (!hasReward) {

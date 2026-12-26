@@ -2712,6 +2712,158 @@ public class ArchitectureGuardSuiteTest {
 		Assertions.assertFalse(hasRuleMemberTarget(r24Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
 				"cn.game.games.net.game.manager.sample.R24ScannerRegressionManager", "safeCollectingAndThen:", ""),
 				"Collectors.collectingAndThen(Collectors.toList(), Collections::unmodifiableList) 不可变包装不得误报");
+
+		// Round 25 回归：前向 CFG 操作数栈（&& 短路布尔、带副作用前缀嵌套三元、DUP2/POP2）、Collectors.{mapping,filtering,flatMapping}、
+		// 静态 Collector 工厂、自定义 HashMap 子类字段、Optional.{orElse,orElseGet} 以及 Chronology.dateNow()
+		Map<String, byte[]> r25 = new LinkedHashMap<>();
+		ClassDesc r25CustomMap = ClassDesc.of("cn.game.games.net.game.manager.sample.R25CustomHashMap");
+		ClassDesc r25Mgr = ClassDesc.of("cn.game.games.net.game.manager.sample.R25ScannerRegressionManager");
+		ClassDesc optionalDesc = ClassDesc.of("java.util.Optional");
+		ClassDesc isoChronoDesc = ClassDesc.of("java.time.chrono.IsoChronology");
+		ClassDesc localDateDesc = ClassDesc.of("java.time.LocalDate");
+		ClassDesc predicateDesc = ClassDesc.of("java.util.function.Predicate");
+		r25.put("cn/game/games/net/game/manager/sample/R25CustomHashMap", CF.build(r25CustomMap, cb -> {
+			cb.withFlags(ClassFile.ACC_PUBLIC);
+			cb.withSuperclass(hashMapDesc);
+			cb.withMethodBody("<init>", MethodTypeDesc.of(ConstantDescs.CD_void), ClassFile.ACC_PUBLIC,
+					code -> code.aload(0).invokespecial(hashMapDesc, "<init>", MethodTypeDesc.of(ConstantDescs.CD_void)).return_());
+		}));
+		r25.put("cn/game/games/net/game/manager/sample/R25ScannerRegressionManager", CF.build(r25Mgr, cb -> {
+			cb.withFlags(ClassFile.ACC_PUBLIC);
+			cb.withSuperclass(objectDesc);
+			cb.withField("customSubMap", r25CustomMap, ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+			cb.withField("shortCircuitAndMap", mapDesc, ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+			cb.withField("sideEffectPrefixTernaryMap", mapDesc, ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+			cb.withField("dup2Pop2Map", mapDesc, ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+			cb.withField("mappingList", listDesc, ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+			cb.withField("filteringList", listDesc, ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+			cb.withField("flatMappingList", listDesc, ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+			cb.withField("helperCollectorList", listDesc, ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+			cb.withField("optionalOrElseMap", mapDesc, ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+			cb.withField("optionalOrElseGetMap", mapDesc, ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+			cb.withMethodBody("getInstance", MethodTypeDesc.of(r25Mgr),
+					ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC, code -> code.aconst_null().areturn());
+			cb.withMethodBody("sideEffectPrefix", MethodTypeDesc.of(ConstantDescs.CD_void), ClassFile.ACC_PRIVATE | ClassFile.ACC_STATIC,
+					code -> code.return_());
+			cb.withMethodBody("buildUnsafeCollector", MethodTypeDesc.of(collectorDesc),
+					ClassFile.ACC_PRIVATE | ClassFile.ACC_STATIC,
+					code -> code.invokestatic(collectorsDesc, "toList", MethodTypeDesc.of(collectorDesc)).areturn());
+			cb.withMethodBody("badChronoDateNow", MethodTypeDesc.of(localDateDesc), ClassFile.ACC_PUBLIC,
+					code -> code.getstatic(isoChronoDesc, "INSTANCE", isoChronoDesc)
+							.invokevirtual(isoChronoDesc, "dateNow", MethodTypeDesc.of(localDateDesc))
+							.areturn());
+			java.lang.constant.DirectMethodHandleDesc r25Meta = java.lang.constant.MethodHandleDesc.ofMethod(
+					java.lang.constant.DirectMethodHandleDesc.Kind.STATIC,
+					ClassDesc.of("java.lang.invoke.LambdaMetafactory"),
+					"metafactory",
+					MethodTypeDesc.of(
+							ClassDesc.of("java.lang.invoke.CallSite"),
+							ClassDesc.of("java.lang.invoke.MethodHandles$Lookup"),
+							stringDesc,
+							ClassDesc.of("java.lang.invoke.MethodType"),
+							ClassDesc.of("java.lang.invoke.MethodType"),
+							ClassDesc.of("java.lang.invoke.MethodHandle"),
+							ClassDesc.of("java.lang.invoke.MethodType")));
+			java.lang.constant.DynamicCallSiteDesc r25HashMapSup = java.lang.constant.DynamicCallSiteDesc.of(
+					r25Meta, "get", MethodTypeDesc.of(supplierDesc),
+					MethodTypeDesc.of(objectDesc),
+					java.lang.constant.MethodHandleDesc.ofConstructor(hashMapDesc),
+					MethodTypeDesc.of(hashMapDesc));
+			cb.withMethodBody("<init>", MethodTypeDesc.of(ConstantDescs.CD_void, ConstantDescs.CD_boolean, ConstantDescs.CD_boolean), ClassFile.ACC_PUBLIC,
+					code -> {
+						code.aload(0).invokespecial(objectDesc, "<init>", MethodTypeDesc.of(ConstantDescs.CD_void));
+						// 1. 自定义 HashMap 子类 final 字段
+						code.aload(0).new_(r25CustomMap).dup()
+								.invokespecial(r25CustomMap, "<init>", MethodTypeDesc.of(ConstantDescs.CD_void))
+								.putfield(r25Mgr, "customSubMap", r25CustomMap);
+						// 2. Objects.requireNonNull(new HashMap<>(), (b1 && b2) ? "a" : "b")
+						java.lang.classfile.Label andFalse = code.newLabel();
+						java.lang.classfile.Label andEnd = code.newLabel();
+						code.aload(0)
+								.new_(hashMapDesc).dup().invokespecial(hashMapDesc, "<init>", MethodTypeDesc.of(ConstantDescs.CD_void))
+								.iload(1).ifeq(andFalse)
+								.iload(2).ifeq(andFalse)
+								.ldc("a").goto_(andEnd)
+								.labelBinding(andFalse).ldc("b")
+								.labelBinding(andEnd)
+								.invokestatic(objectsDesc, "requireNonNull", MethodTypeDesc.of(objectDesc, objectDesc, stringDesc))
+								.checkcast(mapDesc).putfield(r25Mgr, "shortCircuitAndMap", mapDesc);
+						// 3. Objects.requireNonNull(new HashMap<>(), b1 ? (sideEffectPrefix(); b2 ? "a" : "b") : "c")
+						java.lang.classfile.Label seOuterFalse = code.newLabel();
+						java.lang.classfile.Label seInnerFalse = code.newLabel();
+						java.lang.classfile.Label seEnd = code.newLabel();
+						code.aload(0)
+								.new_(hashMapDesc).dup().invokespecial(hashMapDesc, "<init>", MethodTypeDesc.of(ConstantDescs.CD_void))
+								.iload(1).ifeq(seOuterFalse)
+								.invokestatic(r25Mgr, "sideEffectPrefix", MethodTypeDesc.of(ConstantDescs.CD_void))
+								.iload(2).ifeq(seInnerFalse)
+								.ldc("a").goto_(seEnd)
+								.labelBinding(seInnerFalse).ldc("b").goto_(seEnd)
+								.labelBinding(seOuterFalse).ldc("c")
+								.labelBinding(seEnd)
+								.invokestatic(objectsDesc, "requireNonNull", MethodTypeDesc.of(objectDesc, objectDesc, stringDesc))
+								.checkcast(mapDesc).putfield(r25Mgr, "sideEffectPrefixTernaryMap", mapDesc);
+						// 4. Objects.requireNonNull(new HashMap<>(), <含 long DUP2/POP2 计算后生成的字符串>)
+						code.aload(0)
+								.new_(hashMapDesc).dup().invokespecial(hashMapDesc, "<init>", MethodTypeDesc.of(ConstantDescs.CD_void))
+								.lconst_1().dup2().pop2().pop2()
+								.ldc("after-dup2-pop2")
+								.invokestatic(objectsDesc, "requireNonNull", MethodTypeDesc.of(objectDesc, objectDesc, stringDesc))
+								.checkcast(mapDesc).putfield(r25Mgr, "dup2Pop2Map", mapDesc);
+						// 5. Collectors.mapping / filtering / flatMapping / static collector helper
+						code.aload(0)
+								.invokestatic(streamDesc, "empty", MethodTypeDesc.of(streamDesc))
+								.aconst_null()
+								.invokestatic(collectorsDesc, "toList", MethodTypeDesc.of(collectorDesc))
+								.invokestatic(collectorsDesc, "mapping", MethodTypeDesc.of(collectorDesc, functionDesc, collectorDesc))
+								.invokeinterface(streamDesc, "collect", MethodTypeDesc.of(objectDesc, collectorDesc))
+								.checkcast(listDesc).putfield(r25Mgr, "mappingList", listDesc);
+						code.aload(0)
+								.invokestatic(streamDesc, "empty", MethodTypeDesc.of(streamDesc))
+								.aconst_null()
+								.invokestatic(collectorsDesc, "toList", MethodTypeDesc.of(collectorDesc))
+								.invokestatic(collectorsDesc, "filtering", MethodTypeDesc.of(collectorDesc, predicateDesc, collectorDesc))
+								.invokeinterface(streamDesc, "collect", MethodTypeDesc.of(objectDesc, collectorDesc))
+								.checkcast(listDesc).putfield(r25Mgr, "filteringList", listDesc);
+						code.aload(0)
+								.invokestatic(streamDesc, "empty", MethodTypeDesc.of(streamDesc))
+								.aconst_null()
+								.invokestatic(collectorsDesc, "toList", MethodTypeDesc.of(collectorDesc))
+								.invokestatic(collectorsDesc, "flatMapping", MethodTypeDesc.of(collectorDesc, functionDesc, collectorDesc))
+								.invokeinterface(streamDesc, "collect", MethodTypeDesc.of(objectDesc, collectorDesc))
+								.checkcast(listDesc).putfield(r25Mgr, "flatMappingList", listDesc);
+						code.aload(0)
+								.invokestatic(streamDesc, "empty", MethodTypeDesc.of(streamDesc))
+								.invokestatic(r25Mgr, "buildUnsafeCollector", MethodTypeDesc.of(collectorDesc))
+								.invokeinterface(streamDesc, "collect", MethodTypeDesc.of(objectDesc, collectorDesc))
+								.checkcast(listDesc).putfield(r25Mgr, "helperCollectorList", listDesc);
+						// 6. Optional.orElse(new HashMap<>()) 与 Optional.orElseGet(HashMap::new)
+						code.aload(0)
+								.invokestatic(optionalDesc, "empty", MethodTypeDesc.of(optionalDesc))
+								.new_(hashMapDesc).dup().invokespecial(hashMapDesc, "<init>", MethodTypeDesc.of(ConstantDescs.CD_void))
+								.invokevirtual(optionalDesc, "orElse", MethodTypeDesc.of(objectDesc, objectDesc))
+								.checkcast(mapDesc).putfield(r25Mgr, "optionalOrElseMap", mapDesc);
+						code.aload(0)
+								.invokestatic(optionalDesc, "empty", MethodTypeDesc.of(optionalDesc))
+								.invokedynamic(r25HashMapSup)
+								.invokevirtual(optionalDesc, "orElseGet", MethodTypeDesc.of(objectDesc, supplierDesc))
+								.checkcast(mapDesc).putfield(r25Mgr, "optionalOrElseGetMap", mapDesc);
+						code.return_();
+					});
+		}));
+		List<ArchViolation> r25Violations = ArchitectureBytecodeScanner.scanInMemory(r25, Map.of());
+		String r25Owner = "cn.game.games.net.game.manager.sample.R25ScannerRegressionManager";
+		for (String expectedField : List.of(
+				"customSubMap:", "shortCircuitAndMap:", "sideEffectPrefixTernaryMap:", "dup2Pop2Map:",
+				"mappingList:", "filteringList:", "flatMappingList:", "helperCollectorList:",
+				"optionalOrElseMap:", "optionalOrElseGetMap:")) {
+			Assertions.assertTrue(hasRuleMemberTarget(r25Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+					r25Owner, expectedField, "FINAL_MUTABLE_UNSAFE_CONTAINER"),
+					"Round 25 静态扫描必须检出字段 " + expectedField + "，实际=" + r25Violations);
+		}
+		Assertions.assertTrue(hasRuleTarget(r25Violations, GuardRuleId.ARCH_FORBIDDEN_API,
+				r25Owner, "IsoChronology.dateNow", ""),
+				"java.time.chrono.IsoChronology.dateNow() 必须命中 ARCH_FORBIDDEN_API");
 	}
 
 	private static boolean hasRuleMemberTarget(

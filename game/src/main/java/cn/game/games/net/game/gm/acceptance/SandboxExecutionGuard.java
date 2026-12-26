@@ -301,17 +301,11 @@ public class SandboxExecutionGuard {
             return ga.getId() > 0L && SANDBOX_ACTIVITY_UIDS.contains(ga.getId());
         }
         if (arg instanceof cn.game.games.cache.entity.GuildJoin gj) {
-            if (PlayerSaveCoordinator.isSandboxPlayerId(gj.getPlayerId())) {
-                recordSandboxGuild(gj.getPlayerId(), gj.getGuildId());
-                return true;
-            }
-            return false;
+            // 严禁在此按 gj.getGuildId() 反向登记 SANDBOX_GUILD_IDS，防止沙盒玩家关联真实公会时永久毒化真实公会持久化
+            return PlayerSaveCoordinator.isSandboxPlayerId(gj.getPlayerId());
         }
         if (arg instanceof cn.game.games.cache.entity.UnionApplication ua) {
             if (ua.getPlayerId() != null && PlayerSaveCoordinator.isSandboxPlayerId(ua.getPlayerId())) {
-                if (ua.getUnionId() != null && ua.getUnionId() > 0L) {
-                    recordSandboxGuild(ua.getPlayerId(), ua.getUnionId());
-                }
                 return true;
             }
             return ua.getUnionId() != null && SANDBOX_GUILD_IDS.contains(ua.getUnionId());
@@ -368,28 +362,52 @@ public class SandboxExecutionGuard {
                     return hasSandbox;
                 }
                 if (arg instanceof Object[] arr) {
+                    boolean typedLongArray = arr instanceof Long[];
+                    boolean hasSandboxLong = false;
+                    boolean hasRealPositiveLong = false;
                     for (Object item : arr) {
                         boolean itemSandbox = isSandboxEntity(mapperClass, item, depth + 1, seen);
                         if (itemSandbox) {
                             hasSandbox = true;
+                            if (typedLongArray && item instanceof Long) {
+                                hasSandboxLong = true;
+                            }
                         } else if (item instanceof cn.game.games.cache.base.DbEntity) {
                             hasRealDbEntity = true;
+                        } else if (typedLongArray && item instanceof Long l && l > 0L) {
+                            hasRealPositiveLong = true;
                         }
                         if (hasSandbox && hasRealDbEntity) {
                             throw new IllegalStateException("禁止在单次批量 DAO 写入中混入沙盒实体与真实玩家实体 mapper="
                                     + (mapperClass != null ? mapperClass.getSimpleName() : "unknown"));
                         }
                     }
+                    // 仅对显式 Long[] 批量主键数组触发混合 ID 快速失败，保留 Object[] 复合主键（如 {sandboxPid, friendId}）兼容
+                    if (typedLongArray && hasSandboxLong && hasRealPositiveLong) {
+                        throw new IllegalStateException("禁止在单次批量主键数组中混入沙盒 ID 与真实主键 ID mapper="
+                                + (mapperClass != null ? mapperClass.getSimpleName() : "unknown"));
+                    }
                     return hasSandbox;
                 }
                 java.util.Map<?, ?> map = (java.util.Map<?, ?>) arg;
+                boolean allNonNullKeysAreLong = !map.isEmpty();
+                boolean hasSandboxLongKey = false;
+                boolean hasRealPositiveLongKey = false;
                 for (java.util.Map.Entry<?, ?> entry : map.entrySet()) {
                     Object key = entry.getKey();
                     Object val = entry.getValue();
+                    if (key != null && !(key instanceof Long)) {
+                        allNonNullKeysAreLong = false;
+                    }
                     boolean keySandbox = isSandboxEntity(mapperClass, key, depth + 1, seen);
                     boolean valSandbox = isSandboxEntity(mapperClass, val, depth + 1, seen);
                     if (keySandbox || valSandbox) {
                         hasSandbox = true;
+                    }
+                    if (keySandbox && key instanceof Long) {
+                        hasSandboxLongKey = true;
+                    } else if (!keySandbox && key instanceof Long l && l > 0L) {
+                        hasRealPositiveLongKey = true;
                     }
                     if ((!keySandbox && key instanceof cn.game.games.cache.base.DbEntity)
                             || (!valSandbox && val instanceof cn.game.games.cache.base.DbEntity)) {
@@ -399,6 +417,11 @@ public class SandboxExecutionGuard {
                         throw new IllegalStateException("禁止在单次批量 DAO 写入中混入沙盒实体与真实玩家实体 mapper="
                                 + (mapperClass != null ? mapperClass.getSimpleName() : "unknown"));
                     }
+                }
+                // 仅对全 Long 键 Map（如 Map<Long, Score>）触发混合主键快速失败，保留 Map<String, Object> MyBatis 参数表兼容
+                if (allNonNullKeysAreLong && hasSandboxLongKey && hasRealPositiveLongKey) {
+                    throw new IllegalStateException("禁止在单次批量主键映射中混入沙盒 ID 与真实主键 ID mapper="
+                            + (mapperClass != null ? mapperClass.getSimpleName() : "unknown"));
                 }
                 return hasSandbox;
             } finally {

@@ -496,11 +496,17 @@ public final class HotUpdateInstrumentationBridge implements ClassRedefiner {
 					if (def == null || def.getDefinitionClass() == null) {
 						continue;
 					}
-					String dottedName = def.getDefinitionClass().getName();
+					Class<?> targetClass = def.getDefinitionClass();
+					String dottedName = targetClass.getName();
 					String internalName = dottedName.replace('.', '/');
 					if (currentFailures.contains(dottedName) || currentFailures.contains(internalName)) {
-						FAILED_RECOVERY_CLASSES.add(dottedName);
-						log.error("热更新 redefineClasses 期间串行域守卫转换失败，目标类可能已静默丢失织入（已登记降级诊断） class={}", dottedName);
+						boolean recovered = retryGuardRetransformAfterRedefine(inst, targetClass, dottedName, internalName);
+						if (recovered) {
+							FAILED_RECOVERY_CLASSES.remove(dottedName);
+						} else {
+							FAILED_RECOVERY_CLASSES.add(dottedName);
+							log.error("热更新 redefineClasses 期间串行域守卫转换失败且恢复重试未成功，目标类可能已静默丢失织入（已登记降级诊断） class={}", dottedName);
+						}
 					} else {
 						FAILED_RECOVERY_CLASSES.remove(dottedName);
 					}
@@ -511,6 +517,38 @@ public final class HotUpdateInstrumentationBridge implements ClassRedefiner {
 				} else {
 					ACTIVE_TRANSFORM_FAILURES.remove();
 				}
+			}
+		}
+	}
+
+	private static boolean retryGuardRetransformAfterRedefine(
+			Instrumentation inst,
+			Class<?> targetClass,
+			String dottedName,
+			String internalName) {
+		if (!inst.isRetransformClassesSupported() || !inst.isModifiableClass(targetClass)) {
+			return false;
+		}
+		java.util.Set<String> prev = ACTIVE_TRANSFORM_FAILURES.get();
+		java.util.Set<String> retryFailures = new java.util.HashSet<>();
+		ACTIVE_TRANSFORM_FAILURES.set(retryFailures);
+		try {
+			inst.retransformClasses(targetClass);
+			return !retryFailures.contains(dottedName) && !retryFailures.contains(internalName);
+		} catch (Throwable t) {
+			cn.game.core.guard.ArchitectureInvariantError invariant =
+					cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
+			if (invariant != null) {
+				log.error("热更新 redefineClasses 后恢复守卫触发架构不变量违背 class={}", dottedName, invariant);
+				throw invariant;
+			}
+			log.warn("热更新 redefineClasses 后恢复守卫重试 retransformClasses 异常 class={}", dottedName, t);
+			return false;
+		} finally {
+			if (prev != null) {
+				ACTIVE_TRANSFORM_FAILURES.set(prev);
+			} else {
+				ACTIVE_TRANSFORM_FAILURES.remove();
 			}
 		}
 	}

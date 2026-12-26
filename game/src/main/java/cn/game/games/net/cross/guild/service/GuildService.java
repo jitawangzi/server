@@ -122,6 +122,11 @@ public class GuildService implements RemoteProxy, GuildServiceInterface {
 	 */
 	@Override
 	public GuildServiceInfo applyJoinGuild(long guildId, long playerId) {
+		boolean isSandboxPlayer = cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(playerId);
+		boolean isSandboxGuild = cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxGuildId(guildId);
+		if (isSandboxPlayer != isSandboxGuild) {
+			fail(ErrorMsgEnum.illegal_request);
+		}
 		Guild guildInfo = GuildManager.getInstance().getGuild(guildId);
 		if (guildInfo == null) {
 			fail(ErrorMsgEnum.zong_men_not_exist);
@@ -417,9 +422,14 @@ public class GuildService implements RemoteProxy, GuildServiceInterface {
 
 	@Override
 	public GuildServiceInfo randomJoin(long playerId) {
+		boolean isSandboxPlayer = cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(playerId);
 		String serverId = PlayerHelper.getServerId(playerId); 
 		Collection<Guild> allGuild = GuildManager.getInstance().getAllGuild(); 
 		for (Guild guild : allGuild) {
+            boolean isSandboxGuild = cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxGuildId(guild.getId());
+            if (isSandboxPlayer != isSandboxGuild) {
+                continue;
+            }
             if (guild.getData().getServerId().equals(serverId) && guild.canAutoJoin()) {
                 return ServerContext.getInstance().getProcessor().process(guild.getId(), () -> {
                 	if (guild.isFull()) {

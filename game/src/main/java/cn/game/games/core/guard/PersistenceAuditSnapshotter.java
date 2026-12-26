@@ -511,7 +511,7 @@ public final class PersistenceAuditSnapshotter {
 				key = baseKey + "#" + suffix;
 			}
 			digest = mixDigest(digest, key);
-			digest = mixDigest(digest, entry.snapText());
+			digest = mixCanonicalDigest(digest, entry.snap());
 			if (count < MAX_ELEMENTS) {
 				result.put(key, entry.snap());
 			} else {
@@ -580,7 +580,7 @@ public final class PersistenceAuditSnapshotter {
 		int limit = Math.min(keyedItems.size(), MAX_ELEMENTS);
 		for (int i = 0; i < keyedItems.size(); i++) {
 			Map.Entry<String, Object> item = keyedItems.get(i);
-			digest = mixDigest(digest, item.getKey());
+			digest = mixCanonicalDigest(digest, item.getValue());
 			if (i < limit) {
 				converted.add(item.getValue());
 			}
@@ -597,34 +597,44 @@ public final class PersistenceAuditSnapshotter {
 			return "<null>";
 		}
 		if (snap instanceof String s) {
-			return "S:" + s;
+			return "S" + s.length() + ":" + s;
 		}
 		if (snap instanceof Number n) {
-			return "N:" + n.getClass().getSimpleName() + ":" + n;
+			String cls = n.getClass().getSimpleName();
+			String val = String.valueOf(n);
+			return "N" + cls.length() + ":" + cls + ":" + val.length() + ":" + val;
 		}
 		if (snap instanceof Boolean b) {
-			return "B:" + b;
+			return b ? "B:1" : "B:0";
 		}
 		if (snap instanceof Character c) {
-			return "C:" + c;
+			return "C:" + (int) c;
 		}
 		if (snap instanceof Map<?, ?> map) {
-			StringBuilder sb = new StringBuilder("M:{");
+			StringBuilder sb = new StringBuilder("M").append(map.size()).append(":{");
 			for (Map.Entry<?, ?> entry : map.entrySet()) {
-				sb.append(formatTypedSetKey(entry.getKey())).append("=>").append(formatTypedSetKey(entry.getValue())).append(';');
+				String k = formatTypedSetKey(entry.getKey());
+				String v = formatTypedSetKey(entry.getValue());
+				sb.append(k.length()).append(':').append(k)
+						.append("=>")
+						.append(v.length()).append(':').append(v)
+						.append(';');
 			}
 			sb.append('}');
 			return sb.toString();
 		}
 		if (snap instanceof List<?> list) {
-			StringBuilder sb = new StringBuilder("L:[");
+			StringBuilder sb = new StringBuilder("L").append(list.size()).append(":[");
 			for (Object elem : list) {
-				sb.append(formatTypedSetKey(elem)).append(',');
+				String e = formatTypedSetKey(elem);
+				sb.append(e.length()).append(':').append(e).append(',');
 			}
 			sb.append(']');
 			return sb.toString();
 		}
-		return "O:" + snap.getClass().getName() + ":" + snap;
+		String cls = snap.getClass().getName();
+		String val = String.valueOf(snap);
+		return "O" + cls.length() + ":" + cls + ":" + val.length() + ":" + val;
 	}
 
 	/**
@@ -698,41 +708,33 @@ public final class PersistenceAuditSnapshotter {
 		if (array instanceof int[] arr) {
 			for (int i = 0; i < length; i++) {
 				long v = arr[i];
+				digest = mixLong(mixLong(digest, DIGEST_TAG_INT), v);
 				if (i < limit) {
-					digest = mixDigest(digest, String.valueOf(v));
 					result.add(v);
-				} else {
-					digest = mixLong(mixLong(digest, DIGEST_TAG_INT), v);
 				}
 			}
 		} else if (array instanceof long[] arr) {
 			for (int i = 0; i < length; i++) {
 				long v = arr[i];
+				digest = mixLong(mixLong(digest, DIGEST_TAG_INT), v);
 				if (i < limit) {
-					digest = mixDigest(digest, String.valueOf(v));
 					result.add(v);
-				} else {
-					digest = mixLong(mixLong(digest, DIGEST_TAG_INT), v);
 				}
 			}
 		} else if (array instanceof byte[] arr) {
 			for (int i = 0; i < length; i++) {
 				long v = arr[i];
+				digest = mixLong(mixLong(digest, DIGEST_TAG_INT), v);
 				if (i < limit) {
-					digest = mixDigest(digest, String.valueOf(v));
 					result.add(v);
-				} else {
-					digest = mixLong(mixLong(digest, DIGEST_TAG_INT), v);
 				}
 			}
 		} else if (array instanceof double[] arr) {
 			for (int i = 0; i < length; i++) {
 				double v = arr[i] == 0.0d ? 0.0d : arr[i];
+				digest = mixLong(mixLong(digest, DIGEST_TAG_FLOAT), Double.doubleToLongBits(v));
 				if (i < limit) {
-					digest = mixDigest(digest, String.valueOf(v));
 					result.add(v);
-				} else {
-					digest = mixLong(mixLong(digest, DIGEST_TAG_FLOAT), Double.doubleToLongBits(v));
 				}
 			}
 		} else {

@@ -141,6 +141,15 @@ public class ModuleAcceptanceEngine {
     }
 
     /**
+     * 反注册指定模块号的验收套件（供测试清理临时虚拟套件）
+     *
+     * @param moduleId 模块号
+     */
+    public void unregisterSuite(int moduleId) {
+        suites.remove(moduleId);
+    }
+
+    /**
      * 获取指定模块号的验收套件
      *
      * @param moduleId 模块号

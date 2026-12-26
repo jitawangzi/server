@@ -164,6 +164,16 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 			}
 		} catch (Throwable t) {
 			if (className != null) {
+				if (installTrackingThread == Thread.currentThread()) {
+					boolean isRelevantModuleFailure = (classBeingRedefined != null
+							&& cn.game.games.core.BasePlayerModule.class.isAssignableFrom(classBeingRedefined))
+							|| Boolean.TRUE.equals(subclassCache(loader).get(className));
+					if (isRelevantModuleFailure) {
+						installModuleFailureClasses.add(className);
+					} else {
+						installOtherFailureClasses.add(className);
+					}
+				}
 				cn.game.core.hotupdate.HotUpdateInstrumentationBridge.reportGuardTransformFailure(className);
 			}
 			log.warn("字节码守卫读取运行模式失败，已跳过 class={}", className, t);

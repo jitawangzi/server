@@ -244,7 +244,17 @@ public class RankService {
 	 * @param score 要增加或减少的分数 (正数为增加，负数为减少)
 	 */
 	public void batchUpdateScore(String serverId, RankType type, Collection<Long> playerIds, long score) {
-	    if (playerIds == null || playerIds.isEmpty()) {
+	    if (playerIds == null || playerIds.isEmpty()
+	            || cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted()) {
+	        return;
+	    }
+	    List<Long> filteredIds = new ArrayList<>(playerIds.size());
+	    for (Long playerId : playerIds) {
+	        if (playerId != null && !cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(playerId)) {
+	            filteredIds.add(playerId);
+	        }
+	    }
+	    if (filteredIds.isEmpty()) {
 	        return;
 	    }
 	    String rankKey = getKey(serverId, type);
@@ -257,7 +267,7 @@ public class RankService {
 	    RScoredSortedSetAsync<Long> rankSet = batch.getScoredSortedSet(rankKey, LongCodec.INSTANCE);
 
 	    // 3. 将所有更新分数的命令添加到batch中
-	    for (Long playerId : playerIds) {
+	    for (Long playerId : filteredIds) {
 	        // 这里调用的是异步方法，但它不会立即执行，而是被添加到批处理队列中
 	        rankSet.addScoreAsync(playerId, score);
 	    }
@@ -279,20 +289,23 @@ public class RankService {
 	    // 1. 创建 RBatch 实例
 	    RBatch batch = RedisUtil.getRedis().createBatch();
 
-	    // 2. 检查 playerIds 是否为空
-	    if (playerIds == null || playerIds.isEmpty()) {
-	        // 如果没有玩家ID，直接执行这个空的batch。
+	    // 2. 检查 playerIds 是否为空或处于沙盒静默上下文
+	    if (playerIds == null || playerIds.isEmpty()
+	            || cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted()) {
+	        // 如果没有玩家ID或处于沙盒静默上下文，直接执行这个空的batch。
 	        // 这会立即返回一个已完成的RFuture，其结果是一个空的BatchResult。
 	        // 这是在旧版本中返回一个“已完成的Future”的最佳实践。
 	        return batch.executeAsync();
 	    }
 	    
-	    // 3. 如果playerIds不为空，则添加命令
+	    // 3. 过滤掉沙盒玩家后再添加命令
 	    String rankKey = getKey(serverId, type);
 	    RScoredSortedSetAsync<Long> rankSet = batch.getScoredSortedSet(rankKey, LongCodec.INSTANCE);
 
 	    for (Long playerId : playerIds) {
-	        rankSet.addScoreAsync(playerId, score);
+	        if (playerId != null && !cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(playerId)) {
+	            rankSet.addScoreAsync(playerId, score);
+	        }
 	    }
 	    // 4. 异步执行批处理
 	    return batch.executeAsync();

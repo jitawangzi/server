@@ -70,8 +70,11 @@ public class GuildManager {
 			long now = DateUtil.currentTimeMillis();
 			if (!DateUtil.isSameDay(now, lastCrossDayTimer)) {
 				lastCrossDayTimer = now;
-				// 跨天触发 公会事件
+				// 跨天触发 公会事件（跳过验收沙盒公会，避免异常残留沙盒公会参与跨天结算）
 				guildMap.values().forEach(guildInfo -> {
+					if (cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxGuildId(guildInfo.getId())) {
+						return;
+					}
 					ServerContext.getInstance().getProcessor().process(guildInfo.getId(), () -> {
 						guildInfo.handleEvent(GuildConstants.GuildEvenType.CROSS_DAY);
 						guildInfo.checkZongZhuTransfer(now);
@@ -217,17 +220,30 @@ public class GuildManager {
 			return guildInfo;
 		} catch (LogicException le) {
 			if (isSandboxGuild && newGuildId > 0L) {
-				cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.unregisterSandboxGuild(newGuildId);
+				cleanupFailedSandboxGuild(newGuildId);
 			}
 			throw le;
 		} catch (Exception e) {
 			if (!isSandboxGuild) {
 				GuildHelper.delName(name);
 			} else if (newGuildId > 0L) {
-				cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.unregisterSandboxGuild(newGuildId);
+				cleanupFailedSandboxGuild(newGuildId);
 			}
 			log.error("createGuild failed", e);
 			throw new RuntimeException(e);
+		}
+	}
+
+	private void cleanupFailedSandboxGuild(long sandboxGuildId) {
+		cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.unregisterSandboxGuild(sandboxGuildId);
+		guildMap.remove(sandboxGuildId);
+		if (RedisUtil.getRedis() != null) {
+			try {
+				RedisUtil.deleteAsync(CacheType.ZONG_MEN_SIMPLE_DATA.key(sandboxGuildId));
+				clearGuildServerId(sandboxGuildId);
+			} catch (Throwable t) {
+				log.warn("清理创建失败的沙盒公会 Redis 残留键失败 guildId={}", sandboxGuildId, t);
+			}
 		}
 	}
 

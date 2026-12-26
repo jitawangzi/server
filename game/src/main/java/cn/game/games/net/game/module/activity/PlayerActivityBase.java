@@ -202,6 +202,10 @@ public abstract class PlayerActivityBase extends ActivityBase implements PlayerE
 	 * 发送给全体活动，或者跨服活动
 	 */
 	protected void publishEvent(PlayerEvent event) {
+		if (cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted()
+				|| (player != null && cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(player.getPlayerId()))) {
+			return;
+		}
 		ActivityConfig activityConfig = ActivityManager.instance().get(id);
 		if (!activityConfig.isMultiplayer) {
 			return;

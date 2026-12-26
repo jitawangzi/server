@@ -3469,6 +3469,8 @@ public class RuntimeArchitectureGuardTest {
 			gj.setGuildId(r19GuildId);
 			Assertions.assertTrue(SandboxExecutionGuard.shouldBypassDaoMethod(
 					cn.game.games.net.data.mapper.GuildJoinMapper.class, "insert", gj));
+			// 沙盒公会仅通过建会路径 recordSandboxGuild 登记，避免 GuildJoin 反向毒化真实公会 ID
+			SandboxExecutionGuard.recordSandboxGuild(r19Pid, r19GuildId);
 			Assertions.assertTrue(SandboxExecutionGuard.shouldBypassDaoMethod(
 					cn.game.games.net.data.mapper.GuildDataMapper.class, "deleteByPrimaryKey", r19GuildId),
 					"公会 Mapper 必须按沙盒公会 ID 旁路");
@@ -3635,6 +3637,8 @@ public class RuntimeArchitectureGuardTest {
 				Assertions.assertTrue(SandboxExecutionGuard.shouldBypassDaoMethod(
 						cn.game.games.net.data.mapper.UnionApplicationMapper.class, "insert", ua),
 						"UnionApplication 沙盒实体写库必须被 SandboxExecutionGuard 识别旁路");
+				// 沙盒公会仅通过建会路径 recordSandboxGuild 登记，避免 UnionApplication 反向毒化真实公会 ID
+				SandboxExecutionGuard.recordSandboxGuild(p20.getPlayerId(), unionGuildId);
 				Assertions.assertTrue(SandboxExecutionGuard.shouldBypassDaoMethod(
 						cn.game.games.net.data.mapper.UnionApplicationMapper.class, "deleteByPrimaryKey", unionGuildId),
 						"UnionApplicationMapper 必须纳入公会维度 Mapper 匹配沙盒公会 ID");
@@ -4149,6 +4153,125 @@ public class RuntimeArchitectureGuardTest {
 					(k, v) -> negIdRecords.add(k + "=" + v));
 			Assertions.assertTrue(negIdRecords.contains("ASSET:-1=-1") && negIdRecords.contains("ITEM:-2=-2"),
 					"ASSET/ITEM 负 ID 必须触发 negativeHandler 违规回调，实际=" + negIdRecords);
+
+			// Round 25 P1-1: GuildJoin / UnionApplication 严禁将真实公会 ID 反向毒化进 SANDBOX_GUILD_IDS
+			long realGuildId = 888_123_456L;
+			cn.game.games.cache.entity.GuildJoin sandboxJoinRealGuild = new cn.game.games.cache.entity.GuildJoin();
+			sandboxJoinRealGuild.setPlayerId(GUARD_TEST_PLAYER_ID);
+			sandboxJoinRealGuild.setGuildId(realGuildId);
+			Assertions.assertTrue(SandboxExecutionGuard.shouldBypassDaoMethod(
+							cn.game.games.net.data.mapper.GuildJoinMapper.class, "insert", sandboxJoinRealGuild),
+					"沙盒玩家自身 GuildJoin 记录仍须被 DAO 旁路");
+			Assertions.assertFalse(SandboxExecutionGuard.isSandboxGuildId(realGuildId),
+					"GuildJoin 旁路严禁将真实公会 ID 反向登记进 SANDBOX_GUILD_IDS");
+			cn.game.games.cache.entity.UnionApplication sandboxApplyRealGuild = new cn.game.games.cache.entity.UnionApplication();
+			sandboxApplyRealGuild.setPlayerId(GUARD_TEST_PLAYER_ID);
+			sandboxApplyRealGuild.setUnionId(realGuildId);
+			Assertions.assertTrue(SandboxExecutionGuard.shouldBypassDaoMethod(
+							cn.game.games.net.data.mapper.UnionApplicationMapper.class, "insert", sandboxApplyRealGuild),
+					"沙盒玩家自身 UnionApplication 记录仍须被 DAO 旁路");
+			Assertions.assertFalse(SandboxExecutionGuard.isSandboxGuildId(realGuildId),
+					"UnionApplication 旁路严禁将真实公会 ID 反向登记进 SANDBOX_GUILD_IDS");
+
+			// Round 25 P1-2: RankService.batchUpdateScore 对沙盒静音上下文及纯沙盒玩家集合必须直接旁路（不触发 Redis 访问）
+			cn.game.games.net.game.module.rank.RankService.getInstance().batchUpdateScore(
+					"s1", cn.game.protocol.generated.enume.RankType.Guild, java.util.List.of(GUARD_TEST_PLAYER_ID), 100L);
+			SandboxExecutionGuard.setSandboxThreadMuted(true);
+			try {
+				cn.game.games.net.game.module.rank.RankService.getInstance().batchUpdateScore(
+						"s1", cn.game.protocol.generated.enume.RankType.Guild, java.util.List.of(10001L), 100L);
+			} finally {
+				SandboxExecutionGuard.setSandboxThreadMuted(false);
+			}
+
+			// Round 25 P2-5: 显式 Long[] 与全 Long 键 Map 混合沙盒+真实 ID 须 fail-fast，同时保留 Object[] 复合主键兼容
+			Assertions.assertThrows(IllegalStateException.class,
+					() -> SandboxExecutionGuard.shouldBypassDaoMethod(
+							cn.game.games.net.data.mapper.PlayerDataMapper.class,
+							"deleteBatch",
+							(Object) new Long[] { GUARD_TEST_PLAYER_ID, 10001L }),
+					"混合沙盒与真实 ID 的 Long[] 数组必须 fail-fast");
+			Assertions.assertThrows(IllegalStateException.class,
+					() -> SandboxExecutionGuard.shouldBypassDaoMethod(
+							cn.game.games.net.data.mapper.PlayerDataMapper.class,
+							"updateBatch",
+							java.util.Map.of(GUARD_TEST_PLAYER_ID, 1, 10001L, 2)),
+					"混合沙盒与真实 ID 的 Map<Long, ?> 必须 fail-fast");
+			Assertions.assertTrue(SandboxExecutionGuard.shouldBypassDaoMethod(
+							cn.game.games.net.data.mapper.FriendMapper.class,
+							"deleteByPrimaryKey",
+							(Object) new Object[] { GUARD_TEST_PLAYER_ID, 10001L }),
+					"Object[] 复合主键 {sandboxPid, realFriendId} 必须正常旁路不得误报混合批");
+
+			// Round 25 P2-1: redefineClassesWithInstrumentation 遇守卫静默失败时应自动重试一次 retransformClasses，重试成功即恢复
+			{
+				java.util.concurrent.atomic.AtomicInteger retransformRetryCalls = new java.util.concurrent.atomic.AtomicInteger();
+				java.lang.reflect.Method redefineWithInst = cn.game.core.hotupdate.HotUpdateInstrumentationBridge.class
+						.getDeclaredMethod("redefineClassesWithInstrumentation",
+								java.lang.instrument.Instrumentation.class,
+								java.lang.instrument.ClassDefinition[].class);
+				redefineWithInst.setAccessible(true);
+				java.lang.instrument.Instrumentation retryRecoverInst = (java.lang.instrument.Instrumentation) java.lang.reflect.Proxy.newProxyInstance(
+						java.lang.instrument.Instrumentation.class.getClassLoader(),
+						new Class<?>[] { java.lang.instrument.Instrumentation.class },
+						(proxy, method, args) -> {
+							String mName = method.getName();
+							if ("redefineClasses".equals(mName)) {
+								cn.game.core.hotupdate.HotUpdateInstrumentationBridge.reportGuardTransformFailure(
+										GuardProbeModule.class.getName().replace('.', '/'));
+								return null;
+							}
+							if ("isRetransformClassesSupported".equals(mName) || "isModifiableClass".equals(mName)) {
+								return Boolean.TRUE;
+							}
+							if ("retransformClasses".equals(mName)) {
+								retransformRetryCalls.incrementAndGet();
+								return null;
+							}
+							return null;
+						});
+				redefineWithInst.invoke(null, retryRecoverInst,
+						new java.lang.instrument.ClassDefinition[] {
+								new java.lang.instrument.ClassDefinition(GuardProbeModule.class, new byte[] { 1 }) });
+				Assertions.assertEquals(1, retransformRetryCalls.get(),
+						"redefineClasses 守卫静默失败后必须触发 1 次 retransformClasses 恢复重试");
+				Assertions.assertFalse(cn.game.core.hotupdate.HotUpdateInstrumentationBridge.getFailedRecoveryClasses()
+								.contains(GuardProbeModule.class.getName()),
+						"redefineClasses 恢复重试成功后必须清除 FAILED_RECOVERY_CLASSES 登记");
+			}
+
+			// Round 25 P2-2: formatTypedSetKey 长度前缀防 List/Map 嵌套结构碰撞，Set 截断摘要走 mixCanonicalDigest
+			java.lang.reflect.Method formatSetKeyMethod = PersistenceAuditSnapshotter.class
+					.getDeclaredMethod("formatTypedSetKey", Object.class);
+			formatSetKeyMethod.setAccessible(true);
+			String keyListSingle = (String) formatSetKeyMethod.invoke(null, java.util.List.of("a,S:b"));
+			String keyListPair = (String) formatSetKeyMethod.invoke(null, java.util.List.of("a", "b"));
+			Assertions.assertNotEquals(keyListSingle, keyListPair,
+					"formatTypedSetKey 必须通过长度前缀区分 List.of(\"a,S:b\") 与 List.of(\"a\",\"b\")");
+			Map<String, Object> mapSingle = new java.util.LinkedHashMap<>();
+			mapSingle.put("S:a", "b;S:S:c=>S:d");
+			Map<String, Object> mapPair = new java.util.LinkedHashMap<>();
+			mapPair.put("S:a", "b");
+			mapPair.put("S:c", "d");
+			Assertions.assertNotEquals(
+					formatSetKeyMethod.invoke(null, mapSingle),
+					formatSetKeyMethod.invoke(null, mapPair),
+					"formatTypedSetKey 必须通过长度前缀区分含分隔符的 Map 键值");
+
+			// Round 25 P2-4: CrossWorldBossActivity#handleAcceptanceReset 严禁沙盒玩家重置真实战区 group_1
+			cn.game.games.net.cross.activity.impl.CrossWorldBossActivity realScopeBoss =
+					new cn.game.games.net.cross.activity.impl.CrossWorldBossActivity();
+			Field scopeKeyField = cn.game.games.net.cross.activity.CrossActivityBase.class.getDeclaredField("scopeKey");
+			scopeKeyField.setAccessible(true);
+			scopeKeyField.set(realScopeBoss, "group_1");
+			java.lang.reflect.Method handleResetMethod = cn.game.games.net.cross.activity.impl.CrossWorldBossActivity.class
+					.getDeclaredMethod("handleAcceptanceReset", long.class, String.class);
+			handleResetMethod.setAccessible(true);
+			cn.game.games.net.cross.activity.dto.CrossActivityActionResult realScopeResetRes =
+					(cn.game.games.net.cross.activity.dto.CrossActivityActionResult) handleResetMethod.invoke(
+							realScopeBoss, GUARD_TEST_PLAYER_ID, "{\"mode\":\"reset_sandbox_boss\"}");
+			Assertions.assertFalse(realScopeResetRes.isSuccess(),
+					"即使调用方为沙盒玩家，handleAcceptanceReset 也严禁放行对非沙盒战区 group_1 的重置");
 		}
 	}
 }

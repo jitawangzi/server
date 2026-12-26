@@ -19,8 +19,8 @@ import cn.game.protocol.manual.ErrorMsgEnum;
 import cn.game.protocol.protobuf.PlayerMsg.PlayerErrorPush_01000099;
 
 public abstract class GameBaseHandler extends BaseHandler {
-    /** handler 为共享单例，作用域须随调用线程和嵌套dispatch隔离。 */
-    private final ThreadLocal<ArrayDeque<PlayerWriteGuard.Scope>> scopes = ThreadLocal.withInitial(ArrayDeque::new);
+    /** handler 为共享单例，作用域须随调用线程和嵌套dispatch隔离（懒分配，心跳/登出/未认证请求零额外分配）。 */
+    private final ThreadLocal<ArrayDeque<PlayerWriteGuard.Scope>> scopes = new ThreadLocal<>();
     /** 记录每层 dispatch 进入时的 scopes 栈深（懒分配，生产模式与豁免协议零分配），供 beforeInvokerInvoke 精确判定是否开启了 PlayerWriteGuard */
     private final ThreadLocal<ArrayDeque<Integer>> entryDepths = new ThreadLocal<>();
     @Override
@@ -69,7 +69,7 @@ public abstract class GameBaseHandler extends BaseHandler {
                 msgId != 0 ? HexUtil.toHexString(msgId) : null,
                 msgName)) {
             stack = scopes.get();
-            depth = stack.size();
+            depth = stack != null ? stack.size() : 0;
             try {
                 cn.game.games.core.guard.ModuleMailboxGuardInstaller.installIfEligible();
                 auditSession = cn.game.games.core.guard.RequestInvariantAuditor.beginRequest(this, existingPlayer, protocol);
@@ -144,6 +144,7 @@ public abstract class GameBaseHandler extends BaseHandler {
                     }
                 } finally {
                     try {
+                        stack = scopes.get();
                         if (stack != null) {
                             cn.game.core.guard.ArchitectureInvariantError firstInvariant = null;
                             while (stack.size() > depth) {
@@ -193,7 +194,8 @@ public abstract class GameBaseHandler extends BaseHandler {
             return;
         }
         int depth = depthStack.peek();
-        boolean writeGuardEntered = scopes.get().size() > depth;
+        ArrayDeque<PlayerWriteGuard.Scope> curScopes = scopes.get();
+        boolean writeGuardEntered = curScopes != null && curScopes.size() > depth;
         cn.game.games.core.guard.RequestInvariantAuditor.markInvokerEntered(writeGuardEntered);
     }
     /** 测试可注入独立协调器，不替换进程共享实例。 */
@@ -235,8 +237,15 @@ public abstract class GameBaseHandler extends BaseHandler {
             // 心跳无聚合业务变化；退出属于保存恢复通道，不被写保护拦住。
             if (protocol.getMsgID() != PbProtocol.PlayerHeartbeatRequest_01000005
                     && protocol.getMsgID() != PbProtocol.PlayerLogoutRequest_01000003) {
-                try { scopes.get().push(beginWrite(player)); }
-                catch (PlayerSaveCoordinator.SaveFailure failure) {
+                try {
+                    PlayerWriteGuard.Scope scope = beginWrite(player);
+                    ArrayDeque<PlayerWriteGuard.Scope> stack = scopes.get();
+                    if (stack == null) {
+                        stack = new ArrayDeque<>();
+                        scopes.set(stack);
+                    }
+                    stack.push(scope);
+                } catch (PlayerSaveCoordinator.SaveFailure failure) {
                     log.warn("玩家业务因保存风险被拒绝 playerId={}", playerId, failure);
                     if (client instanceof cn.game.games.net.client.GameClient gameClient) {
                         // 已通过needProcess，必须按队列内响应发送；队列外reject会抑制当前序号。

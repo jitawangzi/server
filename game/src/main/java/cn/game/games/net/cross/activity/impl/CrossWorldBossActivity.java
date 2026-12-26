@@ -646,10 +646,9 @@ public class CrossWorldBossActivity extends CrossActivityBase {
 		}
 		long effectivePlayerId = playerId > 0 ? playerId : req.getPlayerId();
 		boolean isSandboxScope = DefaultActivityScopeResolver.SANDBOX_SCOPE_KEY.equals(this.scopeKey);
-		boolean isSandboxPlayer = PlayerSaveCoordinator.isSandboxPlayerId(effectivePlayerId);
-		if (!isSandboxScope && !isSandboxPlayer) {
+		if (!isSandboxScope) {
 			return CrossActivityActionResult.fail(ErrorMsgEnum.request_parameter_error.ID,
-					"仅允许对沙盒隔离战区或沙盒玩家执行验收重置");
+					"仅允许对沙盒隔离战区 group_9999 执行验收重置");
 		}
 
 		ActivityCrossWorldBossConfig cfg = ActivityCrossWorldBossManager.instance().getNullable(this.id);

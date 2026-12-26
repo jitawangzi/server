@@ -753,11 +753,12 @@ public final class ArchitectureBytecodeScanner {
 			violations.add(new ArchViolation(
 					GuardRuleId.ARCH_FORBIDDEN_API, ownerClass, memberSig, target,
 					"禁止直接调用 Calendar.getInstance()，请改用 cn.game.util.DateUtil"));
-		} else if ((FORBIDDEN_JAVA_TIME_NOW_OWNERS.contains(targetOwner) || targetOwner.startsWith("java/time/chrono/"))
-				&& "now".equals(name) && !isDateUtil) {
+		} else if ((FORBIDDEN_JAVA_TIME_NOW_OWNERS.contains(targetOwner) && "now".equals(name)
+				|| targetOwner.startsWith("java/time/chrono/") && ("now".equals(name) || "dateNow".equals(name)))
+				&& !isDateUtil) {
 			violations.add(new ArchViolation(
 					GuardRuleId.ARCH_FORBIDDEN_API, ownerClass, memberSig, target,
-					"禁止直接调用 java.time.*.now() / java.time.chrono.*.now()，业务时间请改用 cn.game.util.DateUtil"));
+					"禁止直接调用 java.time.*.now() / java.time.chrono.*.{now,dateNow}()，业务时间请改用 cn.game.util.DateUtil"));
 		} else if ("java/time/InstantSource".equals(targetOwner) && "system".equals(name) && !isDateUtil) {
 			violations.add(new ArchViolation(
 					GuardRuleId.ARCH_FORBIDDEN_API, ownerClass, memberSig, target,
@@ -924,7 +925,7 @@ public final class ArchitectureBytecodeScanner {
 				if (isFinal) {
 					boolean unsafeArray = fieldDesc.startsWith("[");
 					boolean unsafeContainer = unsafeArray
-							|| MUTABLE_UNSAFE_CONTAINER_TYPES.contains(fieldDesc)
+							|| isUnsafeContainerDescriptor(fieldDesc, index)
 							|| (INTERFACE_CONTAINER_TYPES.contains(fieldDesc) && unsafeClinitAssignedFields.contains(memberSig));
 					if (!unsafeContainer) {
 						continue;
@@ -958,7 +959,7 @@ public final class ArchitectureBytecodeScanner {
 			if (isFinal) {
 				boolean unsafeArray = fieldDesc.startsWith("[");
 				boolean unsafeContainer = unsafeArray
-						|| MUTABLE_UNSAFE_CONTAINER_TYPES.contains(fieldDesc)
+						|| isUnsafeContainerDescriptor(fieldDesc, index)
 						|| (INTERFACE_CONTAINER_TYPES.contains(fieldDesc) && unsafeInitAssignedFields.contains(memberSig));
 				if (!unsafeContainer) {
 					continue;
@@ -1021,11 +1022,65 @@ public final class ArchitectureBytecodeScanner {
 		return unsafeFields;
 	}
 
-	private record ControlFlowInfo(
-			Set<Integer> branchTargets,
-			Map<Integer, List<Integer>> incomingGotoSources,
-			Set<Integer> nonGotoTargetIndices,
-			List<int[]> backEdges) {
+	private static final class ControlFlowInfo {
+		private final Set<Integer> branchTargets;
+		private final Map<Integer, List<Integer>> incomingGotoSources;
+		private final Set<Integer> nonGotoTargetIndices;
+		private final List<int[]> backEdges;
+		private final Map<java.lang.classfile.Label, Integer> labelToIndex;
+		private final Set<Integer> handlerTargets;
+		private List<StackSlot>[] cachedEntryStacks;
+		private boolean entryStacksComputed;
+
+		ControlFlowInfo(
+				Set<Integer> branchTargets,
+				Map<Integer, List<Integer>> incomingGotoSources,
+				Set<Integer> nonGotoTargetIndices,
+				List<int[]> backEdges,
+				Map<java.lang.classfile.Label, Integer> labelToIndex,
+				Set<Integer> handlerTargets) {
+			this.branchTargets = branchTargets;
+			this.incomingGotoSources = incomingGotoSources;
+			this.nonGotoTargetIndices = nonGotoTargetIndices;
+			this.backEdges = backEdges;
+			this.labelToIndex = labelToIndex;
+			this.handlerTargets = handlerTargets;
+		}
+
+		Set<Integer> branchTargets() {
+			return branchTargets;
+		}
+
+		Map<Integer, List<Integer>> incomingGotoSources() {
+			return incomingGotoSources;
+		}
+
+		Set<Integer> nonGotoTargetIndices() {
+			return nonGotoTargetIndices;
+		}
+
+		List<int[]> backEdges() {
+			return backEdges;
+		}
+
+		Map<java.lang.classfile.Label, Integer> labelToIndex() {
+			return labelToIndex;
+		}
+
+		Set<Integer> handlerTargets() {
+			return handlerTargets;
+		}
+
+		List<StackSlot>[] entryStacks(List<Instruction> instructions) {
+			if (!entryStacksComputed) {
+				cachedEntryStacks = computeEntryStacks(instructions, this);
+				entryStacksComputed = true;
+			}
+			return cachedEntryStacks;
+		}
+	}
+
+	private record StackSlot(boolean wide, Set<Integer> producerIndices) {
 	}
 
 	private static ControlFlowInfo collectControlFlowInfo(CodeModel codeModel) {
@@ -1061,11 +1116,13 @@ public final class ArchitectureBytecodeScanner {
 		}
 		Map<Integer, List<Integer>> incomingGotoSources = new HashMap<>();
 		Set<Integer> nonGotoTargetIndices = new HashSet<>();
+		Set<Integer> handlerTargets = new HashSet<>();
 		List<int[]> backEdges = new ArrayList<>();
 		for (var eh : codeModel.exceptionHandlers()) {
 			Integer tgt = labelToIndex.get(eh.handler());
 			if (tgt != null) {
 				nonGotoTargetIndices.add(tgt);
+				handlerTargets.add(tgt);
 			}
 		}
 		int srcIdx = 0;
@@ -1097,7 +1154,8 @@ public final class ArchitectureBytecodeScanner {
 				srcIdx++;
 			}
 		}
-		return new ControlFlowInfo(targetIndices, incomingGotoSources, nonGotoTargetIndices, backEdges);
+		return new ControlFlowInfo(targetIndices, incomingGotoSources, nonGotoTargetIndices, backEdges,
+				labelToIndex, handlerTargets);
 	}
 
 	private static void recordSwitchTarget(
@@ -1152,6 +1210,19 @@ public final class ArchitectureBytecodeScanner {
 		};
 	}
 
+	private static boolean isUnsafeContainerDescriptor(String fieldDesc, Map<String, ClassModel> index) {
+		if (fieldDesc == null) {
+			return false;
+		}
+		if (MUTABLE_UNSAFE_CONTAINER_TYPES.contains(fieldDesc)) {
+			return true;
+		}
+		if (fieldDesc.startsWith("L") && fieldDesc.endsWith(";")) {
+			return isUnsafeContainerType(fieldDesc.substring(1, fieldDesc.length() - 1), index);
+		}
+		return false;
+	}
+
 	private static boolean isUnsafeContainerType(String ownerInternal, Map<String, ClassModel> index) {
 		if (ownerInternal == null) {
 			return false;
@@ -1191,17 +1262,37 @@ public final class ArchitectureBytecodeScanner {
 			Set<String> visitedMethods,
 			Set<String> visitedFields,
 			Set<Integer> visitedConsumers) {
-		if (!visitedConsumers.add(consumerIndex)) {
+		return isUnsafeContainerProducerAt(model, internalName, instructions, cfg, consumerIndex,
+				isStaticMethod, index, visitedSlots, visitedMethods, visitedFields, visitedConsumers, true);
+	}
+
+	private static boolean isUnsafeContainerProducerAt(
+			ClassModel model,
+			String internalName,
+			List<Instruction> instructions,
+			ControlFlowInfo cfg,
+			int consumerIndex,
+			boolean isStaticMethod,
+			Map<String, ClassModel> index,
+			Set<Integer> visitedSlots,
+			Set<String> visitedMethods,
+			Set<String> visitedFields,
+			Set<Integer> visitedConsumers,
+			boolean followIncomingGotos) {
+		int visitKey = followIncomingGotos ? consumerIndex : -(consumerIndex + 1);
+		if (!visitedConsumers.add(visitKey)) {
 			return false;
 		}
 		try {
 			// 若消费指令位于汇合标签（如三元表达式 this.map = flag ? new HashMap<>() : Map.of()），并行追溯所有 GOTO 前驱分支
-			List<Integer> gotoSources = cfg.incomingGotoSources().get(consumerIndex);
-			if (gotoSources != null) {
-				for (int gotoIdx : gotoSources) {
-					if (isUnsafeContainerProducerAt(model, internalName, instructions, cfg, gotoIdx,
-							isStaticMethod, index, visitedSlots, visitedMethods, visitedFields, visitedConsumers)) {
-						return true;
+			if (followIncomingGotos) {
+				List<Integer> gotoSources = cfg.incomingGotoSources().get(consumerIndex);
+				if (gotoSources != null) {
+					for (int gotoIdx : gotoSources) {
+						if (isUnsafeContainerProducerAt(model, internalName, instructions, cfg, gotoIdx,
+								isStaticMethod, index, visitedSlots, visitedMethods, visitedFields, visitedConsumers, true)) {
+							return true;
+						}
 					}
 				}
 			}
@@ -1212,7 +1303,7 @@ public final class ArchitectureBytecodeScanner {
 				if (midGotoSources != null && (j + 1) != consumerIndex) {
 					for (int gotoIdx : midGotoSources) {
 						if (isUnsafeContainerProducerAt(model, internalName, instructions, cfg, gotoIdx,
-								isStaticMethod, index, visitedSlots, visitedMethods, visitedFields, visitedConsumers)) {
+								isStaticMethod, index, visitedSlots, visitedMethods, visitedFields, visitedConsumers, true)) {
 							return true;
 						}
 					}
@@ -1220,6 +1311,9 @@ public final class ArchitectureBytecodeScanner {
 				if (prev instanceof java.lang.classfile.instruction.TypeCheckInstruction tci
 						&& tci.opcode() == Opcode.CHECKCAST) {
 					continue;
+				}
+				if (prev instanceof java.lang.classfile.instruction.NewObjectInstruction noi) {
+					return isUnsafeContainerType(noi.className().asInternalName(), index);
 				}
 				// 兼容链式赋值右侧目标本身（如 DUP_X1; PUTFIELD b）：DUP/DUP_X1 仅复制值引用，继续向前追溯真实生产者
 				if (prev instanceof java.lang.classfile.instruction.StackInstruction dupInst
@@ -1263,7 +1357,7 @@ public final class ArchitectureBytecodeScanner {
 										&& aliasRead.name().stringValue().equals(fi.name().stringValue())
 										&& aliasRead.type().stringValue().equals(fi.type().stringValue())
 										&& isUnsafeContainerProducerAt(model, internalName, instructions, cfg, k,
-												isStaticMethod, index, new HashSet<>(), visitedMethods, visitedFields, visitedConsumers)) {
+												isStaticMethod, index, new HashSet<>(), visitedMethods, visitedFields, visitedConsumers, true)) {
 									return true;
 								}
 							}
@@ -1283,7 +1377,7 @@ public final class ArchitectureBytecodeScanner {
 						int dominatingStore = findSameBlockDominatingStore(instructions, cfg.branchTargets(), j, slot, true);
 						if (dominatingStore >= 0) {
 							return isUnsafeContainerProducerAt(model, internalName, instructions, cfg, dominatingStore,
-									isStaticMethod, index, visitedSlots, visitedMethods, visitedFields, visitedConsumers);
+									isStaticMethod, index, visitedSlots, visitedMethods, visitedFields, visitedConsumers, true);
 						}
 						for (int k = 0; k < instructions.size(); k++) {
 							if (k >= j && !hasBackEdgeReaching(cfg.backEdges(), k, j)) {
@@ -1292,7 +1386,7 @@ public final class ArchitectureBytecodeScanner {
 							if (instructions.get(k) instanceof StoreInstruction st
 									&& isReferenceStore(st) && st.slot() == slot
 									&& isUnsafeContainerProducerAt(model, internalName, instructions, cfg, k,
-											isStaticMethod, index, visitedSlots, visitedMethods, visitedFields, visitedConsumers)) {
+											isStaticMethod, index, visitedSlots, visitedMethods, visitedFields, visitedConsumers, true)) {
 								return true;
 							}
 						}
@@ -1308,24 +1402,35 @@ public final class ArchitectureBytecodeScanner {
 					if (ii.opcode() == Opcode.INVOKESPECIAL && "<init>".equals(name)) {
 						return isUnsafeContainerType(owner, index);
 					}
+					if (ii.opcode() == Opcode.INVOKEVIRTUAL && "java/util/Optional".equals(owner)) {
+						if ("orElse".equals(name) && "(Ljava/lang/Object;)Ljava/lang/Object;".equals(desc)) {
+							if (isUnsafeContainerProducerAt(model, internalName, instructions, cfg, j,
+									isStaticMethod, index, visitedSlots, visitedMethods, visitedFields, visitedConsumers, true)) {
+								return true;
+							}
+						} else if ("orElseGet".equals(name)
+								&& "(Ljava/util/function/Supplier;)Ljava/lang/Object;".equals(desc)) {
+							if (isUnsafeSupplierProducerAt(model, internalName, instructions, cfg, j,
+									isStaticMethod, index, visitedMethods, new HashSet<>(), new HashSet<>(), new HashSet<>(), true)) {
+								return true;
+							}
+						}
+					}
 					if (ii.opcode() == Opcode.INVOKEINTERFACE
 							&& "java/util/stream/Stream".equals(owner)
 							&& "collect".equals(name)) {
 						if ("(Ljava/util/stream/Collector;)Ljava/lang/Object;".equals(desc)
 								&& isUnsafeCollectorProducerAt(model, internalName, instructions, cfg, j,
-										isStaticMethod, new HashSet<>(), new HashSet<>(), new HashSet<>())) {
+										isStaticMethod, index, visitedMethods, new HashSet<>(), new HashSet<>(), new HashSet<>(), true)) {
 							return true;
 						}
-						// 3 参 Stream.collect(Supplier, BiConsumer, BiConsumer)：连续回退 combiner 与 accumulator 后校验第 1 参数 Supplier
+						// 3 参 Stream.collect(Supplier, BiConsumer, BiConsumer)：按前向 CFG 操作数栈直接定位第 1 参数 Supplier 生产者
 						if ("(Ljava/util/function/Supplier;Ljava/util/function/BiConsumer;Ljava/util/function/BiConsumer;)Ljava/lang/Object;".equals(desc)) {
-							int accConsumer = rewindSingleStackValueProducer(instructions, cfg, j);
-							int supplierConsumer = accConsumer > 0
-									? rewindSingleStackValueProducer(instructions, cfg, accConsumer)
-									: -1;
-							if (supplierConsumer > 0
-									&& isUnsafeSupplierProducerAt(model, internalName, instructions, cfg, supplierConsumer,
-											isStaticMethod, index, visitedMethods, new HashSet<>(), new HashSet<>(), new HashSet<>())) {
-								return true;
+							for (int supplierNext : findArgProducerNextIndices(instructions, cfg, j, 2)) {
+								if (isUnsafeSupplierProducerAt(model, internalName, instructions, cfg, supplierNext,
+										isStaticMethod, index, visitedMethods, new HashSet<>(), new HashSet<>(), new HashSet<>(), false)) {
+									return true;
+								}
 							}
 						}
 					}
@@ -1333,32 +1438,33 @@ public final class ArchitectureBytecodeScanner {
 						if (UNSAFE_CONTAINER_STATIC_FACTORIES.contains(owner + "." + name)) {
 							return true;
 						}
-						// 透传 Objects.requireNonNull(expr[, msg]) 与 requireNonNullElse/requireNonNullElseGet，按操作数栈平衡精确回溯参数生产者
+						// 透传 Objects.requireNonNull(expr[, msg]) 与 requireNonNullElse/requireNonNullElseGet，按前向 CFG 操作数栈精确解析各参数生产者
 						if ("java/util/Objects".equals(owner)
 								&& ("requireNonNull".equals(name)
 										|| "requireNonNullElse".equals(name)
 										|| "requireNonNullElseGet".equals(name))) {
 							if ("(Ljava/lang/Object;)Ljava/lang/Object;".equals(desc)) {
 								return isUnsafeContainerProducerAt(model, internalName, instructions, cfg, j,
-										isStaticMethod, index, visitedSlots, visitedMethods, visitedFields, visitedConsumers);
+										isStaticMethod, index, visitedSlots, visitedMethods, visitedFields, visitedConsumers, true);
 							}
 							// requireNonNullElse(obj, defaultObj)：任一参数为不安全可变容器均须拦截
 							if ("requireNonNullElse".equals(name)
 									&& isUnsafeContainerProducerAt(model, internalName, instructions, cfg, j,
-											isStaticMethod, index, visitedSlots, visitedMethods, visitedFields, visitedConsumers)) {
+											isStaticMethod, index, visitedSlots, visitedMethods, visitedFields, visitedConsumers, true)) {
 								return true;
 							}
 							// requireNonNullElseGet(obj, supplier)：检查第 2 参数 Supplier（支持三元汇合、字段常量、局部槽回溯与方法引用/lambda）是否返回不安全可变容器
 							if ("requireNonNullElseGet".equals(name)
 									&& isUnsafeSupplierProducerAt(model, internalName, instructions, cfg, j,
-											isStaticMethod, index, visitedMethods, new HashSet<>(), new HashSet<>(), new HashSet<>())) {
+											isStaticMethod, index, visitedMethods, new HashSet<>(), new HashSet<>(), new HashSet<>(), true)) {
 								return true;
 							}
-							// 反向平衡消费第 2 参数完整表达式（支持 lambda 捕获、方法调用、字符串拼接与多参三元条件表达式）
-							int firstArgConsumer = rewindSingleStackValueProducer(instructions, cfg, j);
-							if (firstArgConsumer > 0) {
-								return isUnsafeContainerProducerAt(model, internalName, instructions, cfg, firstArgConsumer,
-										isStaticMethod, index, visitedSlots, visitedMethods, visitedFields, visitedConsumers);
+							// 第 1 参数 obj（栈顶起第 2 个槽位）：通过前向 CFG 操作数栈分析兼容 &&/||、带副作用前缀嵌套三元与 DUP2/POP2
+							for (int firstArgNext : findArgProducerNextIndices(instructions, cfg, j, 1)) {
+								if (isUnsafeContainerProducerAt(model, internalName, instructions, cfg, firstArgNext,
+										isStaticMethod, index, visitedSlots, visitedMethods, visitedFields, visitedConsumers, false)) {
+									return true;
+								}
 							}
 							return false;
 						}
@@ -1387,7 +1493,7 @@ public final class ArchitectureBytecodeScanner {
 			}
 			return false;
 		} finally {
-			visitedConsumers.remove(consumerIndex);
+			visitedConsumers.remove(visitKey);
 		}
 	}
 
@@ -1432,7 +1538,8 @@ public final class ArchitectureBytecodeScanner {
 
 	/**
 	 * 检查 {@code Stream.collect(Collector)} 实参是否为非线程安全可变容器收集器
-	 * （支持三元汇合、局部槽中转、本类字段常量以及 {@code Collectors.collectingAndThen} 透传与不可变包装白名单）。
+	 * （支持三元汇合、局部槽中转、本类字段常量、{@code Collectors.{collectingAndThen,mapping,filtering,flatMapping}} 组合器解包
+	 * 与同类/项目静态 Collector 工厂追踪）。
 	 */
 	private static boolean isUnsafeCollectorProducerAt(
 			ClassModel model,
@@ -1441,19 +1548,25 @@ public final class ArchitectureBytecodeScanner {
 			ControlFlowInfo cfg,
 			int consumerIndex,
 			boolean isStaticMethod,
+			Map<String, ClassModel> index,
+			Set<String> visitedMethods,
 			Set<Integer> visitedSlots,
 			Set<String> visitedFields,
-			Set<Integer> visitedConsumers) {
-		if (!visitedConsumers.add(consumerIndex)) {
+			Set<Integer> visitedConsumers,
+			boolean followIncomingGotos) {
+		int visitKey = followIncomingGotos ? consumerIndex : -(consumerIndex + 1);
+		if (!visitedConsumers.add(visitKey)) {
 			return false;
 		}
 		try {
-			List<Integer> gotoSources = cfg.incomingGotoSources().get(consumerIndex);
-			if (gotoSources != null) {
-				for (int gotoIdx : gotoSources) {
-					if (isUnsafeCollectorProducerAt(model, internalName, instructions, cfg, gotoIdx,
-							isStaticMethod, visitedSlots, visitedFields, visitedConsumers)) {
-						return true;
+			if (followIncomingGotos) {
+				List<Integer> gotoSources = cfg.incomingGotoSources().get(consumerIndex);
+				if (gotoSources != null) {
+					for (int gotoIdx : gotoSources) {
+						if (isUnsafeCollectorProducerAt(model, internalName, instructions, cfg, gotoIdx,
+								isStaticMethod, index, visitedMethods, visitedSlots, visitedFields, visitedConsumers, true)) {
+							return true;
+						}
 					}
 				}
 			}
@@ -1470,7 +1583,7 @@ public final class ArchitectureBytecodeScanner {
 			if (midGotoSources != null && (idx + 1) != consumerIndex) {
 				for (int gotoIdx : midGotoSources) {
 					if (isUnsafeCollectorProducerAt(model, internalName, instructions, cfg, gotoIdx,
-							isStaticMethod, visitedSlots, visitedFields, visitedConsumers)) {
+							isStaticMethod, index, visitedMethods, visitedSlots, visitedFields, visitedConsumers, true)) {
 						return true;
 					}
 				}
@@ -1489,12 +1602,7 @@ public final class ArchitectureBytecodeScanner {
 								continue;
 							}
 							CodeModel initCode = mm.code().get();
-							List<Instruction> initInsts = new ArrayList<>();
-							for (CodeElement elem : initCode) {
-								if (elem instanceof Instruction inst) {
-									initInsts.add(inst);
-								}
-							}
+							List<Instruction> initInsts = extractInstructions(initCode);
 							ControlFlowInfo initCfg = collectControlFlowInfo(initCode);
 							boolean initStatic = "<clinit>".equals(initMethod);
 							for (int k = 0; k < initInsts.size(); k++) {
@@ -1504,7 +1612,7 @@ public final class ArchitectureBytecodeScanner {
 										&& fi.name().stringValue().equals(st.name().stringValue())
 										&& fi.type().stringValue().equals(st.type().stringValue())
 										&& isUnsafeCollectorProducerAt(model, internalName, initInsts, initCfg, k,
-												initStatic, new HashSet<>(), visitedFields, new HashSet<>())) {
+												initStatic, index, visitedMethods, new HashSet<>(), visitedFields, new HashSet<>(), true)) {
 									return true;
 								}
 							}
@@ -1524,7 +1632,7 @@ public final class ArchitectureBytecodeScanner {
 					int dominatingStore = findSameBlockDominatingStore(instructions, cfg.branchTargets(), idx, slot, true);
 					if (dominatingStore >= 0) {
 						return isUnsafeCollectorProducerAt(model, internalName, instructions, cfg, dominatingStore,
-								isStaticMethod, visitedSlots, visitedFields, visitedConsumers);
+								isStaticMethod, index, visitedMethods, visitedSlots, visitedFields, visitedConsumers, true);
 					}
 					for (int k = 0; k < instructions.size(); k++) {
 						if (k >= idx && !hasBackEdgeReaching(cfg.backEdges(), k, idx)) {
@@ -1533,7 +1641,7 @@ public final class ArchitectureBytecodeScanner {
 						if (instructions.get(k) instanceof StoreInstruction st
 								&& isReferenceStore(st) && st.slot() == slot
 								&& isUnsafeCollectorProducerAt(model, internalName, instructions, cfg, k,
-										isStaticMethod, visitedSlots, visitedFields, visitedConsumers)) {
+										isStaticMethod, index, visitedMethods, visitedSlots, visitedFields, visitedConsumers, true)) {
 							return true;
 						}
 					}
@@ -1542,28 +1650,59 @@ public final class ArchitectureBytecodeScanner {
 					visitedSlots.remove(slot);
 				}
 			}
-			if (prev instanceof InvokeInstruction collectorCall
-					&& collectorCall.opcode() == Opcode.INVOKESTATIC
-					&& "java/util/stream/Collectors".equals(collectorCall.owner().asInternalName())) {
+			if (prev instanceof InvokeInstruction collectorCall) {
+				String cOwner = collectorCall.owner().asInternalName();
 				String cName = collectorCall.name().stringValue();
-				if (UNSAFE_STREAM_COLLECTORS.contains(cName)) {
-					return true;
-				}
-				if ("collectingAndThen".equals(cName)) {
-					// 若 finisher 为 Collections::unmodifiable* 或 List/Set/Map::copyOf 等不可变包装，最终产物线程安全不误报
-					if (isImmutableWrapperFinisher(instructions, idx)) {
-						return false;
+				String cDesc = collectorCall.type().stringValue();
+				if (collectorCall.opcode() == Opcode.INVOKESTATIC && "java/util/stream/Collectors".equals(cOwner)) {
+					if (UNSAFE_STREAM_COLLECTORS.contains(cName)) {
+						return true;
 					}
-					int downstreamConsumer = rewindSingleStackValueProducer(instructions, cfg, idx);
-					if (downstreamConsumer > 0) {
-						return isUnsafeCollectorProducerAt(model, internalName, instructions, cfg, downstreamConsumer,
-								isStaticMethod, visitedSlots, visitedFields, visitedConsumers);
+					// Collectors.mapping / filtering / flatMapping 的下游 Collector 位于最后一位参数（栈顶）
+					if ("mapping".equals(cName) || "filtering".equals(cName) || "flatMapping".equals(cName)) {
+						return isUnsafeCollectorProducerAt(model, internalName, instructions, cfg, idx,
+								isStaticMethod, index, visitedMethods, visitedSlots, visitedFields, visitedConsumers, true);
+					}
+					if ("collectingAndThen".equals(cName)) {
+						// 若 finisher 为 Collections::unmodifiable* 或 List/Set/Map::copyOf 等不可变包装，最终产物线程安全不误报
+						if (isImmutableWrapperFinisher(instructions, idx)) {
+							return false;
+						}
+						for (int downstreamNext : findArgProducerNextIndices(instructions, cfg, idx, 1)) {
+							if (isUnsafeCollectorProducerAt(model, internalName, instructions, cfg, downstreamNext,
+									isStaticMethod, index, visitedMethods, visitedSlots, visitedFields, visitedConsumers, false)) {
+								return true;
+							}
+						}
+					}
+					return false;
+				}
+				// 追踪同类或 cn/game/ 下返回 Collector 的辅助工厂方法
+				if (cDesc.endsWith(")Ljava/util/stream/Collector;")) {
+					boolean sameClassHelper = internalName.equals(cOwner)
+							&& (collectorCall.opcode() == Opcode.INVOKESTATIC
+									|| collectorCall.opcode() == Opcode.INVOKESPECIAL
+									|| collectorCall.opcode() == Opcode.INVOKEVIRTUAL);
+					boolean crossClassStaticHelper = !sameClassHelper
+							&& collectorCall.opcode() == Opcode.INVOKESTATIC
+							&& cOwner.startsWith("cn/game/")
+							&& index.containsKey(cOwner);
+					if (sameClassHelper || crossClassStaticHelper) {
+						ClassModel targetModel = sameClassHelper ? model : index.get(cOwner);
+						String methodKey = "collector:" + cOwner + "#" + cName + cDesc;
+						if (targetModel != null && visitedMethods.add(methodKey)) {
+							try {
+								return helperReturnsUnsafeCollector(targetModel, cOwner, cName, cDesc, index, visitedMethods);
+							} finally {
+								visitedMethods.remove(methodKey);
+							}
+						}
 					}
 				}
 			}
 			return false;
 		} finally {
-			visitedConsumers.remove(consumerIndex);
+			visitedConsumers.remove(visitKey);
 		}
 	}
 
@@ -1583,17 +1722,21 @@ public final class ArchitectureBytecodeScanner {
 			Set<String> visitedMethods,
 			Set<Integer> visitedSlots,
 			Set<String> visitedFields,
-			Set<Integer> visitedConsumers) {
-		if (!visitedConsumers.add(consumerIndex)) {
+			Set<Integer> visitedConsumers,
+			boolean followIncomingGotos) {
+		int visitKey = followIncomingGotos ? consumerIndex : -(consumerIndex + 1);
+		if (!visitedConsumers.add(visitKey)) {
 			return false;
 		}
 		try {
-			List<Integer> gotoSources = cfg.incomingGotoSources().get(consumerIndex);
-			if (gotoSources != null) {
-				for (int gotoIdx : gotoSources) {
-					if (isUnsafeSupplierProducerAt(model, internalName, instructions, cfg, gotoIdx,
-							isStaticMethod, index, visitedMethods, visitedSlots, visitedFields, visitedConsumers)) {
-						return true;
+			if (followIncomingGotos) {
+				List<Integer> gotoSources = cfg.incomingGotoSources().get(consumerIndex);
+				if (gotoSources != null) {
+					for (int gotoIdx : gotoSources) {
+						if (isUnsafeSupplierProducerAt(model, internalName, instructions, cfg, gotoIdx,
+								isStaticMethod, index, visitedMethods, visitedSlots, visitedFields, visitedConsumers, true)) {
+							return true;
+						}
 					}
 				}
 			}
@@ -1610,7 +1753,7 @@ public final class ArchitectureBytecodeScanner {
 			if (midGotoSources != null && (idx + 1) != consumerIndex) {
 				for (int gotoIdx : midGotoSources) {
 					if (isUnsafeSupplierProducerAt(model, internalName, instructions, cfg, gotoIdx,
-							isStaticMethod, index, visitedMethods, visitedSlots, visitedFields, visitedConsumers)) {
+							isStaticMethod, index, visitedMethods, visitedSlots, visitedFields, visitedConsumers, true)) {
 						return true;
 					}
 				}
@@ -1629,12 +1772,7 @@ public final class ArchitectureBytecodeScanner {
 								continue;
 							}
 							CodeModel initCode = mm.code().get();
-							List<Instruction> initInsts = new ArrayList<>();
-							for (CodeElement elem : initCode) {
-								if (elem instanceof Instruction inst) {
-									initInsts.add(inst);
-								}
-							}
+							List<Instruction> initInsts = extractInstructions(initCode);
 							ControlFlowInfo initCfg = collectControlFlowInfo(initCode);
 							boolean initStatic = "<clinit>".equals(initMethod);
 							for (int k = 0; k < initInsts.size(); k++) {
@@ -1644,7 +1782,7 @@ public final class ArchitectureBytecodeScanner {
 										&& fi.name().stringValue().equals(st.name().stringValue())
 										&& fi.type().stringValue().equals(st.type().stringValue())
 										&& isUnsafeSupplierProducerAt(model, internalName, initInsts, initCfg, k,
-												initStatic, index, visitedMethods, new HashSet<>(), visitedFields, new HashSet<>())) {
+												initStatic, index, visitedMethods, new HashSet<>(), visitedFields, new HashSet<>(), true)) {
 									return true;
 								}
 							}
@@ -1664,7 +1802,7 @@ public final class ArchitectureBytecodeScanner {
 					int dominatingStore = findSameBlockDominatingStore(instructions, cfg.branchTargets(), idx, slot, true);
 					if (dominatingStore >= 0) {
 						return isUnsafeSupplierProducerAt(model, internalName, instructions, cfg, dominatingStore,
-								isStaticMethod, index, visitedMethods, visitedSlots, visitedFields, visitedConsumers);
+								isStaticMethod, index, visitedMethods, visitedSlots, visitedFields, visitedConsumers, true);
 					}
 					for (int k = 0; k < instructions.size(); k++) {
 						if (k >= idx && !hasBackEdgeReaching(cfg.backEdges(), k, idx)) {
@@ -1673,7 +1811,7 @@ public final class ArchitectureBytecodeScanner {
 						if (instructions.get(k) instanceof StoreInstruction st
 								&& isReferenceStore(st) && st.slot() == slot
 								&& isUnsafeSupplierProducerAt(model, internalName, instructions, cfg, k,
-										isStaticMethod, index, visitedMethods, visitedSlots, visitedFields, visitedConsumers)) {
+										isStaticMethod, index, visitedMethods, visitedSlots, visitedFields, visitedConsumers, true)) {
 							return true;
 						}
 					}
@@ -1720,140 +1858,498 @@ public final class ArchitectureBytecodeScanner {
 			}
 			return false;
 		} finally {
-			visitedConsumers.remove(consumerIndex);
+			visitedConsumers.remove(visitKey);
 		}
 	}
 
 	/**
-	 * 从 {@code consumerIndex - 1} 反向按操作数栈净效应平衡消费 1 个位于栈顶的值表达式，
-	 * 返回该表达式起始指令下标（调用方随后以其作为 consumerIndex 继续向前追踪前一参数）。
-	 * 支持常见栈重排指令以及单/共享汇合标签嵌套/多参内嵌三元条件表达式回溯；遇到无法安全判定的复杂控制流返回 {@code -1}。
+	 * 基于方法级前向 CFG 抽象操作数栈分析，返回调用指令 {@code invokeIndex} 处自栈顶向下第 {@code argOffsetFromTop}
+	 * 个实参（0=最末参数，1=倒数第 2 参数，2=倒数第 3 参数）所有可能生产者指令的 {@code producerIndex + 1} 列表。
+	 * 天然兼容短路布尔 {@code &&}/{@code ||}、带副作用前缀的嵌套三元表达式、{@code switch} 与 {@code DUP2}/{@code POP2} 宽窄槽位。
 	 */
-	private static int rewindSingleStackValueProducer(
+	private static List<Integer> findArgProducerNextIndices(
 			List<Instruction> instructions,
 			ControlFlowInfo cfg,
-			int consumerIndex) {
-		return rewindStackValues(instructions, cfg, consumerIndex, 1, 0);
+			int invokeIndex,
+			int argOffsetFromTop) {
+		List<StackSlot>[] stacks = cfg.entryStacks(instructions);
+		if (stacks == null || invokeIndex < 0 || invokeIndex >= stacks.length) {
+			return Collections.emptyList();
+		}
+		List<StackSlot> entryStack = stacks[invokeIndex];
+		if (entryStack == null) {
+			return Collections.emptyList();
+		}
+		int slotIndex = entryStack.size() - 1 - argOffsetFromTop;
+		if (slotIndex < 0 || slotIndex >= entryStack.size()) {
+			return Collections.emptyList();
+		}
+		Set<Integer> producers = entryStack.get(slotIndex).producerIndices();
+		if (producers.isEmpty()) {
+			return Collections.emptyList();
+		}
+		List<Integer> nextIndices = new ArrayList<>(producers.size());
+		for (int p : producers) {
+			if (p >= 0 && p < instructions.size()) {
+				nextIndices.add(p + 1);
+			}
+		}
+		return nextIndices;
 	}
 
-	private static int rewindStackValues(
-			List<Instruction> instructions,
-			ControlFlowInfo cfg,
-			int consumerIndex,
-			int initialNeeded,
-			int branchDepth) {
-		int needed = initialNeeded;
-		for (int i = consumerIndex - 1; i >= 0; i--) {
-			if (cfg.branchTargets().contains(i + 1)) {
-				List<Integer> gotoSources = cfg.incomingGotoSources().get(i + 1);
-				if (needed >= 1 && branchDepth < 6 && gotoSources != null && !gotoSources.isEmpty()) {
-					// 共享汇合标签的多路嵌套三元：取最早的 GOTO 源（最外层/首个真分支尾部）并逐层剥离其前置条件跳转
-					int earliestGoto = Integer.MAX_VALUE;
-					for (int src : gotoSources) {
-						if (src < earliestGoto) {
-							earliestGoto = src;
-						}
-					}
-					int branchStart = rewindStackValues(instructions, cfg, earliestGoto, 1, branchDepth + 1);
-					if (branchStart > 0 && instructions.get(branchStart - 1) instanceof BranchInstruction condBranch) {
-						int condPop = countConditionalBranchOperands(condBranch.opcode());
-						if (condPop > 0) {
-							int pos = rewindStackValues(instructions, cfg, branchStart - 1, condPop, branchDepth + 1);
-							// 若处于真分支内嵌三元（flag1 ? (flag2 ? a : b) : c），继续剥离紧邻的外层条件跳转
-							int extraDepth = branchDepth + 1;
-							while (gotoSources.size() > 1 && pos > 0 && extraDepth < 6
-									&& instructions.get(pos - 1) instanceof BranchInstruction outerCond) {
-								int outerPop = countConditionalBranchOperands(outerCond.opcode());
-								if (outerPop <= 0) {
-									break;
-								}
-								pos = rewindStackValues(instructions, cfg, pos - 1, outerPop, ++extraDepth);
-							}
-							if (pos < 0) {
-								return -1;
-							}
-							if (needed == 1) {
-								return pos;
-							}
-							return rewindStackValues(instructions, cfg, pos, needed - 1, branchDepth + 1);
-						}
-					}
+	@SuppressWarnings("unchecked")
+	private static List<StackSlot>[] computeEntryStacks(List<Instruction> instructions, ControlFlowInfo cfg) {
+		int size = instructions.size();
+		if (size == 0) {
+			return new List[0];
+		}
+		List<StackSlot>[] entryStacks = new List[size];
+		ArrayDeque<Integer> worklist = new ArrayDeque<>();
+		boolean[] inQueue = new boolean[size];
+
+		entryStacks[0] = new ArrayList<>();
+		worklist.add(0);
+		inQueue[0] = true;
+
+		for (int handlerIdx : cfg.handlerTargets()) {
+			if (handlerIdx >= 0 && handlerIdx < size) {
+				List<StackSlot> exStack = new ArrayList<>(1);
+				exStack.add(new StackSlot(false, Set.of(-1)));
+				if (mergeStackInto(entryStacks, handlerIdx, exStack) && !inQueue[handlerIdx]) {
+					worklist.add(handlerIdx);
+					inQueue[handlerIdx] = true;
 				}
-				return -1;
 			}
+		}
+
+		int maxSteps = size * 16 + 256;
+		int steps = 0;
+		while (!worklist.isEmpty()) {
+			if (++steps > maxSteps) {
+				return null;
+			}
+			int i = worklist.poll();
+			inQueue[i] = false;
+			List<StackSlot> inStack = entryStacks[i];
+			if (inStack == null) {
+				continue;
+			}
+			List<StackSlot> stack = new ArrayList<>(inStack);
 			Instruction inst = instructions.get(i);
-			int popped;
-			int pushed;
-			if (inst instanceof java.lang.classfile.instruction.ConstantInstruction
-					|| inst instanceof java.lang.classfile.instruction.LoadInstruction
-					|| inst instanceof java.lang.classfile.instruction.NewObjectInstruction) {
-				popped = 0;
-				pushed = 1;
-			} else if (inst instanceof java.lang.classfile.instruction.TypeCheckInstruction
-					|| inst instanceof java.lang.classfile.instruction.ConvertInstruction
-					|| inst instanceof java.lang.classfile.instruction.ArrayLoadInstruction) {
-				popped = (inst instanceof java.lang.classfile.instruction.ArrayLoadInstruction) ? 2 : 1;
-				pushed = 1;
+			boolean fallthrough = true;
+			List<Integer> jumpTargets = null;
+
+			if (inst instanceof java.lang.classfile.instruction.ConstantInstruction ci) {
+				Opcode op = ci.opcode();
+				boolean wide = op == Opcode.LCONST_0 || op == Opcode.LCONST_1
+						|| op == Opcode.DCONST_0 || op == Opcode.DCONST_1 || op == Opcode.LDC2_W;
+				stack.add(new StackSlot(wide, Set.of(i)));
+			} else if (inst instanceof LoadInstruction ld) {
+				boolean wide = ld.typeKind() == java.lang.classfile.TypeKind.LONG
+						|| ld.typeKind() == java.lang.classfile.TypeKind.DOUBLE;
+				stack.add(new StackSlot(wide, Set.of(i)));
+			} else if (inst instanceof StoreInstruction) {
+				if (!popN(stack, 1)) {
+					return null;
+				}
+			} else if (inst instanceof java.lang.classfile.instruction.NewObjectInstruction) {
+				stack.add(new StackSlot(false, Set.of(i)));
 			} else if (inst instanceof java.lang.classfile.instruction.NewPrimitiveArrayInstruction
 					|| inst instanceof java.lang.classfile.instruction.NewReferenceArrayInstruction) {
-				popped = 1;
-				pushed = 1;
-			} else if (inst instanceof java.lang.classfile.instruction.FieldInstruction fi) {
-				if (fi.opcode() == Opcode.GETSTATIC) {
-					popped = 0;
-					pushed = 1;
-				} else if (fi.opcode() == Opcode.GETFIELD) {
-					popped = 1;
-					pushed = 1;
-				} else {
-					return -1;
+				if (!popN(stack, 1)) {
+					return null;
 				}
-			} else if (inst instanceof java.lang.classfile.instruction.OperatorInstruction oi) {
-				String opName = oi.opcode().name();
-				popped = opName.endsWith("NEG") || "ARRAYLENGTH".equals(opName) ? 1 : 2;
-				pushed = 1;
-			} else if (inst instanceof java.lang.classfile.instruction.StackInstruction si) {
-				if (si.opcode() == Opcode.DUP) {
-					popped = 1;
-					pushed = 2;
-				} else if (si.opcode() == Opcode.DUP_X1) {
-					popped = 2;
-					pushed = 3;
-				} else if (si.opcode() == Opcode.DUP_X2) {
-					popped = 3;
-					pushed = 4;
-				} else if (si.opcode() == Opcode.SWAP) {
-					popped = 2;
-					pushed = 2;
-				} else if (si.opcode() == Opcode.POP) {
-					popped = 1;
-					pushed = 0;
+				stack.add(new StackSlot(false, Set.of(i)));
+			} else if (inst instanceof java.lang.classfile.instruction.NewMultiArrayInstruction nma) {
+				if (!popN(stack, nma.dimensions())) {
+					return null;
+				}
+				stack.add(new StackSlot(false, Set.of(i)));
+			} else if (inst instanceof java.lang.classfile.instruction.ArrayLoadInstruction ali) {
+				if (!popN(stack, 2)) {
+					return null;
+				}
+				boolean wide = ali.opcode() == Opcode.LALOAD || ali.opcode() == Opcode.DALOAD;
+				stack.add(new StackSlot(wide, Set.of(i)));
+			} else if (inst instanceof java.lang.classfile.instruction.ArrayStoreInstruction) {
+				if (!popN(stack, 3)) {
+					return null;
+				}
+			} else if (inst instanceof java.lang.classfile.instruction.TypeCheckInstruction tci) {
+				if (tci.opcode() == Opcode.CHECKCAST) {
+					if (stack.isEmpty()) {
+						return null;
+					}
+					// CHECKCAST 不改变运行时对象，透传原有生产者集合
 				} else {
-					return -1;
+					if (!popN(stack, 1)) {
+						return null;
+					}
+					stack.add(new StackSlot(false, Set.of(i)));
+				}
+			} else if (inst instanceof java.lang.classfile.instruction.ConvertInstruction cv) {
+				if (!popN(stack, 1)) {
+					return null;
+				}
+				boolean wide = cv.toType() == java.lang.classfile.TypeKind.LONG
+						|| cv.toType() == java.lang.classfile.TypeKind.DOUBLE;
+				stack.add(new StackSlot(wide, Set.of(i)));
+			} else if (inst instanceof java.lang.classfile.instruction.OperatorInstruction oi) {
+				Opcode op = oi.opcode();
+				int popCount = (op == Opcode.INEG || op == Opcode.LNEG || op == Opcode.FNEG
+						|| op == Opcode.DNEG || op == Opcode.ARRAYLENGTH) ? 1 : 2;
+				if (!popN(stack, popCount)) {
+					return null;
+				}
+				boolean wide = op != Opcode.LCMP && op != Opcode.FCMPL && op != Opcode.FCMPG
+						&& op != Opcode.DCMPL && op != Opcode.DCMPG && op != Opcode.ARRAYLENGTH
+						&& (oi.typeKind() == java.lang.classfile.TypeKind.LONG
+								|| oi.typeKind() == java.lang.classfile.TypeKind.DOUBLE);
+				stack.add(new StackSlot(wide, Set.of(i)));
+			} else if (inst instanceof FieldInstruction fi) {
+				boolean wide = isWideDescriptor(fi.type().stringValue());
+				if (fi.opcode() == Opcode.GETSTATIC) {
+					stack.add(new StackSlot(wide, Set.of(i)));
+				} else if (fi.opcode() == Opcode.GETFIELD) {
+					if (!popN(stack, 1)) {
+						return null;
+					}
+					stack.add(new StackSlot(wide, Set.of(i)));
+				} else if (fi.opcode() == Opcode.PUTSTATIC) {
+					if (!popN(stack, 1)) {
+						return null;
+					}
+				} else if (fi.opcode() == Opcode.PUTFIELD) {
+					if (!popN(stack, 2)) {
+						return null;
+					}
+				} else {
+					return null;
 				}
 			} else if (inst instanceof InvokeInstruction ii) {
 				String mDesc = ii.type().stringValue();
-				int paramCount = countMethodDescriptorParams(mDesc);
-				boolean hasReceiver = ii.opcode() != Opcode.INVOKESTATIC;
-				boolean returnsVoid = mDesc.endsWith(")V");
-				popped = paramCount + (hasReceiver ? 1 : 0);
-				pushed = returnsVoid ? 0 : 1;
+				int popCount = countMethodDescriptorParams(mDesc) + (ii.opcode() == Opcode.INVOKESTATIC ? 0 : 1);
+				if (!popN(stack, popCount)) {
+					return null;
+				}
+				if (!mDesc.endsWith(")V")) {
+					stack.add(new StackSlot(isWideReturnDescriptor(mDesc), Set.of(i)));
+				}
 			} else if (inst instanceof InvokeDynamicInstruction idi) {
 				String mDesc = idi.type().stringValue();
-				popped = countMethodDescriptorParams(mDesc);
-				pushed = mDesc.endsWith(")V") ? 0 : 1;
+				if (!popN(stack, countMethodDescriptorParams(mDesc))) {
+					return null;
+				}
+				if (!mDesc.endsWith(")V")) {
+					stack.add(new StackSlot(isWideReturnDescriptor(mDesc), Set.of(i)));
+				}
+			} else if (inst instanceof java.lang.classfile.instruction.StackInstruction si) {
+				if (!applyStackInstruction(stack, si.opcode())) {
+					return null;
+				}
+			} else if (inst instanceof BranchInstruction bi) {
+				Opcode op = bi.opcode();
+				if (op == Opcode.GOTO || op == Opcode.GOTO_W) {
+					fallthrough = false;
+					Integer tgt = cfg.labelToIndex().get(bi.target());
+					if (tgt != null) {
+						jumpTargets = List.of(tgt);
+					}
+				} else {
+					int condPop = countConditionalBranchOperands(op);
+					if (condPop <= 0 || !popN(stack, condPop)) {
+						return null;
+					}
+					Integer tgt = cfg.labelToIndex().get(bi.target());
+					if (tgt != null) {
+						jumpTargets = List.of(tgt);
+					}
+				}
+			} else if (inst instanceof TableSwitchInstruction tsi) {
+				if (!popN(stack, 1)) {
+					return null;
+				}
+				fallthrough = false;
+				jumpTargets = new ArrayList<>();
+				Integer defTgt = cfg.labelToIndex().get(tsi.defaultTarget());
+				if (defTgt != null) {
+					jumpTargets.add(defTgt);
+				}
+				for (var c : tsi.cases()) {
+					Integer cTgt = cfg.labelToIndex().get(c.target());
+					if (cTgt != null) {
+						jumpTargets.add(cTgt);
+					}
+				}
+			} else if (inst instanceof LookupSwitchInstruction lsi) {
+				if (!popN(stack, 1)) {
+					return null;
+				}
+				fallthrough = false;
+				jumpTargets = new ArrayList<>();
+				Integer defTgt = cfg.labelToIndex().get(lsi.defaultTarget());
+				if (defTgt != null) {
+					jumpTargets.add(defTgt);
+				}
+				for (var c : lsi.cases()) {
+					Integer cTgt = cfg.labelToIndex().get(c.target());
+					if (cTgt != null) {
+						jumpTargets.add(cTgt);
+					}
+				}
+			} else if (inst instanceof ReturnInstruction ri) {
+				if (ri.opcode() != Opcode.RETURN && !popN(stack, 1)) {
+					return null;
+				}
+				fallthrough = false;
+			} else if (inst instanceof java.lang.classfile.instruction.ThrowInstruction) {
+				if (!popN(stack, 1)) {
+					return null;
+				}
+				fallthrough = false;
+			} else if (inst instanceof java.lang.classfile.instruction.MonitorInstruction) {
+				if (!popN(stack, 1)) {
+					return null;
+				}
+			} else if (inst instanceof java.lang.classfile.instruction.IncrementInstruction
+					|| inst instanceof java.lang.classfile.instruction.NopInstruction) {
+				// 栈帧不变
 			} else {
-				return -1;
+				return null;
 			}
-			needed = needed - pushed + popped;
-			if (needed == 0) {
-				return i;
+
+			if (fallthrough && i + 1 < size) {
+				if (mergeStackInto(entryStacks, i + 1, stack) && !inQueue[i + 1]) {
+					worklist.add(i + 1);
+					inQueue[i + 1] = true;
+				}
 			}
-			if (needed < 0) {
-				return -1;
+			if (jumpTargets != null) {
+				for (int tgt : jumpTargets) {
+					if (tgt >= 0 && tgt < size) {
+						if (mergeStackInto(entryStacks, tgt, stack) && !inQueue[tgt]) {
+							worklist.add(tgt);
+							inQueue[tgt] = true;
+						}
+					}
+				}
 			}
 		}
-		return -1;
+		return entryStacks;
+	}
+
+	private static boolean mergeStackInto(List<StackSlot>[] entryStacks, int targetIdx, List<StackSlot> incoming) {
+		List<StackSlot> existing = entryStacks[targetIdx];
+		if (existing == null) {
+			List<StackSlot> copy = new ArrayList<>(incoming.size());
+			for (StackSlot slot : incoming) {
+				copy.add(new StackSlot(slot.wide(), new HashSet<>(slot.producerIndices())));
+			}
+			entryStacks[targetIdx] = copy;
+			return true;
+		}
+		if (existing.size() != incoming.size()) {
+			return false;
+		}
+		boolean changed = false;
+		for (int k = 0; k < existing.size(); k++) {
+			Set<Integer> dst = existing.get(k).producerIndices();
+			if (dst.size() >= 64) {
+				continue;
+			}
+			for (int p : incoming.get(k).producerIndices()) {
+				if (dst.add(p)) {
+					changed = true;
+					if (dst.size() >= 64) {
+						break;
+					}
+				}
+			}
+		}
+		return changed;
+	}
+
+	private static boolean popN(List<StackSlot> stack, int count) {
+		if (stack.size() < count) {
+			return false;
+		}
+		for (int k = 0; k < count; k++) {
+			stack.remove(stack.size() - 1);
+		}
+		return true;
+	}
+
+	private static boolean applyStackInstruction(List<StackSlot> stack, Opcode op) {
+		switch (op) {
+			case POP -> {
+				return popN(stack, 1);
+			}
+			case POP2 -> {
+				if (stack.isEmpty()) {
+					return false;
+				}
+				StackSlot v1 = stack.remove(stack.size() - 1);
+				return v1.wide() || popN(stack, 1);
+			}
+			case DUP -> {
+				if (stack.isEmpty()) {
+					return false;
+				}
+				stack.add(stack.get(stack.size() - 1));
+				return true;
+			}
+			case DUP_X1 -> {
+				if (stack.size() < 2) {
+					return false;
+				}
+				StackSlot v1 = stack.remove(stack.size() - 1);
+				StackSlot v2 = stack.remove(stack.size() - 1);
+				stack.add(v1);
+				stack.add(v2);
+				stack.add(v1);
+				return true;
+			}
+			case DUP_X2 -> {
+				if (stack.size() < 2) {
+					return false;
+				}
+				StackSlot v1 = stack.remove(stack.size() - 1);
+				StackSlot v2 = stack.remove(stack.size() - 1);
+				if (v2.wide()) {
+					stack.add(v1);
+					stack.add(v2);
+					stack.add(v1);
+					return true;
+				}
+				if (stack.isEmpty()) {
+					return false;
+				}
+				StackSlot v3 = stack.remove(stack.size() - 1);
+				stack.add(v1);
+				stack.add(v3);
+				stack.add(v2);
+				stack.add(v1);
+				return true;
+			}
+			case DUP2 -> {
+				if (stack.isEmpty()) {
+					return false;
+				}
+				StackSlot v1 = stack.remove(stack.size() - 1);
+				if (v1.wide()) {
+					stack.add(v1);
+					stack.add(v1);
+					return true;
+				}
+				if (stack.isEmpty()) {
+					return false;
+				}
+				StackSlot v2 = stack.remove(stack.size() - 1);
+				stack.add(v2);
+				stack.add(v1);
+				stack.add(v2);
+				stack.add(v1);
+				return true;
+			}
+			case DUP2_X1 -> {
+				if (stack.size() < 2) {
+					return false;
+				}
+				StackSlot v1 = stack.remove(stack.size() - 1);
+				if (v1.wide()) {
+					StackSlot v2 = stack.remove(stack.size() - 1);
+					stack.add(v1);
+					stack.add(v2);
+					stack.add(v1);
+					return true;
+				}
+				if (stack.size() < 2) {
+					return false;
+				}
+				StackSlot v2 = stack.remove(stack.size() - 1);
+				StackSlot v3 = stack.remove(stack.size() - 1);
+				stack.add(v2);
+				stack.add(v1);
+				stack.add(v3);
+				stack.add(v2);
+				stack.add(v1);
+				return true;
+			}
+			case DUP2_X2 -> {
+				if (stack.size() < 2) {
+					return false;
+				}
+				StackSlot v1 = stack.remove(stack.size() - 1);
+				if (v1.wide()) {
+					StackSlot v2 = stack.remove(stack.size() - 1);
+					if (v2.wide()) {
+						stack.add(v1);
+						stack.add(v2);
+						stack.add(v1);
+						return true;
+					}
+					if (stack.isEmpty()) {
+						return false;
+					}
+					StackSlot v3 = stack.remove(stack.size() - 1);
+					stack.add(v1);
+					stack.add(v3);
+					stack.add(v2);
+					stack.add(v1);
+					return true;
+				}
+				if (stack.size() < 2) {
+					return false;
+				}
+				StackSlot v2 = stack.remove(stack.size() - 1);
+				StackSlot v3 = stack.remove(stack.size() - 1);
+				if (v3.wide()) {
+					stack.add(v2);
+					stack.add(v1);
+					stack.add(v3);
+					stack.add(v2);
+					stack.add(v1);
+					return true;
+				}
+				if (stack.isEmpty()) {
+					return false;
+				}
+				StackSlot v4 = stack.remove(stack.size() - 1);
+				stack.add(v2);
+				stack.add(v1);
+				stack.add(v4);
+				stack.add(v3);
+				stack.add(v2);
+				stack.add(v1);
+				return true;
+			}
+			case SWAP -> {
+				if (stack.size() < 2) {
+					return false;
+				}
+				StackSlot v1 = stack.remove(stack.size() - 1);
+				StackSlot v2 = stack.remove(stack.size() - 1);
+				stack.add(v1);
+				stack.add(v2);
+				return true;
+			}
+			default -> {
+				return false;
+			}
+		}
+	}
+
+	private static boolean isWideDescriptor(String desc) {
+		return "J".equals(desc) || "D".equals(desc);
+	}
+
+	private static boolean isWideReturnDescriptor(String methodDesc) {
+		int close = methodDesc.indexOf(')');
+		if (close < 0 || close + 1 >= methodDesc.length()) {
+			return false;
+		}
+		char ret = methodDesc.charAt(close + 1);
+		return ret == 'J' || ret == 'D';
 	}
 
 	private static int countConditionalBranchOperands(Opcode opcode) {
@@ -1956,6 +2452,38 @@ public final class ArchitectureBytecodeScanner {
 				if (helperInsts.get(i).opcode() == Opcode.ARETURN
 						&& isUnsafeContainerProducerAt(model, internalName, helperInsts, helperCfg, i,
 								helperIsStatic, index, new HashSet<>(), visitedMethods, new HashSet<>(), new HashSet<>())) {
+					return true;
+				}
+			}
+			return false;
+		}
+		return false;
+	}
+
+	private static boolean helperReturnsUnsafeCollector(
+			ClassModel model,
+			String internalName,
+			String targetName,
+			String targetDesc,
+			Map<String, ClassModel> index,
+			Set<String> visitedMethods) {
+		for (MethodModel helper : model.methods()) {
+			if (!targetName.equals(helper.methodName().stringValue())
+					|| !targetDesc.equals(helper.methodType().stringValue())) {
+				continue;
+			}
+			Optional<CodeModel> codeOpt = helper.code();
+			if (codeOpt.isEmpty()) {
+				return false;
+			}
+			boolean helperIsStatic = (helper.flags().flagsMask() & ClassFile.ACC_STATIC) != 0;
+			CodeModel helperCode = codeOpt.get();
+			List<Instruction> helperInsts = extractInstructions(helperCode);
+			ControlFlowInfo helperCfg = collectControlFlowInfo(helperCode);
+			for (int i = 0; i < helperInsts.size(); i++) {
+				if (helperInsts.get(i).opcode() == Opcode.ARETURN
+						&& isUnsafeCollectorProducerAt(model, internalName, helperInsts, helperCfg, i,
+								helperIsStatic, index, visitedMethods, new HashSet<>(), new HashSet<>(), new HashSet<>(), true)) {
 					return true;
 				}
 			}

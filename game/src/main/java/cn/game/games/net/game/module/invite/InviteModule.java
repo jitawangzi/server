@@ -78,6 +78,12 @@ public class InviteModule extends BasePlayerModule {
         if (this.invitePid == 0){
             return;
         }
+        // 在切入异步阻塞线程前先完成沙盒隔离校验，防止丢失 ThreadLocal 静音上下文后向远端节点误发邀请升级 RPC
+        if (cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted()
+                || cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(playerId)
+                || cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(this.invitePid)) {
+            return;
+        }
         int exp = event.getIntParameter(0);
         int level = event.getIntParameter(1);
         if (exp != Asset.playerExp.ID) {

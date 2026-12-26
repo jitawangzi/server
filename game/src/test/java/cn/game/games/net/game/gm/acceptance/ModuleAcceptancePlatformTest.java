@@ -380,9 +380,13 @@ public class ModuleAcceptancePlatformTest {
             @Override public void runMatrixScan(AcceptanceContext context) {}
         };
         engine.registerSuite(dummySuite);
-        ModuleAcceptanceReport dummyReport = engine.runSuite(0x7e, AcceptanceRunMode.CONTRACT, null, 10);
-        Assertions.assertTrue(dummyReport.getWarnings().stream().anyMatch(w -> w.contains("UNCOVERED_BRANCH:BRANCH_UNCOVERED")),
-                "未覆盖分支必须生成 UNCOVERED_BRANCH 告警");
+        try {
+            ModuleAcceptanceReport dummyReport = engine.runSuite(0x7e, AcceptanceRunMode.CONTRACT, null, 10);
+            Assertions.assertTrue(dummyReport.getWarnings().stream().anyMatch(w -> w.contains("UNCOVERED_BRANCH:BRANCH_UNCOVERED")),
+                    "未覆盖分支必须生成 UNCOVERED_BRANCH 告警");
+        } finally {
+            engine.unregisterSuite(0x7e);
+        }
 
         // 9. 声明关联配表但 MATRIX_SCAN 扫描 0 行时必须生成 MATRIX_EMPTY 告警
         ModuleAcceptanceSuite emptyMatrixSuite = new ModuleAcceptanceSuite() {
@@ -397,9 +401,13 @@ public class ModuleAcceptancePlatformTest {
             @Override public void runMatrixScan(AcceptanceContext context) {}
         };
         engine.registerSuite(emptyMatrixSuite);
-        ModuleAcceptanceReport emptyMatrixReport = engine.runSuite(0x7c, AcceptanceRunMode.ALL, null, 10);
-        Assertions.assertTrue(emptyMatrixReport.getWarnings().stream().anyMatch(w -> w.startsWith("MATRIX_EMPTY:")),
-                "声明了关联配表但矩阵扫描 0 行时必须生成 MATRIX_EMPTY 告警: " + emptyMatrixReport.getWarnings());
+        try {
+            ModuleAcceptanceReport emptyMatrixReport = engine.runSuite(0x7c, AcceptanceRunMode.ALL, null, 10);
+            Assertions.assertTrue(emptyMatrixReport.getWarnings().stream().anyMatch(w -> w.startsWith("MATRIX_EMPTY:")),
+                    "声明了关联配表但矩阵扫描 0 行时必须生成 MATRIX_EMPTY 告警: " + emptyMatrixReport.getWarnings());
+        } finally {
+            engine.unregisterSuite(0x7c);
+        }
     }
 
     /**
@@ -664,6 +672,25 @@ public class ModuleAcceptancePlatformTest {
         Assertions.assertThrows(IllegalStateException.class, () -> {
             engine.runSuite(0x1152, AcceptanceRunMode.CONTRACT, null, 10, true);
         }, "离线 JUnit 未启动真实 GameServer+CrossServer 集群时，0x1152 requireLiveCluster=true 必须硬拦截");
+
+        // 0x11 跨服世界Boss 与 0x1153 跨服矿山双节点拓扑声明及离线强校验回归
+        ModuleAcceptanceSuite cwbSuite = engine.getSuite(0x11);
+        Assertions.assertNotNull(cwbSuite, "ModuleAcceptanceEngine 必须自动注册 0x11 CrossWorldBossModuleAcceptanceSuite");
+        Assertions.assertEquals("crossWorldBoss", cwbSuite.getModuleKey());
+        Assertions.assertEquals(List.of(cn.game.util.ServerType.Game, cn.game.util.ServerType.Cross),
+                cwbSuite.getRequiredServerTypes(), "0x11 套件必须声明依赖 Game 与 Cross 双节点");
+        Assertions.assertThrows(IllegalStateException.class, () -> {
+            engine.runSuite(0x11, AcceptanceRunMode.CONTRACT, null, 10, true);
+        }, "离线 JUnit 下 0x11 requireLiveCluster=true 必须硬拦截");
+
+        ModuleAcceptanceSuite cmSuite = engine.getSuite(0x1153);
+        Assertions.assertNotNull(cmSuite, "ModuleAcceptanceEngine 必须自动注册 0x1153 CrossMineModuleAcceptanceSuite");
+        Assertions.assertEquals("crossMine", cmSuite.getModuleKey());
+        Assertions.assertEquals(List.of(cn.game.util.ServerType.Game, cn.game.util.ServerType.Cross),
+                cmSuite.getRequiredServerTypes(), "0x1153 套件必须声明依赖 Game 与 Cross 双节点");
+        Assertions.assertThrows(IllegalStateException.class, () -> {
+            engine.runSuite(0x1153, AcceptanceRunMode.CONTRACT, null, 10, true);
+        }, "离线 JUnit 下 0x1153 requireLiveCluster=true 必须硬拦截");
     }
 
     private static void reloadFresh(long id) {

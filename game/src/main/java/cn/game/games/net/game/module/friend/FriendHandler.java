@@ -368,7 +368,7 @@ public class FriendHandler extends GameBaseHandler {
 					FriendGiftPush_30000028 build = FriendGiftPush_30000028.newBuilder().setRecvPlayerId(friend.getFriendId()).setSendPlayerId(playerId).build();
 					VxHolder.requestRemoteServer(serverId, build);
 				}
-			} else {
+			} else if (!isSandboxFriendRpcBlocked(playerId, friendId)) {
 				// 统一经由 DAO.execute 派发，确保沙盒旁路与双域持久化审计均生效
 				DAO.execute(FriendMapper.class, "updateFriendGifted", playerId, friendId, true)
 						.onFailure(player::handleFail);
@@ -396,7 +396,7 @@ public class FriendHandler extends GameBaseHandler {
 
 		int addCount = 0;
 		for (String idString : friendIdList) {
-			long id = Long.valueOf(idString);
+			long id = Long.parseLong(idString);
 			Friend friend = friendModule.getFriend(id);
 			if (friend == null) {
 				continue;
