@@ -487,6 +487,8 @@ public class SimpleCacheManager {
 	public <T> void put(CacheDataType type, String key, T value) {
 		Objects.requireNonNull(type);
 		Objects.requireNonNull(key);
+		AtomicLong stripe = stripeFor(mutationStripes.get(type), key);
+		long seqBefore = stripe.get();
 		if (type.getBackend() == CacheBackend.REDIS) {
 			AsyncUtils.checkEventLoop();
 			if (RedisUtil.getRedis() != null) {
@@ -499,11 +501,11 @@ public class SimpleCacheManager {
 				}
 			}
 		}
-		AtomicLong stripe = stripeFor(mutationStripes.get(type), key);
-		stripe.incrementAndGet();
+		// 仅当远端写入期间未发生同分片并发写/删时才回填本地缓存，否则主动失效本地条目避免旧写乱序覆盖新写或复活已删除键
 		syncCaches.get(type).asMap().compute(key, (k, existing) -> {
+			boolean unchanged = stripe.get() == seqBefore;
 			stripe.incrementAndGet();
-			return wrapNull(value);
+			return unchanged ? wrapNull(value) : null;
 		});
 	}
 

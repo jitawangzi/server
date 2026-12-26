@@ -491,6 +491,62 @@ class DAOOrderedWriteTest {
 		Assertions.assertEquals(List.of("job1", "job2"), succeededJobs);
 	}
 
+	/**
+	 * 验证在任意 DAO 有序写通道内部同步等待另一通道排空会被立即拒绝（防止持有 DbPermit 时跨通道 AB-BA 死锁），
+	 * 且空实体或沙盒静音写入在调用 {@code beforeSave()} 之前即安全短路。
+	 */
+	@Test
+	void crossLaneFlushSyncIsRejectedAndSandboxMutedWriteSkipsBeforeSave() throws Exception {
+		Future<String> nested = DAO.execute(70101L, () -> {
+			DAO.flushSync(70102L, 1, TimeUnit.SECONDS);
+			return "unreachable";
+		});
+		Throwable failure = Assertions.assertThrows(Throwable.class, () -> AsyncUtils.await(nested, 5, TimeUnit.SECONDS));
+		Throwable cause = failure.getCause() != null ? failure.getCause() : failure;
+		Assertions.assertTrue(cause instanceof IllegalStateException
+				|| failure instanceof IllegalStateException, "跨通道嵌套 flushSync 必须快速失败");
+
+		Assertions.assertTrue(DAO.insert(null).succeeded());
+		Assertions.assertTrue(DAO.insertOrUpdate(null).succeeded());
+		Assertions.assertTrue(DAO.update(null).succeeded());
+		Assertions.assertTrue(DAO.delete(null).succeeded());
+
+		AtomicInteger beforeSaveCalls = new AtomicInteger();
+		DbEntity countingEntity = new DbEntity() {
+			@Override
+			public void beforeSave() {
+				beforeSaveCalls.incrementAndGet();
+			}
+
+			@Override
+			public Class<?> getMapperClass() {
+				return Object.class;
+			}
+
+			@Override
+			public Object primaryKey() {
+				return 1L;
+			}
+
+			@Override
+			public long ownerId() {
+				return 70199L;
+			}
+		};
+
+		boolean prevMuted = cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted();
+		try {
+			cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.setSandboxThreadMuted(true);
+			Assertions.assertTrue(DAO.insert(countingEntity).succeeded());
+			Assertions.assertTrue(DAO.insertOrUpdate(countingEntity).succeeded());
+			Assertions.assertTrue(DAO.update(countingEntity).succeeded());
+			Assertions.assertTrue(DAO.insertBatch(Object.class, List.of(countingEntity)).succeeded());
+			Assertions.assertEquals(0, beforeSaveCalls.get(), "沙盒静音时不得执行 DbEntity.beforeSave()");
+		} finally {
+			cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.setSandboxThreadMuted(prevMuted);
+		}
+	}
+
 	private static final class ReflectedPlayerEntity implements DbEntity {
 		private final Long playerId;
 

@@ -1279,14 +1279,17 @@ public class PlayerHelper {
 	}
 
 	/**
-	 * 重连
-	 * @param newGameClient
+	 * 重连（强制校验会话解析出的账号 {@code userId} 与目标在线角色归属一致，杜绝任意会话劫持）。
+	 *
+	 * @param newGameClient 新连接
 	 * @param reconnect 客户端传递的参数，是否是重连
-	 * @param playerId
-	 * @return  是否重连了
+	 * @param playerId 角色 ID
+	 * @param account 账号上下文
+	 * @param userId 经登录服验签得到的账号 UID
+	 * @return 是否重连成功
 	 */
-	public static boolean reconnect(GameClient newGameClient, boolean reconnect, long playerId, Account account) {
-		if (playerId == 0) {
+	public static boolean reconnect(GameClient newGameClient, boolean reconnect, long playerId, Account account, long userId) {
+		if (playerId <= 0L) {
 			return false;
 		}
 		Player player = PlayerManager.getInstance().getPlayer(playerId);
@@ -1298,11 +1301,17 @@ public class PlayerHelper {
 			if (PlayerManager.getInstance().getPlayer(playerId) != player) {
 				return false;
 			}
-			return reconnectGuarded(newGameClient, reconnect, playerId, account, player);
+			return reconnectGuarded(newGameClient, reconnect, playerId, account, userId, player);
 		});
 	}
+
 	/** 已检查写保护的重连流程，必须由玩家邮箱调用。 */
-	private static boolean reconnectGuarded(GameClient newGameClient, boolean reconnect, long playerId, Account account, Player player) {
+	private static boolean reconnectGuarded(GameClient newGameClient, boolean reconnect, long playerId, Account account, long userId, Player player) {
+		if (player.getData() == null || userId <= 0L || player.getData().getUid() != userId) {
+			log.warn("拒绝非法重连/顶号：账号归属不匹配 playerId={}, reqUid={}, ownerUid={}",
+					playerId, userId, player.getData() != null ? player.getData().getUid() : -1L);
+			throw new LogicException(ErrorMsgEnum.player_check_error);
+		}
 		if (PlayerManager.getInstance().isForbidAccount(player.getPlayerId())) {
 			throw new LogicException(ErrorMsgEnum.login_forbidden);
 		}
@@ -1341,8 +1350,18 @@ public class PlayerHelper {
 		newGameClient.sendProtocol(resp2);
 		return true;
 	}
-	public static boolean reconnectNew(GameClient newGameClient, boolean reconnect, long playerId) {
-		if (playerId == 0) {
+
+	/**
+	 * 旧重连协议入口（强制校验账号归属与封禁状态）。
+	 *
+	 * @param newGameClient 新连接
+	 * @param reconnect 是否断线重连
+	 * @param playerId 角色 ID
+	 * @param userId 经登录服验签得到的账号 UID
+	 * @return 是否重连成功
+	 */
+	public static boolean reconnectNew(GameClient newGameClient, boolean reconnect, long playerId, long userId) {
+		if (playerId <= 0L) {
 			return false;
 		}
 		Player player = PlayerManager.getInstance().getPlayer(playerId);
@@ -1353,11 +1372,20 @@ public class PlayerHelper {
 			if (PlayerManager.getInstance().getPlayer(playerId) != player) {
 				return false;
 			}
-			return reconnectNewGuarded(newGameClient, reconnect, playerId, player);
+			return reconnectNewGuarded(newGameClient, reconnect, playerId, userId, player);
 		});
 	}
+
 	/** 已检查写保护的旧重连协议实现，只能在玩家邮箱内调用。 */
-	private static boolean reconnectNewGuarded(GameClient newGameClient, boolean reconnect, long playerId, Player player) {
+	private static boolean reconnectNewGuarded(GameClient newGameClient, boolean reconnect, long playerId, long userId, Player player) {
+		if (player.getData() == null || userId <= 0L || player.getData().getUid() != userId) {
+			log.warn("拒绝非法旧协议重连：账号归属不匹配 playerId={}, reqUid={}, ownerUid={}",
+					playerId, userId, player.getData() != null ? player.getData().getUid() : -1L);
+			throw new LogicException(ErrorMsgEnum.player_check_error);
+		}
+		if (PlayerManager.getInstance().isForbidAccount(player.getPlayerId())) {
+			throw new LogicException(ErrorMsgEnum.login_forbidden);
+		}
 		GameClient oldGameClient = GameClientManager.getInstance().getGameClientByPlayer(playerId);
 		if (oldGameClient == null) {
 			log.warn("reconnect warn, oldGameClient is null playerId:" + playerId);
@@ -1833,7 +1861,12 @@ public class PlayerHelper {
 		player.setOnline(false);
 		PlayerData data = player.getData();
 		data.setOfflineTime(DateUtil.currentTimeMillis());
-		data.setGameTime(data.getGameTime() + (int) ((data.getOfflineTime() - DateUtil.parseDate(data.getLoginDate()).getTime()) / 1000));
+		if (StringUtils.isNotBlank(data.getLoginDate())) {
+			java.util.Date loginDate = DateUtil.parseDate(data.getLoginDate());
+			if (loginDate != null) {
+				data.setGameTime(data.getGameTime() + (int) Math.max(0L, (data.getOfflineTime() - loginDate.getTime()) / 1000L));
+			}
+		}
 
 		try {
 			Future<List<Object>> mainSaveFuture = saveClientCache(playerId);
@@ -1940,7 +1973,12 @@ public class PlayerHelper {
 		player.setOnline(false);
 		PlayerData data = player.getData();
 		data.setOfflineTime(DateUtil.currentTimeMillis());
-		data.setGameTime(data.getGameTime() + (int) ((data.getOfflineTime() - DateUtil.parseDate(data.getLoginDate()).getTime()) / 1000));
+		if (StringUtils.isNotBlank(data.getLoginDate())) {
+			java.util.Date loginDate = DateUtil.parseDate(data.getLoginDate());
+			if (loginDate != null) {
+				data.setGameTime(data.getGameTime() + (int) Math.max(0L, (data.getOfflineTime() - loginDate.getTime()) / 1000L));
+			}
+		}
 		tPrepareDataEnd = System.nanoTime();
 
 		try {
@@ -2315,6 +2353,8 @@ public class PlayerHelper {
 		}
 	}
 
+	private static final Object ONLINE_STALE_FALLBACK = new Object();
+
 	private static Future<?> modifyPlayerFinal(Function<Player, Boolean> function, Player player, boolean online) {
 		Player modify = player;
 		if (online) {
@@ -2323,7 +2363,26 @@ public class PlayerHelper {
 				log.error("modifyPlayer gameClient is null, playerId: {}", player.getPlayerId());
 				return Future.failedFuture("modifyPlayer gameClient is null, playerId: " + player.getPlayerId());
 			}
-			return ServerContext.getInstance().getProcessor().process(modify.getPlayerId(), () -> PlayerWriteGuard.call(modify, () -> function.apply(modify)), null);
+			long pid = modify.getPlayerId();
+			return ServerContext.getInstance().getProcessor().process(pid, () -> {
+				// 入箱后二次校验玩家是否仍在内存且未进入登出态，防止并发登出导致写入落在已游离对象上静默丢失
+				if (PlayerManager.getInstance().getPlayer(pid) != modify || modify.isIslogouting()) {
+					return ONLINE_STALE_FALLBACK;
+				}
+				return PlayerWriteGuard.call(modify, () -> function.apply(modify));
+			}, null).compose(res -> {
+				if (res == ONLINE_STALE_FALLBACK) {
+					log.info("modifyPlayer 在线实例已登出或失效，自动切回离线加载修改链路: playerId={}", pid);
+					return PlayerHelper.loadPlayerFromDb(pid)
+							.compose(playerDb -> modifyPlayerOffline(function, playerDb))
+							.map(v -> (Object) v)
+							.onFailure(e -> {
+								cleanupFailedOfflineInit(pid, e);
+								log.error("modifyPlayer offline fallback error, playerId: {}", pid, e);
+							});
+				}
+				return Future.<Object>succeededFuture(res);
+			});
 		} else {
 			return modifyPlayerOffline(function, modify);
 		}

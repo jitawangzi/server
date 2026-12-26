@@ -68,6 +68,10 @@ public class OfflineBattleModule extends BasePlayerModule {
 	@JsonIgnore
 	SimplePlayer inBattlePlayer;
 
+	/** 正在挑战中的对手 ID（含真实玩家与 NPC），供结算时校验合法开战目标。 */
+	@JsonIgnore
+	long inBattleTargetId;
+
 	@Override
 	public void buildPlayerAllInfo(PlayerMsg.PlayerAllInfo.Builder builder) {
 	}
@@ -159,9 +163,13 @@ public class OfflineBattleModule extends BasePlayerModule {
 	private void tryResetSeasonData() {
 		long now = DateUtil.currentTimeMillis();
 		if (now > nextSeasonTimer) {
-			// 先完成远端 Redis 赛季初始分写入，成功后再推进 nextSeasonTimer，避免写榜异常导致本赛季初始分永久跳过
-			addDayRankScore(player.getPlayerId(), player.getServerId(), GlobalConst.DaDaoStartupPoint);
-			addSeasonRankScore(player.getPlayerId(), player.getServerId(), GlobalConst.DaDaoStartupPoint);
+			// 单次管道通过 ZADD NX 幂等写入日榜与赛季榜初始分，重试不叠加，成功后再推进 nextSeasonTimer
+			RankService.getInstance().initScoresIfAbsentBatch(
+					player.getServerId(),
+					player.getPlayerId(),
+					GlobalConst.DaDaoStartupPoint,
+					RankType.DaDaoZhengFengDay,
+					RankType.DaDaoZhengFengSeason);
 			clear();
 			nextSeasonTimer = DateUtil.addWeekBeginTimer(1);
 			log.info("tryResetSeasonData pid:{}", player.getPlayerId());
@@ -188,6 +196,7 @@ public class OfflineBattleModule extends BasePlayerModule {
 	private void clearTempTarget() {
 		tempRefreshList.clear();
 		setInBattlePlayer(null);
+		setInBattleTargetId(0L);
 	}
 
 	public SimplePlayer getInBattlePlayer() {
@@ -198,6 +207,14 @@ public class OfflineBattleModule extends BasePlayerModule {
 		this.inBattlePlayer = inBattlePlayer;
 	}
 
+	public long getInBattleTargetId() {
+		return inBattleTargetId;
+	}
+
+	public void setInBattleTargetId(long inBattleTargetId) {
+		this.inBattleTargetId = inBattleTargetId;
+	}
+
 	public boolean isPlay() {
 		long now = DateUtil.currentTimeMillis();
 		long nextDay = DateUtil.nextDayStartTime(1);
@@ -206,20 +223,14 @@ public class OfflineBattleModule extends BasePlayerModule {
 	}
 
 	/**
-	 * 同步搜索刷新对手列表及其积分。
+	 * 同步搜索刷新对手列表及其积分（所有远端 Redis 查询全部成功后再原子提交本地刷新状态，防止中途异常清空旧对手列表）。
 	 *
 	 * @param refreshFlag 是否清空已匹配过的历史列表
 	 * @param scoreList 输出与对手一一对应的当前积分
 	 * @return 匹配出的对手列表
 	 */
 	public List<SimplePlayer> searchTargetList(boolean refreshFlag, List<Integer> scoreList) {
-		if (refreshFlag) {
-			usedPidList.clear();
-		}
-		tempRefreshList.clear();
-		matchRefreshTargetList.clear();
-		setInBattlePlayer(null);
-
+		List<Long> candidateUsedPids = refreshFlag ? new ArrayList<>() : new ArrayList<>(usedPidList);
 		RankEntry rankEntry = getSelfRankInfo();
 		int rank = 0;
 		int score = GlobalConst.DaDaoStartupPoint;
@@ -228,11 +239,23 @@ public class OfflineBattleModule extends BasePlayerModule {
 			score = (int) rankEntry.getScore() == 0 ? GlobalConst.DaDaoStartupPoint : (int) rankEntry.getScore();
 		}
 		int[][] scoreRange = getScoreRange(rank);
-		Map<Integer, SimplePlayer> mapResult = getMatchPidMap(scoreRange, score);
+		Map<Integer, SimplePlayer> mapResult = getMatchPidMap(scoreRange, score, candidateUsedPids);
 
 		List<SimplePlayer> resultList = new ArrayList<>();
-		processMatchResults(mapResult, resultList);
-		fillSearchTargetScoreList(resultList, scoreList);
+		List<Long> candidateMatchTargets = new ArrayList<>();
+		processMatchResults(mapResult, resultList, candidateMatchTargets, candidateUsedPids);
+		List<Integer> fetchedScores = new ArrayList<>(resultList.size());
+		fillSearchTargetScoreList(resultList, fetchedScores);
+
+		// 远端查询全部完成后再一次性提交刷新状态
+		scoreList.addAll(fetchedScores);
+		usedPidList.clear();
+		usedPidList.addAll(candidateUsedPids);
+		tempRefreshList.clear();
+		matchRefreshTargetList.clear();
+		matchRefreshTargetList.addAll(candidateMatchTargets);
+		setInBattlePlayer(null);
+		setInBattleTargetId(0L);
 		if (resultList.size() >= GlobalConst.DaDaoOpponentPicking.length) {
 			tempRefreshList.addAll(resultList);
 		}
@@ -281,28 +304,35 @@ public class OfflineBattleModule extends BasePlayerModule {
 		}
 	}
 
-	private void processMatchResults(Map<Integer, SimplePlayer> mapResult, List<SimplePlayer> resultList) {
+	private void processMatchResults(
+			Map<Integer, SimplePlayer> mapResult,
+			List<SimplePlayer> resultList,
+			List<Long> matchTargets,
+			List<Long> candidateUsedPids) {
 		for (int i = 0; i < GlobalConst.DaDaoOpponentPicking.length; i++) {
 			SimplePlayer simplePlayer = mapResult.get(i);
 			if (simplePlayer != null) {
-				addFindPlayer(resultList, simplePlayer);
+				addFindPlayer(resultList, simplePlayer, matchTargets, candidateUsedPids);
 			} else {
-				matchNpcPlayer(resultList);
+				matchNpcPlayer(resultList, matchTargets, candidateUsedPids);
 			}
 		}
 	}
 
-	private void matchNpcPlayer(List<SimplePlayer> resultList) {
+	private void matchNpcPlayer(
+			List<SimplePlayer> resultList,
+			List<Long> matchTargets,
+			List<Long> candidateUsedPids) {
 		NPCManager.instance().list().stream()
-				.filter(config -> !usedPidList.contains((long) config.ID))
+				.filter(config -> !candidateUsedPids.contains((long) config.ID))
 				.findAny()
 				.ifPresent(npcConfig -> {
 					SimplePlayer npcPlayer = SimplePlayer.makeByNpcConfig(npcConfig);
-					addFindPlayer(resultList, npcPlayer);
+					addFindPlayer(resultList, npcPlayer, matchTargets, candidateUsedPids);
 				});
 	}
 
-	private Map<Integer, SimplePlayer> getMatchPidMap(int[][] scoreRange, int finalScore) {
+	private Map<Integer, SimplePlayer> getMatchPidMap(int[][] scoreRange, int finalScore, List<Long> candidateUsedPids) {
 		RankService rankService = RankService.getInstance();
 		String serverId = player.getServerId();
 		List<java.util.concurrent.CompletableFuture<Collection<Long>>> futures = new ArrayList<>(scoreRange.length);
@@ -327,17 +357,17 @@ public class OfflineBattleModule extends BasePlayerModule {
 			}
 			matchList.add(bucket);
 		}
-		return processMatchList(matchList);
+		return processMatchList(matchList, candidateUsedPids);
 	}
 
-	private Map<Integer, SimplePlayer> processMatchList(List<List<Long>> matchList) {
+	private Map<Integer, SimplePlayer> processMatchList(List<List<Long>> matchList, List<Long> candidateUsedPids) {
 		List<Long> validPidList = new ArrayList<>(matchList.size());
 		List<Integer> validBucketIndices = new ArrayList<>(matchList.size());
 		java.util.Set<Long> pickedPids = new java.util.HashSet<>(matchList.size());
 		for (int i = 0; i < matchList.size(); i++) {
 			List<Long> list = matchList.get(i);
 			Optional<Long> findPid = list.stream()
-					.filter(pid -> pid != null && pid > 0L && !usedPidList.contains(pid) && pid != playerId && !pickedPids.contains(pid))
+					.filter(pid -> pid != null && pid > 0L && !candidateUsedPids.contains(pid) && pid != playerId && !pickedPids.contains(pid))
 					.findAny();
 			if (findPid.isPresent()) {
 				long chosen = findPid.get();
@@ -363,10 +393,14 @@ public class OfflineBattleModule extends BasePlayerModule {
 		return RankService.getInstance().getRankEntry(player.getServerId(), RankType.DaDaoZhengFengDay, playerId);
 	}
 
-	private void addFindPlayer(List<SimplePlayer> resultList, SimplePlayer simplePlayer) {
+	private void addFindPlayer(
+			List<SimplePlayer> resultList,
+			SimplePlayer simplePlayer,
+			List<Long> matchTargets,
+			List<Long> candidateUsedPids) {
 		resultList.add(simplePlayer);
-		matchRefreshTargetList.add(simplePlayer.id);
-		usedPidList.add(simplePlayer.id);
+		matchTargets.add(simplePlayer.id);
+		candidateUsedPids.add(simplePlayer.id);
 	}
 
 	private int[][] getScoreRange(Integer rank) {
@@ -447,7 +481,6 @@ public class OfflineBattleModule extends BasePlayerModule {
 	}
 
 	public void updateScore(boolean win, long targetId, BattleMsg.BattlePvPEndResponse_13000116.Builder res) {
-		clearRefreshNum();
 		int selfAddScore;
 		int targetAddScore;
 		int targetIndex = 4;
@@ -465,40 +498,31 @@ public class OfflineBattleModule extends BasePlayerModule {
 			targetAddScore = GlobalConst.DaDaoPassiveChallenge[targetIndex][0];
 			selfAddScore = GlobalConst.DaDaoActiveChallenge[targetIndex][1];
 		}
-		boolean skipSelf = cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(player.getPlayerId())
-				|| cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted();
-		boolean updateTarget = npcConfig == null && targetId > 0L
-				&& !cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(targetId)
-				&& !cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted();
-		double selfScore = 0.0;
-		double targetScore = 0.0;
-		if ((!skipSelf || updateTarget) && cn.game.util.RedisUtil.getRedis() != null) {
-			// 通过单次 RBatch 管道批量提交己方与对手的日榜/赛季榜 ZINCRBY，减少 3 次 RTT 并收敛部分失败窗口
-			RankService rankService = RankService.getInstance();
-			String serverId = player.getServerId();
-			String dayKey = rankService.getKey(serverId, RankType.DaDaoZhengFengDay);
-			String seasonKey = rankService.getKey(serverId, RankType.DaDaoZhengFengSeason);
-			org.redisson.api.RBatch batch = cn.game.util.RedisUtil.getRedis().createBatch();
-			org.redisson.api.RScoredSortedSetAsync<Long> daySet = batch.getScoredSortedSet(dayKey, org.redisson.client.codec.LongCodec.INSTANCE);
-			org.redisson.api.RScoredSortedSetAsync<Long> seasonSet = batch.getScoredSortedSet(seasonKey, org.redisson.client.codec.LongCodec.INSTANCE);
-			org.redisson.api.RFuture<Double> selfDayFuture = null;
-			org.redisson.api.RFuture<Double> targetDayFuture = null;
-			if (!skipSelf) {
-				seasonSet.addScoreAsync(player.getPlayerId(), selfAddScore);
-				selfDayFuture = daySet.addScoreAsync(player.getPlayerId(), selfAddScore);
-			}
-			if (updateTarget) {
-				targetDayFuture = daySet.addScoreAsync(targetId, targetAddScore);
-				seasonSet.addScoreAsync(targetId, targetAddScore);
-			}
-			batch.execute();
-			if (selfDayFuture != null && selfDayFuture.getNow() != null) {
-				selfScore = selfDayFuture.getNow();
-			}
-			if (targetDayFuture != null && targetDayFuture.getNow() != null) {
-				targetScore = targetDayFuture.getNow();
-			}
+		boolean updateTarget = npcConfig == null && targetId > 0L;
+		long selfScore = 0L;
+		long targetScore = 0L;
+		String serverId = player.getServerId();
+		// 通过单次 Lua 管道批量提交己方与对手的日榜/赛季榜原子增减（带 0 下限与时间小数位权重）
+		List<RankService.ScoreAdjustment> adjustments = new ArrayList<>(updateTarget ? 4 : 2);
+		adjustments.add(new RankService.ScoreAdjustment(
+				serverId, RankType.DaDaoZhengFengDay, player.getPlayerId(), selfAddScore, GlobalConst.DaDaoStartupPoint, 0L));
+		adjustments.add(new RankService.ScoreAdjustment(
+				serverId, RankType.DaDaoZhengFengSeason, player.getPlayerId(), selfAddScore, GlobalConst.DaDaoStartupPoint, 0L));
+		if (updateTarget) {
+			adjustments.add(new RankService.ScoreAdjustment(
+					serverId, RankType.DaDaoZhengFengDay, targetId, targetAddScore, GlobalConst.DaDaoStartupPoint, 0L));
+			adjustments.add(new RankService.ScoreAdjustment(
+					serverId, RankType.DaDaoZhengFengSeason, targetId, targetAddScore, GlobalConst.DaDaoStartupPoint, 0L));
 		}
+		long[] updatedScores = RankService.getInstance().adjustScoresBatch(adjustments);
+		if (updatedScores.length >= 1) {
+			selfScore = updatedScores[0];
+		}
+		if (updateTarget && updatedScores.length >= 3) {
+			targetScore = updatedScores[2];
+		}
+		// 仅在远端榜单写入成功后清零刷新次数，防止 Redis 异常导致免费重置刷新次数
+		clearRefreshNum();
 		res.setSelfScore((int) selfScore);
 		res.setTargetScore((int) targetScore);
 	}

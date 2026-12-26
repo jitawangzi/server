@@ -52,6 +52,30 @@ public class MailModule extends BasePlayerModule  {
 	public Future<@Nullable Object> sendOnline(Mail mail, boolean notify) {
 
 		Future<@Nullable Object> mailFuture = addMail(mail);
+		if (mailFuture != null) {
+			mailFuture.onFailure(err -> {
+				if (!mail.getReceive()) {
+					mails.remove(mail.getId(), mail);
+				}
+				log.error("在线邮件异步落库失败（已回滚未领取内存邮件）: playerId={}, mailId={}", playerId, mail.getId(), err);
+			});
+		}
+		pushOnlineMail(mail, notify);
+		return mailFuture;
+	}
+
+	/**
+	 * 挂载已完成数据库落盘的邮件至在线玩家内存并按需推送客户端（不重复执行 {@code mail.insert()}）。
+	 *
+	 * @param mail 已确切入库的邮件实体
+	 * @param notify 是否推送 {@code MailNewPush_12010001}
+	 */
+	public void attachPersistedOnline(Mail mail, boolean notify) {
+		putMailInMemory(mail);
+		pushOnlineMail(mail, notify);
+	}
+
+	private void pushOnlineMail(Mail mail, boolean notify) {
 		if (notify && player.getGameClient() != null) {
 			try {
 				MailInfo mailInfo = PbBuilder.buildMailInfo(mail);
@@ -60,11 +84,9 @@ public class MailModule extends BasePlayerModule  {
 				log.warn("在线邮件推送客户端失败（邮件已入库）: playerId={}, mailId={}", playerId, mail.getId(), t);
 			}
 		}
-		return mailFuture; 
 	}
 
-	private Future<@Nullable Object> addMail(Mail mail) {
-
+	private void putMailInMemory(Mail mail) {
 		if (MailHelper.isNoticeMail(mail)) {
 			if (notice != null) {
 				delete(notice.getId());
@@ -74,6 +96,10 @@ public class MailModule extends BasePlayerModule  {
 			}
 		}
 		mails.put(mail.getId(), mail);
+	}
+
+	private Future<@Nullable Object> addMail(Mail mail) {
+		putMailInMemory(mail);
 		return mail.insert();
 	}
 

@@ -95,7 +95,7 @@ public class GameClientManager {
 			}
 		}
 		if (gameClient.getChannel() != null) {
-			connections.remove(gameClient.getChannel().binaryHandlerID());
+			connections.remove(gameClient.getChannel().binaryHandlerID(), gameClient);
 		}
 	}
 
@@ -233,11 +233,20 @@ public class GameClientManager {
 
 	/**
 	 * 同步持久化所有活跃及断线驻留玩家的数据，一般用在服务器关闭时。
-	 * 合并在线连接表与 {@link PlayerManager} 驻留对象集合（排除沙盒玩家），通过异步恢复通道并行推进并严格执行单玩家超时释放许可。
 	 */
 	public void storeAllPlayers() {
-		final long perLogoutTimeoutSec = Math.max(1L, Math.min(10L, Config.shutdownWaitTimeSeconds / 10L));
-		final long overallTimeoutSec = Config.shutdownWaitTimeSeconds;
+		storeAllPlayers(Config.shutdownWaitTimeSeconds);
+	}
+
+	/**
+	 * 在指定总时间预算内同步持久化所有活跃及断线驻留玩家的数据，保证停服流程受共享截止线约束。
+	 *
+	 * @param maxWaitSeconds 最大总等待秒数
+	 */
+	public void storeAllPlayers(long maxWaitSeconds) {
+		final long overallTimeoutSec = Math.max(1L, maxWaitSeconds);
+		final long perLogoutTimeoutSec = Math.max(1L, Math.min(10L, Math.max(1L, overallTimeoutSec / 3L)));
+		final long deadlineNs = System.nanoTime() + TimeUnit.SECONDS.toNanos(overallTimeoutSec);
 
 		java.util.LinkedHashSet<Long> targetPlayerIds = new java.util.LinkedHashSet<>();
 		for (Long pid : players.keySet()) {
@@ -270,17 +279,27 @@ public class GameClientManager {
 		AtomicInteger failed = new AtomicInteger(0);
 
 		Promise<Void> allDone = Promise.promise();
+		boolean budgetExhausted = false;
 
 		for (long pid : snapshot) {
+			long remMs = TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime());
+			if (remMs <= 0L) {
+				budgetExhausted = true;
+				break;
+			}
 			boolean acquired = false;
 			try {
-				semaphore.acquire();
-				acquired = true;
-
+				acquired = semaphore.tryAcquire(remMs, TimeUnit.MILLISECONDS);
+				if (!acquired) {
+					budgetExhausted = true;
+					break;
+				}
+				long playerBudgetSec = Math.max(1L, Math.min(perLogoutTimeoutSec,
+						Math.max(1L, TimeUnit.NANOSECONDS.toSeconds(deadlineNs - System.nanoTime()))));
 				Future<?> f = PlayerHelper.submitRecovery(
 						pid,
-						() -> logout(pid, LogoutType.ServerClose, perLogoutTimeoutSec, TimeUnit.SECONDS))
-						.timeout(perLogoutTimeoutSec + 2L, TimeUnit.SECONDS);
+						() -> logout(pid, LogoutType.ServerClose, playerBudgetSec, TimeUnit.SECONDS))
+						.timeout(playerBudgetSec + 2L, TimeUnit.SECONDS);
 
 				f.onComplete(ar -> {
 					semaphore.release();
@@ -323,11 +342,17 @@ public class GameClientManager {
 			}
 		}
 
-		try {
-			AsyncUtils.await(allDone.future().timeout(overallTimeoutSec, TimeUnit.SECONDS));
-		} catch (Exception e) {
-			log.warn("storeAllPlayers overall wait ended with {}: finished={}/{} (ok={}, timeout={}, fail={})",
-					e.getClass().getSimpleName(), finished.get(), total, succeeded.get(), timeouts.get(), failed.get());
+		long finalRemMs = TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime());
+		if (!budgetExhausted && finalRemMs > 0L) {
+			try {
+				AsyncUtils.await(allDone.future().timeout(finalRemMs, TimeUnit.MILLISECONDS));
+			} catch (Exception e) {
+				log.warn("storeAllPlayers overall wait ended with {}: finished={}/{} (ok={}, timeout={}, fail={})",
+						e.getClass().getSimpleName(), finished.get(), total, succeeded.get(), timeouts.get(), failed.get());
+			}
+		} else if (!allDone.future().isComplete()) {
+			log.warn("storeAllPlayers stopped early due to shutdown budget ({}s): finished={}/{} (ok={}, timeout={}, fail={})",
+					overallTimeoutSec, finished.get(), total, succeeded.get(), timeouts.get(), failed.get());
 		}
 		watch.stop();
 		log.info("Store GameClient Total Size : [{}] usedTime[{}]ms, finished={}/{}, ok={}, timeout={}, fail={}", total, watch.getTime(),

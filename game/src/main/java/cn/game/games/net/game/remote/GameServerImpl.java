@@ -197,21 +197,20 @@ public class GameServerImpl implements GameServerInterface {
 				});
 				return true;
 			}
-			// 非玩家邮箱上下文（GM 审核发邮、排行榜发奖、跨服 RPC 匿名池等）：短暂进入目标邮箱完成内存挂载并拿到落库 Future 后释放邮箱，再同步等待 DB 落盘确认
-			Future<?> insertFuture;
-			try {
-				insertFuture = PlayerWriteGuard.callInPlayerMailbox(player, () -> {
-					if (PlayerManager.getInstance().getPlayer(receiverId) == player && !player.isIslogouting()) {
-						return player.getMailModule().sendOnline(mail, notify);
-					}
-					return mail.insert();
-				});
-			} catch (Throwable submitErr) {
-				log.warn("在线投递邮件入箱失败，回退至该玩家有序写库通道并等待落盘确认 receiverId={}, mailId={}", receiverId, mailId, submitErr);
-				insertFuture = mail.insert();
-			}
-			if (insertFuture != null) {
-				AsyncUtils.await(insertFuture);
+			// 非玩家邮箱上下文（GM 审核发邮、排行榜发奖、跨服 RPC 匿名池等）：先确切落库再进入目标邮箱做内存挂载与推送，彻底消除幽灵可领邮件与入箱异常重复落库
+			AsyncUtils.await(mail.insert());
+			Player latest = PlayerManager.getInstance().getPlayer(receiverId);
+			if (latest != null && latest.isOnline() && !latest.isIslogouting()) {
+				try {
+					PlayerWriteGuard.callInPlayerMailbox(latest, () -> {
+						if (PlayerManager.getInstance().getPlayer(receiverId) == latest && !latest.isIslogouting()) {
+							latest.getMailModule().attachPersistedOnline(mail, notify);
+						}
+						return null;
+					});
+				} catch (Throwable attachErr) {
+					log.warn("在线邮件已落库但内存挂载/推送失败（玩家重登可完整加载）: receiverId={}, mailId={}", receiverId, mailId, attachErr);
+				}
 			}
 			return true;
 		}

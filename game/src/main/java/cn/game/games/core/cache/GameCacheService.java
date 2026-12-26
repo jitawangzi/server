@@ -199,12 +199,18 @@ public class GameCacheService {
 	public void onPlayerDataUpdated(long playerId, CacheDataType... dataTypes) {
 		if (dataTypes == null || dataTypes.length == 0) {
 			cache.evictAllPlayerCache(playerId);
-			log.info("Player data updated -> evict all caches for playerId={}", playerId);
+			log.debug("Player data updated -> checked player-scoped caches for playerId={}", playerId);
 		} else {
+			boolean anyPlayerScoped = false;
 			for (CacheDataType type : dataTypes) {
-				cache.evictPlayerData(type, playerId);
+				if (type != null && type.isPlayerScoped()) {
+					anyPlayerScoped = true;
+					cache.evictPlayerData(type, playerId);
+				}
 			}
-			log.info("Player data updated -> evicted types={} for playerId={}", Arrays.toString(dataTypes), playerId);
+			if (anyPlayerScoped) {
+				log.debug("Player data updated -> evicted player-scoped types={} for playerId={}", Arrays.toString(dataTypes), playerId);
+			}
 		}
 	}
 

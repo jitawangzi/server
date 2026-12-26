@@ -442,4 +442,28 @@ class SimpleCacheManagerSyncTest {
 		Assertions.assertNull(manager.getSyncCache(CacheDataType.GUILD_SIMPLE_INFO).getIfPresent(k2),
 				"bulkLoader 返回长度不足时不得对截断尾部 key 写入负缓存");
 	}
+
+	/**
+	 * 验证 {@link cn.game.util.LuaScriptUtil} 新增 {@code ZSET_ADJUST_SCORE} 脚本类路径可正常加载，
+	 * 且 {@code executeLuaScriptBatchAsync} 对空批早退、对键值长度不匹配快速抛参错。
+	 */
+	@Test
+	void luaAdjustScoreScriptLoadsAndBatchValidatesArguments() {
+		String content = cn.game.util.LuaScriptUtil.LuaScript.ZSET_ADJUST_SCORE.getContent();
+		Assertions.assertNotNull(content, "zset_adjust_score.lua 必须存在于 classpath /lua/ 目录");
+		Assertions.assertTrue(content.contains("ZSCORE") && content.contains("ZADD"));
+
+		List<Object> emptyRes = cn.game.util.LuaScriptUtil.executeLuaScriptBatchAsync(
+				cn.game.util.LuaScriptUtil.LuaScript.ZSET_ADJUST_SCORE,
+				org.redisson.client.codec.StringCodec.INSTANCE,
+				List.of(),
+				List.of()).toCompletableFuture().join();
+		Assertions.assertTrue(emptyRes.isEmpty());
+
+		Assertions.assertThrows(IllegalArgumentException.class, () -> cn.game.util.LuaScriptUtil.executeLuaScriptBatchAsync(
+				cn.game.util.LuaScriptUtil.LuaScript.ZSET_ADJUST_SCORE,
+				org.redisson.client.codec.StringCodec.INSTANCE,
+				List.of(List.of("k1")),
+				List.of()));
+	}
 }

@@ -107,17 +107,24 @@ public class OfflineBattleHandler {
 			client.sendProtocol(res, ErrorMsgEnum.da_dao_play_num_not_enough.ID);
 			return;
 		}
-		if (module.getInBattlePlayer() != null) {
+		if (module.getInBattlePlayer() != null || module.getInBattleTargetId() > 0L) {
 			client.sendProtocol(res, ErrorMsgEnum.da_dao_in_battle.ID);
 			return;
 		}
-		long targetPid = Long.parseLong(req.getTargetId());
+		long targetPid;
+		try {
+			targetPid = Long.parseLong(req.getTargetId());
+		} catch (NumberFormatException e) {
+			client.sendProtocol(res, ErrorMsgEnum.request_parameter_error.ID);
+			return;
+		}
 		boolean match = module.matchRefreshTargetList.stream().anyMatch(matchPid -> matchPid == targetPid);
 		if (!match) {
 			client.sendProtocol(res, ErrorMsgEnum.da_dao_not_found_target_Player.ID);
 			return;
 		}
 		res.setSelfAttrs(player.getAttrModule().buildBattleAttrs());
+		module.setInBattleTargetId(targetPid);
 		SimplePlayer targetPlayer = module.getTargetPlayer(targetPid);
 		if (targetPlayer != null) {
 			try {
@@ -141,6 +148,7 @@ public class OfflineBattleHandler {
 				log.error("OfflineBattle startBattle build lineup failed: playerId={}, targetId={}",
 						player.getPlayerId(), targetPid, e);
 				module.setInBattlePlayer(null);
+				module.setInBattleTargetId(0L);
 				throw e;
 			}
 		}
@@ -165,7 +173,19 @@ public class OfflineBattleHandler {
 			client.sendProtocol(res, ErrorMsgEnum.da_dao_play_num_not_enough.ID);
 			return;
 		}
-		long targetPid = Long.parseLong(req.getTargetId());
+		long targetPid;
+		try {
+			targetPid = Long.parseLong(req.getTargetId());
+		} catch (NumberFormatException e) {
+			client.sendProtocol(res, ErrorMsgEnum.request_parameter_error.ID);
+			return;
+		}
+		// 强制校验 targetPid 与当前合法开战目标及刷新名单一致，杜绝跳过 startBattle 伪造任意 targetId 刷分/扣分
+		if (targetPid <= 0L || module.getInBattleTargetId() != targetPid
+				|| !module.matchRefreshTargetList.contains(targetPid)) {
+			client.sendProtocol(res, ErrorMsgEnum.da_dao_not_found_target_Player.ID);
+			return;
+		}
 		try {
 			// 先完成可能失败的远端 Redis 积分更新，成功后再扣门票、递增挑战次数与派发事件，避免失败白扣资源
 			module.updateScore(req.getWin(), targetPid, res);
@@ -195,6 +215,7 @@ public class OfflineBattleHandler {
 			player.handleFail(failure);
 		} finally {
 			module.setInBattlePlayer(null);
+			module.setInBattleTargetId(0L);
 		}
 	}
 

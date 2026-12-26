@@ -288,12 +288,18 @@ public class PlayerManager {
 			account.updateType(type);
 			account.setUnblockTime(unblock);
 			account.update();
+			if (ForbidAccount.isForbidLogin(type) && id_players.get(playerId) != null) {
+				PlayerHelper.submitRecovery(playerId, () -> GameClientManager.getInstance().logout(playerId, LogoutType.ForbidAccount))
+						.onFailure(failure -> log.warn("封号退出保存失败 playerId={}", playerId, failure));
+			}
 			return account;
 		}
-		if (hasCache(playerId)) {
-			Player player = id_players.get(playerId);
-			PlayerHelper.submitRecovery(playerId, () -> GameClientManager.getInstance().logout(playerId, LogoutType.ForbidAccount))
-					.onFailure(failure -> log.warn("封号退出保存失败 playerId={}", playerId, failure));
+		Player player = id_players.get(playerId);
+		if (player != null) {
+			if (ForbidAccount.isForbidLogin(type)) {
+				PlayerHelper.submitRecovery(playerId, () -> GameClientManager.getInstance().logout(playerId, LogoutType.ForbidAccount))
+						.onFailure(failure -> log.warn("封号退出保存失败 playerId={}", playerId, failure));
+			}
 			ForbidAccount insert = ForbidAccount.valueOf(player, reason, unblock);
 			insert.updateType(type);
 			DAO.insert(insert);

@@ -132,19 +132,38 @@ public class MailHelper {
 		List<Goods> attachmentList = GmHelper.getAttachment(gmMail);
 		int mailType = gmMailTypeToPlayerMailType(gmMail.getMailopttype());
 		PlayerManager.getInstance().getAllPlayer().values().forEach(player -> {
+			long pid = player.getPlayerId();
 			PlayerWriteGuard.runOrSubmitAsync(player, () -> {
 				try {
+					if (PlayerManager.getInstance().getPlayer(pid) != player || player.isIslogouting()) {
+						return;
+					}
 					if (canAddMail(player, gmMail)) {
-						Mail mail = Mail.valueOf(player.getPlayerId(), 0, null, "系统管理员", gmMail.getTitle(),
-								gmMail.getContext(), mailType, attachmentList);
-						player.getMailModule().sendOnline(mail, true);
+						List<Goods> playerAttachments = attachmentList == null ? java.util.Collections.emptyList() : new ArrayList<>(attachmentList);
+						Mail mail = Mail.valueOf(pid, 0, null, "系统管理员", gmMail.getTitle(),
+								gmMail.getContext(), mailType, playerAttachments);
+						long prevGlobalMailId = player.getMailModule().getGlobalMailId();
+						io.vertx.core.Future<?> sendFuture = player.getMailModule().sendOnline(mail, true);
 						player.getMailModule().setGlobalMailId(gmMail.getId());
-						log.info("addGlobalMail playerId = {}, mailId = {}", player.getPlayerId(), gmMail.getId());
+						if (sendFuture != null) {
+							sendFuture.onFailure(dbErr -> {
+								log.error("addGlobalMail DB persist failed, reverting globalMailId if unchanged: playerId={}, mailId={}",
+										pid, gmMail.getId(), dbErr);
+								PlayerWriteGuard.runOrSubmitAsync(player, () -> {
+									if (PlayerManager.getInstance().getPlayer(pid) == player
+											&& player.getMailModule().getGlobalMailId() == gmMail.getId()) {
+										player.getMailModule().setGlobalMailId(prevGlobalMailId);
+									}
+								}).onFailure(revErr -> log.warn("addGlobalMail revert globalMailId dispatch failed: playerId={}, mailId={}",
+										pid, gmMail.getId(), revErr));
+							});
+						}
+						log.info("addGlobalMail playerId = {}, mailId = {}", pid, gmMail.getId());
 					}
 				} catch (ParseException e) {
-					log.error("addGlobalMail parse time failed: playerId={}, mailId={}", player.getPlayerId(), gmMail.getId(), e);
+					log.error("addGlobalMail parse time failed: playerId={}, mailId={}", pid, gmMail.getId(), e);
 				}
-			}).onFailure(err -> log.warn("addGlobalMail dispatch failed: playerId={}, mailId={}", player.getPlayerId(), gmMail.getId(), err));
+			}).onFailure(err -> log.warn("addGlobalMail dispatch failed: playerId={}, mailId={}", pid, gmMail.getId(), err));
 		});
 	}
 
@@ -156,22 +175,29 @@ public class MailHelper {
 	}
 
 	public static void onLoginAddGlobalMail(Player player) {
-		globalMailList.forEach(gmMail -> {
+		for (GmMail gmMail : globalMailList) {
 			try {
 				if (canAddMail(player, gmMail)) {
 					List<Goods> attachmentList = GmHelper.getAttachment(gmMail);
 					int mailType = gmMailTypeToPlayerMailType(gmMail.getMailopttype());
 					Mail mail = Mail.valueOf(player.getPlayerId(), 0, null, "系统管理员", gmMail.getTitle(),
 							gmMail.getContext(), mailType, attachmentList);
-					player.getMailModule().sendOnline(mail, true);
+					io.vertx.core.Future<?> sendFuture = player.getMailModule().sendOnline(mail, true);
+					if (sendFuture != null) {
+						cn.game.core.util.AsyncUtils.await(sendFuture);
+					}
 					player.getMailModule().setGlobalMailId(gmMail.getId());
 					log.info("onLoginAddGlobalMail playerId = {}, mailId = {}", player.getPlayerId(), gmMail.getId());
 				}
 			} catch (ParseException e) {
 				log.error("onLoginAddGlobalMail parse time failed: playerId={}, mailId={}", player.getPlayerId(), gmMail.getId(), e);
 				throw new RuntimeException(e);
+			} catch (Exception dbErr) {
+				log.error("onLoginAddGlobalMail DB persist failed, stop advancing globalMailId: playerId={}, mailId={}",
+						player.getPlayerId(), gmMail.getId(), dbErr);
+				break;
 			}
-		});
+		}
 	}
 
 	private static int gmMailTypeToPlayerMailType(byte mailopttype) {

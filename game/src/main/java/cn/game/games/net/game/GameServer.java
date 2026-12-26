@@ -132,6 +132,7 @@ public class GameServer implements GameServerMBean {
 //	private final Logger log = LoggerFactory.getLogger(GameServer.class);
 	private Properties initialProp;
 	private QuartzInitializer quartzInitializer;
+	private final java.util.concurrent.atomic.AtomicBoolean shutdownStarted = new java.util.concurrent.atomic.AtomicBoolean(false);
 //	private String serverId;
 	private static final GameServer instance = new GameServer();
 
@@ -467,6 +468,10 @@ public class GameServer implements GameServerMBean {
 	}
 
 	public void shutdown() {
+		if (!shutdownStarted.compareAndSet(false, true)) {
+			LoggerType.Stdout.logger.info("Game Server shutdown already in progress, skipping duplicate invocation.");
+			return;
+		}
 		final long shutdownDeadlineNs = System.nanoTime() + TimeUnit.SECONDS.toNanos(50); // 预留 10s 给 finally 刷盘，避免触发外部 SHUTDOWN_TIMEOUT_SEC(60s) SIGKILL
 		StopWatch stopWatch = new StopWatch();
 		stopWatch.start();
@@ -520,8 +525,9 @@ public class GameServer implements GameServerMBean {
 			LoggerType.Stdout.logger.info("VxContextRegistry shutdown complete, use time {} ms", stopWatch.getSplitTime());
 
 			LoggerType.Stdout.logger.info("start storeAllPlayers on shutdown");
-			// 同步存储所有玩家的数据并排空独立表异步写队列
-			GameClientManager.getInstance().storeAllPlayers();
+			// 同步存储所有玩家的数据并排空独立表异步写队列（共享 50s 停服预算，预留时间给 DAO.flushAll、vertx.close 与 finally 刷盘）
+			long storeBudgetSec = Math.max(1L, Math.min(25L, remainingShutdownSeconds(shutdownDeadlineNs)));
+			GameClientManager.getInstance().storeAllPlayers(storeBudgetSec);
 			cn.game.games.util.DAO.flushAll(Math.max(1L, Math.min(15L, remainingShutdownSeconds(shutdownDeadlineNs))), TimeUnit.SECONDS);
 			stopWatch.split();
 			LoggerType.Stdout.logger.info("Game Server storeAllPlayers complete, use time {} ms", stopWatch.getSplitTime());

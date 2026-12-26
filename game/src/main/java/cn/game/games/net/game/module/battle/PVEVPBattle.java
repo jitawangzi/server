@@ -171,42 +171,26 @@ public class PVEVPBattle extends XiYouBattleHandler {
         if (request.getWin()) {
             BattleConfig battleConfig = BattleManager.instance().get(battleModule.getAttackingId());
             List<RewardInfo> allRewards = new ArrayList<>();
-            // 当前积分
+            // 当前积分（新玩家尚未入榜时默认底分为 1000）
             long targetScore = inBattleRank.getRankEntry().getScore();
             if (myRank == null) {
                 myRank = RankService.getInstance().getRankEntry(player.getServerId(), RankType.DaShengLeiTaiSeason, player.getPlayerId());
             }
-            long myScore = myRank != null ? myRank.getScore() : 0L;
-            // 计算积分增量并采用单次 RBatch 原子 ZINCRBY 写双榜，杜绝过期快照覆盖并发战果与写失败时内存膨胀
+            long myScore = (myRank == null || myRank.getRank() == -1 && myRank.getScore() == 0L) ? 1000L : myRank.getScore();
+            // 计算积分增量并采用 Lua 批量原子结算：新玩家缺失时按 1000 底分起算、对手扣分下限钳位 >= 0，并保留时间小数位权重
             long myAddScore = calScore(myScore, Math.abs(targetScore - myScore), true, myScore > targetScore);
             long targetDelScore = calScore(targetScore, Math.abs(targetScore - myScore), false, myScore < targetScore);
 
             long updatedMyScore = myScore + myAddScore;
-            boolean skipSelf = cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(player.getPlayerId())
-                    || cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted();
-            boolean skipTarget = cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(targetPlayerId)
-                    || cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted();
-            if ((!skipSelf || !skipTarget) && cn.game.util.RedisUtil.getRedis() != null) {
-                RankService rankService = RankService.getInstance();
-                String serverId = player.getServerId();
-                String seasonKey = rankService.getKey(serverId, RankType.DaShengLeiTaiSeason);
-                String dayKey = rankService.getKey(serverId, RankType.DaShengLeiTaiDay);
-                org.redisson.api.RBatch batch = cn.game.util.RedisUtil.getRedis().createBatch();
-                org.redisson.api.RScoredSortedSetAsync<Long> seasonSet = batch.getScoredSortedSet(seasonKey, org.redisson.client.codec.LongCodec.INSTANCE);
-                org.redisson.api.RScoredSortedSetAsync<Long> daySet = batch.getScoredSortedSet(dayKey, org.redisson.client.codec.LongCodec.INSTANCE);
-                org.redisson.api.RFuture<Double> mySeasonFuture = null;
-                if (!skipSelf) {
-                    mySeasonFuture = seasonSet.addScoreAsync(player.getPlayerId(), myAddScore);
-                    daySet.addScoreAsync(player.getPlayerId(), myAddScore);
-                }
-                if (!skipTarget) {
-                    seasonSet.addScoreAsync(targetPlayerId, targetDelScore);
-                    daySet.addScoreAsync(targetPlayerId, targetDelScore);
-                }
-                batch.execute();
-                if (mySeasonFuture != null && mySeasonFuture.getNow() != null) {
-                    updatedMyScore = mySeasonFuture.getNow().longValue();
-                }
+            String serverId = player.getServerId();
+            List<RankService.ScoreAdjustment> adjustments = new ArrayList<>(4);
+            adjustments.add(new RankService.ScoreAdjustment(serverId, RankType.DaShengLeiTaiSeason, player.getPlayerId(), myAddScore, 1000L, 0L));
+            adjustments.add(new RankService.ScoreAdjustment(serverId, RankType.DaShengLeiTaiDay, player.getPlayerId(), myAddScore, 1000L, 0L));
+            adjustments.add(new RankService.ScoreAdjustment(serverId, RankType.DaShengLeiTaiSeason, targetPlayerId, targetDelScore, 1000L, 0L));
+            adjustments.add(new RankService.ScoreAdjustment(serverId, RankType.DaShengLeiTaiDay, targetPlayerId, targetDelScore, 1000L, 0L));
+            long[] updatedScores = RankService.getInstance().adjustScoresBatch(adjustments);
+            if (updatedScores.length > 0 && updatedScores[0] > 0L) {
+                updatedMyScore = updatedScores[0];
             }
             myRank = new RankEntry(-1, player.getPlayerId(), updatedMyScore);
             // 生成战报

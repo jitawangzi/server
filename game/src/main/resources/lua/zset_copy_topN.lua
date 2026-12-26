@@ -17,10 +17,18 @@ local dest  = KEYS[2]
 local topN  = tonumber(ARGV[1])
 local clearDest = tonumber(ARGV[2] or "1")
 local expireSeconds = tonumber(ARGV[3] or "0")
--- 获取可选的筛选阈值
+
+if src == dest then
+  return {err="src and dest must differ"}
+end
+
+-- 获取可选的筛选阈值（注意：Lua 5.1 数值基于 IEEE 754 double，仅保证 2^53 内整数精确比较，不适用于 18~19 位雪花 ID）
 local minMemberVal = nil
-if ARGV[4] then
+if ARGV[4] ~= nil and ARGV[4] ~= "" then
     minMemberVal = tonumber(ARGV[4])
+    if minMemberVal == nil then
+        return {err="minMemberValue must be numeric"}
+    end
 end
 
 if topN == nil or topN <= 0 then

@@ -113,12 +113,12 @@ public class RedisLocalCache {
 		if (client == null) {
 			return null;
 		}
-		RBucket<T> bucket = client.getBucket(key);
-		return bucket.get();
+		return RedisUtil.get(key);
 	}
 
 	/**
-	 * 同步写回 Redis（统一走 {@link RedisUtil#set} 接入 PerfTelemetry 监控埋点）并更新本地缓存（远端写入失败时立即失效本地旧值，避免残留脏缓存）。
+	 * 同步写回 Redis（统一走 {@link RedisUtil#set} 接入 PerfTelemetry 监控埋点）并按分片版本戳条件更新本地缓存：
+	 * 若远端写入期间同分片发生并发写/删则主动失效本地条目，避免旧写乱序覆盖新写或复活已删除键。
 	 *
 	 * @param key Redis 键
 	 * @param value 缓存值
@@ -129,6 +129,8 @@ public class RedisLocalCache {
 			return;
 		}
 		AsyncUtils.checkEventLoop();
+		AtomicLong stripe = stripeFor(key);
+		long seqBefore = stripe.get();
 		RedissonClient client = redisson();
 		if (client != null) {
 			try {
@@ -140,11 +142,10 @@ public class RedisLocalCache {
 			}
 		}
 		if (value != null) {
-			AtomicLong stripe = stripeFor(key);
-			stripe.incrementAndGet();
 			cache.asMap().compute(key, (k, existing) -> {
+				boolean unchanged = stripe.get() == seqBefore;
 				stripe.incrementAndGet();
-				return value;
+				return unchanged ? value : null;
 			});
 		} else {
 			invalidate(key);

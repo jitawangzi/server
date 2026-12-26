@@ -136,8 +136,15 @@ public class DAO {
 	 * @return 异步持久化结果凭证；日常高频协议可忽略，强确认场景可 {@code AsyncUtils.await}
 	 */
 	public static Future<@Nullable Object> insert(DbEntity arg) {
+		if (arg == null) {
+			return Future.succeededFuture(null);
+		}
+		long ownerId = resolveOwnerId(arg);
+		if (shouldSkipWriteBeforeSave(ownerId, MapperConstant.insert, arg)) {
+			return Future.succeededFuture(defaultReturnValueForBypassedMethod(arg.getMapperClass(), MapperConstant.insert));
+		}
 		arg.beforeSave();
-		return execute(resolveOwnerId(arg), arg.getMapperClass(), MapperConstant.insert, arg);
+		return execute(ownerId, arg.getMapperClass(), MapperConstant.insert, arg);
 	}
 
 	/**
@@ -147,8 +154,15 @@ public class DAO {
 	 * @return 异步持久化结果凭证
 	 */
 	public static Future<@Nullable Object> insertOrUpdate(DbEntity arg) {
+		if (arg == null) {
+			return Future.succeededFuture(null);
+		}
+		long ownerId = resolveOwnerId(arg);
+		if (shouldSkipWriteBeforeSave(ownerId, MapperConstant.insertOrUpdate, arg)) {
+			return Future.succeededFuture(defaultReturnValueForBypassedMethod(arg.getMapperClass(), MapperConstant.insertOrUpdate));
+		}
 		arg.beforeSave();
-		return execute(resolveOwnerId(arg), arg.getMapperClass(), MapperConstant.insertOrUpdate, arg);
+		return execute(ownerId, arg.getMapperClass(), MapperConstant.insertOrUpdate, arg);
 	}
 
 	/**
@@ -158,8 +172,15 @@ public class DAO {
 	 * @return 异步持久化结果凭证
 	 */
 	public static Future<@Nullable Object> update(DbEntity arg) {
+		if (arg == null) {
+			return Future.succeededFuture(null);
+		}
+		long ownerId = resolveOwnerId(arg);
+		if (shouldSkipWriteBeforeSave(ownerId, MapperConstant.updateByPrimaryKey, arg)) {
+			return Future.succeededFuture(defaultReturnValueForBypassedMethod(arg.getMapperClass(), MapperConstant.updateByPrimaryKey));
+		}
 		arg.beforeSave();
-		return execute(resolveOwnerId(arg), arg.getMapperClass(), MapperConstant.updateByPrimaryKey, arg);
+		return execute(ownerId, arg.getMapperClass(), MapperConstant.updateByPrimaryKey, arg);
 	}
 
 	/**
@@ -169,6 +190,9 @@ public class DAO {
 	 * @return 异步持久化结果凭证
 	 */
 	public static Future<@Nullable Object> delete(DbEntity arg) {
+		if (arg == null) {
+			return Future.succeededFuture(null);
+		}
 		long ownerId = resolveOwnerId(arg);
 		Class<?> mapperClass = arg.getMapperClass();
 		Object primaryKey = arg.primaryKey();
@@ -189,12 +213,20 @@ public class DAO {
 		if (list == null || list.isEmpty()) {
 			return Future.succeededFuture(null);
 		}
+		if (SandboxExecutionGuard.isSandboxThreadMuted()) {
+			return Future.succeededFuture(defaultReturnValueForBypassedMethod(mapper, MapperConstant.insertBatch));
+		}
 		for (DbEntity dbEntity : list) {
-			if (dbEntity != null) {
+			if (dbEntity != null && !PlayerSaveCoordinator.isSandboxPlayerId(resolveOwnerId(dbEntity))) {
 				dbEntity.beforeSave();
 			}
 		}
 		return executeBatchByOwner(list, (ownerId, subList) -> execute(ownerId, mapper, MapperConstant.insertBatch, subList));
+	}
+
+	private static boolean shouldSkipWriteBeforeSave(long ownerId, String method, DbEntity arg) {
+		return SandboxExecutionGuard.shouldBypassDaoMethod(method, new Object[] { arg })
+				|| (ownerId > 0L && PlayerSaveCoordinator.isSandboxPlayerId(ownerId));
 	}
 
 	/**
@@ -469,19 +501,20 @@ public class DAO {
 		return pending != null ? pending : Future.succeededFuture();
 	}
 
+	/** 单实体 {@link #flushSync(long)} 默认排空超时秒数，防止慢 SQL 导致调用方无限挂起。 */
+	private static final long DEFAULT_FLUSH_TIMEOUT_SECONDS = Long.getLong("game.dao.flushTimeoutSeconds", 30L);
+
 	/**
-	 * 在虚拟线程中同步等待指定归属实体的有序异步写通道彻底排空（严禁在 EventLoop 或同归属通道内部调用）。
+	 * 在虚拟线程中带默认超时同步等待指定归属实体的有序异步写通道彻底排空（严禁在 EventLoop 或任意 DAO 通道内部调用）。
 	 *
 	 * @param ownerId 归属实体 ID（如 playerId）
 	 */
 	public static void flushSync(long ownerId) {
-		AsyncUtils.checkEventLoop();
-		guardNotInSameLane(ownerId);
-		AsyncUtils.await(flushAsync(ownerId));
+		flushSync(ownerId, Math.max(1L, DEFAULT_FLUSH_TIMEOUT_SECONDS), TimeUnit.SECONDS);
 	}
 
 	/**
-	 * 在虚拟线程中带超时同步等待指定归属实体的有序异步写通道彻底排空（严禁在 EventLoop 或同归属通道内部调用）。
+	 * 在虚拟线程中带超时同步等待指定归属实体的有序异步写通道彻底排空（严禁在 EventLoop 或任意 DAO 通道内部调用）。
 	 *
 	 * @param ownerId 归属实体 ID（如 playerId）
 	 * @param timeout 超时时长
@@ -489,14 +522,15 @@ public class DAO {
 	 */
 	public static void flushSync(long ownerId, long timeout, TimeUnit unit) {
 		AsyncUtils.checkEventLoop();
-		guardNotInSameLane(ownerId);
+		guardNotInAnyLane(ownerId);
 		AsyncUtils.await(flushAsync(ownerId), timeout, unit);
 	}
 
-	private static void guardNotInSameLane(long ownerId) {
+	private static void guardNotInAnyLane(long targetOwnerId) {
 		Long currentLane = CURRENT_LANE_OWNER_ID.get();
-		if (currentLane != null && currentLane.longValue() == ownerId) {
-			throw new IllegalStateException("禁止在 DAO 有序写通道内部同步等待同归属通道排空（自死锁）: ownerId=" + ownerId);
+		if (currentLane != null) {
+			throw new IllegalStateException(
+					"禁止在 DAO 有序写通道内部同步等待通道排空（防止自死锁或跨通道 AB-BA 死锁）: currentLane=" + currentLane + ", targetOwnerId=" + targetOwnerId);
 		}
 	}
 
