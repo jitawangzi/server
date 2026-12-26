@@ -79,11 +79,12 @@ public class VxContextRegistry {
 	 * 根据对象id，获取它应该对应的 context
 	 */
 	public Context getContext(long objectId) {
-		if (objectId == 0 || contexts == null || contextCount <= 0) {
+		Context[] arr = this.contexts;
+		if (objectId == 0 || arr == null || arr.length == 0) {
 			return null;
 		}
-		int index = Math.floorMod(objectId, contextCount);
-		return contexts[index];
+		int index = Math.floorMod(objectId, arr.length);
+		return arr[index];
 	}
 
 	/**

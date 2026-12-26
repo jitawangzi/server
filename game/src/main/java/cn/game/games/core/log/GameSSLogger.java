@@ -135,7 +135,7 @@ public class GameSSLogger extends DeprecatedLogger {
      * @return
      */
     private Long getRoleID(Player player) {
-        return player.getPlayerId();
+        return player == null ? 0L : player.getPlayerId();
     }
 
     /**
@@ -144,8 +144,7 @@ public class GameSSLogger extends DeprecatedLogger {
      * @return
      */
     private int getPlayerLevel(Player player) {
-
-        return player.getLevel();
+        return player == null ? 0 : player.getLevel();
     }
 
     /**

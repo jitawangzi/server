@@ -243,7 +243,8 @@ public class PlayerNameManager {
 	}
 
 	private int getShardIndex(String username) {
-		return Math.abs(username.hashCode()) % SHARD_COUNT;
+		int hash = username.hashCode();
+		return (hash == Integer.MIN_VALUE ? 0 : Math.abs(hash)) % SHARD_COUNT;
 	}
 
 //	public RFuture<Map<String, Long>> getPlayerIds(Set<String> names) {

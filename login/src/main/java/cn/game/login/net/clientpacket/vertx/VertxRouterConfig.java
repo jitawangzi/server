@@ -110,11 +110,11 @@ public class VertxRouterConfig {
 
 		// 3. Body处理器
 		router.route()
-				.handler(BodyHandler.create()
+				.handler(wrapWithLogContext(BodyHandler.create()
 						.setHandleFileUploads(false)
 						.setMergeFormAttributes(false)
 						.setDeleteUploadedFilesOnEnd(true)
-						.setBodyLimit(1024 * 1024)); // 1MB限制
+						.setBodyLimit(1024 * 1024))); // 1MB限制
 
 		// 4. 后置Body解析验证
 		router.route().handler(wrapWithLogContext(createBodyValidationHandler()));
@@ -269,7 +269,7 @@ public class VertxRouterConfig {
 				.setMaxAgeSeconds(24 * 60 * 60) // 24小时缓存
 				.setDirectoryListing(false); // 禁止目录浏览
 
-		router.route("/*").handler(staticHandler);
+		router.route("/*").handler(wrapWithLogContext(staticHandler));
 
 		logger.info("静态资源路由已配置");
 	}
@@ -290,10 +290,10 @@ public class VertxRouterConfig {
 		allowedMethods.add(HttpMethod.POST);
 		allowedMethods.add(HttpMethod.OPTIONS);
 
-		router.route().handler(CorsHandler.create()
+		router.route().handler(wrapWithLogContext(CorsHandler.create()
 				.allowedHeaders(allowedHeaders)
 				.exposedHeader("X-Trace-Id")
-				.allowedMethods(allowedMethods));
+				.allowedMethods(allowedMethods)));
 
 		logger.info("CORS策略已配置");
 	}

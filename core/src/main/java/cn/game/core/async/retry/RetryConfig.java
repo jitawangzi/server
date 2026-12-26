@@ -42,6 +42,9 @@ public class RetryConfig {
 			return this;
 		}
 
+		/**
+		 * 注册结果满足条件谓词：返回 {@code true} 表示结果可接受并停止重试，返回 {@code false} 表示触发重试。
+		 */
 		public Builder retryIf(Predicate<Object> resultPredicate) {
 			this.resultPredicate = java.util.Objects.requireNonNull(resultPredicate, "resultPredicate must not be null");
 			return this;

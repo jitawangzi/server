@@ -219,7 +219,7 @@ public class LoginServer {
 				LoggerType.Stdout.logger.error("Login Server undeploy RestServer error", e);
 			}
 			try {
-				cn.game.core.task.SchedulerService.getInstance().shutdown();
+				cn.game.core.task.SchedulerService.getInstance().shutdown(Math.min(5L, remainingShutdownSeconds(shutdownDeadlineNs)));
 			} catch (Throwable e) {
 				LoggerType.Stdout.logger.error("Login Server SchedulerService shutdown error", e);
 			}

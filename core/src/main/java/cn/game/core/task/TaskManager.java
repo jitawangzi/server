@@ -150,7 +150,7 @@ public class TaskManager {
 				}
 			});
 		} catch (Throwable e) {
-			log.error("taskManager worker  task  run error ", e);
+			log.error("taskManager async task submit error ", e);
 		}
 	}
 
@@ -217,6 +217,9 @@ public class TaskManager {
 		});
 		return future.whenCompleteAsync((t, h) -> {
 			try (cn.game.util.log.LogContext.Scope s = logSnap.attach()) {
+				if (h != null) {
+					log.error("taskManager addBlockTask failed", h);
+				}
 				try {
 					callbackTask.accept(t);
 				} catch (Exception e) {
@@ -330,6 +333,9 @@ public class TaskManager {
 		}
 		return first.whenCompleteAsync((t, h) -> {
 			try (LogContext.Scope s = logSnap.attach()) {
+				if (h != null) {
+					log.error("taskManager addBlockTaskOrder failed", h);
+				}
 				try {
 					task.accept(t); // 需要处理Consumer的异常，Function不用，异常会返回null
 				} catch (Exception e) {

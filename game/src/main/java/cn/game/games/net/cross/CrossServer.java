@@ -198,7 +198,7 @@ public class CrossServer {
 				LoggerType.Stdout.logger.error("Failed to clear IdCache on CrossServer shutdown", e);
 			}
 			try {
-				cn.game.core.task.SchedulerService.getInstance().shutdown();
+				cn.game.core.task.SchedulerService.getInstance().shutdown(Math.min(5L, remainingShutdownSeconds(shutdownDeadlineNs)));
 			} catch (Throwable e) {
 				LoggerType.Stdout.logger.error("Failed to shutdown SchedulerService on CrossServer", e);
 			}

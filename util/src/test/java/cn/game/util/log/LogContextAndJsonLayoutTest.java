@@ -1757,7 +1757,7 @@ public class LogContextAndJsonLayoutTest {
 		Assertions.assertEquals("Cookie: ***\nplayerId=10086", LogContext.maskSensitiveText("Cookie: sid=\"SECRET1\nplayerId=10086"));
 		Assertions.assertEquals("Cookie: ***", LogContext.maskSensitiveText("Cookie: sid=COOKIE1; \"token\": \"SECRET2\""));
 		Assertions.assertEquals("Cookie: ***", LogContext.maskSensitiveText("Cookie: sid=COOKIE1; \"password\"=\"SECRET2\""));
-		Assertions.assertEquals("Cookie: ***; cookies=***",
+		Assertions.assertEquals("Cookie: ***",
 				LogContext.maskSensitiveText("Cookie: sid=COOKIE_SEC1; cookies={\"a\":\"COBJ_SEC2\"}"));
 
 		// P1-6: 未闭合 PEM 支持 >256 行、JSON \n 与裸 \r
@@ -1929,5 +1929,56 @@ public class LogContextAndJsonLayoutTest {
 				LogContext.maskSensitiveText("[INFO] tokens=[\"x]y\",\n  \"SECRET_LEAK_999"));
 		Assertions.assertEquals("tokens=[\n  \"***\"\n]",
 				LogContext.maskSensitiveText("tokens=[\n  \"x]y\",\n  \"SECRET_LEAK_999\"\n]"));
+	}
+
+	@Test
+	public void testRound51QuotedAuthJsonCookieNestedBracketU0040BlankLinesAndPemU000a() {
+		// P1-1: 引号包裹 Auth 凭据
+		Assertions.assertEquals("Authorization: Bearer ***",
+				LogContext.maskSensitiveText("Authorization: Bearer \"mySecretTok123\""));
+		Assertions.assertEquals("Authorization: Basic ***",
+				LogContext.maskSensitiveText("Authorization: Basic \"dXNlcjpwYXNzMTIz\""));
+		Assertions.assertEquals("Authorization: Token ***",
+				LogContext.maskSensitiveText("Authorization: Token \"mySecretTok123\""));
+		Assertions.assertEquals("Authorization: Bearer ***, playerId=10086",
+				LogContext.maskSensitiveText("Authorization: Bearer \"mySecretTok123\", playerId=10086"));
+		Assertions.assertEquals("{\"Authorization\": \"Bearer ***\"}",
+				LogContext.maskSensitiveText("{\"Authorization\": \"Bearer mySecretTok123\"}"));
+
+		// P1-2: 键值型 JSON Cookie（含 4KB 大对象防 JDK StackOverflowError 验证）
+		Assertions.assertEquals("Cookie: ***",
+				LogContext.maskSensitiveText("Cookie: data={\"k\":\"mySecretObj1\"}"));
+		Assertions.assertEquals("Cookie: ***",
+				LogContext.maskSensitiveText("Cookie: data={\"k\":[\"mySecretCookieArr\"]}"));
+		Assertions.assertEquals("Cookie: ***",
+				LogContext.maskSensitiveText("Cookie: a={\"x\":\"mySecretC1\"; b=mySecretC2"));
+		String largeJsonCookie = "Cookie: data={\"k\":\"" + "a".repeat(4096) + "\"}";
+		Assertions.assertEquals("Cookie: ***", LogContext.maskSensitiveText(largeJsonCookie));
+
+		// P1-3: 未闭合嵌套列表含引号内 ']'
+		Assertions.assertEquals("tokens=[***",
+				LogContext.maskSensitiveText("tokens=[[\"a]b\"], \"mySecret1\""));
+		Assertions.assertEquals("tokens=[***",
+				LogContext.maskSensitiveText("tokens=[[\"a]b\"], \"mySecret1\",\n \"mySecret2\""));
+		Assertions.assertEquals("tokens=[***",
+				LogContext.maskSensitiveText("tokens=[['a]b'], 'mySecret1',\n 'mySecret2'"));
+		Assertions.assertEquals("tokens=[***\nnext=ok",
+				LogContext.maskSensitiveText("tokens=[[\"a]b\"], \"mySecret1\",\n \"mySecret2\"\nnext=ok"));
+
+		// P1-4: 双层编码 URL \u0040 / \\u0040
+		Assertions.assertEquals("https%253a%252f%252fuser%253a***\\u0040example.com",
+				LogContext.maskSensitiveText("https%253a%252f%252fuser%253amySecretPass\\u0040example.com"));
+		Assertions.assertEquals("https%253a%252f%252fuser%253a***\\\\u0040example.com",
+				LogContext.maskSensitiveText("https%253a%252f%252fuser%253amySecretPass\\\\u0040example.com"));
+
+		// P2-6: 空行续行 & PEM \u000a
+		Assertions.assertEquals("tokens=[***",
+				LogContext.maskSensitiveText("tokens=[\"mySecret1\",\n\n \"mySecret2\""));
+		Assertions.assertEquals("tokens=[***\nnext=ok",
+				LogContext.maskSensitiveText("tokens=[\n\n \"mySecret1\",\n\n \"mySecret2\"\nnext=ok"));
+		Assertions.assertEquals("-----BEGIN RSA PRIVATE KEY-----***",
+				LogContext.maskSensitiveText("-----BEGIN RSA PRIVATE KEY-----\\u000aMIIEpAIBAAKCAQEAmySecretPemU000a"));
+		Assertions.assertEquals("-----BEGIN RSA PRIVATE KEY-----***\\u000anext=ok",
+				LogContext.maskSensitiveText("-----BEGIN RSA PRIVATE KEY-----\\u000aMIIEpAIBAAKCAQEAmySecret\\u000anext=ok"));
 	}
 }

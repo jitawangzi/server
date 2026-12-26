@@ -146,6 +146,22 @@ public class SchedulerService {
 		taskScheduler.shutdown();
 	}
 
+	/**
+	 * 受停服共享预算约束的关闭调度器重载。
+	 *
+	 * @param timeoutSeconds 最大等待秒数（<=0 时立即停止等待，防止挤占停服刷盘窗口）
+	 */
+	public void shutdown(long timeoutSeconds) {
+		if (timeoutSeconds <= 0L) {
+			taskScheduler.setWaitForTasksToCompleteOnShutdown(false);
+			taskScheduler.setAwaitTerminationSeconds(0);
+		} else {
+			taskScheduler.setWaitForTasksToCompleteOnShutdown(true);
+			taskScheduler.setAwaitTerminationSeconds((int) Math.min(timeoutSeconds, 60L));
+		}
+		taskScheduler.shutdown();
+	}
+
 	/** 
 	 * 取消任务
 	 * @param scheduledTask

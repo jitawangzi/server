@@ -103,7 +103,9 @@ public class AsyncRetry {
 						.build())
 				.thenCompose(result -> {
 					try (cn.game.util.log.LogContext.Scope retryScope = logSnap.attach()) {
-						boolean shouldRetry = !result.isSuccess() || !config.resultPredicate.test(result.getData());
+						boolean shouldRetry = !result.isSuccess()
+								? matchesRetryOn(result.getError(), config.retryOn)
+								: !config.resultPredicate.test(result.getData());
 
 						if (shouldRetry && attempt + 1 < config.maxAttempts) {
 							return delayedExecution(() -> executeWithRetryInternal(operation, config, attempt + 1, logSnap),
@@ -113,6 +115,26 @@ public class AsyncRetry {
 					}
 				})
 				.toCompletableFuture();
+	}
+
+	private static boolean matchesRetryOn(Throwable error, Class<? extends Throwable>[] retryOn) {
+		if (retryOn == null || retryOn.length == 0) {
+			return true;
+		}
+		if (error == null) {
+			return false;
+		}
+		Throwable unwrapped = error;
+		while ((unwrapped instanceof java.util.concurrent.CompletionException
+				|| unwrapped instanceof java.util.concurrent.ExecutionException) && unwrapped.getCause() != null) {
+			unwrapped = unwrapped.getCause();
+		}
+		for (Class<? extends Throwable> expected : retryOn) {
+			if (expected != null && (expected.isInstance(unwrapped) || expected.isInstance(error))) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 }

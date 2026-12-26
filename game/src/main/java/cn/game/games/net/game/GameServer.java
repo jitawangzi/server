@@ -547,7 +547,7 @@ public class GameServer implements GameServerMBean {
 			}
 
 			try {
-				cn.game.core.task.SchedulerService.getInstance().shutdown();
+				cn.game.core.task.SchedulerService.getInstance().shutdown(Math.min(5L, remainingShutdownSeconds(shutdownDeadlineNs)));
 			} catch (Throwable e) {
 				LoggerType.Stdout.logger.error("SchedulerService shutdown fail", e);
 			}
