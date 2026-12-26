@@ -651,14 +651,27 @@ public class RankService {
 			if (serverId == null) {
 				return;
 			}
-			org.redisson.api.RBatch batch = RedisUtil.getRedis().createBatch();
-			for (RankType rankType : RankType.values()) {
-				batch.getScoredSortedSet(getKey(serverId, rankType), LongCodec.INSTANCE).removeAsync(playerId);
-			}
-			batch.execute();
+			removeRank(serverId, playerId);
 		} catch (Exception e) {
 			log.error("removeRank error playerId={}", playerId, e);
 		}
+	}
+
+	/**
+	 * 通过单次 {@link org.redisson.api.RBatch} 管道批量从指定区服的全部排行榜中移除目标玩家。
+	 *
+	 * @param serverId 逻辑区服 ID
+	 * @param playerId 玩家 ID
+	 */
+	public void removeRank(String serverId, long playerId) {
+		if (serverId == null || RedisUtil.getRedis() == null) {
+			return;
+		}
+		org.redisson.api.RBatch batch = RedisUtil.getRedis().createBatch();
+		for (RankType rankType : RankType.values()) {
+			batch.getScoredSortedSet(getKey(serverId, rankType), LongCodec.INSTANCE).removeAsync(playerId);
+		}
+		batch.execute();
 	}
 
 	public void removeRankAsync(long playerId) {
@@ -910,11 +923,12 @@ public class RankService {
 		Map<RankType, Map<Long, Long>> allScore = new HashMap<>();
 		allScore.put(RankType.DaShengLeiTaiDay, npcScores);
 		allScore.put(RankType.DaShengLeiTaiSeason, npcScores);
-		List<CompletionStage<Boolean>> futures = allScore.entrySet().stream()
+		CompletableFuture<?>[] futures = allScore.entrySet().stream()
 				.flatMap(entry -> entry.getValue().entrySet().stream()
-						.map(innerEntry -> setScoreAsync(serverId, entry.getKey(), innerEntry.getKey(), innerEntry.getValue())))
-				.collect(Collectors.toList());
-		return CompletableFuture.allOf(futures.toArray(new CompletableFuture[0]));
+						.map(innerEntry -> setScoreAsync(serverId, entry.getKey(), innerEntry.getKey(), innerEntry.getValue())
+								.toCompletableFuture()))
+				.toArray(CompletableFuture[]::new);
+		return CompletableFuture.allOf(futures);
 
 	}
 	/**
@@ -925,11 +939,11 @@ public class RankService {
 	 * @return 异步操作结果
 	 */
 	public CompletionStage<Void> batchSetScoreAsync(String serverId, RankType type, Map<Long, Long> playerScores) {
-		List<CompletionStage<Boolean>> futures = playerScores.entrySet().stream()
-				.map(entry -> setScoreAsync(serverId, type, entry.getKey(), entry.getValue()))
-				.collect(Collectors.toList());
+		CompletableFuture<?>[] futures = playerScores.entrySet().stream()
+				.map(entry -> setScoreAsync(serverId, type, entry.getKey(), entry.getValue()).toCompletableFuture())
+				.toArray(CompletableFuture[]::new);
 
-		return CompletableFuture.allOf(futures.toArray(new CompletableFuture[0]))
+		return CompletableFuture.allOf(futures)
 				.thenRun(() -> log.debug("批量设置分数完成: serverId={}, type={}, count={}",
 						serverId, type, playerScores.size()));
 	}
@@ -937,6 +951,7 @@ public class RankService {
 		log.info("start rank reward,rankIds[{}]serverIds[{}] server[{}]", rankIds, serverIds, ServerContext.getInstance().getServerId());
 
 		final int pageSize = 100;
+		final int maxConcurrentMails = 16;
 		for (int rankId : rankIds) {
 			List<RankRewardConfig> rewardList = RankRewardManager.instance().getTypeList(rankId);
 			RankConfig rankConfig = RankManager.instance().get(rankId);
@@ -944,10 +959,11 @@ public class RankService {
 			for (String serverId : serverIds) {
 				long start = cn.game.util.DateUtil.currentTimeMillis();
 				int totalQueryCount = 0;
-				int totalProcessCount = 0;
+				AtomicInteger totalProcessCount = new AtomicInteger();
 				log.info("exec rank reward,rankId[{}] serverId[{}]", rankId, serverId);
 				StringBuilder rankContent = new StringBuilder();
 				StringBuilder scoreContent = new StringBuilder();
+				java.util.concurrent.Semaphore mailConcurrency = new java.util.concurrent.Semaphore(maxConcurrentMails);
 				try {
 					int page = 1;
 					while (true) {
@@ -956,6 +972,7 @@ public class RankService {
 							break;
 						}
 						totalQueryCount += entries.size();
+						List<CompletableFuture<Void>> pageFutures = new ArrayList<>(entries.size());
 						for (RankEntry rankEntry : entries) {
 							try {
 								if (PlayerHelper.isRobot(rankEntry.getId())) {
@@ -969,16 +986,43 @@ public class RankService {
 								rankContent.append(rankEntry.getId()).append(",");
 								scoreContent.append(rankEntry.getScore()).append(",");
 								List<Goods> goods = PlayerHelper.randomReward(rankStageConfig.Reward);
-								if (MailHelper.sendMail(rankEntry.getId(), rankConfig.RewardMailId, goods, false)) {
-									totalProcessCount++;
-								} else {
-									log.error("serverId[{}]rankId[{}] playerId[{}]rank[{}] rank reward mail error",
-											serverId, rankId, rankEntry.getId(), rankEntry.getRank());
+								// 每页采用有界虚拟线程扇出并发投递邮件，消除千人发奖串行 N+1 RTT 长尾
+								mailConcurrency.acquire();
+								CompletableFuture<Void> taskFuture = new CompletableFuture<>();
+								pageFutures.add(taskFuture);
+								try {
+									Thread.ofVirtual().name("rank-reward-mail-" + rankEntry.getId()).start(() -> {
+										try {
+											if (MailHelper.sendMail(rankEntry.getId(), rankConfig.RewardMailId, goods, false)) {
+												totalProcessCount.incrementAndGet();
+											} else {
+												log.error("serverId[{}]rankId[{}] playerId[{}]rank[{}] rank reward mail error",
+														serverId, rankId, rankEntry.getId(), rankEntry.getRank());
+											}
+										} catch (Exception itemErr) {
+											log.error("rank reward item error serverId[{}]rankId[{}] playerId[{}]rank[{}]",
+													serverId, rankId, rankEntry.getId(), rankEntry.getRank(), itemErr);
+										} finally {
+											mailConcurrency.release();
+											taskFuture.complete(null);
+										}
+									});
+								} catch (Throwable startErr) {
+									mailConcurrency.release();
+									taskFuture.complete(null);
+									throw startErr;
 								}
+							} catch (InterruptedException ie) {
+								Thread.currentThread().interrupt();
+								log.error("rank reward interrupted serverId[{}]rankId[{}]", serverId, rankId, ie);
+								break;
 							} catch (Exception itemErr) {
-								log.error("rank reward item error serverId[{}]rankId[{}] playerId[{}]rank[{}]",
+								log.error("rank reward item prepare error serverId[{}]rankId[{}] playerId[{}]rank[{}]",
 										serverId, rankId, rankEntry.getId(), rankEntry.getRank(), itemErr);
 							}
+						}
+						if (!pageFutures.isEmpty()) {
+							CompletableFuture.allOf(pageFutures.toArray(CompletableFuture[]::new)).join();
 						}
 						page++;
 					}
@@ -999,7 +1043,7 @@ public class RankService {
 				}
 
 				log.info("serverId[{}]rankId[{}]queryCount[{}]processCount[{}] reward completed, use time[{}] ms",
-						serverId, rankId, totalQueryCount, totalProcessCount,
+						serverId, rankId, totalQueryCount, totalProcessCount.get(),
 						(cn.game.util.DateUtil.currentTimeMillis() - start));
 			}
 		}

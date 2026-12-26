@@ -177,19 +177,38 @@ public class PVEVPBattle extends XiYouBattleHandler {
                 myRank = RankService.getInstance().getRankEntry(player.getServerId(), RankType.DaShengLeiTaiSeason, player.getPlayerId());
             }
             long myScore = myRank != null ? myRank.getScore() : 0L;
-            // 计算积分
+            // 计算积分增量并采用单次 RBatch 原子 ZINCRBY 写双榜，杜绝过期快照覆盖并发战果与写失败时内存膨胀
             long myAddScore = calScore(myScore, Math.abs(targetScore - myScore), true, myScore > targetScore);
             long targetDelScore = calScore(targetScore, Math.abs(targetScore - myScore), false, myScore < targetScore);
-            myRank = new RankEntry(-1, player.getPlayerId(), myScore + myAddScore);
 
-            RankService rankService = RankService.getInstance();
-            String serverId = player.getServerId();
-            java.util.concurrent.CompletableFuture.allOf(
-                    rankService.setScoreAsync(serverId, RankType.DaShengLeiTaiSeason, player.getPlayerId(), myRank.getScore()).toCompletableFuture(),
-                    rankService.setScoreAsync(serverId, RankType.DaShengLeiTaiDay, player.getPlayerId(), myRank.getScore()).toCompletableFuture(),
-                    rankService.setScoreAsync(serverId, RankType.DaShengLeiTaiSeason, targetPlayerId, targetScore + targetDelScore).toCompletableFuture(),
-                    rankService.setScoreAsync(serverId, RankType.DaShengLeiTaiDay, targetPlayerId, targetScore + targetDelScore).toCompletableFuture()
-            ).join();
+            long updatedMyScore = myScore + myAddScore;
+            boolean skipSelf = cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(player.getPlayerId())
+                    || cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted();
+            boolean skipTarget = cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(targetPlayerId)
+                    || cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted();
+            if ((!skipSelf || !skipTarget) && cn.game.util.RedisUtil.getRedis() != null) {
+                RankService rankService = RankService.getInstance();
+                String serverId = player.getServerId();
+                String seasonKey = rankService.getKey(serverId, RankType.DaShengLeiTaiSeason);
+                String dayKey = rankService.getKey(serverId, RankType.DaShengLeiTaiDay);
+                org.redisson.api.RBatch batch = cn.game.util.RedisUtil.getRedis().createBatch();
+                org.redisson.api.RScoredSortedSetAsync<Long> seasonSet = batch.getScoredSortedSet(seasonKey, org.redisson.client.codec.LongCodec.INSTANCE);
+                org.redisson.api.RScoredSortedSetAsync<Long> daySet = batch.getScoredSortedSet(dayKey, org.redisson.client.codec.LongCodec.INSTANCE);
+                org.redisson.api.RFuture<Double> mySeasonFuture = null;
+                if (!skipSelf) {
+                    mySeasonFuture = seasonSet.addScoreAsync(player.getPlayerId(), myAddScore);
+                    daySet.addScoreAsync(player.getPlayerId(), myAddScore);
+                }
+                if (!skipTarget) {
+                    seasonSet.addScoreAsync(targetPlayerId, targetDelScore);
+                    daySet.addScoreAsync(targetPlayerId, targetDelScore);
+                }
+                batch.execute();
+                if (mySeasonFuture != null && mySeasonFuture.getNow() != null) {
+                    updatedMyScore = mySeasonFuture.getNow().longValue();
+                }
+            }
+            myRank = new RankEntry(-1, player.getPlayerId(), updatedMyScore);
             // 生成战报
             if (isRobot) {
                 createBattleRecord_Robot(simplePlayer, (int) myAddScore, true, rediskeyMy, 1);
@@ -199,7 +218,7 @@ public class PVEVPBattle extends XiYouBattleHandler {
             }
             GameLogger.pvpfight(player, false, simplePlayer, true);
             resetCache();
-            response.addParams((int) (myScore + myAddScore));
+            response.addParams((int) updatedMyScore);
             response.addParams((int) myAddScore);
             player.fireAndHandleEvent(EventTypeEnum.DaShengPointsAdd, myScore, myAddScore);
         } else { // 失败了，最终结算

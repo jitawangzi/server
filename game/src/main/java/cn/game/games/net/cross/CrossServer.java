@@ -161,6 +161,11 @@ public class CrossServer {
 		try {
 			LoggerType.Stdout.logger.info("CrossServer shutdown start");
 
+			try {
+				cn.game.core.net.vertx.VxContextRegistry.getInstance().shutdown();
+			} catch (Throwable e) {
+				LoggerType.Stdout.logger.error("Failed to shutdown VxContextRegistry on CrossServer shutdown", e);
+			}
 			// 先同步阻塞完成跨服活动与公会数据落库保存
 			final long shutdownDeadlineNs = System.nanoTime() + TimeUnit.SECONDS.toNanos(50); // 预留 10s 给 finally 刷盘
 			try {

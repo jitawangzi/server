@@ -15,7 +15,7 @@ public final class QuartzInitializer
 	private Properties configFile;
 	private StdSchedulerFactory	factory;
 	private boolean				performShutdown	= true;
-	private Scheduler			scheduler		= null;
+	private volatile Scheduler	scheduler		= null;
 	private int					startDelay		= 0;
 
 	public QuartzInitializer(Properties properties)
@@ -76,6 +76,15 @@ public final class QuartzInitializer
 						Thread.currentThread().interrupt();
 						break;
 					}
+				}
+				java.util.List<org.quartz.JobExecutionContext> remainingJobs = scheduler.getCurrentlyExecutingJobs();
+				if (!remainingJobs.isEmpty())
+				{
+					java.util.List<String> jobKeys = remainingJobs.stream()
+							.map(ctx -> ctx.getJobDetail() != null ? String.valueOf(ctx.getJobDetail().getKey()) : "unknown")
+							.toList();
+					log.warn("Quartz shutdown grace period (5s) expired with {} running job(s): {}",
+							remainingJobs.size(), jobKeys);
 				}
 				scheduler.shutdown(false);
 			}

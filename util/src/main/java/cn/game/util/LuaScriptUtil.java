@@ -49,7 +49,7 @@ public class LuaScriptUtil {
 		private final String description;
 		private String content;
 		private final boolean useSha1;
-		private String sha1;
+		private volatile String sha1;
 
 		LuaScript(String filename, String description, boolean useSha1) {
 			this.filename = filename;
@@ -181,15 +181,18 @@ public class LuaScriptUtil {
 					return;
 				}
 				updateScriptSha(script, newSha);
-				executeLuaScriptAsync(script, codec, keys, values).whenComplete((val2, ex2) -> {
-					if (ex2 != null) {
-						result.completeExceptionally(ex2);
-					} else {
-						@SuppressWarnings("unchecked")
-						T casted2 = (T) val2;
-						result.complete(casted2);
-					}
-				});
+				rScript.evalShaAsync(RScript.Mode.READ_WRITE, newSha, RScript.ReturnType.VALUE, keys, values)
+						.whenComplete((val2, ex2) -> {
+							long evalElapsed = (System.nanoTime() - startNanos) / 1_000_000L;
+							logDuration("evalShaAsync(after-lazy-load)", script, keys, values, evalElapsed, true, ex2);
+							if (ex2 != null) {
+								result.completeExceptionally(ex2);
+							} else {
+								@SuppressWarnings("unchecked")
+								T casted2 = (T) val2;
+								result.complete(casted2);
+							}
+						});
 			});
 			return result;
 		}
@@ -259,16 +262,9 @@ public class LuaScriptUtil {
 		return msg != null && msg.toUpperCase().contains("NOSCRIPT");
 	}
 
-	/* 辅助方法：更新 LuaScript 枚举实例中的 sha1 字段 */
-	private static synchronized void updateScriptSha(LuaScript script, String newSha) {
-		try {
-			java.lang.reflect.Field f = LuaScript.class.getDeclaredField("sha1");
-			f.setAccessible(true);
-			f.set(script, newSha);
-		} catch (Exception e) {
-			// 记录日志或抛出运行时异常，视你项目需要
-			logger.warn("Failed to update script sha1 for {}: {}", script.getFilename(), e.toString());
-		}
+	/* 辅助方法：直接更新 volatile sha1 字段，避免反射失败与 JMM 可见性隐患 */
+	private static void updateScriptSha(LuaScript script, String newSha) {
+		script.sha1 = newSha;
 	}
 
 	public static <T> T executeLuaScript(LuaScript script, Codec codec, List<Object> keys, Object... values) {
@@ -329,20 +325,35 @@ public class LuaScriptUtil {
 	// 批量：每个调用对应一组 keys 和 values，返回每个调用的结果 Object 列表（由调用方再做类型映射）
 	public static CompletionStage<List<Object>> executeLuaScriptBatchAsync(LuaScript script, Codec codec, List<List<Object>> batchedKeys,
 			List<Object[]> batchedValues) {
-		if (RedisUtil.getRedis() == null) {
+		return executeLuaScriptBatchAsync(script, codec, batchedKeys, batchedValues, 1);
+	}
+
+	private static CompletionStage<List<Object>> executeLuaScriptBatchAsync(
+			LuaScript script,
+			Codec codec,
+			List<List<Object>> batchedKeys,
+			List<Object[]> batchedValues,
+			int remainingRetries) {
+		RedissonClient client = clientProvider();
+		if (client == null) {
 			return CompletableFuture.completedFuture(Collections.emptyList());
 		}
 		final long startNanos = System.nanoTime();
 
 		if (script.useSha1 && script.getSha1() == null) {
+			if (remainingRetries <= 0) {
+				return CompletableFuture.failedFuture(new IllegalStateException(
+						"Lua script sha1 unavailable after reload: " + script.getFilename()));
+			}
 			CompletableFuture<List<Object>> result = new CompletableFuture<>();
-			RedisUtil.getRedis().getScript().scriptLoadAsync(script.getContent()).whenComplete((newSha, loadEx) -> {
+			RScript loadScript = (codec == null) ? client.getScript() : client.getScript(codec);
+			loadScript.scriptLoadAsync(script.getContent()).whenComplete((newSha, loadEx) -> {
 				if (loadEx != null) {
 					result.completeExceptionally(loadEx);
 					return;
 				}
 				updateScriptSha(script, newSha);
-				executeLuaScriptBatchAsync(script, codec, batchedKeys, batchedValues).whenComplete((v2, ex2) -> {
+				executeLuaScriptBatchAsync(script, codec, batchedKeys, batchedValues, remainingRetries - 1).whenComplete((v2, ex2) -> {
 					if (ex2 != null) {
 						result.completeExceptionally(ex2);
 					} else {
@@ -353,13 +364,14 @@ public class LuaScriptUtil {
 			return result;
 		}
 
-		RBatch batch = RedisUtil.getRedis().createBatch();
+		RBatch batch = client.createBatch();
 		RScriptAsync batchScript = (codec == null) ? batch.getScript() : batch.getScript(codec);
 
 		List<RFuture<Object>> futures = new ArrayList<>(batchedKeys.size());
 		if (script.useSha1) {
+			String sha1 = script.getSha1();
 			for (int i = 0; i < batchedKeys.size(); i++) {
-				futures.add(batchScript.evalShaAsync(RScript.Mode.READ_WRITE, script.getSha1(), RScript.ReturnType.VALUE,
+				futures.add(batchScript.evalShaAsync(RScript.Mode.READ_WRITE, sha1, RScript.ReturnType.VALUE,
 						batchedKeys.get(i), batchedValues.get(i)));
 			}
 		} else {
@@ -374,11 +386,16 @@ public class LuaScriptUtil {
 			long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L;
 
 			if (batchEx != null) {
-				// 如果 NOSCRIPT，reload + retry once
-				if (script.useSha1 && isNoScript(batchEx)) {
+				// 如果 NOSCRIPT 且仍有剩余重试额度，reload 后最多重试一次（杜绝无限递归风暴）
+				if (script.useSha1 && isNoScript(batchEx) && remainingRetries > 0) {
 					logDuration("batch.executeAsync NOSCRIPT", script, null, null, elapsedMs, true, null);
 
 					RedissonClient c2 = clientProvider();
+					if (c2 == null) {
+						result.completeExceptionally(new IllegalStateException(
+								"Redis client unavailable while reloading Lua script: " + script.getFilename(), batchEx));
+						return;
+					}
 					RScript rScript = (codec == null) ? c2.getScript() : c2.getScript(codec);
 
 					final long loadStart = System.nanoTime();
@@ -391,9 +408,9 @@ public class LuaScriptUtil {
 						}
 						updateScriptSha(script, newSha);
 
-						// 重建 batch 再执行一次
+						// 重建 batch 再执行一次（remainingRetries 减 1，防止无限重试）
 						final long retryStart = System.nanoTime();
-						executeLuaScriptBatchAsync(script, codec, batchedKeys, batchedValues).whenComplete((v2, ex2) -> {
+						executeLuaScriptBatchAsync(script, codec, batchedKeys, batchedValues, remainingRetries - 1).whenComplete((v2, ex2) -> {
 							long retryElapsed = (System.nanoTime() - retryStart) / 1_000_000L;
 							logDuration("batch.retry", script, null, null, retryElapsed, true, ex2);
 							if (ex2 != null)
@@ -438,6 +455,9 @@ public class LuaScriptUtil {
 	public static CompletionStage<Double> updateScoreIfGreater(String key, long member, double newScore) {
 		return executeLuaScriptAsync(LuaScript.UPDATE_SET_SCORE_IF_GREATER, LongCodec.INSTANCE, List.of(key), member, newScore)
 				.thenApply(result -> {
+					if (result == null) {
+						return 0.0;
+					}
 					if (result instanceof Number) {
 						return ((Number) result).doubleValue();
 					}

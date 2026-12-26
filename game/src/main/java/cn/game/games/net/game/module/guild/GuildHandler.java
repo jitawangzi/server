@@ -736,7 +736,7 @@ public class GuildHandler extends GameBaseHandler {
         GuildRankListResponse_40000082 defaultInstance = GuildRankListResponse_40000082.getDefaultInstance();
         GuildRankListResponse_40000082.Builder resp = GuildRankListResponse_40000082.newBuilder();
         Player player = PlayerManager.getInstance().getPlayer(client.getPlayerId());
-        if (pageSize > 100) {
+        if (page < 1 || pageSize <= 0 || pageSize > 100) {
             client.sendProtocol(defaultInstance, ErrorMsgEnum.request_parameter_error.ID);
             return;
         }

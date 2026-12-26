@@ -419,4 +419,27 @@ class SimpleCacheManagerSyncTest {
 		Assertions.assertFalse(localCache.delete(rlcKey));
 		Assertions.assertNull(localCache.get(rlcKey), "RedisLocalCache.delete 必须在 finally 中确保本地缓存失效");
 	}
+
+	/**
+	 * 验证 {@code multiGetList} 在批量加载器返回截断列表时，不得将尾部缺失索引写入 {@code NullValue} 负缓存。
+	 */
+	@Test
+	void multiGetListDoesNotNegativeCacheTruncatedTailEntries() {
+		SimpleCacheManager manager = SimpleCacheManager.getInstance();
+		String k1 = "trunc-1-" + UUID.randomUUID();
+		String k2 = "trunc-2-" + UUID.randomUUID();
+		touchedKeys.addAll(List.of(k1, k2));
+
+		List<String> first = manager.multiGetList(
+				CacheDataType.GUILD_SIMPLE_INFO,
+				List.of(k1, k2),
+				missing -> List.of("v1-only"),
+				null);
+		Assertions.assertEquals("v1-only", first.get(0));
+		Assertions.assertNull(first.get(1));
+
+		Assertions.assertNotNull(manager.getSyncCache(CacheDataType.GUILD_SIMPLE_INFO).getIfPresent(k1));
+		Assertions.assertNull(manager.getSyncCache(CacheDataType.GUILD_SIMPLE_INFO).getIfPresent(k2),
+				"bulkLoader 返回长度不足时不得对截断尾部 key 写入负缓存");
+	}
 }

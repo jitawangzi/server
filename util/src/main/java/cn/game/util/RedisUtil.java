@@ -41,7 +41,7 @@ public class RedisUtil {
 
 	static final String configFile = System.getProperty("redisson", "redisson.yaml");
 
-	private static RedissonClient redis;
+	private static volatile RedissonClient redis;
 
 	private RedisUtil() {
 
@@ -351,13 +351,19 @@ public class RedisUtil {
 	 * @param values
 	 */
 	public static void setAsyncBatch(List<String> keys, List<?> values) {
+		if (keys == null || values == null || keys.size() != values.size()) {
+			throw new IllegalArgumentException("setAsyncBatch keys and values must be non-null and have equal size");
+		}
+		if (keys.isEmpty()) {
+			return;
+		}
 		final LogContext.Snapshot logSnap = LogContext.capture();
 		RBatch batch = redis.createBatch();
 
 		for (int i = 0; i < keys.size(); i++) {
 			batch.getBucket(keys.get(i)).setAsync(values.get(i));
 		}
-		String sampleKey = keys.isEmpty() ? "*" : keys.get(0);
+		String sampleKey = keys.get(0);
 		RFuture<BatchResult<?>> executeAsync = PerfTelemetry.observeRedisFuture("BATCH_SET", sampleKey, batch.executeAsync());
 		executeAsync.onComplete((r, e) -> {
 			if (e != null) {
@@ -375,7 +381,9 @@ public class RedisUtil {
 	 * @return
 	 */
 	public static RFuture<BatchResult<?>> setAsyncBatch2(List<String> keys, List<?> values) {
-
+		if (keys == null || values == null || keys.size() != values.size()) {
+			throw new IllegalArgumentException("setAsyncBatch2 keys and values must be non-null and have equal size");
+		}
 		RBatch batch = redis.createBatch();
 
 		for (int i = 0; i < keys.size(); i++) {

@@ -334,20 +334,26 @@ public class GmHandler extends GmBaseHandler {
 			sendAndRecordOpt(client, req, res.build(), ErrorMsgEnum.request_parameter_null, "审核邮件");
 			return;
 		}
-		boolean hasFailure = false;
-		ErrorMsgEnum firstError = ErrorMsgEnum.unknown;
+		boolean hasDeliveryFailure = false;
+		boolean hasAlreadyApproved = false;
 		for (String mailId : req.getUidList()) {
+			org.redisson.api.RLock mailCheckLock = null;
 			try {
+				if (cn.game.util.RedisUtil.getRedis() != null) {
+					mailCheckLock = cn.game.util.LockUtil.tryLockNoWait(30, "lock:gm_check_mail:" + mailId);
+					if (mailCheckLock == null) {
+						log.warn("0x77 checkMail 并发审核锁冲突，跳过重复请求 mailId={}", mailId);
+						hasAlreadyApproved = true;
+						continue;
+					}
+				}
 				GmMail gmMail = (GmMail) DAO.executeSync(GmMailMapper.class, MapperConstant.selectByPrimaryKey, Long.parseLong(mailId));
 				if (gmMail == null) {
 					continue;
 				}
 				if (gmMail.getApprovalTimer() != null) {
 					log.warn("0x77 checkMail 邮件已审核过，跳过 mailId={}", mailId);
-					if (!hasFailure) {
-						firstError = ErrorMsgEnum.request_parameter_null;
-					}
-					hasFailure = true;
+					hasAlreadyApproved = true;
 					continue;
 				}
 				List<Goods> attachment = GmHelper.getAttachment(gmMail);
@@ -378,7 +384,7 @@ public class GmHandler extends GmBaseHandler {
 						log.error("0x77 checkMail 个人邮件投递存在失败 mailId={}, succeededCount={}, failedPids={}（{}）",
 								mailId, succeededCount, failedPids,
 								succeededCount == 0 ? "未标记已审核，可直接重试" : "已标记已审核防止重发附件，请对失败名单补发");
-						hasFailure = true;
+						hasDeliveryFailure = true;
 					}
 				} else { // 全服邮件：先落库审批态确保各节点拉取可见，再广播通知
 					gmMail.setApprovalTimer(DateUtil.getStringDate());
@@ -390,11 +396,25 @@ public class GmHandler extends GmBaseHandler {
 				}
 			} catch (Exception e) {
 				log.error("0x77 checkMail 审核邮件失败 mailId={}", mailId, e);
-				hasFailure = true;
+				hasDeliveryFailure = true;
+			} finally {
+				if (mailCheckLock != null) {
+					try {
+						if (mailCheckLock.isHeldByCurrentThread()) {
+							mailCheckLock.unlock();
+						}
+					} catch (Throwable unlockErr) {
+						log.warn("0x77 checkMail 释放并发审核锁异常 mailId={}", mailId, unlockErr);
+					}
+				}
 			}
 		}
-		if (hasFailure) {
-			sendAndRecordOpt(client, req, res.build(), firstError, "审核邮件");
+		if (hasDeliveryFailure) {
+			sendAndRecordOpt(client, req, res.build(), ErrorMsgEnum.unknown, "审核邮件");
+			return;
+		}
+		if (hasAlreadyApproved) {
+			sendAndRecordOpt(client, req, res.build(), ErrorMsgEnum.request_parameter_null, "审核邮件");
 			return;
 		}
 		sendAndRecordOpt(client, req, res.build(), "审核邮件");

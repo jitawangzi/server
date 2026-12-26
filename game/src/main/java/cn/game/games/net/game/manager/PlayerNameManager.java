@@ -221,7 +221,7 @@ public class PlayerNameManager {
 	}
 
 	private int getShardIndex(String username) {
-		return Math.abs(username.hashCode()) % SHARD_COUNT;
+		return Math.floorMod(username.hashCode(), SHARD_COUNT);
 	}
 
 	private String randomName() {

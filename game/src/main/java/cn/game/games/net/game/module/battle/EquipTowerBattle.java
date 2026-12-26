@@ -187,10 +187,15 @@ public class EquipTowerBattle extends XiYouBattleHandler {
             return;
         }
         GameLogger.equiptowerassist(player, floor, help);
-        // 通知在线玩家（跨节点通过 objectId=0 节点代理单向入队目标玩家邮箱，避免跨玩家互锁）
+        // 通知在线玩家（跨节点通过 objectId=0 节点代理单向入队目标玩家邮箱，避免跨玩家互锁；DB 记录已落盘，RPC 瞬态异常降级告警不阻断战斗结算）
         if (PlayerManager.getInstance().isOnline(help)) {
-            GameServerInterface gameServerInterface = cn.game.games.net.game.helper.ServerHelper.getPlayerNodeProxy(help);
-            gameServerInterface.addEquipTowerHelp(help, equiptowerHelp);
+            try {
+                GameServerInterface gameServerInterface = cn.game.games.net.game.helper.ServerHelper.getPlayerNodeProxy(help);
+                gameServerInterface.addEquipTowerHelp(help, equiptowerHelp);
+            } catch (Throwable rpcErr) {
+                log.warn("EquipTowerBattle addEquipTowerHelp online notify failed (DB persisted): playerId={}, helpPlayerId={}, floor={}",
+                        player.getPlayerId(), help, floor, rpcErr);
+            }
         }
     }
 

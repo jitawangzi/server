@@ -461,12 +461,18 @@ public class ActivityHandler extends GameBaseHandler {
                 Collections.sort(rewardTaskIds);
             }
             log.info(String.format("ActivityQingShen rewardTaskIds:%s", rewardTaskIds));
+            boolean anySucceeded = false;
             for (Integer taskId : rewardTaskIds) {
                 List<RewardInfo> reward = playerActivity.receive(taskId);
                 if (reward == null) {
-                    client.sendProtocol(res, ErrorMsgEnum.request_parameter_error.getId());
-                    return;
+                    if (!anySucceeded) {
+                        client.sendProtocol(res, ErrorMsgEnum.request_parameter_error.getId());
+                        return;
+                    }
+                    // 前序任务已成功发奖，退出循环并正常刷新活动与回传已发放奖励，防止客户端状态脱节
+                    break;
                 }
+                anySucceeded = true;
                 res.addAllRewards(reward);
             }
             playerActivity.checkRefreshActivity();

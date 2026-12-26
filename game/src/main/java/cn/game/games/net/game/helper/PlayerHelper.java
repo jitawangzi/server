@@ -1107,7 +1107,10 @@ public class PlayerHelper {
 		Player player = PlayerManager.getInstance().getPlayer(playerId);
 		// 在当前服务器
 		if (player != null) {
-			player.getGameClient().sendProtocol(message);
+			GameClient gameClient = player.getGameClient();
+			if (gameClient != null) {
+				gameClient.sendProtocol(message);
+			}
 			return;
 		}
 
@@ -1152,7 +1155,7 @@ public class PlayerHelper {
 	}
 
 	/**
-	 * 将消息广播给跨服玩家
+	 * 将消息广播给跨服玩家（单向发送，不分配 EventBus 应答处理器与超时定时器）。
 	 * @param message
 	 * @param playerIds
 	 * @param serverIds
@@ -1167,7 +1170,7 @@ public class PlayerHelper {
 			builder.setData(message.toByteString());
 			builder.setId(msgId);
 			builder.setPlayerId(playerIds.get(i));
-			VxHolder.requestRemoteServer(serverIds.get(i), builder.build());
+			VxHolder.sendRemoteServer(serverIds.get(i), builder.build());
 		}
 	}
 
@@ -1282,7 +1285,7 @@ public class PlayerHelper {
 	 * @param playerId
 	 * @return  是否重连了
 	 */
-	public static boolean reconnect(GameClient newGameClient, boolean reconnect, long playerId, Account account){
+	public static boolean reconnect(GameClient newGameClient, boolean reconnect, long playerId, Account account) {
 		if (playerId == 0) {
 			return false;
 		}
@@ -1290,10 +1293,16 @@ public class PlayerHelper {
 		if (player == null) {
 			return false;
 		}
-        return PlayerWriteGuard.call(player, () -> reconnectGuarded(newGameClient, reconnect, playerId, account, player));
-    }
-    /** 已检查写保护的重连流程，必须由玩家邮箱调用。 */
-    private static boolean reconnectGuarded(GameClient newGameClient, boolean reconnect, long playerId, Account account, Player player) {
+		// 统一切入目标玩家串行邮箱执行重连，杜绝匿名邮箱池线程并发改写玩家连接/账号状态
+		return PlayerWriteGuard.callInPlayerMailbox(player, () -> {
+			if (PlayerManager.getInstance().getPlayer(playerId) != player) {
+				return false;
+			}
+			return reconnectGuarded(newGameClient, reconnect, playerId, account, player);
+		});
+	}
+	/** 已检查写保护的重连流程，必须由玩家邮箱调用。 */
+	private static boolean reconnectGuarded(GameClient newGameClient, boolean reconnect, long playerId, Account account, Player player) {
 		if (PlayerManager.getInstance().isForbidAccount(player.getPlayerId())) {
 			throw new LogicException(ErrorMsgEnum.login_forbidden);
 		}
@@ -1317,7 +1326,8 @@ public class PlayerHelper {
 
 		player.setAccount(account);
 		player.setGameClient((GameClient) newGameClient);
-//		PlayerHelper.refresh(player);
+		player.setIslogouting(false);
+		player.setOnline(true);
 		if (reconnect) {
 			player.fireAndHandleEvent(EventTypeEnum.Reconnect);
 		} else {
@@ -1327,11 +1337,11 @@ public class PlayerHelper {
 		PlayerLoginResponse_01000002.Builder resp2 = PlayerLoginResponse_01000002.newBuilder();
 		resp2.setReconnect(reconnect);
 		resp2.setInfo(PbBuilder.buildPlayerInfo(player));
-		resp2.setTime(System.currentTimeMillis() + "");
+		resp2.setTime(DateUtil.currentTimeMillis() + "");
 		newGameClient.sendProtocol(resp2);
 		return true;
 	}
-	public static boolean reconnectNew(GameClient newGameClient,boolean reconnect, long playerId) {
+	public static boolean reconnectNew(GameClient newGameClient, boolean reconnect, long playerId) {
 		if (playerId == 0) {
 			return false;
 		}
@@ -1339,10 +1349,15 @@ public class PlayerHelper {
 		if (player == null) {
 			return false;
 		}
-        return PlayerWriteGuard.call(player, () -> reconnectNewGuarded(newGameClient, reconnect, playerId, player));
-    }
-    /** 已检查写保护的旧重连协议实现，只能在玩家邮箱内调用。 */
-    private static boolean reconnectNewGuarded(GameClient newGameClient, boolean reconnect, long playerId, Player player) {
+		return PlayerWriteGuard.callInPlayerMailbox(player, () -> {
+			if (PlayerManager.getInstance().getPlayer(playerId) != player) {
+				return false;
+			}
+			return reconnectNewGuarded(newGameClient, reconnect, playerId, player);
+		});
+	}
+	/** 已检查写保护的旧重连协议实现，只能在玩家邮箱内调用。 */
+	private static boolean reconnectNewGuarded(GameClient newGameClient, boolean reconnect, long playerId, Player player) {
 		GameClient oldGameClient = GameClientManager.getInstance().getGameClientByPlayer(playerId);
 		if (oldGameClient == null) {
 			log.warn("reconnect warn, oldGameClient is null playerId:" + playerId);
@@ -1361,9 +1376,9 @@ public class PlayerHelper {
 		GameClientManager.getInstance().addGameClientSession(newGameClient);
 		GameClientManager.getInstance().addGameClientPlayer(newGameClient);
 		
-//		player.setAccount(account);
 		player.setGameClient((GameClient) newGameClient);
-//		PlayerHelper.refresh(player);
+		player.setIslogouting(false);
+		player.setOnline(true);
 		if (reconnect) {
 			player.fireAndHandleEvent(EventTypeEnum.Reconnect);
 		} else {
@@ -1373,7 +1388,7 @@ public class PlayerHelper {
 		PlayerLoginResponse_01000002.Builder resp2 = PlayerLoginResponse_01000002.newBuilder();
 		resp2.setReconnect(reconnect);
 		resp2.setInfo(PbBuilder.buildPlayerInfo(player));
-		resp2.setTime(System.currentTimeMillis() + "");
+		resp2.setTime(DateUtil.currentTimeMillis() + "");
 		newGameClient.sendProtocol(resp2);
 		return true;
 	}
@@ -1427,20 +1442,22 @@ public class PlayerHelper {
 	 */
 	public static Future<Player> loadPlayerFromDb(long playerId) {
 
-		return getPlayerDistributedLock(playerId).compose(rr -> {
-			return DAO.<PlayerData>execute(PlayerDataMapper.class, MapperConstant.selectByPrimaryKey, playerId)
-					.recover(err -> {
-						deletePlayerServerIdRouteIfOwnedBySelf(playerId);
-						return Future.failedFuture(err);
-					})
-					.compose(r -> {
-						if (r == null) {
-							deletePlayerServerIdRouteIfOwnedBySelf(playerId);
-							return Future.failedFuture(ErrorMsgEnum.player_not_exist.getId() + "");
-						}
-						return loadPlayerFromDb(r);
-					});
-		});
+		return getPlayerDistributedLock(playerId)
+				.compose(rr -> DAO.flushAsync(playerId))
+				.compose(flushed -> {
+					return DAO.<PlayerData>execute(PlayerDataMapper.class, MapperConstant.selectByPrimaryKey, playerId)
+							.recover(err -> {
+								deletePlayerServerIdRouteIfOwnedBySelf(playerId);
+								return Future.failedFuture(err);
+							})
+							.compose(r -> {
+								if (r == null) {
+									deletePlayerServerIdRouteIfOwnedBySelf(playerId);
+									return Future.failedFuture(ErrorMsgEnum.player_not_exist.getId() + "");
+								}
+								return loadPlayerFromDb(r);
+							});
+				});
 	}
 
 	/** 
@@ -1622,6 +1639,8 @@ public class PlayerHelper {
 	 */
 	public static Player selectPlayerModuleDataSync(Player player) {
 		AsyncUtils.checkEventLoop();
+		// 先排空该玩家在途独立表异步写，避免从 DB 装载独立表模块时读到旧行
+		DAO.flushSync(player.getPlayerId());
 		List<DbTask> dbTasks = initDbTasks(player);
 		List<Object> results = DAO.executeDbTaskListSync(dbTasks);
 		return PlayerWriteGuard.callInPlayerMailbox(player, () -> applyPlayerModuleFromDb(
@@ -1689,7 +1708,9 @@ public class PlayerHelper {
 	 */
 	public static Future<Player> selectPlayerModuleData(Player player) {
 		List<DbTask> dbTasks = initDbTasks(player);
-		return DAO.executeDbTaskList(dbTasks).compose(r -> initPlayerModuleFromDb(player, r));
+		return DAO.flushAsync(player.getPlayerId())
+				.compose(flushed -> DAO.executeDbTaskList(dbTasks))
+				.compose(r -> initPlayerModuleFromDb(player, r));
 	}
 
 	/** 
@@ -2146,7 +2167,7 @@ public class PlayerHelper {
 			newExp -= expConfig.experience;
 			newLevel++;
 			expConfig = getExpConfig(expId, newLevel, id);
-			nextExpConfig = getExpConfig(expId, newLevel, id);
+			nextExpConfig = getExpConfig(expId, newLevel + 1, id);
 		}
 		// 不能升了，设置经验为最大
 		if (expConfig != null && newExp > expConfig.experience) {

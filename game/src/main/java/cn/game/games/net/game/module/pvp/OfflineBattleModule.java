@@ -159,10 +159,11 @@ public class OfflineBattleModule extends BasePlayerModule {
 	private void tryResetSeasonData() {
 		long now = DateUtil.currentTimeMillis();
 		if (now > nextSeasonTimer) {
-			clear();
-			nextSeasonTimer = DateUtil.addWeekBeginTimer(1);
+			// 先完成远端 Redis 赛季初始分写入，成功后再推进 nextSeasonTimer，避免写榜异常导致本赛季初始分永久跳过
 			addDayRankScore(player.getPlayerId(), player.getServerId(), GlobalConst.DaDaoStartupPoint);
 			addSeasonRankScore(player.getPlayerId(), player.getServerId(), GlobalConst.DaDaoStartupPoint);
+			clear();
+			nextSeasonTimer = DateUtil.addWeekBeginTimer(1);
 			log.info("tryResetSeasonData pid:{}", player.getPlayerId());
 		}
 	}

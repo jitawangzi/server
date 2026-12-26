@@ -453,6 +453,44 @@ class DAOOrderedWriteTest {
 		Assertions.assertTrue(healthyDone.get(), "单个通道失败不得阻断 flushAllAsync 等待其余健康通道排空");
 	}
 
+	/**
+	 * 验证同一 {@code dao-lane-<ownerId>} 通道内单条任务遗留线程中断标记后，通道在消费下一条排队任务前会清除中断标记，
+	 * 杜绝后续同玩家写库任务在 {@code acquireDbPermit} 级联失败。
+	 */
+	@Test
+	void interruptedJobDoesNotPoisonSubsequentQueuedJobsInSameOwnerLane() throws Exception {
+		List<String> succeededJobs = Collections.synchronizedList(new ArrayList<>());
+		CountDownLatch firstEntered = new CountDownLatch(1);
+		CountDownLatch allowFirstFinish = new CountDownLatch(1);
+
+		Future<String> job0 = DAO.execute(60501L, () -> {
+			firstEntered.countDown();
+			Assertions.assertTrue(allowFirstFinish.await(5, TimeUnit.SECONDS));
+			// 模拟任务内部或信号量等待期间遗留当前虚拟线程的中断标记
+			Thread.currentThread().interrupt();
+			throw new IllegalStateException("simulated interrupt failure");
+		});
+		Future<String> job1 = DAO.execute(60501L, () -> {
+			Assertions.assertFalse(Thread.currentThread().isInterrupted(), "后续任务启动时不得携带前序残留中断标记");
+			succeededJobs.add("job1");
+			return "ok1";
+		});
+		Future<String> job2 = DAO.execute(60501L, () -> {
+			Assertions.assertFalse(Thread.currentThread().isInterrupted(), "后续任务启动时不得携带前序残留中断标记");
+			succeededJobs.add("job2");
+			return "ok2";
+		});
+
+		Assertions.assertTrue(firstEntered.await(5, TimeUnit.SECONDS));
+		allowFirstFinish.countDown();
+		DAO.flushSync(60501L, 5, TimeUnit.SECONDS);
+
+		Assertions.assertTrue(job0.failed());
+		Assertions.assertTrue(job1.succeeded());
+		Assertions.assertTrue(job2.succeeded());
+		Assertions.assertEquals(List.of("job1", "job2"), succeededJobs);
+	}
+
 	private static final class ReflectedPlayerEntity implements DbEntity {
 		private final Long playerId;
 

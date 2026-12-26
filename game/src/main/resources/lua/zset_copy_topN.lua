@@ -45,13 +45,14 @@ if n > size then
   n = size
 end
 
--- 2. 取前 n 名
+-- 2. 取前 n 名并分批 ZADD（每批最多 500 条 = 1000 参数），避免 topN >= 4000 触及 Lua 5.1 unpack 栈上限
 local entries = redis.call('ZREVRANGE', src, 0, n - 1, 'WITHSCORES')
 
 local copiedCount = 0
 if #entries > 0 then
-  local args = {dest}
-  
+  local BATCH_ARGS_LIMIT = 1000
+  local batchArgs = {}
+
   for i = 1, #entries, 2 do
     local memberStr = entries[i]
     local score  = entries[i+1]
@@ -67,15 +68,18 @@ if #entries > 0 then
     end
 
     if shouldCopy then
-        table.insert(args, score)
-        table.insert(args, memberStr)
+        table.insert(batchArgs, score)
+        table.insert(batchArgs, memberStr)
         copiedCount = copiedCount + 1
+        if #batchArgs >= BATCH_ARGS_LIMIT then
+            redis.call('ZADD', dest, unpack(batchArgs))
+            batchArgs = {}
+        end
     end
   end
-  
-  -- 4. 执行 ZADD (只有当 args 长度大于 1，即有实际元素时)
-  if #args > 1 then
-    redis.call('ZADD', unpack(args))
+
+  if #batchArgs > 0 then
+    redis.call('ZADD', dest, unpack(batchArgs))
   end
 end
 

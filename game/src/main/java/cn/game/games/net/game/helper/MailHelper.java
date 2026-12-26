@@ -120,13 +120,15 @@ public class MailHelper {
 	}
 
 	public static void addGlobalMail(GmMail gmMail) {
-		for (GmMail mail : globalMailList) {
-			if (mail.getId() == gmMail.getId()) {
-				return;
+		synchronized (globalMailList) {
+			for (GmMail mail : globalMailList) {
+				if (mail.getId() == gmMail.getId()) {
+					return;
+				}
 			}
+			globalMailList.add(gmMail);
+			globalMailList.sort(Comparator.comparingLong(GmMail::getId));
 		}
-		globalMailList.add(gmMail);
-		globalMailList.sort(Comparator.comparingLong(GmMail::getId));
 		List<Goods> attachmentList = GmHelper.getAttachment(gmMail);
 		int mailType = gmMailTypeToPlayerMailType(gmMail.getMailopttype());
 		PlayerManager.getInstance().getAllPlayer().values().forEach(player -> {

@@ -129,25 +129,6 @@ public class DAO {
 		return Math.max(0L, reflected);
 	}
 
-	private static long resolveBatchOwnerId(List<? extends DbEntity> list) {
-		if (list == null || list.isEmpty()) {
-			return 0L;
-		}
-		long common = 0L;
-		for (DbEntity entity : list) {
-			long id = resolveOwnerId(entity);
-			if (id <= 0L) {
-				return 0L;
-			}
-			if (common == 0L) {
-				common = id;
-			} else if (common != id) {
-				return 0L;
-			}
-		}
-		return common;
-	}
-
 	/**
 	 * 异步插入独立表实体。在当前调用线程先行执行 {@link DbEntity#beforeSave()} 封存序列化状态，随后按实体归属 ID 投入有序写通道。
 	 *
@@ -564,7 +545,10 @@ public class DAO {
 			}
 			Future<Void> round = flushAllAsync();
 			if (round.isComplete()) {
-				break;
+				if (OWNER_LANES.isEmpty() && IN_FLIGHT_UNKEYED.isEmpty()) {
+					break;
+				}
+				continue;
 			}
 			try {
 				AsyncUtils.await(round, Math.max(1L, remainingMs), TimeUnit.MILLISECONDS);
@@ -598,7 +582,7 @@ public class DAO {
 		} catch (Throwable t) {
 			IN_FLIGHT_UNKEYED.remove(future);
 			log.error("Failed to start unkeyed DAO virtual thread: op={}", description, t);
-			failSafely(promise, t);
+			failSafely(promise, t, logSnap);
 		}
 		return future;
 	}
@@ -643,7 +627,15 @@ public class DAO {
 				if (job == null) {
 					return;
 				}
-				job.execute();
+				try {
+					job.execute();
+				} finally {
+					// 清除单任务残留的中断标志，防止同一虚拟线程复用消费后续排队写库任务时在 acquireDbPermit 级联中断失败
+					if (Thread.interrupted()) {
+						log.warn("Cleared stale interrupt flag on DAO lane thread: ownerId={}, op={}",
+								ownerId, job.description);
+					}
+				}
 			}
 		} finally {
 			CURRENT_LANE_OWNER_ID.remove();
@@ -684,28 +676,32 @@ public class DAO {
 			try (LogContext.Scope ignoredLog = logSnap != null ? logSnap.attach() : null) {
 				log.error("DAO async operation failed: ownerId={}, op={}", ownerId, description, t);
 			}
-			failSafely(promise, t);
+			failSafely(promise, t, logSnap);
 			return;
 		} finally {
 			SandboxExecutionGuard.setSandboxThreadMuted(prevMuted);
 		}
 		// 必须在退出 DbPermit 释放信号量许可与重入标记后再触发完成回调，防止内联监听器跨通道等待时占满信号量死锁。
-		completeSafely(promise, result);
+		completeSafely(promise, result, logSnap);
 	}
 
-	private static <T> void completeSafely(Promise<T> promise, T value) {
+	private static <T> void completeSafely(Promise<T> promise, T value, LogContext.Snapshot logSnap) {
 		try {
 			promise.tryComplete(value);
 		} catch (Throwable listenerErr) {
-			log.error("DAO completion listener threw unexpected error", listenerErr);
+			try (LogContext.Scope ignoredLog = logSnap != null ? logSnap.attach() : null) {
+				log.error("DAO completion listener threw unexpected error", listenerErr);
+			}
 		}
 	}
 
-	private static void failSafely(Promise<?> promise, Throwable cause) {
+	private static void failSafely(Promise<?> promise, Throwable cause, LogContext.Snapshot logSnap) {
 		try {
 			promise.tryFail(cause);
 		} catch (Throwable listenerErr) {
-			log.error("DAO failure listener threw unexpected error", listenerErr);
+			try (LogContext.Scope ignoredLog = logSnap != null ? logSnap.attach() : null) {
+				log.error("DAO failure listener threw unexpected error", listenerErr);
+			}
 		}
 	}
 
@@ -866,14 +862,14 @@ public class DAO {
 
 		void execute() {
 			if (barrier) {
-				completeSafely(promise, null);
+				completeSafely(promise, null, logSnap);
 				return;
 			}
 			runTaskIntoPromise(ownerId, description, action, logSnap, sandboxMuted, promise);
 		}
 
 		void failSafely(Throwable cause) {
-			DAO.failSafely(promise, cause);
+			DAO.failSafely(promise, cause, logSnap);
 		}
 	}
 }

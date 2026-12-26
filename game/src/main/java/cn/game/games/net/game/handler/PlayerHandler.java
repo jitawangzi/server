@@ -1035,6 +1035,8 @@ public class PlayerHandler extends GameBaseHandler {
 			Player player = PlayerHelper.createPlayer(playerData, account, client);
 			PlayerHelper.initPlayerDataSync(player);
 			PlayerHelper.savePlayerToDbSync(player);
+			// 新角色已确切落库，立即清除 isNew 标记，避免后续缓存/登录服同步异常时误删 Redis 已落库角色的唯一昵称
+			playerData.setNew(false);
 			PlayerHelper.saveSimplePlayerToRedisSync(player);
 			PlayerHelper.updateUserServerSync(player);
 			return player;
@@ -1117,14 +1119,20 @@ public class PlayerHandler extends GameBaseHandler {
 
 	protected void logout(NetClient client, Object message) {
 		GameClient gameClient = (GameClient) client;
+		boolean logoutOk = true;
 		try {
 			AsyncUtils.await(GameClientManager.getInstance().logoutClientRequest(gameClient));
 		} catch (Exception e) {
+			logoutOk = false;
 			log.error("Player logout persistence failed: playerId={}", client.getPlayerId(), e);
 		} finally {
-			// 玩家主动退出：等待落盘清理与路由锁释放完成后再发送 01000004 响应并关闭底层连接，避免提前重登撞锁或向已关闭通道写包失败
+			// 玩家主动退出：等待落盘清理与路由锁释放完成后再发送 01000004 响应（失败带错误码）并关闭底层连接
 			try {
-				client.sendProtocol(PlayerLogoutResponse_01000004.getDefaultInstance());
+				if (logoutOk) {
+					client.sendProtocol(PlayerLogoutResponse_01000004.getDefaultInstance());
+				} else {
+					client.sendProtocol(PlayerLogoutResponse_01000004.getDefaultInstance(), ErrorMsgEnum.unknown.ID);
+				}
 			} finally {
 				gameClient.close();
 			}

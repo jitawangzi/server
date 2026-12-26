@@ -293,10 +293,18 @@ public class SimpleCacheManager {
 						type.getPrefix(), e.getMessage());
 				return result;
 			}
+			boolean truncated = loaded == null || loaded.size() < missingList.size();
+			if (truncated) {
+				log.warn("SimpleCacheManager.multiGetList bulkLoader returned truncated result: type={}, expected={}, actual={}",
+						type.getPrefix(), missingList.size(), loaded == null ? -1 : loaded.size());
+			}
 			for (int i = 0; i < missingList.size(); i++) {
 				String mk = missingList.get(i);
-				T mv = (loaded != null && i < loaded.size()) ? loaded.get(i) : null;
-				putBulkEntryIfUnchanged(cache, stripeFor(stripes, mk), seqBefore[i], mk, mv);
+				boolean hasEntry = loaded != null && i < loaded.size();
+				T mv = hasEntry ? loaded.get(i) : null;
+				if (hasEntry) {
+					putBulkEntryIfUnchanged(cache, stripeFor(stripes, mk), seqBefore[i], mk, mv);
+				}
 				for (int idx : missingKeyIndices.get(mk)) {
 					result.set(idx, mv);
 				}

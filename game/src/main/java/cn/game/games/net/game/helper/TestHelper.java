@@ -318,9 +318,7 @@ public class TestHelper {
 		}
 		try {
 			PlayerNameManager.getInstance().removeName(playerData.getName());
-			for (RankType rankType : RankType.values()) {
-				RankService.getInstance().removeRank(rankType, playerData.getServerId(), playerData.getPlayerId());
-			}
+			RankService.getInstance().removeRank(playerData.getServerId(), playerData.getPlayerId());
 			long unionId = playerData.getUnionId();
 			if (unionId > 0) {
 				GuildServiceInterface guildProxy = ServerHelper.getGuildProxy(unionId);
