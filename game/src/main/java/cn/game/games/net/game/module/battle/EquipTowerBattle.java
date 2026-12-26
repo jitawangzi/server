@@ -178,9 +178,14 @@ public class EquipTowerBattle extends XiYouBattleHandler {
         equiptowerHelp.setHelpPlayerId(player.getPlayerId());
         int deltime = (int) (DateUtil.nextDayStartTime(DateUtil.currentTimeMillis(), 1) / 1000);
         equiptowerHelp.setExpiredTime(deltime);
-        equiptowerHelp.insert().onFailure(err -> log.error(
-                "EquipTowerBattle addHelpRewards insert failed: playerId={}, helpPlayerId={}, floor={}",
-                player.getPlayerId(), help, floor, err));
+        try {
+            // 等待助战奖励记录确切落库后再打 BI 日志并通知在线好友，杜绝落库失败却仍发放内存可领奖励
+            cn.game.core.util.AsyncUtils.await(equiptowerHelp.insert());
+        } catch (Throwable err) {
+            log.error("EquipTowerBattle addHelpRewards insert failed: playerId={}, helpPlayerId={}, floor={}",
+                    player.getPlayerId(), help, floor, err);
+            return;
+        }
         GameLogger.equiptowerassist(player, floor, help);
         // 通知在线玩家（跨节点通过 objectId=0 节点代理单向入队目标玩家邮箱，避免跨玩家互锁）
         if (PlayerManager.getInstance().isOnline(help)) {
@@ -214,15 +219,11 @@ public class EquipTowerBattle extends XiYouBattleHandler {
 
     public List<RewardInfo> getHelpReward(List<Long> helpIds, List<Integer> floors) {
         List<RewardInfo> allReward = new ArrayList<>();
-        if (helpIds.size() > 1) {
-            // 一键领取
-            for (int i = 0; i < helpIds.size(); i++) {
-                getHelpRewardOne(allReward, floors.get(i), helpIds.get(i));
-            }
-        } else if (helpIds.size() == 1){
-            int floor = floors.get(0);
-            long helpId = helpIds.get(0);
-            getHelpRewardOne(allReward, floor, helpId);
+        if (helpIds == null || floors == null || helpIds.isEmpty() || helpIds.size() != floors.size()) {
+            return allReward;
+        }
+        for (int i = 0; i < helpIds.size(); i++) {
+            getHelpRewardOne(allReward, floors.get(i), helpIds.get(i));
         }
         return allReward;
     }

@@ -25,7 +25,7 @@ import cn.game.util.RedisUtil;
 /**
  * Redis 二级本地缓存（基于有界 Caffeine 同步缓存 + 虚拟线程阻塞回源），用于缓存玩家/公会简要展示信息等弱一致数据。
  * <ul>
- *   <li>通过 {@code cache.get(key, loader)} 实现同 key 并发回源合并（SingleFlight），并结合单调变更版本戳与键级 {@code compute}/{@code computeIfAbsent} 防止批量回源旧读覆盖并发写或复活已删除键；</li>
+ *   <li>通过 {@code cache.get(key, loader)} 实现同 key 并发回源合并（SingleFlight），并结合 256 分片单调变更版本戳与键级 {@code compute}/{@code computeIfAbsent} 防止批量回源旧读覆盖并发写或复活已删除键，避免高并发无关写入导致本地缓存填充饥饿；</li>
  *   <li>内置本地容量上限（默认 100,000，可通过 {@code -Dgame.cache.redisLocal.maxSize} 覆写），防止高基数查询导致堆内存无界膨胀；</li>
  *   <li>所有对外同步数据读写入口在查询本地缓存前均无条件执行 {@link AsyncUtils#checkEventLoop()}，确保热缓存与离线单测均能在第一时间暴露 EventLoop 误调。</li>
  * </ul>
@@ -35,13 +35,23 @@ public class RedisLocalCache {
 
 	private static final long EXPIRATION_MINUTES = 10L;
 	private static final long DEFAULT_MAXIMUM_SIZE = 100_000L;
+	private static final int MUTATION_STRIPE_COUNT = 256;
+	private static final int MUTATION_STRIPE_MASK = MUTATION_STRIPE_COUNT - 1;
 	private static final RedisLocalCache INSTANCE = new RedisLocalCache();
 
 	private final Cache<String, Object> cache = Caffeine.newBuilder()
 			.expireAfterWrite(Duration.ofMinutes(EXPIRATION_MINUTES))
 			.maximumSize(Math.max(1L, Long.getLong("game.cache.redisLocal.maxSize", DEFAULT_MAXIMUM_SIZE)))
 			.build();
-	private final AtomicLong mutationSeq = new AtomicLong();
+	private final AtomicLong[] mutationStripes = initStripes();
+
+	private static AtomicLong[] initStripes() {
+		AtomicLong[] stripes = new AtomicLong[MUTATION_STRIPE_COUNT];
+		for (int i = 0; i < MUTATION_STRIPE_COUNT; i++) {
+			stripes[i] = new AtomicLong();
+		}
+		return stripes;
+	}
 
 	private RedisLocalCache() {
 	}
@@ -52,6 +62,10 @@ public class RedisLocalCache {
 
 	private RedissonClient redisson() {
 		return RedisUtil.getRedis();
+	}
+
+	private AtomicLong stripeFor(String key) {
+		return mutationStripes[key.hashCode() & MUTATION_STRIPE_MASK];
 	}
 
 	/**
@@ -104,7 +118,7 @@ public class RedisLocalCache {
 	}
 
 	/**
-	 * 同步写回 Redis 并更新本地缓存（远端写入失败时立即失效本地旧值，避免残留脏缓存）。
+	 * 同步写回 Redis（统一走 {@link RedisUtil#set} 接入 PerfTelemetry 监控埋点）并更新本地缓存（远端写入失败时立即失效本地旧值，避免残留脏缓存）。
 	 *
 	 * @param key Redis 键
 	 * @param value 缓存值
@@ -118,7 +132,7 @@ public class RedisLocalCache {
 		RedissonClient client = redisson();
 		if (client != null) {
 			try {
-				client.getBucket(key).set(value);
+				RedisUtil.set(key, value);
 			} catch (Exception e) {
 				invalidate(key);
 				log.warn("put to Redis failed for key: {}", key, e);
@@ -126,9 +140,10 @@ public class RedisLocalCache {
 			}
 		}
 		if (value != null) {
-			mutationSeq.incrementAndGet();
+			AtomicLong stripe = stripeFor(key);
+			stripe.incrementAndGet();
 			cache.asMap().compute(key, (k, existing) -> {
-				mutationSeq.incrementAndGet();
+				stripe.incrementAndGet();
 				return value;
 			});
 		} else {
@@ -143,16 +158,17 @@ public class RedisLocalCache {
 	 */
 	public void invalidate(String key) {
 		if (key != null) {
-			mutationSeq.incrementAndGet();
+			AtomicLong stripe = stripeFor(key);
+			stripe.incrementAndGet();
 			cache.asMap().compute(key, (k, existing) -> {
-				mutationSeq.incrementAndGet();
+				stripe.incrementAndGet();
 				return null;
 			});
 		}
 	}
 
 	/**
-	 * 失效本地缓存并同步删除远端 Redis 键。
+	 * 同步删除远端 Redis 键并在 {@code finally} 中确保本地缓存必定失效（避免远端超时但实际已删时残留脏缓存）。
 	 *
 	 * @param key Redis 键
 	 * @return true 表示远端键被成功删除
@@ -162,13 +178,15 @@ public class RedisLocalCache {
 			return false;
 		}
 		AsyncUtils.checkEventLoop();
-		RedissonClient client = redisson();
-		boolean deleted = false;
-		if (client != null) {
-			deleted = RedisUtil.delete(key);
+		try {
+			RedissonClient client = redisson();
+			if (client == null) {
+				return false;
+			}
+			return RedisUtil.delete(key);
+		} finally {
+			invalidate(key);
 		}
-		invalidate(key);
-		return deleted;
 	}
 
 	/**
@@ -243,7 +261,7 @@ public class RedisLocalCache {
 	}
 
 	/**
-	 * 同步批量获取（优先命中本地缓存，缺失键通过 Redisson {@link RBatch} 单次往返批量加载，并结合变更版本戳防旧读覆盖新写或复活已删除键）。
+	 * 同步批量获取（优先命中本地缓存，缺失键通过 Redisson {@link RBatch} 单次往返批量加载，并结合 256 分片变更版本戳防旧读覆盖新写或复活已删除键）。
 	 *
 	 * @param keys 完整 Redis 键列表
 	 * @param <T> 值类型
@@ -280,20 +298,25 @@ public class RedisLocalCache {
 			return result;
 		}
 
-		long seqBefore = mutationSeq.get();
+		List<String> missingOrder = new ArrayList<>(missingKeyIndices.keySet());
+		long[] seqBefore = new long[missingOrder.size()];
 		RBatch batch = client.createBatch();
-		Map<String, RFuture<T>> futures = new LinkedHashMap<>();
-		for (String key : missingKeyIndices.keySet()) {
-			futures.put(key, batch.<T>getBucket(key).getAsync());
+		List<RFuture<T>> futures = new ArrayList<>(missingOrder.size());
+		for (int i = 0; i < missingOrder.size(); i++) {
+			String key = missingOrder.get(i);
+			seqBefore[i] = stripeFor(key).get();
+			futures.add(batch.<T>getBucket(key).getAsync());
 		}
 		batch.execute();
 
-		for (Map.Entry<String, RFuture<T>> entry : futures.entrySet()) {
-			String key = entry.getKey();
+		for (int i = 0; i < missingOrder.size(); i++) {
+			String key = missingOrder.get(i);
 			try {
-				T value = entry.getValue().getNow();
+				T value = futures.get(i).getNow();
 				if (value != null) {
-					cache.asMap().computeIfAbsent(key, k -> mutationSeq.get() == seqBefore ? value : null);
+					AtomicLong stripe = stripeFor(key);
+					long expectedSeq = seqBefore[i];
+					cache.asMap().computeIfAbsent(key, k -> stripe.get() == expectedSeq ? value : null);
 				}
 				for (int idx : missingKeyIndices.get(key)) {
 					result.set(idx, value);

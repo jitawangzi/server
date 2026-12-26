@@ -234,7 +234,10 @@ public class OfflineBattleHandler {
 				for (int i = 0; i < findList.size(); i++) {
 					SimplePlayer simplePlayer = findList.get(i);
 					if (simplePlayer == null) {
-						NPCConfig npcConfig = NPCManager.instance().get(module.matchRefreshTargetList.get(i).intValue());
+						NPCConfig npcConfig = OfflineBattleModule.findNpcConfig(module.matchRefreshTargetList.get(i));
+						if (npcConfig == null) {
+							continue;
+						}
 						simplePlayer = SimplePlayer.makeByNpcConfig(npcConfig);
 					}
 					res.addTargetList(simplePlayer.toSimplePlayerInfo());

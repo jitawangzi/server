@@ -238,7 +238,7 @@ public class OfflineBattleModule extends BasePlayerModule {
 		return resultList;
 	}
 
-	private static NPCConfig findNpcConfig(long targetId) {
+	static NPCConfig findNpcConfig(long targetId) {
 		if (targetId <= 0L || targetId > Integer.MAX_VALUE) {
 			return null;
 		}
@@ -330,22 +330,30 @@ public class OfflineBattleModule extends BasePlayerModule {
 	}
 
 	private Map<Integer, SimplePlayer> processMatchList(List<List<Long>> matchList) {
-		List<Long> finalPidList = new ArrayList<>(matchList.size());
+		List<Long> validPidList = new ArrayList<>(matchList.size());
+		List<Integer> validBucketIndices = new ArrayList<>(matchList.size());
 		java.util.Set<Long> pickedPids = new java.util.HashSet<>(matchList.size());
-		for (List<Long> list : matchList) {
+		for (int i = 0; i < matchList.size(); i++) {
+			List<Long> list = matchList.get(i);
 			Optional<Long> findPid = list.stream()
-					.filter(pid -> !usedPidList.contains(pid) && pid != playerId && !pickedPids.contains(pid))
+					.filter(pid -> pid != null && pid > 0L && !usedPidList.contains(pid) && pid != playerId && !pickedPids.contains(pid))
 					.findAny();
-			long chosen = findPid.orElse(0L);
-			if (chosen > 0L) {
+			if (findPid.isPresent()) {
+				long chosen = findPid.get();
 				pickedPids.add(chosen);
+				validPidList.add(chosen);
+				validBucketIndices.add(i);
 			}
-			finalPidList.add(chosen);
 		}
-		List<SimplePlayer> loaded = PlayerManager.getInstance().batchGetSimplePlayerListFromRedis(finalPidList);
 		Map<Integer, SimplePlayer> map = new HashMap<>();
-		for (int i = 0; i < loaded.size(); i++) {
-			map.put(i, loaded.get(i));
+		for (int i = 0; i < matchList.size(); i++) {
+			map.put(i, null);
+		}
+		if (!validPidList.isEmpty()) {
+			List<SimplePlayer> loaded = PlayerManager.getInstance().batchGetSimplePlayerListFromRedis(validPidList);
+			for (int i = 0; i < loaded.size() && i < validBucketIndices.size(); i++) {
+				map.put(validBucketIndices.get(i), loaded.get(i));
+			}
 		}
 		return map;
 	}
@@ -456,12 +464,39 @@ public class OfflineBattleModule extends BasePlayerModule {
 			targetAddScore = GlobalConst.DaDaoPassiveChallenge[targetIndex][0];
 			selfAddScore = GlobalConst.DaDaoActiveChallenge[targetIndex][1];
 		}
-		addSeasonRankScore(player.getPlayerId(), player.getServerId(), selfAddScore);
-		double selfScore = addDayRankScore(player.getPlayerId(), player.getServerId(), selfAddScore);
+		boolean skipSelf = cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(player.getPlayerId())
+				|| cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted();
+		boolean updateTarget = npcConfig == null && targetId > 0L
+				&& !cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(targetId)
+				&& !cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted();
+		double selfScore = 0.0;
 		double targetScore = 0.0;
-		if (npcConfig == null && targetId > 0L) {
-			targetScore = addDayRankScore(targetId, player.getServerId(), targetAddScore);
-			addSeasonRankScore(targetId, player.getServerId(), targetAddScore);
+		if ((!skipSelf || updateTarget) && cn.game.util.RedisUtil.getRedis() != null) {
+			// 通过单次 RBatch 管道批量提交己方与对手的日榜/赛季榜 ZINCRBY，减少 3 次 RTT 并收敛部分失败窗口
+			RankService rankService = RankService.getInstance();
+			String serverId = player.getServerId();
+			String dayKey = rankService.getKey(serverId, RankType.DaDaoZhengFengDay);
+			String seasonKey = rankService.getKey(serverId, RankType.DaDaoZhengFengSeason);
+			org.redisson.api.RBatch batch = cn.game.util.RedisUtil.getRedis().createBatch();
+			org.redisson.api.RScoredSortedSetAsync<Long> daySet = batch.getScoredSortedSet(dayKey, org.redisson.client.codec.LongCodec.INSTANCE);
+			org.redisson.api.RScoredSortedSetAsync<Long> seasonSet = batch.getScoredSortedSet(seasonKey, org.redisson.client.codec.LongCodec.INSTANCE);
+			org.redisson.api.RFuture<Double> selfDayFuture = null;
+			org.redisson.api.RFuture<Double> targetDayFuture = null;
+			if (!skipSelf) {
+				seasonSet.addScoreAsync(player.getPlayerId(), selfAddScore);
+				selfDayFuture = daySet.addScoreAsync(player.getPlayerId(), selfAddScore);
+			}
+			if (updateTarget) {
+				targetDayFuture = daySet.addScoreAsync(targetId, targetAddScore);
+				seasonSet.addScoreAsync(targetId, targetAddScore);
+			}
+			batch.execute();
+			if (selfDayFuture != null && selfDayFuture.getNow() != null) {
+				selfScore = selfDayFuture.getNow();
+			}
+			if (targetDayFuture != null && targetDayFuture.getNow() != null) {
+				targetScore = targetDayFuture.getNow();
+			}
 		}
 		res.setSelfScore((int) selfScore);
 		res.setTargetScore((int) targetScore);

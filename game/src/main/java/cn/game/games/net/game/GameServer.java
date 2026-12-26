@@ -502,15 +502,7 @@ public class GameServer implements GameServerMBean {
 			}
 			stopWatch.split();
 			LoggerType.Stdout.logger.info("Game Server undeploy wsVerticle complete, use time {} ms", stopWatch.getSplitTime());
-			TaskManager.getInstance().shutdown(Math.max(1L, Math.min(15L, remainingShutdownSeconds(shutdownDeadlineNs))));
-			stopWatch.split();
-			LoggerType.Stdout.logger.info("TaskManager shutdown complete, use time {} ms", stopWatch.getSplitTime());
-
-			VxContextRegistry.getInstance().shutdown();
-			stopWatch.split();
-			LoggerType.Stdout.logger.info("VxContextRegistry shutdown complete, use time {} ms", stopWatch.getSplitTime());
-
-			// 先停止定时任务调度，避免停服存盘与 DAO.flushAll 期间或 Spring 关闭后继续触发新写入
+			// 最先停止定时任务调度（standby 阻断新触发并有界等待在途任务），避免与 TaskManager/VxContextRegistry 关闭及 storeAllPlayers/DAO.flushAll 并发写库
 			try {
 				if (quartzInitializer != null) {
 					quartzInitializer.destroyed();
@@ -518,6 +510,14 @@ public class GameServer implements GameServerMBean {
 			} catch (Throwable e) {
 				LoggerType.Stdout.logger.error("destroy quartzInitializer fail on shutdown", e);
 			}
+
+			TaskManager.getInstance().shutdown(Math.max(1L, Math.min(15L, remainingShutdownSeconds(shutdownDeadlineNs))));
+			stopWatch.split();
+			LoggerType.Stdout.logger.info("TaskManager shutdown complete, use time {} ms", stopWatch.getSplitTime());
+
+			VxContextRegistry.getInstance().shutdown();
+			stopWatch.split();
+			LoggerType.Stdout.logger.info("VxContextRegistry shutdown complete, use time {} ms", stopWatch.getSplitTime());
 
 			LoggerType.Stdout.logger.info("start storeAllPlayers on shutdown");
 			// 同步存储所有玩家的数据并排空独立表异步写队列

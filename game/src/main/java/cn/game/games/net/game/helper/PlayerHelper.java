@@ -1870,11 +1870,7 @@ public class PlayerHelper {
 				log.warn("logout updateUserServerSync failed (route lock will still release): playerId={}", playerId, t);
 			}
 		} finally {
-			try {
-				RedisUtil.delete(CacheType.PLAYER_SERVER_ID.key(playerId));
-			} catch (Throwable t) {
-				log.error("CRITICAL: failed to delete PLAYER_SERVER_ID after clearPlayer: playerId={}", playerId, t);
-			}
+			deletePlayerServerIdRouteIfOwnedBySelf(playerId);
 		}
 	}
 
@@ -1974,11 +1970,7 @@ public class PlayerHelper {
 				log.warn("logoutDebug updateUserServerSync failed: playerId={}", playerId, t);
 			}
 		} finally {
-			try {
-				RedisUtil.delete(CacheType.PLAYER_SERVER_ID.key(playerId));
-			} catch (Throwable t) {
-				log.error("CRITICAL: logoutDebug failed to delete PLAYER_SERVER_ID: playerId={}", playerId, t);
-			}
+			deletePlayerServerIdRouteIfOwnedBySelf(playerId);
 			tDeleteRedisKeyEnd = System.nanoTime();
 		}
 
@@ -2366,7 +2358,8 @@ public class PlayerHelper {
 	}
 
 	/**
-	 * 仅当 Redis 中 {@code PLAYER_SERVER_ID} 归属当前节点时才删除，避免误删已迁移至其他节点的在线路由锁。
+	 * 仅当 Redis 中 {@code PLAYER_SERVER_ID} 归属当前节点时才通过 Redis Lua CAS 原子删除，
+	 * 彻底消除 {@code GET + DEL} 之间的 TOCTOU 窗口，避免误删已迁移至其他节点的在线路由锁。
 	 *
 	 * @param playerId 玩家 ID
 	 */
@@ -2381,19 +2374,16 @@ public class PlayerHelper {
 			}
 			String key = CacheType.PLAYER_SERVER_ID.key(playerId);
 			if (AsyncUtils.isEventLoopThread()) {
-				RedisUtil.getRedis().getBucket(key).getAsync().thenAccept(holder -> {
-					if (currentServerId.equals(holder)) {
-						RedisUtil.deleteAsync(key);
-					}
-				});
+				cn.game.util.LuaScriptUtil.deleteIfMatchDefaultCodecAsync(key, currentServerId)
+						.exceptionally(err -> {
+							log.error("CRITICAL: async CAS delete PLAYER_SERVER_ID failed: playerId={}", playerId, err);
+							return false;
+						});
 				return;
 			}
-			Object holder = RedisUtil.get(key);
-			if (currentServerId.equals(holder)) {
-				RedisUtil.delete(key);
-			}
+			cn.game.util.LuaScriptUtil.deleteIfMatchDefaultCodec(key, currentServerId);
 		} catch (Throwable t) {
-			log.error("CRITICAL: failed to delete PLAYER_SERVER_ID owned by self: playerId={}", playerId, t);
+			log.error("CRITICAL: failed to CAS delete PLAYER_SERVER_ID owned by self: playerId={}", playerId, t);
 		}
 	}
 

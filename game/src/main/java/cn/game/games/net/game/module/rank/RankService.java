@@ -417,6 +417,9 @@ public class RankService {
 	 * @return 异步操作的Future，包含指定排名的玩家信息
 	 */
 	public CompletionStage<RankEntry> getRankEntryAsync(String serverId, RankType type, int rankId) {
+		if (rankId < 1) {
+			return CompletableFuture.completedFuture(null);
+		}
 		RScoredSortedSet<Long> rank = getRankSet(serverId, type);
 		return rank.entryRangeReversedAsync(rankId - 1, rankId - 1)
 				.thenApply(entrys -> convertToRankEntries(entrys, rankId))
@@ -501,6 +504,9 @@ public class RankService {
 	}
 
 	public List<RankEntry> getPage(String rankKey, int page, int pageSize) {
+		if (page < 1 || pageSize <= 0) {
+			return Collections.emptyList();
+		}
 		RScoredSortedSet<Long> rank = getRankSet(rankKey);
 		int start = (page - 1) * pageSize;
 		int end = start + pageSize - 1;
@@ -541,6 +547,9 @@ public class RankService {
 	}
 
 	public CompletionStage<List<RankEntry>> getPageAsync(String rankKey, int page, int pageSize) {
+		if (page < 1 || pageSize <= 0) {
+			return CompletableFuture.completedFuture(Collections.emptyList());
+		}
 		RScoredSortedSet<Long> rank = getRankSet(rankKey);
 		int start = (page - 1) * pageSize;
 		int end = start + pageSize - 1;
@@ -954,6 +963,9 @@ public class RankService {
 								}
 								RankRewardConfig rankStageConfig = BinarySearchUtil.findFirstGreaterThanOrEqual(
 										rewardList, rankEntry.getRank(), r -> r.RewardStage);
+								if (rankStageConfig == null) {
+									continue;
+								}
 								rankContent.append(rankEntry.getId()).append(",");
 								scoreContent.append(rankEntry.getScore()).append(",");
 								List<Goods> goods = PlayerHelper.randomReward(rankStageConfig.Reward);

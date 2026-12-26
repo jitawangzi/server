@@ -159,52 +159,60 @@ public class PVEVPBattle extends XiYouBattleHandler {
 
     @Override
     public ResultObject<List<RewardInfo>> battleEnd(BattleFieldEndRequest_13000003 request,  BattleMsg.BattleFieldEndResponse_13000004.Builder response) {
+        if (inBattleRank == null || inBattleRank.getRankEntry() == null) {
+            return ResultObject.fail(ErrorMsgEnum.PVEVP_No_Player.getId());
+        }
         BattleModule battleModule = player.getModule(BattleModule.class);
-        String rediskeyTarget = CacheType.PVEVP_RECORD_ID.key( inBattleRank.getRankEntry().getId());
+        long targetPlayerId = inBattleRank.getRankEntry().getId();
+        String rediskeyTarget = CacheType.PVEVP_RECORD_ID.key(targetPlayerId);
         String rediskeyMy = CacheType.PVEVP_RECORD_ID.key(player.getData().getPlayerId());
-        boolean isRobot = inBattleRank.getPlayer().getId()<10000;
-        var simplePlayer =  PlayerHelper.getSimplePlayer(inBattleRank.getRankEntry().getId());
+        boolean isRobot = PlayerHelper.isRobot(targetPlayerId);
+        var simplePlayer = PlayerHelper.getSimplePlayer(targetPlayerId);
         if (request.getWin()) {
             BattleConfig battleConfig = BattleManager.instance().get(battleModule.getAttackingId());
             List<RewardInfo> allRewards = new ArrayList<>();
             // 当前积分
             long targetScore = inBattleRank.getRankEntry().getScore();
-            long myScore = myRank.getScore();
+            if (myRank == null) {
+                myRank = RankService.getInstance().getRankEntry(player.getServerId(), RankType.DaShengLeiTaiSeason, player.getPlayerId());
+            }
+            long myScore = myRank != null ? myRank.getScore() : 0L;
             // 计算积分
-            long myAddScore=  calScore(myScore,Math.abs(targetScore-myScore),true,myScore>targetScore);
-            long targetDelScore=  calScore(targetScore,Math.abs(targetScore-myScore),false,myScore<targetScore);
-            myRank= new RankEntry(-1, player.getPlayerId(), myScore+myAddScore);
+            long myAddScore = calScore(myScore, Math.abs(targetScore - myScore), true, myScore > targetScore);
+            long targetDelScore = calScore(targetScore, Math.abs(targetScore - myScore), false, myScore < targetScore);
+            myRank = new RankEntry(-1, player.getPlayerId(), myScore + myAddScore);
 
-            RankService.getInstance().setScoreAsync(player.getServerId(), RankType.DaShengLeiTaiSeason, player.getPlayerId(), myRank.getScore());
-            RankService.getInstance().setScoreAsync(player.getServerId(), RankType.DaShengLeiTaiDay, player.getPlayerId(), myRank.getScore());
-            RankService.getInstance().setScoreAsync(player.getServerId(), RankType.DaShengLeiTaiSeason, inBattleRank.getRankEntry().getId(), targetScore+targetDelScore);
-            RankService.getInstance().setScoreAsync(player.getServerId(), RankType.DaShengLeiTaiDay, inBattleRank.getRankEntry().getId(), targetScore+targetDelScore);
+            RankService rankService = RankService.getInstance();
+            String serverId = player.getServerId();
+            java.util.concurrent.CompletableFuture.allOf(
+                    rankService.setScoreAsync(serverId, RankType.DaShengLeiTaiSeason, player.getPlayerId(), myRank.getScore()).toCompletableFuture(),
+                    rankService.setScoreAsync(serverId, RankType.DaShengLeiTaiDay, player.getPlayerId(), myRank.getScore()).toCompletableFuture(),
+                    rankService.setScoreAsync(serverId, RankType.DaShengLeiTaiSeason, targetPlayerId, targetScore + targetDelScore).toCompletableFuture(),
+                    rankService.setScoreAsync(serverId, RankType.DaShengLeiTaiDay, targetPlayerId, targetScore + targetDelScore).toCompletableFuture()
+            ).join();
             // 生成战报
             if (isRobot) {
-                createBattleRecord_Robot(simplePlayer, (int) myAddScore, true,rediskeyMy,1);
+                createBattleRecord_Robot(simplePlayer, (int) myAddScore, true, rediskeyMy, 1);
             } else {
-                createBattleRecord_Target(targetDelScore,false,rediskeyTarget);
-                createBattleRecord_My(simplePlayer, myAddScore, true,rediskeyMy);
+                createBattleRecord_Target(targetDelScore, false, rediskeyTarget);
+                createBattleRecord_My(simplePlayer, myAddScore, true, rediskeyMy);
             }
-            GameLogger.pvpfight(player,false,simplePlayer,true);
+            GameLogger.pvpfight(player, false, simplePlayer, true);
             resetCache();
-            response.addParams((int)(myScore+myAddScore)   );
-            response.addParams((int)myAddScore   );
-            player.fireAndHandleEvent(EventTypeEnum.DaShengPointsAdd,myScore,myAddScore);
-           //  int rank = RankService.getInstance().getRank(player.getServerId(), RankType.DaShengLeiTaiDay, player.getPlayerId());
-           // return ResultObject.success();
+            response.addParams((int) (myScore + myAddScore));
+            response.addParams((int) myAddScore);
+            player.fireAndHandleEvent(EventTypeEnum.DaShengPointsAdd, myScore, myAddScore);
         } else { // 失败了，最终结算
             // 生成战报
             if (isRobot) {
-                createBattleRecord_Robot(PlayerHelper.getSimplePlayer(inBattleRank.getRankEntry().getId()), 0, false,rediskeyMy,1);
+                createBattleRecord_Robot(simplePlayer, 0, false, rediskeyMy, 1);
             } else {
-                createBattleRecord_Target(0,true,rediskeyTarget);
-                createBattleRecord_My(PlayerHelper.getSimplePlayer(inBattleRank.getRankEntry().getId()), 0, false,rediskeyMy);
+                createBattleRecord_Target(0, true, rediskeyTarget);
+                createBattleRecord_My(simplePlayer, 0, false, rediskeyMy);
             }
-            GameLogger.pvpfight(player,false,simplePlayer,false);
+            GameLogger.pvpfight(player, false, simplePlayer, false);
             inBattleRank = null;
             inBattleRankPlayerId = 0L;
-           // return ResultObject.success();
         }
 
         return ResultObject.success();

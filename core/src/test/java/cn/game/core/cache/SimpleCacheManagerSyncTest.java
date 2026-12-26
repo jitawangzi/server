@@ -357,4 +357,66 @@ class SimpleCacheManagerSyncTest {
 		Assertions.assertEquals("guild-exact", manager.get(CacheDataType.GUILD_SIMPLE_INFO, exactKey, k -> "miss"));
 		Assertions.assertEquals("guild-suffixed", manager.get(CacheDataType.GUILD_SIMPLE_INFO, suffixedKey, k -> "miss"));
 	}
+
+	/**
+	 * 验证 256 分片版本戳机制：批量回源期间并发修改不同分片的无关 key 不会导致当前批次放弃回填本地缓存（防填充饥饿）；
+	 * 同时验证 {@code SimpleCacheManager.put(REDIS_CACHE, ...)} 在无 Redis 环境下不抛 NPE，且 {@code RedisLocalCache.delete} 必然失效本地缓存。
+	 */
+	@Test
+	void stripedMutationSeqPreventsUnrelatedWriteStarvationAndHandlesOfflineRedisPutDelete() throws Exception {
+		SimpleCacheManager manager = SimpleCacheManager.getInstance();
+		String targetKey = "stripe-target-" + UUID.randomUUID();
+		int targetStripe = targetKey.hashCode() & 255;
+		String unrelatedKey = "stripe-other-0";
+		for (int i = 1; i < 1000; i++) {
+			String candidate = "stripe-other-" + i + "-" + UUID.randomUUID();
+			if ((candidate.hashCode() & 255) != targetStripe) {
+				unrelatedKey = candidate;
+				break;
+			}
+		}
+		touchedKeys.addAll(List.of(targetKey, unrelatedKey));
+
+		CountDownLatch loaderEntered = new CountDownLatch(1);
+		CountDownLatch allowLoaderFinish = new CountDownLatch(1);
+
+		CompletableFuture<List<String>> bulkFuture = CompletableFuture.supplyAsync(() -> manager.multiGetList(
+				CacheDataType.GUILD_SIMPLE_INFO,
+				List.of(targetKey),
+				missing -> {
+					loaderEntered.countDown();
+					try {
+						Assertions.assertTrue(allowLoaderFinish.await(5, TimeUnit.SECONDS));
+					} catch (InterruptedException e) {
+						Thread.currentThread().interrupt();
+						throw new IllegalStateException(e);
+					}
+					return List.of("populated-value");
+				},
+				null));
+
+		Assertions.assertTrue(loaderEntered.await(5, TimeUnit.SECONDS));
+		manager.put(CacheDataType.GUILD_SIMPLE_INFO, unrelatedKey, "unrelated-write");
+		allowLoaderFinish.countDown();
+
+		Assertions.assertEquals(List.of("populated-value"), bulkFuture.get(5, TimeUnit.SECONDS));
+		Assertions.assertEquals("populated-value",
+				manager.get(CacheDataType.GUILD_SIMPLE_INFO, targetKey, k -> "should-not-reload"),
+				"不同分片的无关写入不得阻止当前 multiGet 结果回填本地缓存");
+
+		String redisCacheKey = "offline-redis-put-" + UUID.randomUUID();
+		try {
+			manager.put(CacheDataType.REDIS_CACHE, redisCacheKey, "local-val");
+			Assertions.assertEquals("local-val", manager.get(CacheDataType.REDIS_CACHE, redisCacheKey));
+		} finally {
+			manager.evict(CacheDataType.REDIS_CACHE, redisCacheKey);
+		}
+
+		RedisLocalCache localCache = RedisLocalCache.getInstance();
+		String rlcKey = "offline-rlc-del-" + UUID.randomUUID();
+		localCache.put(rlcKey, "v1");
+		Assertions.assertEquals("v1", localCache.get(rlcKey));
+		Assertions.assertFalse(localCache.delete(rlcKey));
+		Assertions.assertNull(localCache.get(rlcKey), "RedisLocalCache.delete 必须在 finally 中确保本地缓存失效");
+	}
 }

@@ -461,14 +461,14 @@ public class ActivityHandler extends GameBaseHandler {
                 Collections.sort(rewardTaskIds);
             }
             log.info(String.format("ActivityQingShen rewardTaskIds:%s", rewardTaskIds));
-            rewardTaskIds.forEach(taskId -> {
+            for (Integer taskId : rewardTaskIds) {
                 List<RewardInfo> reward = playerActivity.receive(taskId);
                 if (reward == null) {
                     client.sendProtocol(res, ErrorMsgEnum.request_parameter_error.getId());
                     return;
                 }
                 res.addAllRewards(reward);
-            });
+            }
             playerActivity.checkRefreshActivity();
             client.sendProtocol(res.build());
         }
@@ -686,7 +686,7 @@ public class ActivityHandler extends GameBaseHandler {
         ActivityServerOpenRankListResponse_11000204 defaultInstance = ActivityServerOpenRankListResponse_11000204.getDefaultInstance();
         ActivityServerOpenRankListResponse_11000204.Builder resp = ActivityServerOpenRankListResponse_11000204.newBuilder();
         Player player = PlayerManager.getInstance().getPlayer(client.getPlayerId());
-        if (pageSize > 100) {
+        if (page < 1 || pageSize <= 0 || pageSize > 100) {
             client.sendProtocol(defaultInstance, ErrorMsgEnum.request_parameter_error.ID);
             return;
         }

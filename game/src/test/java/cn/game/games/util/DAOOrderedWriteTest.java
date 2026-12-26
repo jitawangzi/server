@@ -434,6 +434,25 @@ class DAOOrderedWriteTest {
 		Assertions.assertFalse(manager.removeMailbox(0L));
 	}
 
+	/**
+	 * 验证 {@link DAO#flushAllAsync()} 在单个归属通道任务失败时仍能等待其余健康通道全部排空，不中断停服刷盘。
+	 */
+	@Test
+	void flushAllAsyncDrainsHealthyLanesEvenWhenAnotherLaneFails() {
+		AtomicBoolean healthyDone = new AtomicBoolean(false);
+		DAO.execute(60401L, () -> {
+			throw new IllegalStateException("broken lane simulated error");
+		});
+		DAO.execute(60402L, () -> {
+			Thread.sleep(30L);
+			healthyDone.set(true);
+			return "ok";
+		});
+
+		AsyncUtils.await(DAO.flushAllAsync(), 5, TimeUnit.SECONDS);
+		Assertions.assertTrue(healthyDone.get(), "单个通道失败不得阻断 flushAllAsync 等待其余健康通道排空");
+	}
+
 	private static final class ReflectedPlayerEntity implements DbEntity {
 		private final Long playerId;
 

@@ -615,4 +615,42 @@ public class LuaScriptUtil {
 		return false;
 	}
 
+	/**
+	 * 当使用 Redisson 默认编解码写入的 key（如 {@link #trySetWithExpect} / {@link RedisUtil#set} 写入的路由键）当前值等于 expectedValue 时，
+	 * 原子执行 CAS 删除，彻底消除 {@code GET + DEL} 之间的 TOCTOU 窗口与编解码不匹配问题。
+	 *
+	 * @param key Redis 键
+	 * @param expectedValue 预期字符串值
+	 * @return true 表示匹配并成功删除
+	 */
+	public static boolean deleteIfMatchDefaultCodec(String key, String expectedValue) {
+		if (RedisUtil.getRedis() == null) {
+			return false;
+		}
+		Object res = executeLuaScript(LuaScript.DELETE_IF_MATCH, null, List.of(key), expectedValue);
+		if (res instanceof Number num) {
+			return num.intValue() == 1;
+		}
+		return false;
+	}
+
+	/**
+	 * {@link #deleteIfMatchDefaultCodec(String, String)} 的异步版本，供无法阻塞的 EventLoop 兜底路径调用。
+	 *
+	 * @param key Redis 键
+	 * @param expectedValue 预期字符串值
+	 * @return 异步删除结果
+	 */
+	public static CompletionStage<Boolean> deleteIfMatchDefaultCodecAsync(String key, String expectedValue) {
+		if (RedisUtil.getRedis() == null) {
+			return CompletableFuture.completedFuture(false);
+		}
+		return executeLuaScriptAsync(LuaScript.DELETE_IF_MATCH, null, List.of(key), expectedValue).thenApply(res -> {
+			if (res instanceof Number num) {
+				return num.intValue() == 1;
+			}
+			return false;
+		});
+	}
+
 }

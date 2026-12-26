@@ -34,7 +34,7 @@ public class RankHandler extends GameBaseHandler {
 
 		RankListResponse_35000002 defaultInstance = RankListResponse_35000002.getDefaultInstance();
 		RankType rankType = RankType.get(type);
-		if (pageSize > 100) {
+		if (page < 1 || pageSize <= 0 || pageSize > 100) {
 			client.sendProtocol(defaultInstance, ErrorMsgEnum.request_parameter_error.ID);
 			return;
 		}

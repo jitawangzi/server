@@ -334,6 +334,8 @@ public class GmHandler extends GmBaseHandler {
 			sendAndRecordOpt(client, req, res.build(), ErrorMsgEnum.request_parameter_null, "审核邮件");
 			return;
 		}
+		boolean hasFailure = false;
+		ErrorMsgEnum firstError = ErrorMsgEnum.unknown;
 		for (String mailId : req.getUidList()) {
 			try {
 				GmMail gmMail = (GmMail) DAO.executeSync(GmMailMapper.class, MapperConstant.selectByPrimaryKey, Long.parseLong(mailId));
@@ -341,44 +343,59 @@ public class GmHandler extends GmBaseHandler {
 					continue;
 				}
 				if (gmMail.getApprovalTimer() != null) {
-					sendAndRecordOpt(client, req, res.build(), ErrorMsgEnum.request_parameter_null, "审核邮件");
-					return;
+					log.warn("0x77 checkMail 邮件已审核过，跳过 mailId={}", mailId);
+					if (!hasFailure) {
+						firstError = ErrorMsgEnum.request_parameter_null;
+					}
+					hasFailure = true;
+					continue;
 				}
-				gmMail.setApprovalTimer(DateUtil.getStringDate());
-				gmMail.setOptFlag((byte) 1);
 				List<Goods> attachment = GmHelper.getAttachment(gmMail);
-				AsyncUtils.await(DAO.update(gmMail));
 
-				// 个人邮件
+				// 个人邮件：先投递再决定是否置已审核（全失败时不写 approvalTimer 以允许直接重试；部分成功时置已审核防止重复发奖并告警失败名单）
 				if (gmMail.getPids() != null) {
 					String[] pids = gmMail.getPids().replace("[", "").replace("]", "").trim().split(",");
+					int succeededCount = 0;
 					List<Long> failedPids = new ArrayList<>();
 					for (String pid : pids) {
 						if (!StringUtils.isEmpty(pid.trim())) {
 							long targetPid = Long.parseLong(pid.trim());
 							boolean ok = MailHelper.sendMail(targetPid, 0, null, "系统管理员", gmMail.getTitle(), gmMail.getContext(),
 									MailType.System.getValue(), attachment, true);
-							if (!ok) {
+							if (ok) {
+								succeededCount++;
+							} else {
 								failedPids.add(targetPid);
 							}
 						}
 					}
-					if (!failedPids.isEmpty()) {
-						log.error("0x77 checkMail 部分个人邮件投递失败 mailId={}, failedPids={}", mailId, failedPids);
-						sendAndRecordOpt(client, req, res.build(), ErrorMsgEnum.unknown, "审核邮件");
-						return;
+					if (failedPids.isEmpty() || succeededCount > 0) {
+						gmMail.setApprovalTimer(DateUtil.getStringDate());
+						gmMail.setOptFlag((byte) 1);
+						AsyncUtils.await(DAO.update(gmMail));
 					}
-				} else { // 全服邮件
+					if (!failedPids.isEmpty()) {
+						log.error("0x77 checkMail 个人邮件投递存在失败 mailId={}, succeededCount={}, failedPids={}（{}）",
+								mailId, succeededCount, failedPids,
+								succeededCount == 0 ? "未标记已审核，可直接重试" : "已标记已审核防止重发附件，请对失败名单补发");
+						hasFailure = true;
+					}
+				} else { // 全服邮件：先落库审批态确保各节点拉取可见，再广播通知
+					gmMail.setApprovalTimer(DateUtil.getStringDate());
+					gmMail.setOptFlag((byte) 1);
+					AsyncUtils.await(DAO.update(gmMail));
 					MailHelper.addGlobalMail(gmMail);
-					// 通知其他节点 添加新的全服邮件
 					VxHolder.broadcastRemoteServer(ServerType.Game,
 							ServerMsg.NotifyAddGlobalGmMailRequest_7d000060.newBuilder().setAddGmMailId(gmMail.getId()).build());
 				}
 			} catch (Exception e) {
 				log.error("0x77 checkMail 审核邮件失败 mailId={}", mailId, e);
-				sendAndRecordOpt(client, req, res.build(), ErrorMsgEnum.unknown, "审核邮件");
-				return;
+				hasFailure = true;
 			}
+		}
+		if (hasFailure) {
+			sendAndRecordOpt(client, req, res.build(), firstError, "审核邮件");
+			return;
 		}
 		sendAndRecordOpt(client, req, res.build(), "审核邮件");
 	}

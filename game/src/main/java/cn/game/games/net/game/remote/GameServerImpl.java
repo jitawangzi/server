@@ -68,7 +68,7 @@ public class GameServerImpl implements GameServerInterface {
 		if (PlayerWriteGuard.isInOtherPlayerMailbox(playerId)) {
 			// 跨玩家同进程调用：异步投递进目标玩家邮箱，绝不双向阻塞玩家邮箱造成 A<->B 死锁
 			PlayerWriteGuard.submit(player, apply::get)
-					.onFailure(err -> log.warn("异步投递添加好友失败 playerId={}, friendId={}", playerId, friendId, err));
+					.onFailure(err -> log.error("跨玩家邮箱异步投递添加好友失败 playerId={}, friendId={}", playerId, friendId, err));
 			return true;
 		}
 		return PlayerWriteGuard.callInPlayerMailbox(player, apply);
@@ -84,13 +84,13 @@ public class GameServerImpl implements GameServerInterface {
 		if (PlayerWriteGuard.isInOtherPlayerMailbox(playerId)) {
 			if (online != null) {
 				PlayerWriteGuard.submit(online, () -> PlayerHelper.addResources(online, id, value, OpType.GM))
-						.onFailure(err -> log.warn("跨玩家邮箱异步投递 addResources 失败 playerId={}, id={}, value={}",
+						.onFailure(err -> log.error("跨玩家邮箱异步投递 addResources 失败 playerId={}, id={}, value={}",
 								playerId, id, value, err));
 			} else {
 				PlayerHelper.modifyPlayer(playerId, player -> {
 					PlayerHelper.addResources(player, id, value, OpType.GM);
 					return true;
-				}).onFailure(err -> log.warn("跨玩家邮箱异步离线 addResources 失败 playerId={}, id={}, value={}",
+				}).onFailure(err -> log.error("跨玩家邮箱异步离线 addResources 失败 playerId={}, id={}, value={}",
 						playerId, id, value, err));
 			}
 			return true;
@@ -126,11 +126,11 @@ public class GameServerImpl implements GameServerInterface {
 		if (PlayerWriteGuard.isInOtherPlayerMailbox(playerId)) {
 			if (online != null) {
 				PlayerWriteGuard.submit(online, () -> mutator.apply(online))
-						.onFailure(err -> log.warn("跨玩家邮箱异步投递 delResources 失败 playerId={}, itemId={}, count={}",
+						.onFailure(err -> log.error("跨玩家邮箱异步投递 delResources 失败 playerId={}, itemId={}, count={}",
 								playerId, itemId, count, err));
 			} else {
 				PlayerHelper.modifyPlayer(playerId, mutator)
-						.onFailure(err -> log.warn("跨玩家邮箱异步离线 delResources 失败 playerId={}, itemId={}, count={}",
+						.onFailure(err -> log.error("跨玩家邮箱异步离线 delResources 失败 playerId={}, itemId={}, count={}",
 								playerId, itemId, count, err));
 			}
 			return true;
@@ -162,22 +162,57 @@ public class GameServerImpl implements GameServerInterface {
 		Mail mail = Mail.valueOf(receiverId, mailId, contentArguments, sender, title, content, type, attachmentList);
 		Player player = PlayerManager.getInstance().getPlayer(receiverId);
 		if (player != null && player.isOnline() && !player.isIslogouting()) {
-			java.util.concurrent.atomic.AtomicBoolean persisted = new java.util.concurrent.atomic.AtomicBoolean(false);
-			PlayerWriteGuard.runOrSubmitAsync(player, () -> {
-				if (PlayerManager.getInstance().getPlayer(receiverId) == player && !player.isIslogouting()) {
-					player.getMailModule().sendOnline(mail, notify);
-				} else {
-					mail.insert();
+			if (PlayerWriteGuard.isInPlayerMailbox(receiverId)) {
+				// 玩家自身协议触发的发邮（如背包满补发）：直接在当前邮箱入队异步落库，避免协议内同步阻塞等待 MySQL RTT
+				Future<?> insertFuture = PlayerWriteGuard.call(player, () ->
+						(PlayerManager.getInstance().getPlayer(receiverId) == player && !player.isIslogouting())
+								? player.getMailModule().sendOnline(mail, notify)
+								: mail.insert());
+				if (insertFuture != null) {
+					insertFuture.onFailure(err -> log.error("同邮箱发邮异步落库失败 receiverId={}, mailId={}", receiverId, mailId, err));
 				}
-				persisted.set(true);
-			}).onFailure(err -> {
-				if (persisted.compareAndSet(false, true)) {
-					log.warn("在线投递邮件入箱被拒或落库前异常，回退至该玩家有序异步写库通道 receiverId={}, mailId={}", receiverId, mailId, err);
-					mail.insert();
-				} else {
-					log.warn("在线投递邮件已完成写库入队，后续阶段发生非致命异常 receiverId={}, mailId={}", receiverId, mailId, err);
-				}
-			});
+				return true;
+			}
+			if (PlayerWriteGuard.isInOtherPlayerMailbox(receiverId)) {
+				// 跨玩家邮箱发邮：异步入箱避免 A<->B 互锁，同时对内层 DAO 落库与兜底写入均挂 ERROR 告警
+				java.util.concurrent.atomic.AtomicBoolean persisted = new java.util.concurrent.atomic.AtomicBoolean(false);
+				PlayerWriteGuard.runOrSubmitAsync(player, () -> {
+					Future<?> insertFuture;
+					if (PlayerManager.getInstance().getPlayer(receiverId) == player && !player.isIslogouting()) {
+						insertFuture = player.getMailModule().sendOnline(mail, notify);
+					} else {
+						insertFuture = mail.insert();
+					}
+					persisted.set(true);
+					if (insertFuture != null) {
+						insertFuture.onFailure(err -> log.error("跨玩家在线邮件异步落库失败 receiverId={}, mailId={}", receiverId, mailId, err));
+					}
+				}).onFailure(err -> {
+					if (persisted.compareAndSet(false, true)) {
+						log.warn("跨玩家在线投递邮件入箱被拒，回退至该玩家有序异步写库通道 receiverId={}, mailId={}", receiverId, mailId, err);
+						mail.insert().onFailure(dbErr -> log.error("跨玩家邮件回退落库失败 receiverId={}, mailId={}", receiverId, mailId, dbErr));
+					} else {
+						log.error("跨玩家在线投递邮件后续阶段异常 receiverId={}, mailId={}", receiverId, mailId, err);
+					}
+				});
+				return true;
+			}
+			// 非玩家邮箱上下文（GM 审核发邮、排行榜发奖、跨服 RPC 匿名池等）：短暂进入目标邮箱完成内存挂载并拿到落库 Future 后释放邮箱，再同步等待 DB 落盘确认
+			Future<?> insertFuture;
+			try {
+				insertFuture = PlayerWriteGuard.callInPlayerMailbox(player, () -> {
+					if (PlayerManager.getInstance().getPlayer(receiverId) == player && !player.isIslogouting()) {
+						return player.getMailModule().sendOnline(mail, notify);
+					}
+					return mail.insert();
+				});
+			} catch (Throwable submitErr) {
+				log.warn("在线投递邮件入箱失败，回退至该玩家有序写库通道并等待落盘确认 receiverId={}, mailId={}", receiverId, mailId, submitErr);
+				insertFuture = mail.insert();
+			}
+			if (insertFuture != null) {
+				AsyncUtils.await(insertFuture);
+			}
 			return true;
 		}
 		AsyncUtils.await(mail.insert());
@@ -234,7 +269,12 @@ public class GameServerImpl implements GameServerInterface {
 			if (oldName != null && !oldName.equals(newName)) {
 				PlayerNameManager.getInstance().removeName(oldName);
 			}
-			PlayerHelper.saveSimplePlayerToRedisSync(player);
+			// 新名已提交且旧名已释放，后续展示缓存与登录服同步均作非致命容错，杜绝瞬时 Redis 抖动导致外层跳过扣费（白嫖改名）
+			try {
+				PlayerHelper.saveSimplePlayerToRedisSync(player);
+			} catch (Throwable t) {
+				log.warn("rename saveSimplePlayerToRedisSync failed: playerId={}, newName={}", playerId, newName, t);
+			}
 			try {
 				PlayerHelper.updateUserServerSync(player);
 			} catch (Throwable t) {

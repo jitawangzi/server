@@ -528,7 +528,7 @@ public class DAO {
 		List<Future<?>> barriers = new ArrayList<>();
 		for (Long ownerId : OWNER_LANES.keySet()) {
 			if (ownerId != null && ownerId > 0L) {
-				barriers.add(flushAsync(ownerId));
+				barriers.add(flushAsync(ownerId).recover(err -> Future.succeededFuture()));
 			}
 		}
 		for (Future<?> unkeyed : IN_FLIGHT_UNKEYED) {

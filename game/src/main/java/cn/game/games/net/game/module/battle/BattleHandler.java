@@ -397,15 +397,9 @@ public class BattleHandler extends GameBaseHandler {
         resp.setCumulativeDamage(battle.getCumulativeDamage() + "");
         resp.setMaxDamageToday(battle.getMaxDamageToday() + "");
         resp.setRewardId(battle.getRewardId());
-        CompletionStage<Integer> rankAsync = RankService.getInstance().getRankAsync(player.getServerId(), RankType.WorldBoss, playerId);
-        rankAsync.whenComplete((rank, t) -> {
-            if (t != null) {
-                player.handleFailFunction(t);
-            } else {
-                resp.setRank(rank);
-                client.sendProtocol(resp.build());
-            }
-        });
+        int rank = RankService.getInstance().getRank(player.getServerId(), RankType.WorldBoss, playerId);
+        resp.setRank(rank);
+        client.sendProtocol(resp.build());
     }
 
     protected void lostDayReward(NetClient client, Object message) {
@@ -1579,13 +1573,15 @@ public class BattleHandler extends GameBaseHandler {
         EquipTowerBattle towerBattle = battleModule.getBattle(DungeonTypeEnum.EquipTower);
         BattleEquipTowerHelpPlayerResponse_13000532.Builder resp = BattleEquipTowerHelpPlayerResponse_13000532.newBuilder();
         towerBattle.getHelpPlayerInfo(req.getFloor());
-        towerBattle.getSimplePlayerMap().forEach((k, v) -> {
-            if (k == req.getFloor()) {
-                v.forEach(p -> {
-                    resp.addHelpPlayerList(PlayerHelper.getSimplePlayer(p).toSimplePlayerInfo());
-                });
+        List<Long> floorPlayers = towerBattle.getSimplePlayerMap().get(req.getFloor());
+        if (floorPlayers != null && !floorPlayers.isEmpty()) {
+            List<SimplePlayer> simplePlayers = PlayerManager.getInstance().batchGetSimplePlayerListFromRedis(floorPlayers);
+            for (SimplePlayer sp : simplePlayers) {
+                if (sp != null) {
+                    resp.addHelpPlayerList(sp.toSimplePlayerInfo());
+                }
             }
-        });
+        }
         client.sendProtocol(resp.build());
     }
 

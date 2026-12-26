@@ -31,7 +31,7 @@ import cn.game.util.RedisUtil;
 /**
  * 统一的本地缓存管理器（基于 Caffeine 同步 Cache + JDK 25 虚拟线程）。
  * <ul>
- *   <li>每个 {@link CacheDataType} 维护独立的同步 {@link Cache} 与单调写/驱逐版本戳，单 key 回源通过 {@code cache.get(key, loader)} 具备并发合并（SingleFlight），批量回源在写回时结合版本戳与 {@code computeIfAbsent} 杜绝旧读覆盖新写或复活已删除键；</li>
+ *   <li>每个 {@link CacheDataType} 维护独立的同步 {@link Cache} 与 256 分片单调写/驱逐版本戳：单 key 回源通过 {@code cache.get(key, loader)} 具备并发合并（SingleFlight），批量回源按 key 所属分片版本戳配合 {@code computeIfAbsent} 杜绝旧读覆盖新写或复活已删除键，同时避免无关 key 并发写入导致批量回填饥饿；</li>
  *   <li>支持通过 {@link #transientUnavailable(String)} 标记基础设施瞬态不可用（如 Redis 未就绪、Cross 节点空集），直接返回 null 且不写入负缓存；</li>
  *   <li>所有可能触发远端回源或写回的入口均通过 {@link AsyncUtils#checkEventLoop()} 拦截 EventLoop 线程误调。</li>
  * </ul>
@@ -39,13 +39,16 @@ import cn.game.util.RedisUtil;
 public class SimpleCacheManager {
 	private static final Logger log = LoggerFactory.getLogger(SimpleCacheManager.class);
 
+	private static final int MUTATION_STRIPE_COUNT = 256;
+	private static final int MUTATION_STRIPE_MASK = MUTATION_STRIPE_COUNT - 1;
+
 	private static volatile SimpleCacheManager instance;
 	private static final Object INIT_LOCK = new Object();
 
 	/** 每个数据类型对应的 Caffeine 同步缓存。 */
 	private final EnumMap<CacheDataType, Cache<String, Object>> syncCaches = new EnumMap<>(CacheDataType.class);
-	/** 每个数据类型对应的单调变更版本戳，配合键级 compute 防止批量回源旧值覆盖并发写入或复活已驱逐键。 */
-	private final EnumMap<CacheDataType, AtomicLong> mutationSeqs = new EnumMap<>(CacheDataType.class);
+	/** 每个数据类型对应的 256 分片单调变更版本戳，降低无关 key 并发写对批量回源回填的误伤。 */
+	private final EnumMap<CacheDataType, AtomicLong[]> mutationStripes = new EnumMap<>(CacheDataType.class);
 	/** 默认单 key 同步回源加载器。 */
 	private final EnumMap<CacheDataType, Function<String, Object>> loaders = new EnumMap<>(CacheDataType.class);
 	/** 默认批量同步回源加载器。 */
@@ -86,7 +89,11 @@ public class SimpleCacheManager {
 					.recordStats()
 					.build();
 			syncCaches.put(type, cache);
-			mutationSeqs.put(type, new AtomicLong());
+			AtomicLong[] stripes = new AtomicLong[MUTATION_STRIPE_COUNT];
+			for (int i = 0; i < MUTATION_STRIPE_COUNT; i++) {
+				stripes[i] = new AtomicLong();
+			}
+			mutationStripes.put(type, stripes);
 		}
 		registerRedisDefaults();
 		log.info("SimpleCacheManager initialized with {} synchronous cache types", CacheDataType.values().length);
@@ -101,6 +108,10 @@ public class SimpleCacheManager {
 			}
 		}
 		return instance;
+	}
+
+	private static AtomicLong stripeFor(AtomicLong[] stripes, String key) {
+		return stripes[key.hashCode() & MUTATION_STRIPE_MASK];
 	}
 
 	/**
@@ -176,11 +187,11 @@ public class SimpleCacheManager {
 
 	private static void putBulkEntryIfUnchanged(
 			Cache<String, Object> cache,
-			AtomicLong mutationSeq,
+			AtomicLong stripe,
 			long seqBefore,
 			String key,
 			Object rawValue) {
-		cache.asMap().computeIfAbsent(key, k -> mutationSeq.get() == seqBefore ? wrapNull(rawValue) : null);
+		cache.asMap().computeIfAbsent(key, k -> stripe.get() == seqBefore ? wrapNull(rawValue) : null);
 	}
 
 	/**
@@ -226,7 +237,7 @@ public class SimpleCacheManager {
 	}
 
 	/**
-	 * 按 List 语义批量加载器的同步批量获取（自动跳过空键、去重缺失键并结合变更版本戳防旧读覆盖新写或复活已删除键）。
+	 * 按 List 语义批量加载器的同步批量获取（自动跳过空键、去重缺失键并结合分片变更版本戳防旧读覆盖新写或复活已删除键）。
 	 *
 	 * @param type 缓存类型
 	 * @param keys 键列表
@@ -247,7 +258,7 @@ public class SimpleCacheManager {
 		AsyncUtils.checkEventLoop();
 
 		Cache<String, Object> cache = syncCaches.get(type);
-		AtomicLong mutationSeq = mutationSeqs.get(type);
+		AtomicLong[] stripes = mutationStripes.get(type);
 		Map<String, Object> map = cache.asMap();
 
 		List<T> result = new ArrayList<>(Collections.nCopies(keys.size(), null));
@@ -270,7 +281,10 @@ public class SimpleCacheManager {
 
 		List<String> missingList = new ArrayList<>(missingKeyIndices.keySet());
 		if (bulkLoader != null) {
-			long seqBefore = mutationSeq.get();
+			long[] seqBefore = new long[missingList.size()];
+			for (int i = 0; i < missingList.size(); i++) {
+				seqBefore[i] = stripeFor(stripes, missingList.get(i)).get();
+			}
 			List<T> loaded;
 			try {
 				loaded = bulkLoader.apply(missingList);
@@ -282,7 +296,7 @@ public class SimpleCacheManager {
 			for (int i = 0; i < missingList.size(); i++) {
 				String mk = missingList.get(i);
 				T mv = (loaded != null && i < loaded.size()) ? loaded.get(i) : null;
-				putBulkEntryIfUnchanged(cache, mutationSeq, seqBefore, mk, mv);
+				putBulkEntryIfUnchanged(cache, stripeFor(stripes, mk), seqBefore[i], mk, mv);
 				for (int idx : missingKeyIndices.get(mk)) {
 					result.set(idx, mv);
 				}
@@ -300,7 +314,7 @@ public class SimpleCacheManager {
 	}
 
 	/**
-	 * 按 Map 语义批量加载器的同步批量获取（自动跳过空键、去重缺失键并结合变更版本戳防旧读覆盖新写或复活已删除键）。
+	 * 按 Map 语义批量加载器的同步批量获取（自动跳过空键、去重缺失键并结合分片变更版本戳防旧读覆盖新写或复活已删除键）。
 	 *
 	 * @param type 缓存类型
 	 * @param keys 键列表
@@ -321,7 +335,7 @@ public class SimpleCacheManager {
 		AsyncUtils.checkEventLoop();
 
 		Cache<String, Object> cache = syncCaches.get(type);
-		AtomicLong mutationSeq = mutationSeqs.get(type);
+		AtomicLong[] stripes = mutationStripes.get(type);
 		Map<String, Object> map = cache.asMap();
 
 		List<T> result = new ArrayList<>(Collections.nCopies(keys.size(), null));
@@ -344,7 +358,11 @@ public class SimpleCacheManager {
 
 		Set<String> missing = missingKeyIndices.keySet();
 		if (bulkLoaderSync != null) {
-			long seqBefore = mutationSeq.get();
+			List<String> missingOrder = new ArrayList<>(missing);
+			long[] seqBefore = new long[missingOrder.size()];
+			for (int i = 0; i < missingOrder.size(); i++) {
+				seqBefore[i] = stripeFor(stripes, missingOrder.get(i)).get();
+			}
 			Map<String, T> loaded;
 			try {
 				loaded = bulkLoaderSync.apply(Collections.unmodifiableSet(missing));
@@ -353,9 +371,10 @@ public class SimpleCacheManager {
 						type.getPrefix(), e.getMessage());
 				return result;
 			}
-			for (String mk : missing) {
+			for (int i = 0; i < missingOrder.size(); i++) {
+				String mk = missingOrder.get(i);
 				T mv = loaded != null ? loaded.get(mk) : null;
-				putBulkEntryIfUnchanged(cache, mutationSeq, seqBefore, mk, mv);
+				putBulkEntryIfUnchanged(cache, stripeFor(stripes, mk), seqBefore[i], mk, mv);
 				for (int idx : missingKeyIndices.get(mk)) {
 					result.set(idx, mv);
 				}
@@ -373,7 +392,7 @@ public class SimpleCacheManager {
 	}
 
 	/**
-	 * 使用已注册默认加载器的同步批量获取（自动跳过空键、去重缺失键并结合变更版本戳防旧读覆盖新写或复活已删除键）。
+	 * 使用已注册默认加载器的同步批量获取（自动跳过空键、去重缺失键并结合分片变更版本戳防旧读覆盖新写或复活已删除键）。
 	 *
 	 * @param type 缓存类型
 	 * @param keys 键列表
@@ -389,7 +408,7 @@ public class SimpleCacheManager {
 		AsyncUtils.checkEventLoop();
 
 		Cache<String, Object> cache = syncCaches.get(type);
-		AtomicLong mutationSeq = mutationSeqs.get(type);
+		AtomicLong[] stripes = mutationStripes.get(type);
 		Map<String, Object> map = cache.asMap();
 
 		Function<Set<String>, Map<String, Object>> bulk = bulkLoaders.get(type);
@@ -415,7 +434,11 @@ public class SimpleCacheManager {
 
 		Set<String> missing = missingKeyIndices.keySet();
 		if (bulk != null) {
-			long seqBefore = mutationSeq.get();
+			List<String> missingOrder = new ArrayList<>(missing);
+			long[] seqBefore = new long[missingOrder.size()];
+			for (int i = 0; i < missingOrder.size(); i++) {
+				seqBefore[i] = stripeFor(stripes, missingOrder.get(i)).get();
+			}
 			Map<String, Object> loaded;
 			try {
 				loaded = bulk.apply(Collections.unmodifiableSet(missing));
@@ -424,9 +447,10 @@ public class SimpleCacheManager {
 						type.getPrefix(), e.getMessage());
 				return result;
 			}
-			for (String mk : missing) {
+			for (int i = 0; i < missingOrder.size(); i++) {
+				String mk = missingOrder.get(i);
 				Object mv = loaded != null ? loaded.get(mk) : null;
-				putBulkEntryIfUnchanged(cache, mutationSeq, seqBefore, mk, mv);
+				putBulkEntryIfUnchanged(cache, stripeFor(stripes, mk), seqBefore[i], mk, mv);
 				for (int idx : missingKeyIndices.get(mk)) {
 					result.set(idx, (T) mv);
 				}
@@ -445,7 +469,7 @@ public class SimpleCacheManager {
 	}
 
 	/**
-	 * 同步写入本地缓存，若后端为 REDIS 则同步写回 Redis；在键临界区内递增版本戳防止并发批量回源旧值回滚。
+	 * 同步写入本地缓存，若后端为 REDIS 则同步写回 Redis（远端写入失败时立即失效本地旧值防止脏缓存）；在键临界区内递增对应分片版本戳防止并发批量回源旧值回滚。
 	 *
 	 * @param type 缓存类型
 	 * @param key 缓存键
@@ -457,18 +481,26 @@ public class SimpleCacheManager {
 		Objects.requireNonNull(key);
 		if (type.getBackend() == CacheBackend.REDIS) {
 			AsyncUtils.checkEventLoop();
-			RedisUtil.set(key, value);
+			if (RedisUtil.getRedis() != null) {
+				try {
+					RedisUtil.set(key, value);
+				} catch (Exception e) {
+					evict(type, key);
+					log.warn("put to Redis failed for type={}, key={}", type.getPrefix(), key, e);
+					return;
+				}
+			}
 		}
-		AtomicLong mutationSeq = mutationSeqs.get(type);
-		mutationSeq.incrementAndGet();
+		AtomicLong stripe = stripeFor(mutationStripes.get(type), key);
+		stripe.incrementAndGet();
 		syncCaches.get(type).asMap().compute(key, (k, existing) -> {
-			mutationSeq.incrementAndGet();
+			stripe.incrementAndGet();
 			return wrapNull(value);
 		});
 	}
 
 	/**
-	 * 失效本地单个缓存键；在键临界区内递增版本戳防止并发批量回源复活已删除键。
+	 * 失效本地单个缓存键；在键临界区内递增对应分片版本戳防止并发批量回源复活已删除键。
 	 *
 	 * @param type 缓存类型
 	 * @param key 缓存键
@@ -478,24 +510,28 @@ public class SimpleCacheManager {
 		if (key == null) {
 			return;
 		}
-		AtomicLong mutationSeq = mutationSeqs.get(type);
-		mutationSeq.incrementAndGet();
+		AtomicLong stripe = stripeFor(mutationStripes.get(type), key);
+		stripe.incrementAndGet();
 		syncCaches.get(type).asMap().compute(key, (k, existing) -> {
-			mutationSeq.incrementAndGet();
+			stripe.incrementAndGet();
 			return null;
 		});
 	}
 
 	/**
-	 * 失效指定类型的全部本地缓存。
+	 * 失效指定类型的全部本地缓存（递增全部分片版本戳，阻断在途批量回源回填）。
 	 *
 	 * @param type 缓存类型
 	 */
 	public void evictByType(CacheDataType type) {
-		AtomicLong mutationSeq = mutationSeqs.get(type);
-		mutationSeq.incrementAndGet();
+		AtomicLong[] stripes = mutationStripes.get(type);
+		for (AtomicLong stripe : stripes) {
+			stripe.incrementAndGet();
+		}
 		syncCaches.get(type).invalidateAll();
-		mutationSeq.incrementAndGet();
+		for (AtomicLong stripe : stripes) {
+			stripe.incrementAndGet();
+		}
 		log.info("Evicted all cache entries for type={}", type.getPrefix());
 	}
 
@@ -570,13 +606,13 @@ public class SimpleCacheManager {
 		}
 		AsyncUtils.checkEventLoop();
 		try {
-			boolean deleted = RedisUtil.delete(key);
-			evict(type, key);
+			boolean deleted = RedisUtil.getRedis() != null && RedisUtil.delete(key);
 			return deleted;
 		} catch (Exception e) {
 			log.warn("deleteRemote failed type={}, key={}", type.getPrefix(), key, e);
-			evict(type, key);
 			return false;
+		} finally {
+			evict(type, key);
 		}
 	}
 

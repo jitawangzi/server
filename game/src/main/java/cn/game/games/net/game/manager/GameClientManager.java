@@ -132,6 +132,11 @@ public class GameClientManager {
 		long playerId = gameClient.getPlayerId();
 		log.info("GameClient[{}]start client-requested logout", gameClient.toDetailString());
 		Player player = PlayerManager.getInstance().getPlayer(playerId);
+		if (player != null && player.getGameClient() != null && player.getGameClient() != gameClient) {
+			log.info("Skip stale client-requested logout: playerId={} already rebound to newer GameClient", playerId);
+			detachGameClient(gameClient, LogoutType.ClientRequest);
+			return Future.succeededFuture();
+		}
 		if (player != null) {
 			player.setIslogouting(true);
 		}
@@ -154,6 +159,13 @@ public class GameClientManager {
 		long playerId = gameClient.getPlayerId();
 		log.info("GameClient[{}]start logout", gameClient.toDetailString());
 		Player player = PlayerManager.getInstance().getPlayer(playerId);
+		if (player != null && player.getGameClient() != null && player.getGameClient() != gameClient) {
+			log.info("Skip stale GameClient logout (type={}): playerId={} already rebound to newer GameClient",
+					logoutType, playerId);
+			detachGameClient(gameClient, logoutType);
+			gameClient.close();
+			return Future.succeededFuture();
+		}
 		if (player != null) {
 			player.setIslogouting(true);
 		}
@@ -260,8 +272,10 @@ public class GameClientManager {
 		Promise<Void> allDone = Promise.promise();
 
 		for (long pid : snapshot) {
+			boolean acquired = false;
 			try {
 				semaphore.acquire();
+				acquired = true;
 
 				Future<?> f = PlayerHelper.submitRecovery(
 						pid,
@@ -293,7 +307,12 @@ public class GameClientManager {
 					}
 				});
 			} catch (Throwable t) {
-				semaphore.release();
+				if (acquired) {
+					semaphore.release();
+				}
+				if (t instanceof InterruptedException) {
+					Thread.currentThread().interrupt();
+				}
 
 				int done = finished.incrementAndGet();
 				failed.incrementAndGet();
