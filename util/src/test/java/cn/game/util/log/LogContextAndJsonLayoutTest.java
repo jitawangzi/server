@@ -1064,7 +1064,7 @@ public class LogContextAndJsonLayoutTest {
 		// 3. 通用 Auth scheme 兜底
 		Assertions.assertEquals("Authorization: ***", LogContext.maskSensitiveText("Authorization: CustomScheme MY_SECRET_TOKEN"));
 		Assertions.assertEquals("Authorization: MAC ***", LogContext.maskSensitiveText("Authorization: MAC abc123def456"));
-		Assertions.assertEquals("Authorization: ***", LogContext.maskSensitiveText("Authorization: HOBA a1b2c3d4e5f6=="));
+		Assertions.assertEquals("Authorization: HOBA ***", LogContext.maskSensitiveText("Authorization: HOBA a1b2c3d4e5f6=="));
 		Assertions.assertEquals("Authorization: ***", LogContext.maskSensitiveText("Authorization: CustomScheme dXNlcjpwYXNz=="));
 		Assertions.assertEquals("Authorization: *** ok=1", LogContext.maskSensitiveText("Authorization: CustomScheme dXNlcjpwYXNz= ok=1"));
 		Assertions.assertEquals("Authorization: Bearer ***", LogContext.maskSensitiveText("Authorization: Bearer mySecretToken123"));
@@ -1855,5 +1855,44 @@ public class LogContextAndJsonLayoutTest {
 				LogContext.maskSensitiveText("Authorization: Bearer SUPERSECRET987654, Digest username=\"u\", response=\"SECRET2\", playerId=10086"));
 		Assertions.assertEquals("Authorization: Bearer ***, playerId=10086",
 				LogContext.maskSensitiveText("Authorization: Bearer SUPERSECRET987654, playerId=10086"));
+	}
+
+	@Test
+	public void testRound49UnicodeAtPrefilterSanitizeUrlAndAuthChallenges() {
+		// P1-1: \\u0040 / \\\\u0040 预过滤、maskSensitiveText 与 sanitizeUrlForLog
+		Assertions.assertTrue(LogContext.mayContainSensitiveData("https://admin:s3cr3t99\\u0040example.com"));
+		Assertions.assertTrue(LogContext.mayContainSensitiveData("https://admin:s3cr3t99\\U0040example.com"));
+		Assertions.assertEquals("https://admin:***\\u0040example.com",
+				LogContext.maskSensitiveText("https://admin:s3cr3t99\\u0040example.com"));
+		Assertions.assertEquals("redis://:***\\u0040redis.local:6379",
+				LogContext.maskSensitiveText("redis://:s3cr3t99\\u0040redis.local:6379"));
+		Assertions.assertEquals("https:\\u002f\\u002fadmin:***\\u0040example.com",
+				LogContext.maskSensitiveText("https:\\u002f\\u002fadmin:s3cr3t99\\u0040example.com"));
+		Assertions.assertEquals("https://admin:***\\\\u0040example.com",
+				LogContext.maskSensitiveText("https://admin:s3cr3t99\\\\u0040example.com"));
+		Assertions.assertEquals("https://***\\u0040example.com/api",
+				LogContext.sanitizeUrlForLog("https://admin:s3cr3t99\\u0040example.com/api?token=abc"));
+		Assertions.assertEquals("https://***\\\\u0040example.com/api",
+				LogContext.sanitizeUrlForLog("https://admin:s3cr3t99\\\\u0040example.com/api?token=abc"));
+
+		// P2-2: HOBA / SCRAM-SHA-* 与多 Challenge 自定义 Scheme（防误伤）
+		Assertions.assertEquals("Authorization: ***",
+				LogContext.maskSensitiveText("Authorization: Bearer tok123456, CustomScheme tok999999"));
+		Assertions.assertEquals("Authorization: SCRAM-SHA-256 ***",
+				LogContext.maskSensitiveText("Authorization: SCRAM-SHA-256 sid=abc, data=tok999999"));
+		Assertions.assertEquals("Authorization: SCRAM-SHA-1 ***",
+				LogContext.maskSensitiveText("Authorization: SCRAM-SHA-1 sid=abc, data=tok999999"));
+		Assertions.assertEquals("Authorization: HOBA ***",
+				LogContext.maskSensitiveText("Authorization: HOBA result=\"tok999999\""));
+		Assertions.assertEquals("Authorization: ***",
+				LogContext.maskSensitiveText("Authorization: CustomA tok123456, CustomB tok999999"));
+		Assertions.assertEquals("Authorization: ***",
+				LogContext.maskSensitiveText("Authorization: CustomA tok123456, Bearer tok999999"));
+		Assertions.assertEquals("Authorization: ***, traceId=req123456",
+				LogContext.maskSensitiveText("Authorization: CustomA tok123456, traceId=req123456"));
+		Assertions.assertEquals("Authorization: Bearer ***, userId 10086",
+				LogContext.maskSensitiveText("Authorization: Bearer tok123456, userId 10086"));
+		Assertions.assertEquals("Authorization: SCRAM-SHA-256 ***, playerId=10086",
+				LogContext.maskSensitiveText("Authorization: SCRAM-SHA-256 sid=abc, playerId=10086"));
 	}
 }

@@ -128,11 +128,21 @@ public class SpringContextLoader extends ThreadGroup
 		if (appContextGeneric != null)
 			return;
 		// 严格验收沿用启动时固定的环境，并拒绝动态表达式重新读取实时配置。
-		appContextGeneric = cn.game.util.runtime.FrozenApollo.INSTANCE.newSpringContext();
-		for (String string : xmlContent) {
-			appContextGeneric.load(new ByteArrayResource(string.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+		GenericXmlApplicationContext ctx = cn.game.util.runtime.FrozenApollo.INSTANCE.newSpringContext();
+		try {
+			for (String string : xmlContent) {
+				ctx.load(new ByteArrayResource(string.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+			}
+			ctx.refresh();
+			appContextGeneric = ctx;
+		} catch (Throwable t) {
+			try {
+				ctx.close();
+			} catch (Throwable suppressed) {
+				t.addSuppressed(suppressed);
+			}
+			rethrowInitError(t);
 		}
-		appContextGeneric.refresh();
 		log.info("SPRING INIT COMPLETE. USE XML CONTENT");
 	}
 

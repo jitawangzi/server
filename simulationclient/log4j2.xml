@@ -73,9 +73,6 @@
         <Async name="AsyncWarn">
             <AppenderRef ref="Warn"/>
         </Async>
-        <Async name="AsyncNet">
-            <AppenderRef ref="Net"/>
-        </Async>
     </Appenders>
     <Loggers>
    	 <logger name="cn.game.core.net.socket.handler" level="FATAL"/>

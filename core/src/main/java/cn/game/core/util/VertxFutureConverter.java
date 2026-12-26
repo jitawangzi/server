@@ -71,16 +71,17 @@ public class VertxFutureConverter {
 				handleCompletedFutureRaw(cf, promise);
 				return promise.future();
 			}
-			// 超时控制（记录 timerId，提前完成时取消，避免定时器泄漏）
-			final long timeoutTimerId = VxHolder.vertx != null ? VxHolder.vertx.setTimer(DEFAULT_TIMEOUT_MS, id -> {
+			// 超时控制（局部捕获 vertx 避免停服清零窗口期竞态，提前完成时取消定时器避免泄漏）
+			final io.vertx.core.Vertx vertx = VxHolder.vertx;
+			final long timeoutTimerId = vertx != null ? vertx.setTimer(DEFAULT_TIMEOUT_MS, id -> {
 				try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
 					promise.tryFail(new TimeoutException("Timeout after " + DEFAULT_TIMEOUT_MS + "ms"));
 				}
 			}) : -1L;
 			cf.whenComplete((result, error) -> {
 				try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
-					if (timeoutTimerId >= 0L && VxHolder.vertx != null) {
-						VxHolder.vertx.cancelTimer(timeoutTimerId);
+					if (timeoutTimerId >= 0L && vertx != null) {
+						vertx.cancelTimer(timeoutTimerId);
 					}
 					if (error != null) {
 						promise.tryFail(error);

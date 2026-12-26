@@ -525,8 +525,13 @@ public class GameServer implements GameServerMBean {
 			LoggerType.Stdout.logger.info("start storeAllPlayers on shutdown");
 			// 先同步存储并登出所有玩家（期间 PlayerHelper 会提交离线微信通知，须在关闭 SchedulerService/TaskManager/VxContextRegistry 之前完成）
 			try {
-				long storeBudgetSec = Math.min(Config.shutdownWaitTimeSeconds,
-						Math.max(5L, remainingShutdownSeconds(shutdownDeadlineNs) - 5L));
+				long remSec = remainingShutdownSeconds(shutdownDeadlineNs);
+				if (remSec <= 0L) {
+					LoggerType.Stdout.logger.warn("storeAllPlayers: shared shutdown budget exhausted before store, fallback to 1s best-effort");
+				}
+				long storeBudgetSec = remSec > 5L
+						? Math.min(Config.shutdownWaitTimeSeconds, remSec - 5L)
+						: Math.min(Config.shutdownWaitTimeSeconds, Math.max(1L, remSec));
 				GameClientManager.getInstance().storeAllPlayers(storeBudgetSec);
 			} catch (Throwable e) {
 				LoggerType.Stdout.logger.error("storeAllPlayers fail on shutdown", e);

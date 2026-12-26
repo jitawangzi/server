@@ -196,31 +196,44 @@ public class ServerContext {
 		}
 	}
 
+	private final java.util.concurrent.atomic.AtomicBoolean shuttingDown = new java.util.concurrent.atomic.AtomicBoolean(false);
+
 	public void shutdown() {
-		if (lock != null) {
+		if (!shuttingDown.compareAndSet(false, true)) {
+			return;
+		}
+		RLock currentLock = this.lock;
+		this.lock = null;
+		LeaderLatch currentLeaderLatch = this.leaderLatch;
+		this.leaderLatch = null;
+		ZkCacheRegistry<ZkCacheType> currentZkCacheRegistry = this.zkCacheRegistry;
+		this.zkCacheRegistry = null;
+		Processor currentProcessor = this.processor;
+		this.processor = null;
+		if (currentLock != null) {
 			try {
-				lock.forceUnlock();
+				currentLock.forceUnlock();
 			} catch (Throwable e) {
 				logger().error("serverId lock forceUnlock error", e);
 			}
 		}
-		if (leaderLatch != null) {
+		if (currentLeaderLatch != null) {
 			try {
-				leaderLatch.close();
+				currentLeaderLatch.close();
 			} catch (Throwable e) {
 				logger().error("leaderLatch close error", e);
 			}
 		}
-		if (zkCacheRegistry != null) {
+		if (currentZkCacheRegistry != null) {
 			try {
-				zkCacheRegistry.close();
+				currentZkCacheRegistry.close();
 			} catch (Throwable e) {
 				logger().error("zkCacheRegistry close error", e);
 			}
 		}
-		if (processor != null) {
+		if (currentProcessor != null) {
 			try {
-				processor.close();
+				currentProcessor.close();
 			} catch (Throwable e) {
 				logger().error("processor close error", e);
 			}

@@ -68,6 +68,14 @@ public class VxContextRegistry {
 	}
 
 	/**
+	 * 获取已注册 EventLoop Context 数组的只读快照（未初始化时返回 {@code null}）。
+	 */
+	public Context[] getContextsSnapshot() {
+		Context[] snapshot = this.contexts;
+		return snapshot != null ? snapshot.clone() : null;
+	}
+
+	/**
 	 * 根据对象id，获取它应该对应的 context
 	 */
 	public Context getContext(long objectId) {
