@@ -85,7 +85,7 @@
             <AppenderRef ref="Console"/>
             <AppenderRef ref="AsyncStdout"/>
             <AppenderRef ref="AsyncError"/>
-            <AppenderRef ref="AsyncWarn" additivity="false"/>
+            <AppenderRef ref="AsyncWarn"/>
         </Root>
         <AsyncLogger name="Net" level="info" includeLocation="false" additivity="true">
             <AppenderRef ref="Net"/>

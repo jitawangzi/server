@@ -341,13 +341,15 @@ public class WeChatCustomerServiceReq implements BaseVertxHandler {
             HttpHelp.postJSonUrl( sendUrl,   paramMap,
                     result -> {
                         try (LogContext.Scope s = logSnap.attach()) {
-                            String safeResult = LogContext.maskSensitiveText(result);
-                            log.info("sendCustomer,result: {}", safeResult);
-                            if (JsonUtil.parserJson(result).get("errcode").getAsInt() != 0) {
-                                log.error("发送客服消息失败！result:{}", safeResult);
+                            try {
+                                String safeResult = LogContext.maskSensitiveText(result);
+                                log.info("sendCustomer,result: {}", safeResult);
+                                if (JsonUtil.parserJson(result).get("errcode").getAsInt() != 0) {
+                                    log.error("发送客服消息失败！result:{}", safeResult);
+                                }
+                            } catch (Exception e) {
+                                log.error("sendCustomer parse response error: {}", LogContext.maskSensitiveText(e.getMessage()));
                             }
-                        } catch (Exception e) {
-                            log.error("sendCustomer parse response error: {}", LogContext.maskSensitiveText(e.getMessage()));
                         }
                     },
                      e -> {

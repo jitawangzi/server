@@ -157,7 +157,9 @@ public class ServerHandler extends GameBaseHandler {
 		req.getPlayerIdList().forEach(pid ->{
 			Player player = PlayerManager.getInstance().getPlayer(pid);
 			if (player == null) {
-				log.error("guildMsgNotify player is null");
+				try (LogContext.Scope logScope = logSnap.attachForEntity(pid)) {
+					log.error("guildMsgNotify player is null: pid={}, msgId={}", pid, msgId);
+				}
 				return;
 			}
             submitPlayerMutation(player, () -> {
@@ -257,32 +259,34 @@ public class ServerHandler extends GameBaseHandler {
 				}
 			});
 		} else if (opType == 2) {
-			try {
-				ProcessBuilder pb = new ProcessBuilder("/bin/sh", "/server/bin/restart_background.sh");
-				pb.directory(new File("/server/bin/"));
-				pb.redirectErrorStream(true);
-				Process process = pb.start();
-				// 先消费完合并后的 stdout/stderr，避免子进程写满管道缓冲导致 waitFor 死锁
-				try (BufferedReader reader = new BufferedReader(
-						new InputStreamReader(process.getInputStream(), java.nio.charset.StandardCharsets.UTF_8))) {
-					String line;
-					while ((line = reader.readLine()) != null) {
-						log.info(line);
+			final cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
+			Thread.ofVirtual().name("game-op-restart").start(() -> {
+				try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
+					ProcessBuilder pb = new ProcessBuilder("/bin/sh", "/server/bin/restart_background.sh");
+					pb.directory(new File("/server/bin/"));
+					pb.redirectErrorStream(true);
+					Process process = pb.start();
+					// 先消费完合并后的 stdout/stderr，避免子进程写满管道缓冲导致 waitFor 死锁
+					try (BufferedReader reader = new BufferedReader(
+							new InputStreamReader(process.getInputStream(), java.nio.charset.StandardCharsets.UTF_8))) {
+						String line;
+						while ((line = reader.readLine()) != null) {
+							log.info("{}", cn.game.util.log.LogContext.maskSensitiveText(line));
+						}
 					}
+					if (process.waitFor(60, java.util.concurrent.TimeUnit.SECONDS)) {
+						log.info("restart.sh exitCode: {}", process.exitValue());
+					} else {
+						process.destroyForcibly();
+						log.warn("restart.sh timed out after 60s and was destroyed");
+					}
+				} catch (IOException | InterruptedException e) {
+					if (e instanceof InterruptedException) {
+						Thread.currentThread().interrupt();
+					}
+					log.error("execute restart.sh failed: {}", cn.game.util.log.LogContext.formatMaskedThrowable(e));
 				}
-				if (process.waitFor(60, java.util.concurrent.TimeUnit.SECONDS)) {
-					log.info("restart.sh exitCode: {}", process.exitValue());
-				} else {
-					process.destroyForcibly();
-					log.warn("restart.sh timed out after 60s and was destroyed");
-				}
-
-			} catch (IOException | InterruptedException e) {
-				if (e instanceof InterruptedException) {
-					Thread.currentThread().interrupt();
-				}
-				log.error("execute restart.sh failed", e);
-			}
+			});
 		}
 	}
 

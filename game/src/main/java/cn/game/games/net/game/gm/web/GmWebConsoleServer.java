@@ -257,8 +257,9 @@ public class GmWebConsoleServer {
 		});
 
 		// 安全与鉴权拦截器（注意：/gm-console/ops-panels/:patchId/:panelId 独立挂载于 handleAuth 之外，通过一次性 ticket 鉴权）
-		router.route("/gm-console/api/*").handler(this::handleAuth);
-		router.route("/gm-console/panels/*").handler(this::handleAuth);
+		// BodyHandler 异步读取请求体恢复后会脱离首层中间件的 try-with-resources，此处重新挂载 MDC 并覆盖后续同步路由与审计日志
+		router.route("/gm-console/api/*").handler(wrapWithLogContext(this::handleAuth));
+		router.route("/gm-console/panels/*").handler(wrapWithLogContext(this::handleAuth));
 
 		// 1. GET /gm-console/api/bootstrap
 		router.get("/gm-console/api/bootstrap").handler(ctx -> {
@@ -3113,6 +3114,29 @@ public class GmWebConsoleServer {
 		}
 		String masked = cn.game.util.log.LogContext.maskSensitiveText(sb.toString());
 		return cn.game.util.log.LogContext.truncateSafely(masked, 256, "...", true);
+	}
+
+	private static Handler<RoutingContext> wrapWithLogContext(Handler<RoutingContext> delegate) {
+		return ctx -> {
+			String traceId = ctx.get("traceId");
+			String safePath = ctx.get("safePath");
+			if (traceId == null || traceId.isEmpty()) {
+				String rawTrace = ctx.request().getHeader(cn.game.util.log.LogContext.HDR_TRACE_ID);
+				String trimmedTrace = rawTrace != null ? rawTrace.trim() : "";
+				traceId = trimmedTrace.matches("^[A-Za-z0-9_-]{1,64}$") ? trimmedTrace : cn.game.util.log.LogContext.newTraceId();
+				ctx.put("traceId", traceId);
+			}
+			if (safePath == null) {
+				safePath = sanitizeForLog(ctx.request().path());
+				ctx.put("safePath", safePath);
+			}
+			String msgName = ctx.request().method() + " " + safePath;
+			String serverId = ServerContext.getInstance().getServerId();
+			try (cn.game.util.log.LogContext.Scope logScope = cn.game.util.log.LogContext.replace(
+					null, null, serverId, traceId, null, msgName)) {
+				delegate.handle(ctx);
+			}
+		};
 	}
 
 	private static <T> io.vertx.core.Future<T> executeBlockingWithLogContext(

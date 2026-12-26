@@ -1834,4 +1834,26 @@ public class LogContextAndJsonLayoutTest {
 		Assertions.assertEquals("jwt_***",
 				LogContext.maskSensitiveText("jwt_eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N"));
 	}
+
+	@Test
+	public void testRound48UnclosedInnerArrayAndMultiChallengeAuth() {
+		// P1-1: 外层未闭合但末尾元素为已闭合内层数组或尾逗号
+		Assertions.assertEquals("tokens=[***", LogContext.maskSensitiveText("tokens=[[\"SECRET987654\"]"));
+		Assertions.assertEquals("tokens=[***", LogContext.maskSensitiveText("tokens=[[\"a\",\"SECRET987654\"]"));
+		Assertions.assertEquals("tokens=[***", LogContext.maskSensitiveText("tokens=[[\"a\"],[\"SECRET987654\"]"));
+		Assertions.assertEquals("tokens=[***", LogContext.maskSensitiveText("tokens=[[\"a\",\"SECRET987654\"],"));
+		Assertions.assertEquals("{\"tokens\":[***", LogContext.maskSensitiveText("{\"tokens\":[[\"a\",\"SECRET987654\"]}"));
+		Assertions.assertEquals("authorization=[***",
+				LogContext.maskSensitiveText("authorization=[[\"Bearer SECRET987654\"],[\"Basic OTHER\"]"));
+		Assertions.assertEquals("tokens=[***], playerId=10086",
+				LogContext.maskSensitiveText("tokens=[[\"a\"]], playerId=10086"));
+
+		// P2-3: Authorization 头内逗号分隔多 challenge 凭据且保留非 scheme 业务字段
+		Assertions.assertEquals("Authorization: ***",
+				LogContext.maskSensitiveText("Authorization: Bearer SUPERSECRET987654, Basic OTHERSECRET12345"));
+		Assertions.assertEquals("Authorization: ***, playerId=10086",
+				LogContext.maskSensitiveText("Authorization: Bearer SUPERSECRET987654, Digest username=\"u\", response=\"SECRET2\", playerId=10086"));
+		Assertions.assertEquals("Authorization: Bearer ***, playerId=10086",
+				LogContext.maskSensitiveText("Authorization: Bearer SUPERSECRET987654, playerId=10086"));
+	}
 }
