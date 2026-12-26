@@ -1428,12 +1428,18 @@ public class PlayerHelper {
 	public static Future<Player> loadPlayerFromDb(long playerId) {
 
 		return getPlayerDistributedLock(playerId).compose(rr -> {
-			return DAO.<PlayerData>execute(PlayerDataMapper.class, MapperConstant.selectByPrimaryKey, playerId).compose(r -> {
-				if (r == null) {
-					return Future.failedFuture(ErrorMsgEnum.player_not_exist.getId() + "");
-				}
-				return loadPlayerFromDb(r);
-			});
+			return DAO.<PlayerData>execute(PlayerDataMapper.class, MapperConstant.selectByPrimaryKey, playerId)
+					.recover(err -> {
+						deletePlayerServerIdRouteIfOwnedBySelf(playerId);
+						return Future.failedFuture(err);
+					})
+					.compose(r -> {
+						if (r == null) {
+							deletePlayerServerIdRouteIfOwnedBySelf(playerId);
+							return Future.failedFuture(ErrorMsgEnum.player_not_exist.getId() + "");
+						}
+						return loadPlayerFromDb(r);
+					});
 		});
 	}
 
@@ -1584,6 +1590,9 @@ public class PlayerHelper {
 	 */
 	public static void acquirePlayerDistributedLockSync(long playerId) {
 		AsyncUtils.checkEventLoop();
+		if (RedisUtil.getRedis() == null) {
+			return;
+		}
 		if (!ServerContext.getInstance().getRunMode().isProduction()) {
 			RedisUtil.set(CacheType.PLAYER_SERVER_ID.key(playerId), ServerContext.getInstance().getServerId(), 5, TimeUnit.MINUTES);
 			return;
@@ -2233,6 +2242,7 @@ public class PlayerHelper {
 			PlayerHelper.loadPlayerFromDb(playerData).compose(player -> {
 				return modifyPlayerOffline(function, player);
 			}).onFailure(r -> {
+				cleanupFailedOfflineInit(playerData.getPlayerId(), r);
 				log.error("loadAndProcessPlayers error, playerId: {}", playerData.getPlayerId(), r);
 			}).toCompletionStage().toCompletableFuture().join();
 		};
@@ -2251,7 +2261,10 @@ public class PlayerHelper {
 					log.debug("modifyPlayer from db in current server, playerId: {}, serverId: {}",
 							playerId, ServerContext.getInstance().getServerId());
 					return modifyPlayerFinal(function, playerDb, online);
-				}).onFailure(e -> log.error("modifyPlayer error, playerId: {}", playerId, e));
+				}).onFailure(e -> {
+					cleanupFailedOfflineInit(playerId, e);
+					log.error("modifyPlayer error, playerId: {}", playerId, e);
+				});
 			} else {
 				log.debug("modifyPlayer in other server, playerId: {}, serverId: {}", playerId, serverId);
 				Optional<Method> currentMethod = MethodUtil.getCurrentMethod(PlayerHelper.class);
@@ -2280,7 +2293,10 @@ public class PlayerHelper {
 		if (player == null) {
 			return PlayerHelper.loadPlayerFromDb(playerId).compose(playerDb -> {
 				return modifyPlayerFinal(function, playerDb, online);
-			}).onFailure(e -> log.error("modifyPlayer error, playerId: {}", playerId, e));
+			}).onFailure(e -> {
+				cleanupFailedOfflineInit(playerId, e);
+				log.error("modifyPlayer error, playerId: {}", playerId, e);
+			});
 		} else {
 			return modifyPlayerFinal(function, player, online);
 		}
@@ -2303,19 +2319,82 @@ public class PlayerHelper {
 	private static Future<?> modifyPlayerOffline(Function<Player, Boolean> function, Player player) {
 		long playerId = player.getPlayerId();
 		return ServerContext.getInstance().getProcessor().process(playerId, () -> {
-			PlayerWriteGuard.call(player, () -> function.apply(player));
-			// 在该玩家串行虚拟线程邮箱内直接等待主表快照与独立表有序写通道 100% 落盘，随后摘除对象并释放路由锁，彻底消除邮箱外半落盘并发插队窗口
-			AsyncUtils.await(Future.all(PlayerHelper.saveClientCache(playerId), DAO.flushAsync(playerId)));
+			boolean modified;
+			try {
+				modified = Boolean.TRUE.equals(PlayerWriteGuard.call(player, () -> function.apply(player)));
+			} catch (Throwable t) {
+				// 离线回调抛异常且未发生持久化时，清理临时脏标记并安全释放离线桩与本服路由锁；若存在未决保存则 clearPlayer 返回 false 自动保留防覆盖保护
+				PlayerSaveCoordinator.shared().clearUnpersistedOfflineTempDirty(playerId, player);
+				if (PlayerHelper.clearPlayer(player)) {
+					deletePlayerServerIdRouteIfOwnedBySelf(playerId);
+				}
+				throw t;
+			}
+			if (modified) {
+				// 在该玩家串行虚拟线程邮箱内直接等待主表快照与独立表有序写通道 100% 落盘，随后摘除对象并释放路由锁，彻底消除邮箱外半落盘并发插队窗口
+				AsyncUtils.await(Future.all(PlayerHelper.saveClientCache(playerId), DAO.flushAsync(playerId)));
+			} else {
+				// 只读离线扫描回调返回 false，不触发主表全量落盘，仅排空可能存在的独立表异步写并清除 beginMutation 留下的未落盘临时脏标
+				AsyncUtils.await(DAO.flushAsync(playerId));
+				PlayerSaveCoordinator.shared().clearUnpersistedOfflineTempDirty(playerId, player);
+			}
 			if (!PlayerHelper.clearPlayer(player)) {
 				throw new IllegalStateException("玩家保存未决，保留离线对象与路由 playerId=" + playerId);
 			}
-			try {
-				RedisUtil.delete(CacheType.PLAYER_SERVER_ID.key(playerId));
-			} catch (Throwable t) {
-				log.error("CRITICAL: modifyPlayerOffline failed to delete PLAYER_SERVER_ID: playerId={}", playerId, t);
-			}
+			deletePlayerServerIdRouteIfOwnedBySelf(playerId);
 			return Future.succeededFuture();
 		}, result -> result);
+	}
+
+	private static void cleanupFailedOfflineInit(long playerId, Throwable failure) {
+		OfflinePlayerInitializationFailure initFailure = null;
+		Throwable cur = failure;
+		while (cur != null) {
+			if (cur instanceof OfflinePlayerInitializationFailure found) {
+				initFailure = found;
+				break;
+			}
+			cur = cur.getCause();
+		}
+		if (initFailure != null && initFailure.player() != null) {
+			Player failedTemp = initFailure.player();
+			PlayerSaveCoordinator.shared().clearUnpersistedOfflineTempDirty(playerId, failedTemp);
+			if (clearPlayer(failedTemp)) {
+				deletePlayerServerIdRouteIfOwnedBySelf(playerId);
+			}
+		}
+	}
+
+	/**
+	 * 仅当 Redis 中 {@code PLAYER_SERVER_ID} 归属当前节点时才删除，避免误删已迁移至其他节点的在线路由锁。
+	 *
+	 * @param playerId 玩家 ID
+	 */
+	public static void deletePlayerServerIdRouteIfOwnedBySelf(long playerId) {
+		if (playerId <= 0L || RedisUtil.getRedis() == null) {
+			return;
+		}
+		try {
+			String currentServerId = ServerContext.getInstance().getServerId();
+			if (StringUtils.isEmpty(currentServerId)) {
+				return;
+			}
+			String key = CacheType.PLAYER_SERVER_ID.key(playerId);
+			if (AsyncUtils.isEventLoopThread()) {
+				RedisUtil.getRedis().getBucket(key).getAsync().thenAccept(holder -> {
+					if (currentServerId.equals(holder)) {
+						RedisUtil.deleteAsync(key);
+					}
+				});
+				return;
+			}
+			Object holder = RedisUtil.get(key);
+			if (currentServerId.equals(holder)) {
+				RedisUtil.delete(key);
+			}
+		} catch (Throwable t) {
+			log.error("CRITICAL: failed to delete PLAYER_SERVER_ID owned by self: playerId={}", playerId, t);
+		}
 	}
 
 	/**

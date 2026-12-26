@@ -85,6 +85,10 @@ public final class PlayerWriteGuard {
 		if (isInPlayerMailbox(player.getPlayerId())) {
 			return call(player, action);
 		}
+		if (isInOtherPlayerMailbox(player.getPlayerId())) {
+			throw new IllegalStateException("禁止跨玩家邮箱同步阻塞互等: currentEntityId="
+					+ MailboxProcessor.currentEntityId() + ", targetPlayerId=" + player.getPlayerId());
+		}
 		AsyncUtils.checkEventLoop();
 		return AsyncUtils.await(submitValue(player, action));
 	}

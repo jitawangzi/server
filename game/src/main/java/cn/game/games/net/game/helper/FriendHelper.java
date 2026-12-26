@@ -149,7 +149,7 @@ public class FriendHelper {
 			return friendModule.isBlack(friendId);
 		}else {
 
-			Long pid = (Long) DAO.executeSync(FriendMapper.class, "selectBlack",
+			Long pid = (Long) DAO.executeSyncAfterFlush(playerId, FriendMapper.class, "selectBlack",
 					new Object[] { playerId, friendId, Friend.BLACK });
 
 			return pid != null && pid > 0;

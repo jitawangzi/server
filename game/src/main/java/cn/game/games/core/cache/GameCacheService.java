@@ -32,7 +32,8 @@ import cn.game.util.ServerType;
 
 /**
  * 游戏侧同步本地缓存门面：集中注册各 {@link CacheDataType} 的同步回源加载器，
- * 在虚拟线程内直接调用，依赖底层 Caffeine SingleFlight 合并并发未命中回源。
+ * 在虚拟线程内直接调用，依赖底层 Caffeine SingleFlight 合并并发未命中回源；
+ * 后端基础设施瞬态不可用时通过 {@link SimpleCacheManager#transientUnavailable(String)} 跳过负缓存。
  */
 public class GameCacheService {
 	private static final Logger log = LoggerFactory.getLogger(GameCacheService.class);
@@ -46,6 +47,14 @@ public class GameCacheService {
 
 	public static GameCacheService getInstance() {
 		return INSTANCE;
+	}
+
+	private static <T> T loadRedisBucket(String key) {
+		var redisson = RedisUtil.getRedis();
+		if (redisson == null) {
+			throw SimpleCacheManager.transientUnavailable("Redis client unavailable for key=" + key);
+		}
+		return RedisUtil.get(key);
 	}
 
 	private void registerLoaders() {
@@ -70,10 +79,13 @@ public class GameCacheService {
 					return retServerView;
 				}, null);
 
-		cache.registerLoader(CacheDataType.RANKING_DATA, RedisUtil::get, keys -> {
-			var redisson = RedisUtil.getRedis();
-			if (redisson == null || keys == null || keys.isEmpty()) {
+		cache.registerLoader(CacheDataType.RANKING_DATA, GameCacheService::loadRedisBucket, keys -> {
+			if (keys == null || keys.isEmpty()) {
 				return Collections.emptyMap();
+			}
+			var redisson = RedisUtil.getRedis();
+			if (redisson == null) {
+				throw SimpleCacheManager.transientUnavailable("Redis client unavailable for RANKING_DATA bulk load");
 			}
 			RBatch batch = redisson.createBatch();
 			Map<String, RFuture<Object>> rf = new LinkedHashMap<>();
@@ -124,11 +136,11 @@ public class GameCacheService {
 
 	public Object getRankingData(RankType rankingType) {
 		String redisKey = rankingType.Name;
-		return cache.get(CacheDataType.RANKING_DATA, redisKey, RedisUtil::get);
+		return cache.get(CacheDataType.RANKING_DATA, redisKey, GameCacheService::loadRedisBucket);
 	}
 
 	public String getRedisData(String redisKey) {
-		return cache.get(CacheDataType.REDIS_CACHE, redisKey, RedisUtil::get);
+		return cache.get(CacheDataType.REDIS_CACHE, redisKey, GameCacheService::loadRedisBucket);
 	}
 
 	public <T> void putRedisData(String redisKey, T value) {
@@ -147,7 +159,7 @@ public class GameCacheService {
 		return cache.multiGetList(CacheDataType.REDIS_CACHE, redisKeys, keys -> {
 			var redisson = RedisUtil.getRedis();
 			if (redisson == null) {
-				return Collections.emptyList();
+				throw SimpleCacheManager.transientUnavailable("Redis client unavailable for multiGetRedis");
 			}
 			RBatch batch = redisson.createBatch();
 			List<RFuture<Object>> rf = new ArrayList<>(keys.size());
@@ -162,7 +174,7 @@ public class GameCacheService {
 				out.add(v);
 			}
 			return out;
-		}, RedisUtil::get);
+		}, GameCacheService::loadRedisBucket);
 	}
 
 	/**
@@ -198,7 +210,6 @@ public class GameCacheService {
 
 	public void onPlayerLogout(long playerId) {
 		cache.evictAllPlayerCache(playerId);
-		log.info("Player logout -> evict all caches: playerId={}", playerId);
 	}
 
 	public void clearAll() {
@@ -215,7 +226,7 @@ public class GameCacheService {
 		}
 		Set<String> serverSet = ActiveServerListManager.getInstance().getServerSet(ServerType.Cross);
 		if (serverSet.isEmpty()) {
-			return null;
+			throw SimpleCacheManager.transientUnavailable("No active Cross server available for guildSimpleInfo=" + guildId);
 		}
 		GuildServiceInterface guildProxy = ServerHelper.getGuildProxy(guildId);
 		GuildShowInfo info = guildProxy.getGuildShowInfo(guildId);
@@ -231,7 +242,7 @@ public class GameCacheService {
 		}
 		Set<String> serverSet = ActiveServerListManager.getInstance().getServerSet(ServerType.Cross);
 		if (serverSet.isEmpty()) {
-			return null;
+			throw SimpleCacheManager.transientUnavailable("No active Cross server available for guildName=" + guildId);
 		}
 		GuildServiceInterface guildProxy = ServerHelper.getGuildProxy(guildId);
 		return guildProxy.getGuildName(guildId);

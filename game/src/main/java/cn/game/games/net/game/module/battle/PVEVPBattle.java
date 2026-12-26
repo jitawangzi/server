@@ -340,14 +340,24 @@ public class PVEVPBattle extends XiYouBattleHandler {
         }
 
         RankService rankService = RankService.getInstance();
-        List<Long> playerIds = new ArrayList<>(rankIds.size());
-        List<RankEntry> rankEntries = new ArrayList<>(rankIds.size());
-
+        String serverId = player.getServerId();
+        List<java.util.concurrent.CompletableFuture<RankEntry>> entryFutures = new ArrayList<>(rankIds.size());
         for (Integer rankId : rankIds) {
-            if (rankId == null) {
+            if (rankId == null || rankId < 1) {
                 continue;
             }
-            RankEntry entry = rankService.getRankEntryByRank(player.getServerId(), RankType.DaShengLeiTaiSeason, rankId);
+            entryFutures.add(rankService.getRankEntryAsync(serverId, RankType.DaShengLeiTaiSeason, rankId).toCompletableFuture());
+        }
+        if (entryFutures.isEmpty()) {
+            return;
+        }
+        java.util.concurrent.CompletableFuture.allOf(
+                entryFutures.toArray(new java.util.concurrent.CompletableFuture[0])).join();
+
+        List<Long> playerIds = new ArrayList<>(entryFutures.size());
+        List<RankEntry> rankEntries = new ArrayList<>(entryFutures.size());
+        for (java.util.concurrent.CompletableFuture<RankEntry> cf : entryFutures) {
+            RankEntry entry = cf.join();
             if (entry != null && entry.getId() > 0) {
                 playerIds.add(entry.getId());
                 rankEntries.add(entry);

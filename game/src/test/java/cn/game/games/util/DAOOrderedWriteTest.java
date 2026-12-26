@@ -348,6 +348,92 @@ class DAOOrderedWriteTest {
 		}
 	}
 
+	/**
+	 * 验证混合多 {@code ownerId}（含全局 0）批次会按归属 ID 拆分路由至各自有序通道，
+	 * 与前序单行写入严格 FIFO 且对 {@link DAO#flushSync(long)} 可见。
+	 */
+	@Test
+	void mixedOwnerBatchRoutesByOwnerLaneAndStaysVisibleToFlushBarrier() throws Exception {
+		List<String> ownerAOrder = Collections.synchronizedList(new ArrayList<>());
+		CountDownLatch firstStarted = new CountDownLatch(1);
+		CountDownLatch releaseFirst = new CountDownLatch(1);
+
+		DAO.execute(60101L, () -> {
+			firstStarted.countDown();
+			Assertions.assertTrue(releaseFirst.await(5, TimeUnit.SECONDS));
+			ownerAOrder.add("single-insert");
+			return 1;
+		});
+		Assertions.assertTrue(firstStarted.await(5, TimeUnit.SECONDS));
+
+		Mail mA1 = new Mail();
+		mA1.setPlayerId(60101L);
+		Mail mA2 = new Mail();
+		mA2.setPlayerId(60101L);
+		Mail mB1 = new Mail();
+		mB1.setPlayerId(60102L);
+		DbEntity global = new GlobalUnkeyedEntity();
+
+		List<Long> dispatchedOwners = Collections.synchronizedList(new ArrayList<>());
+		Future<Object> batchFuture = DAO.executeBatchByOwner(
+				List.of(mA1, mB1, mA2, global),
+				(ownerId, subList) -> DAO.execute(ownerId, () -> {
+					dispatchedOwners.add(ownerId);
+					if (ownerId == 60101L) {
+						ownerAOrder.add("batch-" + subList.size());
+					}
+					return subList.size();
+				}));
+
+		releaseFirst.countDown();
+		DAO.flushSync(60101L, 5, TimeUnit.SECONDS);
+		Object totalRows = AsyncUtils.await(batchFuture, 5, TimeUnit.SECONDS);
+
+		Assertions.assertEquals(4, totalRows);
+		Assertions.assertEquals(List.of("single-insert", "batch-2"), ownerAOrder,
+				"混合批次中属于同一玩家的实体必须按归属路由并排在同玩家前序写之后");
+		Assertions.assertTrue(dispatchedOwners.containsAll(List.of(60101L, 60102L, 0L)));
+	}
+
+	/**
+	 * 验证 {@link DAO#executeSyncAfterFlush(long, java.util.concurrent.Callable)} 必先排空对应归属通道再读，消除写后直读脏读。
+	 */
+	@Test
+	void executeSyncAfterFlushWaitsForInFlightAsyncWrites() {
+		AtomicInteger persistedState = new AtomicInteger(0);
+		DAO.execute(60201L, () -> {
+			Thread.sleep(30L);
+			persistedState.set(42);
+			return 42;
+		});
+		int observed = DAO.executeSyncAfterFlush(60201L, persistedState::get);
+		Assertions.assertEquals(42, observed, "executeSyncAfterFlush 必须看到同归属通道所有在途异步写结果");
+	}
+
+	/**
+	 * 验证在 {@code dao-lane-<ownerId>} 通道内部误调 {@code flushSync(sameOwnerId)} 或 {@code flushAll} 会立即快速失败，避免自死锁至超时。
+	 */
+	@Test
+	void sameLaneFlushSyncAndFlushAllFailFastInsteadOfSelfDeadlock() {
+		Future<Void> f1 = DAO.execute(60301L, () -> {
+			Assertions.assertThrows(IllegalStateException.class, () -> DAO.flushSync(60301L, 2, TimeUnit.SECONDS));
+			Assertions.assertThrows(IllegalStateException.class, () -> DAO.flushAll(2, TimeUnit.SECONDS));
+			return null;
+		});
+		AsyncUtils.await(f1, 5, TimeUnit.SECONDS);
+	}
+
+	/**
+	 * 验证 {@link cn.game.core.execute.OneToOneMailboxManager} 对 {@code entityId == 0} 的查询与移除直接返回 null/false，不误命中随机匿名池。
+	 */
+	@Test
+	void oneToOneMailboxManagerRejectsEntityZeroGetAndRemove() {
+		cn.game.core.execute.OneToOneMailboxManager manager = new cn.game.core.execute.OneToOneMailboxManager(64);
+		manager.getOrCreateMailbox(0L);
+		Assertions.assertNull(manager.getMailbox(0L));
+		Assertions.assertFalse(manager.removeMailbox(0L));
+	}
+
 	private static final class ReflectedPlayerEntity implements DbEntity {
 		private final Long playerId;
 

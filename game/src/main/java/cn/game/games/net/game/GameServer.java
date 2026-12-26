@@ -510,6 +510,15 @@ public class GameServer implements GameServerMBean {
 			stopWatch.split();
 			LoggerType.Stdout.logger.info("VxContextRegistry shutdown complete, use time {} ms", stopWatch.getSplitTime());
 
+			// 先停止定时任务调度，避免停服存盘与 DAO.flushAll 期间或 Spring 关闭后继续触发新写入
+			try {
+				if (quartzInitializer != null) {
+					quartzInitializer.destroyed();
+				}
+			} catch (Throwable e) {
+				LoggerType.Stdout.logger.error("destroy quartzInitializer fail on shutdown", e);
+			}
+
 			LoggerType.Stdout.logger.info("start storeAllPlayers on shutdown");
 			// 同步存储所有玩家的数据并排空独立表异步写队列
 			GameClientManager.getInstance().storeAllPlayers();
@@ -524,13 +533,6 @@ public class GameServer implements GameServerMBean {
 				SpringContextLoader.close();
 			} catch (Throwable e) {
 				LoggerType.Stdout.logger.error("close SpringContext fail on shutdown", e);
-			}
-			try {
-				if (quartzInitializer != null) {
-					quartzInitializer.destroyed();
-				}
-			} catch (Throwable e) {
-				LoggerType.Stdout.logger.error("destroy quartzInitializer fail on shutdown", e);
 			}
 
 			try {

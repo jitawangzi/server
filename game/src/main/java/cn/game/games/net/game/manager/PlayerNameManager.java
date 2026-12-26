@@ -151,7 +151,8 @@ public class PlayerNameManager {
 	}
 
 	/**
-	 * 同步删除已存在的角色名与映射关系。
+	 * 同步删除已存在的角色名与映射关系：通过单次 {@link RBatch} 管道先删 {@code MAP_PLAYER_NAME_ID} 再删 {@code SET_ALL_NAME}，
+	 * 兼容 Redis Cluster 跨槽且杜绝名称先释放、映射残留导致的脑裂。
 	 *
 	 * @param name 待回收角色名
 	 * @return 被移除的角色 ID（若不存在或异常则返回 0L）
@@ -164,10 +165,11 @@ public class PlayerNameManager {
 		String key = getUsernameKey(name);
 		String keyId = getUsernameIdKey(name);
 		try {
-			RSet<String> set = RedisUtil.getRedis().getSet(key);
-			RMap<String, Long> map = RedisUtil.getRedis().getMap(keyId);
-			set.remove(name);
-			Long removed = map.remove(name);
+			RBatch batch = RedisUtil.getRedis().createBatch();
+			RFuture<Long> mapRemovedFuture = batch.<String, Long>getMap(keyId).removeAsync(name);
+			batch.getSet(key).removeAsync(name);
+			batch.execute();
+			Long removed = mapRemovedFuture.getNow();
 			return removed == null ? 0L : removed;
 		} catch (Exception t) {
 			log.error("removeName error: name={}", name, t);

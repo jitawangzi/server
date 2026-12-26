@@ -693,7 +693,7 @@ public class ServerHandler extends GameBaseHandler {
 		GamePlayerLogoutRequest_7d000101 request = (GamePlayerLogoutRequest_7d000101) message;
 		long playerId = request.getPlayerId();
 		final cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
-        PlayerHelper.submitRecovery(playerId, () -> GameClientManager.getInstance().logout(playerId, LogoutType.ClientRequest))
+        PlayerHelper.submitRecovery(playerId, () -> GameClientManager.getInstance().logout(playerId, LogoutType.LoginOtherServer))
                 .onComplete(result -> {
                     try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
                         client.sendProtocol(result.failed() ? result.cause() : GamePlayerLogoutResponse_7d000102.getDefaultInstance());

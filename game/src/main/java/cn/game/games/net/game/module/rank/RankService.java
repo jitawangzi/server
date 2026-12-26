@@ -600,9 +600,7 @@ public class RankService {
 	}
 
 	public RankEntry getRankEntry(String rankKey, long playerId) {
-		long score = getScore(rankKey, playerId);
-		int rank = getRank(rankKey, playerId);
-		return new RankEntry(rank, playerId, score);
+		return getRankEntryAsync(rankKey, playerId).toCompletableFuture().join();
 	}
 
 	public void removeRank(RankType type) {
@@ -644,9 +642,11 @@ public class RankService {
 			if (serverId == null) {
 				return;
 			}
+			org.redisson.api.RBatch batch = RedisUtil.getRedis().createBatch();
 			for (RankType rankType : RankType.values()) {
-				removeRank(rankType, serverId, playerId);
+				batch.getScoredSortedSet(getKey(serverId, rankType), LongCodec.INSTANCE).removeAsync(playerId);
 			}
+			batch.execute();
 		} catch (Exception e) {
 			log.error("removeRank error playerId={}", playerId, e);
 		}
@@ -707,11 +707,17 @@ public class RankService {
 	}
 
 	public PlayerRank convertToPlayerRankEntry(RankEntry rankEntry) {
+		if (rankEntry == null) {
+			return null;
+		}
 		SimplePlayer simplePlayer = RedisLocalCache.getInstance().get(CacheType.PLAYER_SIMPLE.key(rankEntry.getId()));
 		return new PlayerRank(rankEntry, simplePlayer);
 	}
 
 	public GuildRank convertToGuildRankEntry(RankEntry rankEntry) {
+		if (rankEntry == null) {
+			return null;
+		}
 		SimpleGuild simpleGuild = RedisLocalCache.getInstance().get(CacheType.ZONG_MEN_SIMPLE_DATA.key(rankEntry.getId()));
 		return new GuildRank(rankEntry, simpleGuild);
 	}
@@ -921,60 +927,68 @@ public class RankService {
 	public void reward(String[] serverIds, int... rankIds) {
 		log.info("start rank reward,rankIds[{}]serverIds[{}] server[{}]", rankIds, serverIds, ServerContext.getInstance().getServerId());
 
+		final int pageSize = 100;
 		for (int rankId : rankIds) {
 			List<RankRewardConfig> rewardList = RankRewardManager.instance().getTypeList(rankId);
 			RankConfig rankConfig = RankManager.instance().get(rankId);
 			RankType rankType = RankType.get(rankId);
 			for (String serverId : serverIds) {
-				long start = System.currentTimeMillis();
-				AtomicInteger totalQueryCount = new AtomicInteger();
-				AtomicInteger totalProcessCount = new AtomicInteger();
+				long start = cn.game.util.DateUtil.currentTimeMillis();
+				int totalQueryCount = 0;
+				int totalProcessCount = 0;
 				log.info("exec rank reward,rankId[{}] serverId[{}]", rankId, serverId);
-				OffsetBatchQuery<RankEntry> batchQuery = (offset, limit) -> {
-					// 将offset转换为page，注意offset从0开始，page从1开始
-					int page = (offset / limit) + 1;
-					List<RankEntry> entrys = RankService.getInstance().getPage(serverId, rankType, page, limit);
-					totalQueryCount.addAndGet(entrys.size());
-					return entrys;
-				};
 				StringBuilder rankContent = new StringBuilder();
 				StringBuilder scoreContent = new StringBuilder();
-				BatchQueryUtil.processBatchAsync(batchQuery, rankEntry -> {
-					RankRewardConfig rankStageConfig = BinarySearchUtil.findFirstGreaterThanOrEqual(rewardList, rankEntry.getRank(),
-							r -> r.RewardStage);
-					if (PlayerHelper.isRobot(rankEntry.getId())) {
-						return CompletableFuture.completedFuture(null) ; 
+				try {
+					int page = 1;
+					while (true) {
+						List<RankEntry> entries = RankService.getInstance().getPage(serverId, rankType, page, pageSize);
+						if (entries == null || entries.isEmpty()) {
+							break;
+						}
+						totalQueryCount += entries.size();
+						for (RankEntry rankEntry : entries) {
+							try {
+								if (PlayerHelper.isRobot(rankEntry.getId())) {
+									continue;
+								}
+								RankRewardConfig rankStageConfig = BinarySearchUtil.findFirstGreaterThanOrEqual(
+										rewardList, rankEntry.getRank(), r -> r.RewardStage);
+								rankContent.append(rankEntry.getId()).append(",");
+								scoreContent.append(rankEntry.getScore()).append(",");
+								List<Goods> goods = PlayerHelper.randomReward(rankStageConfig.Reward);
+								if (MailHelper.sendMail(rankEntry.getId(), rankConfig.RewardMailId, goods, false)) {
+									totalProcessCount++;
+								} else {
+									log.error("serverId[{}]rankId[{}] playerId[{}]rank[{}] rank reward mail error",
+											serverId, rankId, rankEntry.getId(), rankEntry.getRank());
+								}
+							} catch (Exception itemErr) {
+								log.error("rank reward item error serverId[{}]rankId[{}] playerId[{}]rank[{}]",
+										serverId, rankId, rankEntry.getId(), rankEntry.getRank(), itemErr);
+							}
+						}
+						page++;
 					}
-					rankContent.append(rankEntry.getId()).append(",");
-					scoreContent.append(rankEntry.getScore()).append(",");
-					List<Goods> goods = PlayerHelper.randomReward(rankStageConfig.Reward);
-					if (MailHelper.sendMail(rankEntry.getId(), rankConfig.RewardMailId, goods, false)) {
-						totalProcessCount.incrementAndGet();
-					} else {
-						log.error("serverId[{}]rankId[{}] playerId[{}]rank[{}] rank reward mail error", serverId, rankId,
-								rankEntry.getId(), rankEntry.getRank());
-					}
-					return CompletableFuture.completedFuture(null);
-				}, true).onFailure(e -> {
-					log.error("processBatchAsync rank reward error serverId[{}]rankId[{}] exception[{}]", serverId, rankId, e);
-				}).onComplete(v -> {
-					if(rankContent.length()>0)
-					{
+				} catch (Exception e) {
+					log.error("rank reward pagination error serverId[{}]rankId[{}]", serverId, rankId, e);
+				} finally {
+					if (rankContent.length() > 0) {
 						rankContent.deleteCharAt(rankContent.length() - 1);
-					}else {
+					} else {
 						rankContent.append("null");
 					}
-					if(scoreContent.length()>0)
-					{
-						scoreContent.deleteCharAt(scoreContent.length() - 1);;
-					}else {
+					if (scoreContent.length() > 0) {
+						scoreContent.deleteCharAt(scoreContent.length() - 1);
+					} else {
 						scoreContent.append("null");
 					}
 					GameLogger.rank(rankType.ID, rankContent.toString(), scoreContent.toString());
-				}).toCompletionStage().toCompletableFuture().join();
+				}
 
-				log.info("serverId[{}]rankId[{}]queryCount[{}]processCount[{}] reward completed, use time[{}] ms", serverId, rankId,
-						totalQueryCount.get(), totalProcessCount.get(), (System.currentTimeMillis() - start));
+				log.info("serverId[{}]rankId[{}]queryCount[{}]processCount[{}] reward completed, use time[{}] ms",
+						serverId, rankId, totalQueryCount, totalProcessCount,
+						(cn.game.util.DateUtil.currentTimeMillis() - start));
 			}
 		}
 

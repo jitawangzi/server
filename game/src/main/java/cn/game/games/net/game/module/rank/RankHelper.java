@@ -2,12 +2,17 @@ package cn.game.games.net.game.module.rank;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import cn.game.core.cache.CacheType;
+import cn.game.core.cache.RedisLocalCache;
 import cn.game.games.cache.entity.Player;
+import cn.game.games.core.SimplePlayer;
+import cn.game.games.net.cross.guild.SimpleGuild;
 import cn.game.protocol.generated.enume.RankType;
 import cn.game.protocol.protobuf.BaseMsg.PlayerRankInfo;
 import cn.game.protocol.protobuf.GuildMsg.GuildRankInfo;
@@ -17,13 +22,13 @@ import cn.game.util.LuaScriptUtil;
 import cn.game.util.LuaScriptUtil.CopyResult;
 
 /**
- * 排行榜协议拼装与复制工具（玩家协议侧统一使用同步虚拟线程接口）。
+ * 排行榜协议拼装与复制工具（玩家协议侧统一使用同步虚拟线程接口，底层并发扇出与批量查询以消除 N+1 串行 RTT）。
  */
 public class RankHelper {
 	private static final Logger LOGGER = LoggerFactory.getLogger(RankHelper.class);
 
 	/**
-	 * 同步查询并组装玩家排行榜页面及自身排名信息。
+	 * 同步查询并组装玩家排行榜页面及自身排名信息（并发获取自身排名与分页列表，并合并单次批量回源玩家简要信息）。
 	 *
 	 * @param player 当前请求玩家
 	 * @param rankType 排行榜类型
@@ -32,19 +37,48 @@ public class RankHelper {
 	 * @return 排行榜协议结构
 	 */
 	public static RankInfo getRankInfo(Player player, RankType rankType, int page, int pageSize) {
-		String rankKey = RankService.getInstance().getKey(player.getServerId(), rankType);
+		RankService rankService = RankService.getInstance();
+		String rankKey = rankService.getKey(player.getServerId(), rankType);
 		long playerId = player.getPlayerId();
 
-		RankEntry myRankEntry = RankService.getInstance().getRankEntry(rankKey, playerId);
-		PlayerRank myPlayerRank = RankService.getInstance().convertToPlayerRankEntry(myRankEntry);
-		List<RankEntry> pageEntries = RankService.getInstance().getPage(rankKey, page, pageSize);
-		List<PlayerRank> playerRanks = RankService.getInstance().convertToPlayerRankEntries(pageEntries);
+		CompletableFuture<RankEntry> myRankFuture = rankService.getRankEntryAsync(rankKey, playerId).toCompletableFuture();
+		CompletableFuture<List<RankEntry>> pageFuture = rankService.getPageAsync(rankKey, page, pageSize).toCompletableFuture();
+		CompletableFuture.allOf(myRankFuture, pageFuture).join();
+
+		RankEntry myRankEntry = myRankFuture.join();
+		List<RankEntry> pageEntries = pageFuture.join();
+
+		List<String> keys = new ArrayList<>((pageEntries != null ? pageEntries.size() : 0) + (myRankEntry != null ? 1 : 0));
+		if (myRankEntry != null) {
+			keys.add(String.valueOf(myRankEntry.getId()));
+		}
+		if (pageEntries != null) {
+			for (RankEntry entry : pageEntries) {
+				keys.add(String.valueOf(entry.getId()));
+			}
+		}
+		List<SimplePlayer> simplePlayers = keys.isEmpty()
+				? List.of()
+				: RedisLocalCache.getInstance().multiGet(CacheType.PLAYER_SIMPLE, keys.toArray(new String[0]));
+
+		int offset = 0;
+		PlayerRank myPlayerRank = null;
+		if (myRankEntry != null) {
+			SimplePlayer mySp = offset < simplePlayers.size() ? simplePlayers.get(offset) : null;
+			myPlayerRank = new PlayerRank(myRankEntry, mySp);
+			offset++;
+		}
 
 		RankInfo.Builder rankInfo = RankInfo.newBuilder();
-		for (PlayerRank playerRank : playerRanks) {
-			rankInfo.addPlayers(toRankInfo(playerRank));
+		if (pageEntries != null) {
+			for (int i = 0; i < pageEntries.size(); i++) {
+				SimplePlayer sp = (offset + i) < simplePlayers.size() ? simplePlayers.get(offset + i) : null;
+				rankInfo.addPlayers(toRankInfo(new PlayerRank(pageEntries.get(i), sp)));
+			}
 		}
-		rankInfo.setMyRankInfo(toMyRankInfo(player, rankType, myPlayerRank));
+		if (myPlayerRank != null) {
+			rankInfo.setMyRankInfo(toMyRankInfo(player, rankType, myPlayerRank));
+		}
 		return rankInfo.build();
 	}
 
@@ -98,7 +132,7 @@ public class RankHelper {
 	}
 
 	/**
-	 * 同步查询并组装公会排行榜页面及所属公会排名信息。
+	 * 同步查询并组装公会排行榜页面及所属公会排名信息（并发获取自身排名与分页列表，并合并单次批量回源公会简要信息）。
 	 *
 	 * @param player 当前请求玩家
 	 * @param page 页码（1-based）
@@ -106,18 +140,45 @@ public class RankHelper {
 	 * @return 公会排行榜协议结构
 	 */
 	public static GuildRankList getGuildRankList(Player player, int page, int pageSize) {
+		RankService rankService = RankService.getInstance();
 		String serverId = player.getServerId();
 		long guildId = player.getGuildId();
 		RankType rankType = RankType.Guild;
 
-		RankEntry myRankEntry = RankService.getInstance().getRankEntry(serverId, rankType, guildId);
-		GuildRank myGuildRank = RankService.getInstance().convertToGuildRankEntry(myRankEntry);
-		List<RankEntry> pageEntries = RankService.getInstance().getPage(serverId, rankType, page, pageSize);
-		List<GuildRank> guildRanks = RankService.getInstance().convertToGuildRankEntries(pageEntries);
+		CompletableFuture<RankEntry> myRankFuture = rankService.getRankEntryAsync(serverId, rankType, guildId).toCompletableFuture();
+		CompletableFuture<List<RankEntry>> pageFuture = rankService.getPageAsync(serverId, rankType, page, pageSize).toCompletableFuture();
+		CompletableFuture.allOf(myRankFuture, pageFuture).join();
+
+		RankEntry myRankEntry = myRankFuture.join();
+		List<RankEntry> pageEntries = pageFuture.join();
+
+		List<String> keys = new ArrayList<>((pageEntries != null ? pageEntries.size() : 0) + (myRankEntry != null ? 1 : 0));
+		if (myRankEntry != null) {
+			keys.add(String.valueOf(myRankEntry.getId()));
+		}
+		if (pageEntries != null) {
+			for (RankEntry entry : pageEntries) {
+				keys.add(String.valueOf(entry.getId()));
+			}
+		}
+		List<SimpleGuild> simpleGuilds = keys.isEmpty()
+				? List.of()
+				: RedisLocalCache.getInstance().multiGet(CacheType.ZONG_MEN_SIMPLE_DATA, keys.toArray(new String[0]));
+
+		int offset = 0;
+		GuildRank myGuildRank = null;
+		if (myRankEntry != null) {
+			SimpleGuild mySg = offset < simpleGuilds.size() ? simpleGuilds.get(offset) : null;
+			myGuildRank = new GuildRank(myRankEntry, mySg);
+			offset++;
+		}
 
 		GuildRankList.Builder rankList = GuildRankList.newBuilder();
-		for (GuildRank guildRank : guildRanks) {
-			rankList.addGuildRanks(toGuildRankInfo(guildRank));
+		if (pageEntries != null) {
+			for (int i = 0; i < pageEntries.size(); i++) {
+				SimpleGuild sg = (offset + i) < simpleGuilds.size() ? simpleGuilds.get(offset + i) : null;
+				rankList.addGuildRanks(toGuildRankInfo(new GuildRank(pageEntries.get(i), sg)));
+			}
 		}
 		if (myGuildRank != null) {
 			rankList.setMyRankInfo(toGuildRankInfo(myGuildRank));

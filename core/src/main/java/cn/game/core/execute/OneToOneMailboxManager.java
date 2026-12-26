@@ -95,11 +95,17 @@ public class OneToOneMailboxManager implements MailboxManager {
 
 	@Override
 	public ActorMailbox getMailbox(long entityId) {
+		if (entityId == 0L) {
+			return null;
+		}
 		return mailboxes.get(mapToMailboxId(entityId));
 	}
 
 	@Override
 	public boolean removeMailbox(long entityId) {
+		if (entityId == 0L) {
+			return false;
+		}
 		long mailboxId = mapToMailboxId(entityId);
 		ActorMailbox mailbox = mailboxes.get(mailboxId);
 		return mailbox != null && removeMailbox(mailbox, -1);

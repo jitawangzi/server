@@ -953,11 +953,13 @@ public class PlayerHandler extends GameBaseHandler {
 		} else {
 			boolean isReallyReconnect = PlayerHelper.reconnect(newGameClient, reconnect, uid, account);
 			if (!isReallyReconnect) {
+				long lockedPlayerId = 0L;
 				try {
 					checkOtherServerSync(uid);
-					PlayerData playerData = loadOrCreatePlayerDataSync(uid, account, newGameClient);
+					PlayerData playerData = loadOrCreatePlayerDataSync(uid, uid, account, newGameClient);
 					if (playerData != null) {
-						cn.game.util.log.LogContext.updatePlayer(playerData.getPlayerId(), account.accountId, playerData.getServerId());
+						lockedPlayerId = playerData.getPlayerId();
+						cn.game.util.log.LogContext.updatePlayer(lockedPlayerId, account.accountId, playerData.getServerId());
 					}
 					Player loadedPlayer = handlePlayerDataSync(playerData, account, newGameClient);
 					PlayerWriteGuard.callInPlayerMailbox(loadedPlayer, () -> {
@@ -969,7 +971,7 @@ public class PlayerHandler extends GameBaseHandler {
 						return null;
 					});
 				} catch (Throwable t) {
-					handleLoginFailure(t, 0, newGameClient, passportSessionId);
+					handleLoginFailure(t, 0, newGameClient, passportSessionId, lockedPlayerId);
 				}
 			}
 		}
@@ -1000,6 +1002,7 @@ public class PlayerHandler extends GameBaseHandler {
 		LoginPlayerUidResponse_7d000019 uidResponse = AsyncUtils.await(getPlayerUid(passportSessionId));
 		long userId = uidResponse.getUid();
 
+		long lockedPlayerId = 0L;
 		try {
 			newGameClient.setSessionId(passportSessionId);
 			if (reconnect) {
@@ -1011,9 +1014,10 @@ public class PlayerHandler extends GameBaseHandler {
 			boolean isReallyReconnect = PlayerHelper.reconnect(newGameClient, false, playerId, account);
 			if (!isReallyReconnect) {
 				checkOtherServerSync(playerId);
-				PlayerData playerData = loadOrCreatePlayerDataSync(userId, account, newGameClient);
+				PlayerData playerData = loadOrCreatePlayerDataSync(userId, playerId, account, newGameClient);
 				if (playerData != null) {
-					cn.game.util.log.LogContext.updatePlayer(playerData.getPlayerId(), account.accountId, playerData.getServerId());
+					lockedPlayerId = playerData.getPlayerId();
+					cn.game.util.log.LogContext.updatePlayer(lockedPlayerId, account.accountId, playerData.getServerId());
 				}
 				Player loadedPlayer = handlePlayerDataSync(playerData, account, newGameClient);
 				PlayerWriteGuard.callInPlayerMailbox(loadedPlayer, () -> {
@@ -1026,7 +1030,7 @@ public class PlayerHandler extends GameBaseHandler {
 				});
 			}
 		} catch (Throwable e) {
-			handleLoginFailure(e, 0, (GameClient) client, passportSessionId);
+			handleLoginFailure(e, 0, (GameClient) client, passportSessionId, lockedPlayerId);
 		}
 	}
 
@@ -1034,13 +1038,44 @@ public class PlayerHandler extends GameBaseHandler {
 		return VxHolder.requestRemoteServer(ServerType.Login, LoginPlayerUidRequest_7d000018.newBuilder().setPassportSessionId(passportSessionId).build());
 	}
 
-	private PlayerData loadOrCreatePlayerDataSync(long userId, Account account, GameClient client) {
-		PlayerHelper.acquirePlayerDistributedLockSync(userId);
-		PlayerData playerData = DAO.executeSync(PlayerDataMapper.class, "selectByUkUidServerid", userId, account.serverId);
-		if (playerData == null) {
-			return createNewPlayerSync(userId, account, client);
+	private PlayerData loadOrCreatePlayerDataSync(long userId, long hintPlayerId, Account account, GameClient client) {
+		org.redisson.api.RLock accountLoginLock = null;
+		if (RedisUtil.getRedis() != null) {
+			// 账号级短互斥锁：防止同一账号并发创角或双端同时进入加载阶段；finally 立即释放，不污染 PLAYER_SERVER_ID 命名空间
+			accountLoginLock = cn.game.util.LockUtil.tryLockNoWait(30, "lock:player_login:" + userId);
+			if (accountLoginLock == null) {
+				throw new LogicException(ErrorMsgEnum.player_lock.getId());
+			}
 		}
-		return playerData;
+		try {
+			PlayerData playerData = DAO.executeSync(PlayerDataMapper.class, "selectByUkUidServerid", userId, account.serverId);
+			if (playerData == null) {
+				playerData = createNewPlayerSync(userId, account, client);
+			} else if (hintPlayerId <= 0L || hintPlayerId != playerData.getPlayerId()) {
+				// 客户端未携带 playerId（如首次登录/换设备）时，补踢可能驻留在其他节点的在线实例
+				checkOtherServerSync(playerData.getPlayerId());
+			}
+			try {
+				// 统一以真实 playerId 占用 PLAYER_SERVER_ID 路由锁，与 IdCache 续期及登出释放完全对齐
+				PlayerHelper.acquirePlayerDistributedLockSync(playerData.getPlayerId());
+			} catch (Throwable lockErr) {
+				if (playerData.isNew()) {
+					PlayerNameManager.getInstance().removeName(playerData.getName());
+				}
+				throw lockErr;
+			}
+			return playerData;
+		} finally {
+			if (accountLoginLock != null) {
+				try {
+					if (accountLoginLock.isHeldByCurrentThread()) {
+						accountLoginLock.unlock();
+					}
+				} catch (Throwable unlockErr) {
+					log.warn("Failed to release account login lock: userId={}", userId, unlockErr);
+				}
+			}
+		}
 	}
 
 	private PlayerData createNewPlayerSync(long userId, Account account, GameClient client) {
@@ -1075,6 +1110,10 @@ public class PlayerHandler extends GameBaseHandler {
 	}
 
 	private void handleLoginFailure(Throwable throwable, int errorCode, GameClient client, String passportSessionId) {
+		handleLoginFailure(throwable, errorCode, client, passportSessionId, 0L);
+	}
+
+	private void handleLoginFailure(Throwable throwable, int errorCode, GameClient client, String passportSessionId, long lockedPlayerId) {
 
 		log.error("player session {} login error ", cn.game.util.log.LogContext.maskSecret(passportSessionId), throwable);
 		if (errorCode <= 0) {
@@ -1092,14 +1131,29 @@ public class PlayerHandler extends GameBaseHandler {
 		}
 		client.sendProtocol(PlayerLoginResponse_01000002.getDefaultInstance(), errorCode);
 		GameClientManager.getInstance().removeGameClient((GameClient) client, LogoutType.ClientLoginFail);
-		if (client.getPlayerId() > 0) {
-			Player player = PlayerManager.getInstance().getPlayer(client.getPlayerId());
-			if (player != null && player.getGameClient() == client && PlayerHelper.clearPlayer(player)) {
-				PlayerData data = player.getData();
-				if (data != null && data.isNew()) {
-					PlayerNameManager.getInstance().removeName(data.getName());
+		boolean routeLockCanRelease = lockedPlayerId > 0L;
+		long cleanupPlayerId = client.getPlayerId() > 0L ? client.getPlayerId() : lockedPlayerId;
+		if (cleanupPlayerId > 0L) {
+			Player player = PlayerManager.getInstance().getPlayer(cleanupPlayerId);
+			if (player != null) {
+				if (player.getGameClient() == client) {
+					if (PlayerHelper.clearPlayer(player)) {
+						PlayerData data = player.getData();
+						if (data != null && data.isNew()) {
+							PlayerNameManager.getInstance().removeName(data.getName());
+						}
+					} else {
+						// 存在未决保存或脏态保护时保留 PLAYER_SERVER_ID，禁止跨服并发读旧库
+						routeLockCanRelease = false;
+					}
+				} else {
+					// 内存中已有其他有效连接归属该角色，严禁误删其路由锁
+					routeLockCanRelease = false;
 				}
 			}
+		}
+		if (routeLockCanRelease) {
+			PlayerHelper.deletePlayerServerIdRouteIfOwnedBySelf(lockedPlayerId);
 		}
 	}
 
@@ -1116,12 +1170,18 @@ public class PlayerHandler extends GameBaseHandler {
 	}
 
 	protected void logout(NetClient client, Object message) {
+		GameClient gameClient = (GameClient) client;
 		try {
-			AsyncUtils.await(GameClientManager.getInstance().logout((GameClient) client, LogoutType.ClientRequest));
+			AsyncUtils.await(GameClientManager.getInstance().logoutClientRequest(gameClient));
 		} catch (Exception e) {
 			log.error("Player logout persistence failed: playerId={}", client.getPlayerId(), e);
 		} finally {
-			client.sendProtocol(PlayerLogoutResponse_01000004.getDefaultInstance());
+			// 玩家主动退出：等待落盘清理与路由锁释放完成后再发送 01000004 响应并关闭底层连接，避免提前重登撞锁或向已关闭通道写包失败
+			try {
+				client.sendProtocol(PlayerLogoutResponse_01000004.getDefaultInstance());
+			} finally {
+				gameClient.close();
+			}
 		}
 		if (ServerContext.getInstance().getRunMode().isPressure()) {
 			log.warn(" client PlayerLogoutRequest_01000003 : {}", client.getPlayerId());

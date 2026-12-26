@@ -163,8 +163,8 @@ public class TestHelper {
 			}
 			if (!PlayerHelper.clearPlayer(playerDelete)) { throw new IllegalStateException("保存未决或身份变化，禁止删档"); }
 		}
-		// 删除数据库
-		DAO.execute(PlayerDataMapper.class, MapperConstant.deleteByPrimaryKey, deletePlayerId);
+		// 删除数据库（显式按 playerId 路由到对应有序写通道）
+		DAO.execute(deletePlayerId, PlayerDataMapper.class, MapperConstant.deleteByPrimaryKey, deletePlayerId);
 		// 删除login账号
 		VxHolder.requestRemoteServer(ServerType.Login, LoginPlayerDeleteRequest_7d000080.newBuilder().setPlayerId(deletePlayerId).build());
 	}

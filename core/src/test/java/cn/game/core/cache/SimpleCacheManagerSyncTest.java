@@ -243,4 +243,118 @@ class SimpleCacheManagerSyncTest {
 			localCache.invalidate(missKey);
 		}
 	}
+
+	/**
+	 * 验证后端基础设施瞬态不可用时（{@link SimpleCacheManager#transientUnavailable(String)} 或 Redis 未初始化）绝不写入负缓存，
+	 * 恢复后下一次读取必须立即回源拿到真实值。
+	 */
+	@Test
+	void transientUnavailableSkipsNegativeCachingForSingleAndBulkLoads() {
+		SimpleCacheManager manager = SimpleCacheManager.getInstance();
+		String singleKey = "transient-single-" + UUID.randomUUID();
+		String bulkKey = "transient-bulk-" + UUID.randomUUID();
+		String redisKey = "transient-redis-" + UUID.randomUUID();
+		touchedKeys.addAll(List.of(singleKey, bulkKey));
+
+		AtomicInteger singleCalls = new AtomicInteger();
+		String first = manager.get(CacheDataType.GUILD_SIMPLE_INFO, singleKey, k -> {
+			if (singleCalls.incrementAndGet() == 1) {
+				throw SimpleCacheManager.transientUnavailable("cross node empty");
+			}
+			return "recovered-guild";
+		});
+		Assertions.assertNull(first);
+		String second = manager.get(CacheDataType.GUILD_SIMPLE_INFO, singleKey, k -> {
+			singleCalls.incrementAndGet();
+			return "recovered-guild";
+		});
+		Assertions.assertEquals("recovered-guild", second);
+		Assertions.assertEquals(2, singleCalls.get(), "瞬态不可用不得被负缓存，恢复后必须重新回源");
+
+		AtomicInteger bulkCalls = new AtomicInteger();
+		List<String> bulkFirst = manager.multiGetList(CacheDataType.GUILD_SIMPLE_INFO, List.of(bulkKey), missing -> {
+			if (bulkCalls.incrementAndGet() == 1) {
+				throw SimpleCacheManager.transientUnavailable("redis down");
+			}
+			return List.of("recovered-bulk");
+		}, null);
+		Assertions.assertEquals(1, bulkFirst.size());
+		Assertions.assertNull(bulkFirst.get(0));
+		List<String> bulkSecond = manager.multiGetList(CacheDataType.GUILD_SIMPLE_INFO, List.of(bulkKey), missing -> {
+			bulkCalls.incrementAndGet();
+			return List.of("recovered-bulk");
+		}, null);
+		Assertions.assertEquals("recovered-bulk", bulkSecond.get(0));
+		Assertions.assertEquals(2, bulkCalls.get(), "批量瞬态不可用不得负缓存缺失键");
+
+		// 离线单测环境 RedisUtil.getRedis() == null，REDIS_CACHE 默认加载器不得写入 NullValue 负缓存
+		Assertions.assertNull(manager.get(CacheDataType.REDIS_CACHE, redisKey));
+		Assertions.assertNull(manager.getSyncCache(CacheDataType.REDIS_CACHE).getIfPresent(redisKey),
+				"Redis 客户端未就绪时绝不能将 NullValue 写入 REDIS_CACHE 本地缓存");
+	}
+
+	/**
+	 * 验证 {@code multiGet} / {@code multiGetList} 回源期间发生并发 {@code put} 或 {@code evict} 时，
+	 * 旧值不会覆盖新写，也不会复活已删除键。
+	 */
+	@Test
+	void multiGetDoesNotOverwriteConcurrentPutOrResurrectEvictedKey() throws Exception {
+		SimpleCacheManager manager = SimpleCacheManager.getInstance();
+		String putRaceKey = "race-put-" + UUID.randomUUID();
+		String evictRaceKey = "race-evict-" + UUID.randomUUID();
+		touchedKeys.addAll(List.of(putRaceKey, evictRaceKey));
+
+		CountDownLatch loaderEntered = new CountDownLatch(1);
+		CountDownLatch allowLoaderFinish = new CountDownLatch(1);
+
+		CompletableFuture<List<String>> bulkFuture = CompletableFuture.supplyAsync(() -> manager.multiGetList(
+				CacheDataType.GUILD_SIMPLE_INFO,
+				List.of(putRaceKey, evictRaceKey),
+				missing -> {
+					loaderEntered.countDown();
+					try {
+						Assertions.assertTrue(allowLoaderFinish.await(5, TimeUnit.SECONDS));
+					} catch (InterruptedException e) {
+						Thread.currentThread().interrupt();
+						throw new IllegalStateException(e);
+					}
+					return List.of("stale-v1", "stale-deleted");
+				},
+				null));
+
+		Assertions.assertTrue(loaderEntered.await(5, TimeUnit.SECONDS));
+		manager.put(CacheDataType.GUILD_SIMPLE_INFO, putRaceKey, "fresh-v2");
+		manager.evict(CacheDataType.GUILD_SIMPLE_INFO, evictRaceKey);
+		allowLoaderFinish.countDown();
+
+		bulkFuture.get(5, TimeUnit.SECONDS);
+
+		Assertions.assertEquals("fresh-v2",
+				manager.get(CacheDataType.GUILD_SIMPLE_INFO, putRaceKey, k -> "unexpected-reload"),
+				"批量回源旧值绝不能覆盖并发写入的新值");
+		Assertions.assertNull(manager.getSyncCache(CacheDataType.GUILD_SIMPLE_INFO).getIfPresent(evictRaceKey),
+				"批量回源旧值绝不能复活并发 evict 删除的键");
+	}
+
+	/**
+	 * 验证非玩家级缓存类型（{@code playerScoped == false}）在 {@code evictPlayerData}/{@code evictAllPlayerCache} 时直接短路，
+	 * 避免全量克隆 keySet 与误驱逐同 ID 公会缓存。
+	 */
+	@Test
+	void evictPlayerDataShortCircuitsNonPlayerScopedCacheTypes() {
+		SimpleCacheManager manager = SimpleCacheManager.getInstance();
+		long id = 987654321L;
+		String exactKey = String.valueOf(id);
+		String suffixedKey = "guild:" + id;
+		touchedKeys.addAll(List.of(exactKey, suffixedKey));
+
+		manager.put(CacheDataType.GUILD_SIMPLE_INFO, exactKey, "guild-exact");
+		manager.put(CacheDataType.GUILD_SIMPLE_INFO, suffixedKey, "guild-suffixed");
+
+		manager.evictAllPlayerCache(id);
+		manager.evictPlayerData(CacheDataType.GUILD_SIMPLE_INFO, id);
+
+		Assertions.assertEquals("guild-exact", manager.get(CacheDataType.GUILD_SIMPLE_INFO, exactKey, k -> "miss"));
+		Assertions.assertEquals("guild-suffixed", manager.get(CacheDataType.GUILD_SIMPLE_INFO, suffixedKey, k -> "miss"));
+	}
 }

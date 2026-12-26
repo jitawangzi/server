@@ -238,15 +238,44 @@ public class OfflineBattleModule extends BasePlayerModule {
 		return resultList;
 	}
 
+	private static NPCConfig findNpcConfig(long targetId) {
+		if (targetId <= 0L || targetId > Integer.MAX_VALUE) {
+			return null;
+		}
+		return NPCManager.instance().getNullable((int) targetId);
+	}
+
 	void fillSearchTargetScoreList(List<SimplePlayer> resultList, List<Integer> scoreList) {
-		for (SimplePlayer targetPlayer : resultList) {
-			NPCConfig npcConfig = NPCManager.instance().getNullable((int) targetPlayer.getId());
-			if (npcConfig != null) {
-				scoreList.add(npcConfig.Integral);
+		if (resultList == null || resultList.isEmpty()) {
+			return;
+		}
+		RankService rankService = RankService.getInstance();
+		String serverId = player.getServerId();
+		NPCConfig[] npcConfigs = new NPCConfig[resultList.size()];
+		List<java.util.concurrent.CompletableFuture<Long>> scoreFutures = new ArrayList<>();
+		java.util.concurrent.CompletableFuture<Long>[] slotFutures = new java.util.concurrent.CompletableFuture[resultList.size()];
+		for (int i = 0; i < resultList.size(); i++) {
+			SimplePlayer targetPlayer = resultList.get(i);
+			NPCConfig npcConfig = findNpcConfig(targetPlayer.getId());
+			npcConfigs[i] = npcConfig;
+			if (npcConfig == null) {
+				java.util.concurrent.CompletableFuture<Long> cf = rankService
+						.getScoreAsync(serverId, RankType.DaDaoZhengFengDay, targetPlayer.getId())
+						.toCompletableFuture();
+				slotFutures[i] = cf;
+				scoreFutures.add(cf);
+			}
+		}
+		if (!scoreFutures.isEmpty()) {
+			java.util.concurrent.CompletableFuture.allOf(
+					scoreFutures.toArray(new java.util.concurrent.CompletableFuture[0])).join();
+		}
+		for (int i = 0; i < resultList.size(); i++) {
+			if (npcConfigs[i] != null) {
+				scoreList.add(npcConfigs[i].Integral);
 			} else {
-				long targetScore = RankService.getInstance()
-						.getScore(player.getServerId(), RankType.DaDaoZhengFengDay, targetPlayer.getId());
-				scoreList.add((int) targetScore);
+				Long targetScore = slotFutures[i].join();
+				scoreList.add(targetScore == null ? 0 : targetScore.intValue());
 			}
 		}
 	}
@@ -273,38 +302,50 @@ public class OfflineBattleModule extends BasePlayerModule {
 	}
 
 	private Map<Integer, SimplePlayer> getMatchPidMap(int[][] scoreRange, int finalScore) {
-		List<List<Long>> matchList = new ArrayList<>(scoreRange.length);
+		RankService rankService = RankService.getInstance();
+		String serverId = player.getServerId();
+		List<java.util.concurrent.CompletableFuture<Collection<Long>>> futures = new ArrayList<>(scoreRange.length);
 		for (int i = 0; i < scoreRange.length; i++) {
 			int minScore = finalScore * scoreRange[i][0] / 10000;
 			int maxScore = finalScore * scoreRange[i][1] / 10000;
-			Collection<Long> rankPids = RankService.getInstance()
-					.searchRankEntryByScore(player.getServerId(), RankType.DaDaoZhengFengDay, minScore, maxScore, 10);
+			futures.add(rankService
+					.searchRankEntryByScoreAsync(serverId, RankType.DaDaoZhengFengDay, minScore, maxScore, 10)
+					.toCompletableFuture());
+			log.info("getMatchPidMap selfScore:{}, minScore:{}, maxScore:{} scoreRange:[{}:{}]",
+					finalScore, minScore, maxScore, scoreRange[i][0], scoreRange[i][1]);
+		}
+		java.util.concurrent.CompletableFuture.allOf(
+				futures.toArray(new java.util.concurrent.CompletableFuture[0])).join();
+
+		List<List<Long>> matchList = new ArrayList<>(scoreRange.length);
+		for (java.util.concurrent.CompletableFuture<Collection<Long>> cf : futures) {
+			Collection<Long> rankPids = cf.join();
 			List<Long> bucket = new ArrayList<>();
 			if (rankPids != null && !rankPids.isEmpty()) {
 				bucket.addAll(rankPids);
 			}
 			matchList.add(bucket);
-			log.info("getMatchPidMap selfScore:{}, minScore:{}, maxScore:{} scoreRange:[{}:{}]",
-					finalScore, minScore, maxScore, scoreRange[i][0], scoreRange[i][1]);
 		}
 		return processMatchList(matchList);
 	}
 
 	private Map<Integer, SimplePlayer> processMatchList(List<List<Long>> matchList) {
 		List<Long> finalPidList = new ArrayList<>(matchList.size());
+		java.util.Set<Long> pickedPids = new java.util.HashSet<>(matchList.size());
 		for (List<Long> list : matchList) {
-			Optional<Long> findPid = list.stream().filter(pid -> !usedPidList.contains(pid) && pid != playerId).findAny();
-			finalPidList.add(findPid.orElse(0L));
+			Optional<Long> findPid = list.stream()
+					.filter(pid -> !usedPidList.contains(pid) && pid != playerId && !pickedPids.contains(pid))
+					.findAny();
+			long chosen = findPid.orElse(0L);
+			if (chosen > 0L) {
+				pickedPids.add(chosen);
+			}
+			finalPidList.add(chosen);
 		}
 		List<SimplePlayer> loaded = PlayerManager.getInstance().batchGetSimplePlayerListFromRedis(finalPidList);
 		Map<Integer, SimplePlayer> map = new HashMap<>();
 		for (int i = 0; i < loaded.size(); i++) {
-			SimplePlayer simplePlayer = loaded.get(i);
-			if (simplePlayer != null) {
-				map.put(finalPidList.indexOf(simplePlayer.id), simplePlayer);
-			} else {
-				map.put(i, null);
-			}
+			map.put(i, loaded.get(i));
 		}
 		return map;
 	}
@@ -368,7 +409,7 @@ public class OfflineBattleModule extends BasePlayerModule {
 	}
 
 	public SimplePlayer getTargetPlayer(long targetId) {
-		NPCConfig npcConfig = NPCManager.instance().getNullable((int) targetId);
+		NPCConfig npcConfig = findNpcConfig(targetId);
 		if (npcConfig != null) {
 			return null;
 		}
@@ -401,11 +442,10 @@ public class OfflineBattleModule extends BasePlayerModule {
 		int selfAddScore;
 		int targetAddScore;
 		int targetIndex = 4;
-		NPCConfig npcConfig = null;
+		NPCConfig npcConfig = findNpcConfig(targetId);
 		for (int i = 0; i < tempRefreshList.size(); i++) {
 			if (tempRefreshList.get(i).id == targetId) {
 				targetIndex = i;
-				npcConfig = NPCManager.instance().getNullable((int) targetId);
 				break;
 			}
 		}
@@ -419,9 +459,9 @@ public class OfflineBattleModule extends BasePlayerModule {
 		addSeasonRankScore(player.getPlayerId(), player.getServerId(), selfAddScore);
 		double selfScore = addDayRankScore(player.getPlayerId(), player.getServerId(), selfAddScore);
 		double targetScore = 0.0;
-		if (npcConfig == null && inBattlePlayer != null) {
-			targetScore = addDayRankScore(inBattlePlayer.id, player.getServerId(), targetAddScore);
-			addSeasonRankScore(inBattlePlayer.id, player.getServerId(), targetAddScore);
+		if (npcConfig == null && targetId > 0L) {
+			targetScore = addDayRankScore(targetId, player.getServerId(), targetAddScore);
+			addSeasonRankScore(targetId, player.getServerId(), targetAddScore);
 		}
 		res.setSelfScore((int) selfScore);
 		res.setTargetScore((int) targetScore);

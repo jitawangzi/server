@@ -340,7 +340,8 @@ public class FriendHandler extends GameBaseHandler {
 				DAO.execute(playerId, () -> {
 					FriendMapper friendMapper = SpringContextLoader.getContext().getBean(FriendMapper.class);
 					return friendMapper.updateFriendGifted(playerId, friendId, true);
-				});
+				}).onFailure(err -> log.error("FriendHandler gift updateFriendGifted failed: playerId={}, friendId={}",
+						playerId, friendId, err));
 			}
 
 			friend.setGift(true);

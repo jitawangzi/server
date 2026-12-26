@@ -7,11 +7,11 @@ import java.util.Collections;
 import java.util.EnumMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 
 import org.redisson.api.RBatch;
@@ -31,8 +31,8 @@ import cn.game.util.RedisUtil;
 /**
  * 统一的本地缓存管理器（基于 Caffeine 同步 Cache + JDK 25 虚拟线程）。
  * <ul>
- *   <li>每个 {@link CacheDataType} 维护独立的同步 {@link Cache}，单 key 回源通过 {@code cache.get(key, loader)} 天然具备并发合并（SingleFlight）能力；</li>
- *   <li>统一提供同步读取、批量读取、写回与删除接口，彻底移除 {@code AsyncCache} 与 {@code ForkJoinPool.commonPool()} 异步包装；</li>
+ *   <li>每个 {@link CacheDataType} 维护独立的同步 {@link Cache} 与单调写/驱逐版本戳，单 key 回源通过 {@code cache.get(key, loader)} 具备并发合并（SingleFlight），批量回源在写回时结合版本戳与 {@code computeIfAbsent} 杜绝旧读覆盖新写或复活已删除键；</li>
+ *   <li>支持通过 {@link #transientUnavailable(String)} 标记基础设施瞬态不可用（如 Redis 未就绪、Cross 节点空集），直接返回 null 且不写入负缓存；</li>
  *   <li>所有可能触发远端回源或写回的入口均通过 {@link AsyncUtils#checkEventLoop()} 拦截 EventLoop 线程误调。</li>
  * </ul>
  */
@@ -44,6 +44,8 @@ public class SimpleCacheManager {
 
 	/** 每个数据类型对应的 Caffeine 同步缓存。 */
 	private final EnumMap<CacheDataType, Cache<String, Object>> syncCaches = new EnumMap<>(CacheDataType.class);
+	/** 每个数据类型对应的单调变更版本戳，配合键级 compute 防止批量回源旧值覆盖并发写入或复活已驱逐键。 */
+	private final EnumMap<CacheDataType, AtomicLong> mutationSeqs = new EnumMap<>(CacheDataType.class);
 	/** 默认单 key 同步回源加载器。 */
 	private final EnumMap<CacheDataType, Function<String, Object>> loaders = new EnumMap<>(CacheDataType.class);
 	/** 默认批量同步回源加载器。 */
@@ -54,6 +56,28 @@ public class SimpleCacheManager {
 		INSTANCE
 	}
 
+	/**
+	 * 瞬态后端不可用异常（无堆栈开销），供加载器在 Redis/Cross 临时不可用时抛出；
+	 * {@link SimpleCacheManager} 会捕获该异常并返回空结果，同时跳过负缓存写入，防止抖动被放大。
+	 */
+	public static final class TransientLoadException extends RuntimeException {
+		private static final long serialVersionUID = 1L;
+
+		public TransientLoadException(String message) {
+			super(message, null, false, false);
+		}
+	}
+
+	/**
+	 * 构造瞬态不可用异常供回源加载器抛出以跳过负缓存。
+	 *
+	 * @param reason 瞬态不可用原因说明
+	 * @return 无堆栈开销的瞬态异常实例
+	 */
+	public static TransientLoadException transientUnavailable(String reason) {
+		return new TransientLoadException(reason);
+	}
+
 	private SimpleCacheManager() {
 		for (CacheDataType type : CacheDataType.values()) {
 			Cache<String, Object> cache = Caffeine.newBuilder()
@@ -62,6 +86,7 @@ public class SimpleCacheManager {
 					.recordStats()
 					.build();
 			syncCaches.put(type, cache);
+			mutationSeqs.put(type, new AtomicLong());
 		}
 		registerRedisDefaults();
 		log.info("SimpleCacheManager initialized with {} synchronous cache types", CacheDataType.values().length);
@@ -104,7 +129,7 @@ public class SimpleCacheManager {
 		loaders.put(CacheDataType.REDIS_CACHE, key -> {
 			RedissonClient redisson = RedisUtil.getRedis();
 			if (redisson == null) {
-				return null;
+				throw transientUnavailable("Redis client is not initialized for key=" + key);
 			}
 			RBucket<Object> bucket = redisson.getBucket(key);
 			return bucket.get();
@@ -115,7 +140,7 @@ public class SimpleCacheManager {
 			}
 			RedissonClient redisson = RedisUtil.getRedis();
 			if (redisson == null) {
-				return Collections.emptyMap();
+				throw transientUnavailable("Redis client is not initialized for bulk keys=" + keys.size());
 			}
 			RBatch batch = redisson.createBatch();
 			Map<String, RFuture<Object>> rfutures = new LinkedHashMap<>();
@@ -137,7 +162,25 @@ public class SimpleCacheManager {
 
 	@SuppressWarnings("unchecked")
 	private static <T> T unwrapNull(Object v) {
-		return v == NullValue.INSTANCE ? null : (T) v;
+		return (v == null || v == NullValue.INSTANCE) ? null : (T) v;
+	}
+
+	private static <T> Object loadSingleWithTransientGuard(String key, Function<String, T> loader) {
+		try {
+			return wrapNull(loader.apply(key));
+		} catch (TransientLoadException e) {
+			log.debug("Skip negative cache due to transient load failure: key={}, reason={}", key, e.getMessage());
+			return null;
+		}
+	}
+
+	private static void putBulkEntryIfUnchanged(
+			Cache<String, Object> cache,
+			AtomicLong mutationSeq,
+			long seqBefore,
+			String key,
+			Object rawValue) {
+		cache.asMap().computeIfAbsent(key, k -> mutationSeq.get() == seqBefore ? wrapNull(rawValue) : null);
 	}
 
 	/**
@@ -156,7 +199,7 @@ public class SimpleCacheManager {
 		AsyncUtils.checkEventLoop();
 
 		Cache<String, Object> cache = syncCaches.get(type);
-		Object ret = cache.get(key, k -> wrapNull(loader.apply(k)));
+		Object ret = cache.get(key, k -> loadSingleWithTransientGuard(k, loader));
 		return unwrapNull(ret);
 	}
 
@@ -178,12 +221,12 @@ public class SimpleCacheManager {
 			throw new IllegalStateException("No default loader registered for type=" + type.getPrefix());
 		}
 		Cache<String, Object> cache = syncCaches.get(type);
-		Object ret = cache.get(key, k -> wrapNull(loader.apply(k)));
+		Object ret = cache.get(key, k -> loadSingleWithTransientGuard(k, loader));
 		return unwrapNull(ret);
 	}
 
 	/**
-	 * 按 List 语义批量加载器的同步批量获取（自动跳过空键、去重缺失键并直接按原索引回填，消除二次反查竞态）。
+	 * 按 List 语义批量加载器的同步批量获取（自动跳过空键、去重缺失键并结合变更版本戳防旧读覆盖新写或复活已删除键）。
 	 *
 	 * @param type 缓存类型
 	 * @param keys 键列表
@@ -204,6 +247,7 @@ public class SimpleCacheManager {
 		AsyncUtils.checkEventLoop();
 
 		Cache<String, Object> cache = syncCaches.get(type);
+		AtomicLong mutationSeq = mutationSeqs.get(type);
 		Map<String, Object> map = cache.asMap();
 
 		List<T> result = new ArrayList<>(Collections.nCopies(keys.size(), null));
@@ -226,11 +270,19 @@ public class SimpleCacheManager {
 
 		List<String> missingList = new ArrayList<>(missingKeyIndices.keySet());
 		if (bulkLoader != null) {
-			List<T> loaded = bulkLoader.apply(missingList);
+			long seqBefore = mutationSeq.get();
+			List<T> loaded;
+			try {
+				loaded = bulkLoader.apply(missingList);
+			} catch (TransientLoadException e) {
+				log.debug("Skip bulk negative cache due to transient load failure: type={}, reason={}",
+						type.getPrefix(), e.getMessage());
+				return result;
+			}
 			for (int i = 0; i < missingList.size(); i++) {
 				String mk = missingList.get(i);
 				T mv = (loaded != null && i < loaded.size()) ? loaded.get(i) : null;
-				cache.put(mk, wrapNull(mv));
+				putBulkEntryIfUnchanged(cache, mutationSeq, seqBefore, mk, mv);
 				for (int idx : missingKeyIndices.get(mk)) {
 					result.set(idx, mv);
 				}
@@ -238,8 +290,7 @@ public class SimpleCacheManager {
 		} else {
 			Objects.requireNonNull(singleLoader, "singleLoader must not be null when bulkLoader is null");
 			for (String mk : missingList) {
-				T mv = singleLoader.apply(mk);
-				cache.put(mk, wrapNull(mv));
+				T mv = unwrapNull(cache.get(mk, k -> loadSingleWithTransientGuard(k, singleLoader)));
 				for (int idx : missingKeyIndices.get(mk)) {
 					result.set(idx, mv);
 				}
@@ -249,7 +300,7 @@ public class SimpleCacheManager {
 	}
 
 	/**
-	 * 按 Map 语义批量加载器的同步批量获取（自动跳过空键、去重缺失键并按原索引回填）。
+	 * 按 Map 语义批量加载器的同步批量获取（自动跳过空键、去重缺失键并结合变更版本戳防旧读覆盖新写或复活已删除键）。
 	 *
 	 * @param type 缓存类型
 	 * @param keys 键列表
@@ -270,6 +321,7 @@ public class SimpleCacheManager {
 		AsyncUtils.checkEventLoop();
 
 		Cache<String, Object> cache = syncCaches.get(type);
+		AtomicLong mutationSeq = mutationSeqs.get(type);
 		Map<String, Object> map = cache.asMap();
 
 		List<T> result = new ArrayList<>(Collections.nCopies(keys.size(), null));
@@ -292,10 +344,18 @@ public class SimpleCacheManager {
 
 		Set<String> missing = missingKeyIndices.keySet();
 		if (bulkLoaderSync != null) {
-			Map<String, T> loaded = bulkLoaderSync.apply(Collections.unmodifiableSet(missing));
+			long seqBefore = mutationSeq.get();
+			Map<String, T> loaded;
+			try {
+				loaded = bulkLoaderSync.apply(Collections.unmodifiableSet(missing));
+			} catch (TransientLoadException e) {
+				log.debug("Skip bulk negative cache due to transient load failure: type={}, reason={}",
+						type.getPrefix(), e.getMessage());
+				return result;
+			}
 			for (String mk : missing) {
 				T mv = loaded != null ? loaded.get(mk) : null;
-				cache.put(mk, wrapNull(mv));
+				putBulkEntryIfUnchanged(cache, mutationSeq, seqBefore, mk, mv);
 				for (int idx : missingKeyIndices.get(mk)) {
 					result.set(idx, mv);
 				}
@@ -303,8 +363,7 @@ public class SimpleCacheManager {
 		} else {
 			Objects.requireNonNull(singleLoader, "singleLoader must not be null when bulkLoaderSync is null");
 			for (String mk : missing) {
-				T mv = singleLoader.apply(mk);
-				cache.put(mk, wrapNull(mv));
+				T mv = unwrapNull(cache.get(mk, k -> loadSingleWithTransientGuard(k, singleLoader)));
 				for (int idx : missingKeyIndices.get(mk)) {
 					result.set(idx, mv);
 				}
@@ -314,7 +373,7 @@ public class SimpleCacheManager {
 	}
 
 	/**
-	 * 使用已注册默认加载器的同步批量获取（自动跳过空键、去重缺失键并按原索引回填）。
+	 * 使用已注册默认加载器的同步批量获取（自动跳过空键、去重缺失键并结合变更版本戳防旧读覆盖新写或复活已删除键）。
 	 *
 	 * @param type 缓存类型
 	 * @param keys 键列表
@@ -330,6 +389,7 @@ public class SimpleCacheManager {
 		AsyncUtils.checkEventLoop();
 
 		Cache<String, Object> cache = syncCaches.get(type);
+		AtomicLong mutationSeq = mutationSeqs.get(type);
 		Map<String, Object> map = cache.asMap();
 
 		Function<Set<String>, Map<String, Object>> bulk = bulkLoaders.get(type);
@@ -355,20 +415,27 @@ public class SimpleCacheManager {
 
 		Set<String> missing = missingKeyIndices.keySet();
 		if (bulk != null) {
-			Map<String, Object> loaded = bulk.apply(Collections.unmodifiableSet(missing));
+			long seqBefore = mutationSeq.get();
+			Map<String, Object> loaded;
+			try {
+				loaded = bulk.apply(Collections.unmodifiableSet(missing));
+			} catch (TransientLoadException e) {
+				log.debug("Skip bulk negative cache due to transient load failure: type={}, reason={}",
+						type.getPrefix(), e.getMessage());
+				return result;
+			}
 			for (String mk : missing) {
 				Object mv = loaded != null ? loaded.get(mk) : null;
-				cache.put(mk, wrapNull(mv));
+				putBulkEntryIfUnchanged(cache, mutationSeq, seqBefore, mk, mv);
 				for (int idx : missingKeyIndices.get(mk)) {
 					result.set(idx, (T) mv);
 				}
 			}
 		} else if (single != null) {
 			for (String mk : missing) {
-				Object mv = single.apply(mk);
-				cache.put(mk, wrapNull(mv));
+				T mv = unwrapNull(cache.get(mk, k -> loadSingleWithTransientGuard(k, single)));
 				for (int idx : missingKeyIndices.get(mk)) {
-					result.set(idx, (T) mv);
+					result.set(idx, mv);
 				}
 			}
 		} else {
@@ -378,7 +445,7 @@ public class SimpleCacheManager {
 	}
 
 	/**
-	 * 同步写入本地缓存，若后端为 REDIS 则同步写回 Redis。
+	 * 同步写入本地缓存，若后端为 REDIS 则同步写回 Redis；在键临界区内递增版本戳防止并发批量回源旧值回滚。
 	 *
 	 * @param type 缓存类型
 	 * @param key 缓存键
@@ -392,17 +459,31 @@ public class SimpleCacheManager {
 			AsyncUtils.checkEventLoop();
 			RedisUtil.set(key, value);
 		}
-		syncCaches.get(type).put(key, wrapNull(value));
+		AtomicLong mutationSeq = mutationSeqs.get(type);
+		mutationSeq.incrementAndGet();
+		syncCaches.get(type).asMap().compute(key, (k, existing) -> {
+			mutationSeq.incrementAndGet();
+			return wrapNull(value);
+		});
 	}
 
 	/**
-	 * 失效本地单个缓存键。
+	 * 失效本地单个缓存键；在键临界区内递增版本戳防止并发批量回源复活已删除键。
 	 *
 	 * @param type 缓存类型
 	 * @param key 缓存键
 	 */
 	public void evict(CacheDataType type, String key) {
-		syncCaches.get(type).invalidate(key);
+		Objects.requireNonNull(type);
+		if (key == null) {
+			return;
+		}
+		AtomicLong mutationSeq = mutationSeqs.get(type);
+		mutationSeq.incrementAndGet();
+		syncCaches.get(type).asMap().compute(key, (k, existing) -> {
+			mutationSeq.incrementAndGet();
+			return null;
+		});
 	}
 
 	/**
@@ -411,24 +492,30 @@ public class SimpleCacheManager {
 	 * @param type 缓存类型
 	 */
 	public void evictByType(CacheDataType type) {
+		AtomicLong mutationSeq = mutationSeqs.get(type);
+		mutationSeq.incrementAndGet();
 		syncCaches.get(type).invalidateAll();
+		mutationSeq.incrementAndGet();
 		log.info("Evicted all cache entries for type={}", type.getPrefix());
 	}
 
 	/**
-	 * 失效与指定玩家相关的本地缓存条目。
+	 * 失效与指定玩家相关的本地缓存条目；非玩家级缓存类型直接短路，避免全量克隆 keySet 与跨业务后缀误驱逐。
 	 *
 	 * @param type 缓存类型
 	 * @param playerId 玩家 ID
 	 */
 	public void evictPlayerData(CacheDataType type, long playerId) {
+		if (type == null || !type.isPlayerScoped()) {
+			return;
+		}
 		String pid = String.valueOf(playerId);
 		Cache<String, Object> cache = syncCaches.get(type);
 		Set<String> keys = new HashSet<>(cache.asMap().keySet());
 		int before = keys.size();
 		for (String k : keys) {
 			if (k.equals(pid) || k.endsWith(":" + pid)) {
-				cache.invalidate(k);
+				evict(type, k);
 			}
 		}
 		int after = cache.asMap().size();
@@ -436,13 +523,15 @@ public class SimpleCacheManager {
 	}
 
 	/**
-	 * 失效指定玩家在所有缓存类型下的本地缓存条目。
+	 * 失效指定玩家在所有玩家级缓存类型下的本地缓存条目。
 	 *
 	 * @param playerId 玩家 ID
 	 */
 	public void evictAllPlayerCache(long playerId) {
 		for (CacheDataType type : CacheDataType.values()) {
-			evictPlayerData(type, playerId);
+			if (type.isPlayerScoped()) {
+				evictPlayerData(type, playerId);
+			}
 		}
 	}
 

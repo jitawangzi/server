@@ -54,21 +54,28 @@ public class OfflineBattleHandler {
 			client.sendProtocol(res, ErrorMsgEnum.da_dao_refresh_is_max.ID);
 			return;
 		}
-		if (module.freeRefreshNum >= GlobalConst.DaDaoFreeCnt1) {
-			if (req.getUseCost()) {
-				int[] cost = GlobalConst.DaDaoPayCnt[module.costRefreshNUm];
-				PlayerHelper.delResources(player, cost[0], cost[1], OpType.DA_DAO_Buy, true);
-				module.costRefreshNUm++;
-			} else {
+		boolean usePaidRefresh = module.freeRefreshNum >= GlobalConst.DaDaoFreeCnt1;
+		int[] paidCost = null;
+		if (usePaidRefresh) {
+			if (!req.getUseCost()) {
 				client.sendProtocol(res, ErrorMsgEnum.da_dao_free_refresh_is_max.ID);
 				return;
 			}
-		} else {
-			module.freeRefreshNum++;
+			paidCost = GlobalConst.DaDaoPayCnt[module.costRefreshNUm];
+			if (!PlayerHelper.isEnough(player, paidCost[0], paidCost[1])) {
+				client.sendProtocol(res, ErrorMsgEnum.resource_not_enough.ID);
+				return;
+			}
 		}
 		List<Integer> scoreList = new ArrayList<>();
 		try {
 			List<SimplePlayer> result = module.searchTargetList(req.getRefreshFlag(), scoreList);
+			if (usePaidRefresh) {
+				PlayerHelper.delResources(player, paidCost[0], paidCost[1], OpType.DA_DAO_Buy, true);
+				module.costRefreshNUm++;
+			} else {
+				module.freeRefreshNum++;
+			}
 			for (SimplePlayer simplePlayer : result) {
 				res.addTargetList(simplePlayer.toSimplePlayerInfo());
 			}
@@ -129,13 +136,13 @@ public class OfflineBattleHandler {
 						res.setTargetLineupInfo(targetLineup.build());
 					});
 				}
+				res.setTargetSecretscriptInfo(targetPlayer.toSecretscriptPbInfo(DungeonTypeEnum.CHAPTER_TYPE_DA_DAO));
 			} catch (Exception e) {
 				log.error("OfflineBattle startBattle build lineup failed: playerId={}, targetId={}",
 						player.getPlayerId(), targetPid, e);
 				module.setInBattlePlayer(null);
 				throw e;
 			}
-			res.setTargetSecretscriptInfo(targetPlayer.toSecretscriptPbInfo(DungeonTypeEnum.CHAPTER_TYPE_DA_DAO));
 		}
 		client.sendProtocol(res);
 	}
@@ -160,10 +167,11 @@ public class OfflineBattleHandler {
 		}
 		long targetPid = Long.parseLong(req.getTargetId());
 		try {
+			// 先完成可能失败的远端 Redis 积分更新，成功后再扣门票、递增挑战次数与派发事件，避免失败白扣资源
+			module.updateScore(req.getWin(), targetPid, res);
 			PlayerHelper.delResources(player, DA_DAO_TICK_ITEM_ID, 1, OpType.DA_DAO_JOIN, true);
 			module.playNum++;
 			player.fireAndHandleEvent(EventTypeEnum.ParticipatePVPStart);
-			module.updateScore(req.getWin(), targetPid, res);
 			if (req.getWin()) {
 				res.addAllRewards(
 						PlayerHelper.addResources(

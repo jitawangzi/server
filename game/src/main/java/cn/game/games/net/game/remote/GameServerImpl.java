@@ -81,6 +81,20 @@ public class GameServerImpl implements GameServerInterface {
 			PlayerWriteGuard.run(online, () -> PlayerHelper.addResources(online, id, value, OpType.GM));
 			return true;
 		}
+		if (PlayerWriteGuard.isInOtherPlayerMailbox(playerId)) {
+			if (online != null) {
+				PlayerWriteGuard.submit(online, () -> PlayerHelper.addResources(online, id, value, OpType.GM))
+						.onFailure(err -> log.warn("跨玩家邮箱异步投递 addResources 失败 playerId={}, id={}, value={}",
+								playerId, id, value, err));
+			} else {
+				PlayerHelper.modifyPlayer(playerId, player -> {
+					PlayerHelper.addResources(player, id, value, OpType.GM);
+					return true;
+				}).onFailure(err -> log.warn("跨玩家邮箱异步离线 addResources 失败 playerId={}, id={}, value={}",
+						playerId, id, value, err));
+			}
+			return true;
+		}
 		AsyncUtils.await(PlayerHelper.modifyPlayer(playerId, player -> {
 			PlayerHelper.addResources(player, id, value, OpType.GM);
 			return true;
@@ -108,6 +122,18 @@ public class GameServerImpl implements GameServerInterface {
 		Player online = PlayerManager.getInstance().getPlayer(playerId);
 		if (online != null && PlayerWriteGuard.isInPlayerMailbox(playerId)) {
 			return PlayerWriteGuard.call(online, () -> mutator.apply(online));
+		}
+		if (PlayerWriteGuard.isInOtherPlayerMailbox(playerId)) {
+			if (online != null) {
+				PlayerWriteGuard.submit(online, () -> mutator.apply(online))
+						.onFailure(err -> log.warn("跨玩家邮箱异步投递 delResources 失败 playerId={}, itemId={}, count={}",
+								playerId, itemId, count, err));
+			} else {
+				PlayerHelper.modifyPlayer(playerId, mutator)
+						.onFailure(err -> log.warn("跨玩家邮箱异步离线 delResources 失败 playerId={}, itemId={}, count={}",
+								playerId, itemId, count, err));
+			}
+			return true;
 		}
 		AsyncUtils.await(PlayerHelper.modifyPlayer(playerId, mutator));
 		return true;
@@ -138,18 +164,18 @@ public class GameServerImpl implements GameServerInterface {
 		if (player != null && player.isOnline() && !player.isIslogouting()) {
 			java.util.concurrent.atomic.AtomicBoolean persisted = new java.util.concurrent.atomic.AtomicBoolean(false);
 			PlayerWriteGuard.runOrSubmitAsync(player, () -> {
-				persisted.set(true);
 				if (PlayerManager.getInstance().getPlayer(receiverId) == player && !player.isIslogouting()) {
 					player.getMailModule().sendOnline(mail, notify);
 				} else {
 					mail.insert();
 				}
+				persisted.set(true);
 			}).onFailure(err -> {
 				if (persisted.compareAndSet(false, true)) {
-					log.warn("在线投递邮件入箱被拒，回退至该玩家有序异步写库通道 receiverId={}, mailId={}", receiverId, mailId, err);
+					log.warn("在线投递邮件入箱被拒或落库前异常，回退至该玩家有序异步写库通道 receiverId={}, mailId={}", receiverId, mailId, err);
 					mail.insert();
 				} else {
-					log.warn("在线投递邮件已完成写库入队，推送阶段发生非致命异常 receiverId={}, mailId={}", receiverId, mailId, err);
+					log.warn("在线投递邮件已完成写库入队，后续阶段发生非致命异常 receiverId={}, mailId={}", receiverId, mailId, err);
 				}
 			});
 			return true;
@@ -185,31 +211,47 @@ public class GameServerImpl implements GameServerInterface {
 
 	@Override
 	public boolean rename(long playerId, String newName) {
-		java.util.function.Function<Player, Boolean> doRename = player -> {
-			String oldName = player.getData().getName();
-			if (!PlayerHelper.checkContextDataSync(player, newName)) {
+		if (PlayerWriteGuard.isInOtherPlayerMailbox(playerId)) {
+			throw new IllegalStateException("禁止在另一玩家邮箱内同步调用 rename: currentEntityId="
+					+ MailboxProcessor.currentEntityId() + ", targetPlayerId=" + playerId);
+		}
+		java.util.function.BiFunction<Player, Boolean, Boolean> doRename = (player, skipContentCheck) -> {
+			if (!skipContentCheck && !PlayerHelper.checkContextDataSync(player, newName)) {
 				throw new LogicException(ErrorMsgEnum.player_name_illegal.ID);
 			}
+			String oldName = player.getData().getName();
 			if (!PlayerNameManager.getInstance().tryCreateUser(newName)) {
 				throw new LogicException(ErrorMsgEnum.player_name_repeat.ID);
 			}
 			try {
 				PlayerNameManager.getInstance().saveName2Id(newName, playerId);
-				PlayerNameManager.getInstance().removeName(oldName);
 				player.getData().setName(newName);
 			} catch (Throwable t) {
+				player.getData().setName(oldName);
 				PlayerNameManager.getInstance().removeName(newName);
 				throw t;
 			}
+			if (oldName != null && !oldName.equals(newName)) {
+				PlayerNameManager.getInstance().removeName(oldName);
+			}
 			PlayerHelper.saveSimplePlayerToRedisSync(player);
+			try {
+				PlayerHelper.updateUserServerSync(player);
+			} catch (Throwable t) {
+				log.warn("rename updateUserServerSync failed: playerId={}, newName={}", playerId, newName, t);
+			}
 			GameSSLogger.getInstance().logrolename(player, newName);
 			return true;
 		};
 		Player online = PlayerManager.getInstance().getPlayer(playerId);
 		if (online != null) {
-			return PlayerWriteGuard.callInPlayerMailbox(online, () -> doRename.apply(online));
+			// 在进入 PlayerWriteGuard 之前执行外部微信内容安全 HTTP 校验，避免持写保护锁跨网络 I/O
+			if (!PlayerHelper.checkContextDataSync(online, newName)) {
+				throw new LogicException(ErrorMsgEnum.player_name_illegal.ID);
+			}
+			return PlayerWriteGuard.callInPlayerMailbox(online, () -> doRename.apply(online, true));
 		}
-		AsyncUtils.await(PlayerHelper.modifyPlayer(playerId, doRename));
+		AsyncUtils.await(PlayerHelper.modifyPlayer(playerId, p -> doRename.apply(p, false)));
 		return true;
 	}
 

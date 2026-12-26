@@ -135,14 +135,22 @@ public class ChatHandler extends GameBaseHandler {
 					errorCode = ErrorMsgEnum.player_not_exist.getId();
 					break;
 				}
-				if (!PlayerManager.getInstance().isOnline(Long.valueOf(targetPlayerId))) {
+				long targetPid;
+				try {
+					targetPid = Long.parseLong(targetPlayerId.trim());
+				} catch (NumberFormatException e) {
+					errorCode = ErrorMsgEnum.request_parameter_error.getId();
+					break;
+				}
+				if (!PlayerManager.getInstance().isOnline(targetPid)) {
 					errorCode = ErrorMsgEnum.player_not_online.getId();
+					break;
 				}
 				ChatMessageInfo.Builder messageBuilder = ChatMessageInfo.newBuilder();
 				messageBuilder.setChatType(chatType);
 				messageBuilder.setContent(content);
 				messageBuilder.setSendPlayer(sendPlayer.buildSimplePlayerInfo());
-				PlayerHelper.sendOnlinePlayer(Long.valueOf(targetPlayerId), ChatMessagePush_31010001.newBuilder().addMessageInfo(messageBuilder.build()).build());
+				PlayerHelper.sendOnlinePlayer(targetPid, ChatMessagePush_31010001.newBuilder().addMessageInfo(messageBuilder.build()).build());
 				break;
 			}
 			case SYSTEM_CHAT: {

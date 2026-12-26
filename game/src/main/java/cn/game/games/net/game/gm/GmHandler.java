@@ -169,18 +169,35 @@ public class GmHandler extends GmBaseHandler {
 			return;
 		}
 		Player me = PlayerManager.getInstance().getPlayer(client.getPlayerId());
-		GameServerInterface gameServerInterface = ServerHelper.getPlayerNodeProxy(playerId);
-		try {
-			gameServerInterface.rename(playerId, newName);
-			client.sendProtocol(resp);
-		} catch (Throwable e) {
-			if (me != null) {
-				me.handleFail(e);
-			} else {
-				log.warn("0x77 rename 失败且无操作者玩家上下文: playerId={}", playerId, e);
-				client.sendProtocol(resp, ErrorMsgEnum.unknown.getId());
+		Runnable action = () -> {
+			GameServerInterface gameServerInterface = ServerHelper.getPlayerNodeProxy(playerId);
+			try {
+				gameServerInterface.rename(playerId, newName);
+				client.sendProtocol(resp);
+			} catch (Throwable e) {
+				if (me != null) {
+					me.handleFail(e);
+				} else {
+					cn.game.core.exception.LogicException le = (e instanceof cn.game.core.exception.LogicException direct)
+							? direct
+							: cn.game.core.util.ExceptionHelper.findCause(e, cn.game.core.exception.LogicException.class);
+					int errCode = le != null ? le.getErrorCode() : ErrorMsgEnum.unknown.getId();
+					log.warn("0x77 rename 失败且无操作者玩家上下文: playerId={}, errCode={}", playerId, errCode, e);
+					client.sendProtocol(resp, errCode);
+				}
 			}
+		};
+		// GM 玩家操作他人改名时卸载出操作者邮箱，避免跨玩家邮箱同步阻塞互锁
+		if (cn.game.games.net.game.helper.PlayerWriteGuard.isInOtherPlayerMailbox(playerId)) {
+			cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
+			Thread.ofVirtual().name("gm-rename-" + playerId).start(() -> {
+				try (cn.game.util.log.LogContext.Scope ignored = logSnap != null ? logSnap.attachForEntity(playerId) : null) {
+					action.run();
+				}
+			});
+			return;
 		}
+		action.run();
 	}
 
 	private void serverStatus(NetClient client, Object o) {
@@ -335,11 +352,21 @@ public class GmHandler extends GmBaseHandler {
 				// 个人邮件
 				if (gmMail.getPids() != null) {
 					String[] pids = gmMail.getPids().replace("[", "").replace("]", "").trim().split(",");
+					List<Long> failedPids = new ArrayList<>();
 					for (String pid : pids) {
 						if (!StringUtils.isEmpty(pid.trim())) {
-							MailHelper.sendMail(Long.parseLong(pid.trim()), 0, null, "系统管理员", gmMail.getTitle(), gmMail.getContext(),
+							long targetPid = Long.parseLong(pid.trim());
+							boolean ok = MailHelper.sendMail(targetPid, 0, null, "系统管理员", gmMail.getTitle(), gmMail.getContext(),
 									MailType.System.getValue(), attachment, true);
+							if (!ok) {
+								failedPids.add(targetPid);
+							}
 						}
+					}
+					if (!failedPids.isEmpty()) {
+						log.error("0x77 checkMail 部分个人邮件投递失败 mailId={}, failedPids={}", mailId, failedPids);
+						sendAndRecordOpt(client, req, res.build(), ErrorMsgEnum.unknown, "审核邮件");
+						return;
 					}
 				} else { // 全服邮件
 					MailHelper.addGlobalMail(gmMail);

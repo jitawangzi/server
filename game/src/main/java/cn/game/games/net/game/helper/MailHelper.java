@@ -206,12 +206,12 @@ public class MailHelper {
 				return false;
 			}
 		}
-		if (gmMail.getTimeCheckType() == 0 && (player.getLastLoginTimer() < DateUtil.getLongDate(gmMail.getSendStartTimer()))
-				|| player.getLastLoginTimer() > DateUtil.getLongDate(gmMail.getSendEndTimer())) {
+		long sendStart = DateUtil.getLongDate(gmMail.getSendStartTimer());
+		long sendEnd = DateUtil.getLongDate(gmMail.getSendEndTimer());
+		if (gmMail.getTimeCheckType() == 0 && (player.getLastLoginTimer() < sendStart || player.getLastLoginTimer() > sendEnd)) {
 			return false;
 		}
-		if (gmMail.getTimeCheckType() == 1 && (player.getCreateTimer() < DateUtil.getLongDate(gmMail.getSendStartTimer()))
-				|| player.getCreateTimer() > DateUtil.getLongDate(gmMail.getSendEndTimer())) {
+		if (gmMail.getTimeCheckType() == 1 && (player.getCreateTimer() < sendStart || player.getCreateTimer() > sendEnd)) {
 			return false;
 		}
 

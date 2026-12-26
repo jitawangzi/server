@@ -53,6 +53,7 @@ import java.util.concurrent.TimeUnit;
  * @author QYK
  */
 public class EquipTowerBattle extends XiYouBattleHandler {
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(EquipTowerBattle.class);
     /**
      * 当前层数  助战战斗ID  奖励状态
      */
@@ -177,7 +178,9 @@ public class EquipTowerBattle extends XiYouBattleHandler {
         equiptowerHelp.setHelpPlayerId(player.getPlayerId());
         int deltime = (int) (DateUtil.nextDayStartTime(DateUtil.currentTimeMillis(), 1) / 1000);
         equiptowerHelp.setExpiredTime(deltime);
-        equiptowerHelp.insert();
+        equiptowerHelp.insert().onFailure(err -> log.error(
+                "EquipTowerBattle addHelpRewards insert failed: playerId={}, helpPlayerId={}, floor={}",
+                player.getPlayerId(), help, floor, err));
         GameLogger.equiptowerassist(player, floor, help);
         // 通知在线玩家（跨节点通过 objectId=0 节点代理单向入队目标玩家邮箱，避免跨玩家互锁）
         if (PlayerManager.getInstance().isOnline(help)) {

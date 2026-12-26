@@ -64,10 +64,21 @@ public class GameClientManager {
 	}
 
 	/** 
-	 * 删除一个GameClient
-	 * @param gameClient
+	 * 删除一个 GameClient，推送服务端主动下线通知 {@code PlayerLogoutPush_01100030} 并立即关闭底层连接（用于停服、超时、GM 踢人、异地顶号等服务端主动断连场景）。
+	 * @param gameClient 客户端连接
+	 * @param logoutType 退出原因
 	 */
 	public void removeGameClient(GameClient gameClient, LogoutType logoutType) {
+		detachGameClient(gameClient, logoutType);
+		gameClient.sendProtocol(PlayerLogoutPush_01100030.getDefaultInstance());
+		gameClient.close();
+	}
+
+	/**
+	 * 仅从路由表（session / player / connection）摘除会话引用，不推踢人包且不立即关闭底层连接；
+	 * 供玩家主动退出在落盘完成后发送 {@code PlayerLogoutResponse_01000004} 再关闭通道。
+	 */
+	private void detachGameClient(GameClient gameClient, LogoutType logoutType) {
 		log.info("removeGameClient LogoutType:" + logoutType + " " + gameClient.toDetailString());
 		if (gameClient.getSessionId() != null) {
 			GameClient gameClient2 = clients.get(gameClient.getSessionId());
@@ -86,9 +97,6 @@ public class GameClientManager {
 		if (gameClient.getChannel() != null) {
 			connections.remove(gameClient.getChannel().binaryHandlerID());
 		}
-
-		gameClient.sendProtocol(PlayerLogoutPush_01100030.getDefaultInstance());
-		gameClient.close();
 	}
 
 	public void addGameClientPlayer(GameClient gameClient) {
@@ -111,6 +119,25 @@ public class GameClientManager {
 			return null;
 		}
 		return connections.remove(id);
+	}
+
+	/**
+	 * 玩家主动发起 {@code PlayerLogoutRequest_01000003} 退出：
+	 * 先标记登出态并从路由表摘除连接，随后执行完整落盘与清理；底层通道留待调用方在落盘完成后发送 {@code PlayerLogoutResponse_01000004} 再关闭。
+	 *
+	 * @param gameClient 发起主动退出的客户端连接
+	 * @return 落库清理终态凭证
+	 */
+	public Future<?> logoutClientRequest(GameClient gameClient) {
+		long playerId = gameClient.getPlayerId();
+		log.info("GameClient[{}]start client-requested logout", gameClient.toDetailString());
+		Player player = PlayerManager.getInstance().getPlayer(playerId);
+		if (player != null) {
+			player.setIslogouting(true);
+		}
+		detachGameClient(gameClient, LogoutType.ClientRequest);
+		broadcastOnlineToOtherServer(playerId, false, null);
+		return PlayerHelper.logout(playerId, 0L, null);
 	}
 
 	/**
@@ -347,7 +374,9 @@ public class GameClientManager {
 	 * @param serverIds
 	 */
 	public void broadcastOnlineToOtherServer(long playerId, boolean online, List<String> serverIds) {
-
+		if (playerId <= 0L) {
+			return;
+		}
 		GamePlayerOnlinePush_7d000010 message = GamePlayerOnlinePush_7d000010.newBuilder()
 				.setPlayerId(playerId)
 				.setOnline(online)

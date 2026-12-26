@@ -4,7 +4,9 @@ import java.lang.reflect.Method;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
@@ -12,6 +14,7 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiFunction;
 import java.util.function.ToLongFunction;
 
 import org.slf4j.Logger;
@@ -50,6 +53,8 @@ public class DAO {
 	private static volatile Semaphore dbConcurrencyLimiter = new Semaphore(resolveConfiguredConcurrency(), false);
 	/** 当前线程是否已持有 JDBC 并发许可，避免嵌套调用 {@link #execute(Callable)} 与 {@link #invoke} 时重入自死锁。 */
 	private static final ThreadLocal<Boolean> HOLDS_DB_PERMIT = ThreadLocal.withInitial(() -> Boolean.FALSE);
+	/** 当前线程正在消费的有序写通道归属 ID，用于快速拦截通道内同步等待自身排空或全局排空的自死锁。 */
+	private static final ThreadLocal<Long> CURRENT_LANE_OWNER_ID = new ThreadLocal<>();
 
 	/** 按归属实体 ID 隔离的有序异步写通道映射，空闲排空后在键临界区内原子回收。 */
 	private static final ConcurrentHashMap<Long, OwnerWriteLane> OWNER_LANES = new ConcurrentHashMap<>();
@@ -193,7 +198,7 @@ public class DAO {
 	}
 
 	/**
-	 * 异步批量插入独立表实体；若批次属于同一归属实体则自动路由至该归属实体的有序写通道。
+	 * 异步批量插入独立表实体；按实体归属 ID 分组路由至各自有序写通道，保证混合多归属批次依然严格 FIFO 且对 {@link #flushAsync(long)} 可见。
 	 *
 	 * @param mapper Mapper 接口类型
 	 * @param list 实体列表
@@ -208,11 +213,11 @@ public class DAO {
 				dbEntity.beforeSave();
 			}
 		}
-		return execute(resolveBatchOwnerId(list), mapper, MapperConstant.insertBatch, list);
+		return executeBatchByOwner(list, (ownerId, subList) -> execute(ownerId, mapper, MapperConstant.insertBatch, subList));
 	}
 
 	/**
-	 * 异步批量删除独立表实体；若批次属于同一归属实体则自动路由至该归属实体的有序写通道。
+	 * 异步批量删除独立表实体；按实体归属 ID 分组路由至各自有序写通道，保证混合多归属批次依然严格 FIFO 且对 {@link #flushAsync(long)} 可见。
 	 *
 	 * @param mapper Mapper 接口类型
 	 * @param list 实体列表
@@ -222,7 +227,47 @@ public class DAO {
 		if (list == null || list.isEmpty()) {
 			return Future.succeededFuture(null);
 		}
-		return execute(resolveBatchOwnerId(list), mapper, MapperConstant.deleteBatch, list);
+		return executeBatchByOwner(list, (ownerId, subList) -> execute(ownerId, mapper, MapperConstant.deleteBatch, subList));
+	}
+
+	static Future<@Nullable Object> executeBatchByOwner(
+			List<? extends DbEntity> list,
+			BiFunction<Long, List<DbEntity>, Future<@Nullable Object>> dispatcher) {
+		if (list == null || list.isEmpty()) {
+			return Future.succeededFuture(null);
+		}
+		Map<Long, List<DbEntity>> grouped = new LinkedHashMap<>();
+		for (DbEntity entity : list) {
+			if (entity == null) {
+				continue;
+			}
+			long ownerId = resolveOwnerId(entity);
+			grouped.computeIfAbsent(ownerId, ignored -> new ArrayList<>()).add(entity);
+		}
+		if (grouped.isEmpty()) {
+			return Future.succeededFuture(null);
+		}
+		if (grouped.size() == 1) {
+			Map.Entry<Long, List<DbEntity>> only = grouped.entrySet().iterator().next();
+			return dispatcher.apply(only.getKey(), only.getValue());
+		}
+		List<Future<@Nullable Object>> subFutures = new ArrayList<>(grouped.size());
+		for (Map.Entry<Long, List<DbEntity>> entry : grouped.entrySet()) {
+			subFutures.add(dispatcher.apply(entry.getKey(), entry.getValue()));
+		}
+		return Future.all(subFutures).map(composite -> {
+			int totalRows = 0;
+			boolean allNumeric = true;
+			for (int i = 0; i < composite.size(); i++) {
+				Object val = composite.resultAt(i);
+				if (val instanceof Number num) {
+					totalRows += num.intValue();
+				} else {
+					allNumeric = false;
+				}
+			}
+			return allNumeric ? totalRows : null;
+		});
 	}
 
 	/**
@@ -237,6 +282,40 @@ public class DAO {
 	public static <T> T executeSync(Class<?> mapper, String method, Object... args) {
 		AsyncUtils.checkEventLoop();
 		return invoke(mapper, method, args);
+	}
+
+	/**
+	 * 先排空指定归属实体的在途有序异步写通道，再在当前虚拟线程同步执行 Mapper 查询，消除独立表写后直读的脏读缝隙。
+	 *
+	 * @param ownerId 归属实体 ID（<= 0 时不等待写通道）
+	 * @param mapper Mapper 接口类型
+	 * @param method 方法名称
+	 * @param args 方法入参
+	 * @param <T> 返回值类型
+	 * @return 数据库执行结果
+	 */
+	public static <T> T executeSyncAfterFlush(long ownerId, Class<?> mapper, String method, Object... args) {
+		AsyncUtils.checkEventLoop();
+		if (ownerId > 0L) {
+			flushSync(ownerId);
+		}
+		return invoke(mapper, method, args);
+	}
+
+	/**
+	 * 先排空指定归属实体的在途有序异步写通道，再在当前虚拟线程同步执行自定义数据库代码块。
+	 *
+	 * @param ownerId 归属实体 ID（<= 0 时不等待写通道）
+	 * @param blockingCode 数据库操作回调
+	 * @param <T> 返回值类型
+	 * @return 执行结果
+	 */
+	public static <T> T executeSyncAfterFlush(long ownerId, Callable<T> blockingCode) {
+		AsyncUtils.checkEventLoop();
+		if (ownerId > 0L) {
+			flushSync(ownerId);
+		}
+		return executeSync(blockingCode);
 	}
 
 	/**
@@ -410,17 +489,18 @@ public class DAO {
 	}
 
 	/**
-	 * 在虚拟线程中同步等待指定归属实体的有序异步写通道彻底排空（严禁在 EventLoop 调用）。
+	 * 在虚拟线程中同步等待指定归属实体的有序异步写通道彻底排空（严禁在 EventLoop 或同归属通道内部调用）。
 	 *
 	 * @param ownerId 归属实体 ID（如 playerId）
 	 */
 	public static void flushSync(long ownerId) {
 		AsyncUtils.checkEventLoop();
+		guardNotInSameLane(ownerId);
 		AsyncUtils.await(flushAsync(ownerId));
 	}
 
 	/**
-	 * 在虚拟线程中带超时同步等待指定归属实体的有序异步写通道彻底排空（严禁在 EventLoop 调用）。
+	 * 在虚拟线程中带超时同步等待指定归属实体的有序异步写通道彻底排空（严禁在 EventLoop 或同归属通道内部调用）。
 	 *
 	 * @param ownerId 归属实体 ID（如 playerId）
 	 * @param timeout 超时时长
@@ -428,7 +508,15 @@ public class DAO {
 	 */
 	public static void flushSync(long ownerId, long timeout, TimeUnit unit) {
 		AsyncUtils.checkEventLoop();
+		guardNotInSameLane(ownerId);
 		AsyncUtils.await(flushAsync(ownerId), timeout, unit);
+	}
+
+	private static void guardNotInSameLane(long ownerId) {
+		Long currentLane = CURRENT_LANE_OWNER_ID.get();
+		if (currentLane != null && currentLane.longValue() == ownerId) {
+			throw new IllegalStateException("禁止在 DAO 有序写通道内部同步等待同归属通道排空（自死锁）: ownerId=" + ownerId);
+		}
 	}
 
 	/**
@@ -455,13 +543,17 @@ public class DAO {
 	}
 
 	/**
-	 * 停服阶段同步等待全部有序写通道与在途异步数据库操作排空。
+	 * 停服阶段同步等待全部有序写通道与在途异步数据库操作排空（严禁在任意 DAO 有序写通道内部调用）。
 	 *
 	 * @param timeout 最大等待时长
 	 * @param unit 时间单位
 	 */
 	public static void flushAll(long timeout, TimeUnit unit) {
 		AsyncUtils.checkEventLoop();
+		Long currentLane = CURRENT_LANE_OWNER_ID.get();
+		if (currentLane != null) {
+			throw new IllegalStateException("禁止在 DAO 有序写通道内部调用 flushAll（自死锁）: currentLaneOwnerId=" + currentLane);
+		}
 		long deadlineNs = System.nanoTime() + unit.toNanos(Math.max(1L, timeout));
 		while (!OWNER_LANES.isEmpty() || !IN_FLIGHT_UNKEYED.isEmpty()) {
 			long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime());
@@ -533,23 +625,28 @@ public class DAO {
 	}
 
 	private static void drainOwnerLane(long ownerId) {
-		while (true) {
-			AtomicReference<LaneJob<?>> nextJobRef = new AtomicReference<>();
-			OWNER_LANES.computeIfPresent(ownerId, (id, lane) -> {
-				LaneJob<?> next = lane.queue.pollFirst();
-				if (next != null) {
-					nextJobRef.set(next);
-					return lane;
+		CURRENT_LANE_OWNER_ID.set(ownerId);
+		try {
+			while (true) {
+				AtomicReference<LaneJob<?>> nextJobRef = new AtomicReference<>();
+				OWNER_LANES.computeIfPresent(ownerId, (id, lane) -> {
+					LaneJob<?> next = lane.queue.pollFirst();
+					if (next != null) {
+						nextJobRef.set(next);
+						return lane;
+					}
+					// 仅在上一条任务已彻底执行完毕且队列确实为空时，在同一键临界区内原子退役通道，杜绝孤立入队任务。
+					lane.workerRunning = false;
+					return null;
+				});
+				LaneJob<?> job = nextJobRef.get();
+				if (job == null) {
+					return;
 				}
-				// 仅在上一条任务已彻底执行完毕且队列确实为空时，在同一键临界区内原子退役通道，杜绝孤立入队任务。
-				lane.workerRunning = false;
-				return null;
-			});
-			LaneJob<?> job = nextJobRef.get();
-			if (job == null) {
-				return;
+				job.execute();
 			}
-			job.execute();
+		} finally {
+			CURRENT_LANE_OWNER_ID.remove();
 		}
 	}
 

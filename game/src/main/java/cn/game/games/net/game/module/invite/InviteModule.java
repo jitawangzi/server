@@ -68,7 +68,7 @@ public class InviteModule extends BasePlayerModule {
         Invite invite = new Invite();
         invite.setPlayerId(invitePid);
         invite.setDstPid(playerId);
-        DAO.insert(invite);
+        cn.game.core.util.AsyncUtils.await(DAO.insert(invite));
         GameLogger.invite(player, invitePid);
         notifyLvUpToInvitePlayer(new PlayerEvent(EventTypeEnum.LevelUp, Asset.playerExp.ID, 0));
     }

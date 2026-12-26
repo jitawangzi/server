@@ -53,8 +53,12 @@ public class MailModule extends BasePlayerModule  {
 
 		Future<@Nullable Object> mailFuture = addMail(mail);
 		if (notify && player.getGameClient() != null) {
-			MailInfo mailInfo = PbBuilder.buildMailInfo(mail);
-			player.getGameClient().sendProtocol(MailNewPush_12010001.newBuilder().setMail(mailInfo).build());
+			try {
+				MailInfo mailInfo = PbBuilder.buildMailInfo(mail);
+				player.getGameClient().sendProtocol(MailNewPush_12010001.newBuilder().setMail(mailInfo).build());
+			} catch (Throwable t) {
+				log.warn("在线邮件推送客户端失败（邮件已入库）: playerId={}, mailId={}", playerId, mail.getId(), t);
+			}
 		}
 		return mailFuture; 
 	}
