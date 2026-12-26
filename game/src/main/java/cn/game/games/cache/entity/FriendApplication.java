@@ -103,6 +103,11 @@ public class FriendApplication implements Serializable, DbEntity {
 		return new Object[] { playerId, applyPlayerId };
 	}
 
+	@Override
+	public long ownerId() {
+		return playerId;
+	}
+
 	public static FriendApplication valueOf(long playerId, long applyPlayerId, String applyPlayerServer) {
 		FriendApplication friendApplication = new FriendApplication();
 		friendApplication.setApplyPlayerId(applyPlayerId);

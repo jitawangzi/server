@@ -62,15 +62,27 @@ public class ItemGm extends AbstractGm {
 			@GmParam(description = "道具或资源ID", required = false, defaultValue = "0") int id,
 			@GmParam(description = "扣除数量", required = false, defaultValue = "0") int count) {
 		long pid = targetPlayerId == 0 ? player.getPlayerId() : targetPlayerId;
-		GameServerInterface playerProxy = ServerHelper.getPlayerProxy(pid);
-		Future<?> future = playerProxy.delResources(pid, id, count);
-		if (future != null) {
-			try {
-				future.toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
-			} catch (Exception e) {
-				log.warn("等待 item.itemdel 远端扣除结果异常: playerId={}, itemId={}, count={}", pid, id, count, e);
-				throw new LogicException(ErrorMsgEnum.unknown.ID, "扣除资源失败: " + e.getMessage());
-			}
+		if (pid != player.getPlayerId() && cn.game.games.net.game.helper.PlayerWriteGuard.isInOtherPlayerMailbox(pid)) {
+			// 跨玩家 GM 扣资源卸荷至独立虚拟线程执行，避免占住操作者邮箱触发跨邮箱降级或 AB-BA 互锁
+			final cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
+			Thread.ofVirtual().name("gm-itemdel-" + pid).start(() -> {
+				try (cn.game.util.log.LogContext.Scope ignored = logSnap != null ? logSnap.attachForEntity(pid) : null) {
+					ServerHelper.getPlayerNodeProxy(pid).delResources(pid, id, count);
+				} catch (Exception e) {
+					log.error("跨玩家 item.itemdel 远端扣除异常: operatorId={}, targetPlayerId={}, itemId={}, count={}",
+							player.getPlayerId(), pid, id, count, e);
+				}
+			});
+			return;
+		}
+		GameServerInterface playerProxy = ServerHelper.getPlayerNodeProxy(pid);
+		try {
+			playerProxy.delResources(pid, id, count);
+		} catch (LogicException le) {
+			throw le;
+		} catch (Exception e) {
+			log.warn("等待 item.itemdel 远端扣除结果异常: playerId={}, itemId={}, count={}", pid, id, count, e);
+			throw new LogicException(ErrorMsgEnum.unknown.ID, "扣除资源失败: " + e.getMessage());
 		}
 	}
 

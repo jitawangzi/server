@@ -1110,7 +1110,10 @@ public class PlayerHelper {
 		Player player = PlayerManager.getInstance().getPlayer(playerId);
 		// 在当前服务器
 		if (player != null) {
-			player.getGameClient().sendProtocol(message);
+			GameClient gameClient = player.getGameClient();
+			if (gameClient != null) {
+				gameClient.sendProtocol(message);
+			}
 			return;
 		}
 
@@ -1155,7 +1158,7 @@ public class PlayerHelper {
 	}
 
 	/**
-	 * 将消息广播给跨服玩家
+	 * 将消息广播给跨服玩家（单向发送，不分配 EventBus 应答处理器与超时定时器）。
 	 * @param message
 	 * @param playerIds
 	 * @param serverIds
@@ -1170,7 +1173,7 @@ public class PlayerHelper {
 			builder.setData(message.toByteString());
 			builder.setId(msgId);
 			builder.setPlayerId(playerIds.get(i));
-			VxHolder.requestRemoteServer(serverIds.get(i), builder.build());
+			VxHolder.sendRemoteServer(serverIds.get(i), builder.build());
 		}
 	}
 
@@ -1279,24 +1282,39 @@ public class PlayerHelper {
 	}
 
 	/**
-	 * 重连
-	 * @param newGameClient
+	 * 重连（强制校验会话解析出的账号 {@code userId} 与目标在线角色归属一致，杜绝任意会话劫持）。
+	 *
+	 * @param newGameClient 新连接
 	 * @param reconnect 客户端传递的参数，是否是重连
-	 * @param playerId
-	 * @return  是否重连了
+	 * @param playerId 角色 ID
+	 * @param account 账号上下文
+	 * @param userId 经登录服验签得到的账号 UID
+	 * @return 是否重连成功
 	 */
-	public static boolean reconnect(GameClient newGameClient, boolean reconnect, long playerId, Account account){
-		if (playerId == 0) {
+	public static boolean reconnect(GameClient newGameClient, boolean reconnect, long playerId, Account account, long userId) {
+		if (playerId <= 0L) {
 			return false;
 		}
 		Player player = PlayerManager.getInstance().getPlayer(playerId);
 		if (player == null) {
 			return false;
 		}
-        return PlayerWriteGuard.call(player, () -> reconnectGuarded(newGameClient, reconnect, playerId, account, player));
-    }
-    /** 已检查写保护的重连流程，必须由玩家邮箱调用。 */
-    private static boolean reconnectGuarded(GameClient newGameClient, boolean reconnect, long playerId, Account account, Player player) {
+		// 统一切入目标玩家串行邮箱执行重连，杜绝匿名邮箱池线程并发改写玩家连接/账号状态
+		return PlayerWriteGuard.callInPlayerMailbox(player, () -> {
+			if (PlayerManager.getInstance().getPlayer(playerId) != player) {
+				return false;
+			}
+			return reconnectGuarded(newGameClient, reconnect, playerId, account, userId, player);
+		});
+	}
+
+	/** 已检查写保护的重连流程，必须由玩家邮箱调用。 */
+	private static boolean reconnectGuarded(GameClient newGameClient, boolean reconnect, long playerId, Account account, long userId, Player player) {
+		if (player.getData() == null || userId <= 0L || player.getData().getUid() != userId) {
+			log.warn("拒绝非法重连/顶号：账号归属不匹配 playerId={}, reqUid={}, ownerUid={}",
+					playerId, userId, player.getData() != null ? player.getData().getUid() : -1L);
+			throw new LogicException(ErrorMsgEnum.player_check_error);
+		}
 		if (PlayerManager.getInstance().isForbidAccount(player.getPlayerId())) {
 			throw new LogicException(ErrorMsgEnum.login_forbidden);
 		}
@@ -1320,7 +1338,8 @@ public class PlayerHelper {
 
 		player.setAccount(account);
 		player.setGameClient((GameClient) newGameClient);
-//		PlayerHelper.refresh(player);
+		player.setIslogouting(false);
+		player.setOnline(true);
 		if (reconnect) {
 			player.fireAndHandleEvent(EventTypeEnum.Reconnect);
 		} else {
@@ -1330,22 +1349,46 @@ public class PlayerHelper {
 		PlayerLoginResponse_01000002.Builder resp2 = PlayerLoginResponse_01000002.newBuilder();
 		resp2.setReconnect(reconnect);
 		resp2.setInfo(PbBuilder.buildPlayerInfo(player));
-		resp2.setTime(System.currentTimeMillis() + "");
+		resp2.setTime(DateUtil.currentTimeMillis() + "");
 		newGameClient.sendProtocol(resp2);
 		return true;
 	}
-	public static boolean reconnectNew(GameClient newGameClient,boolean reconnect, long playerId) {
-		if (playerId == 0) {
+
+	/**
+	 * 旧重连协议入口（强制校验账号归属与封禁状态）。
+	 *
+	 * @param newGameClient 新连接
+	 * @param reconnect 是否断线重连
+	 * @param playerId 角色 ID
+	 * @param userId 经登录服验签得到的账号 UID
+	 * @return 是否重连成功
+	 */
+	public static boolean reconnectNew(GameClient newGameClient, boolean reconnect, long playerId, long userId) {
+		if (playerId <= 0L) {
 			return false;
 		}
 		Player player = PlayerManager.getInstance().getPlayer(playerId);
 		if (player == null) {
 			return false;
 		}
-        return PlayerWriteGuard.call(player, () -> reconnectNewGuarded(newGameClient, reconnect, playerId, player));
-    }
-    /** 已检查写保护的旧重连协议实现，只能在玩家邮箱内调用。 */
-    private static boolean reconnectNewGuarded(GameClient newGameClient, boolean reconnect, long playerId, Player player) {
+		return PlayerWriteGuard.callInPlayerMailbox(player, () -> {
+			if (PlayerManager.getInstance().getPlayer(playerId) != player) {
+				return false;
+			}
+			return reconnectNewGuarded(newGameClient, reconnect, playerId, userId, player);
+		});
+	}
+
+	/** 已检查写保护的旧重连协议实现，只能在玩家邮箱内调用。 */
+	private static boolean reconnectNewGuarded(GameClient newGameClient, boolean reconnect, long playerId, long userId, Player player) {
+		if (player.getData() == null || userId <= 0L || player.getData().getUid() != userId) {
+			log.warn("拒绝非法旧协议重连：账号归属不匹配 playerId={}, reqUid={}, ownerUid={}",
+					playerId, userId, player.getData() != null ? player.getData().getUid() : -1L);
+			throw new LogicException(ErrorMsgEnum.player_check_error);
+		}
+		if (PlayerManager.getInstance().isForbidAccount(player.getPlayerId())) {
+			throw new LogicException(ErrorMsgEnum.login_forbidden);
+		}
 		GameClient oldGameClient = GameClientManager.getInstance().getGameClientByPlayer(playerId);
 		if (oldGameClient == null) {
 			log.warn("reconnect warn, oldGameClient is null playerId:" + playerId);
@@ -1364,9 +1407,9 @@ public class PlayerHelper {
 		GameClientManager.getInstance().addGameClientSession(newGameClient);
 		GameClientManager.getInstance().addGameClientPlayer(newGameClient);
 		
-//		player.setAccount(account);
 		player.setGameClient((GameClient) newGameClient);
-//		PlayerHelper.refresh(player);
+		player.setIslogouting(false);
+		player.setOnline(true);
 		if (reconnect) {
 			player.fireAndHandleEvent(EventTypeEnum.Reconnect);
 		} else {
@@ -1376,7 +1419,7 @@ public class PlayerHelper {
 		PlayerLoginResponse_01000002.Builder resp2 = PlayerLoginResponse_01000002.newBuilder();
 		resp2.setReconnect(reconnect);
 		resp2.setInfo(PbBuilder.buildPlayerInfo(player));
-		resp2.setTime(System.currentTimeMillis() + "");
+		resp2.setTime(DateUtil.currentTimeMillis() + "");
 		newGameClient.sendProtocol(resp2);
 		return true;
 	}
@@ -1430,14 +1473,22 @@ public class PlayerHelper {
 	 */
 	public static Future<Player> loadPlayerFromDb(long playerId) {
 
-		return getPlayerDistributedLock(playerId).compose(rr -> {
-			return DAO.<PlayerData>execute(PlayerDataMapper.class, MapperConstant.selectByPrimaryKey, playerId).compose(r -> {
-				if (r == null) {
-					return Future.failedFuture(ErrorMsgEnum.player_not_exist.getId() + "");
-				}
-				return loadPlayerFromDb(r);
-			});
-		});
+		return getPlayerDistributedLock(playerId)
+				.compose(rr -> DAO.flushAsync(playerId))
+				.compose(flushed -> {
+					return DAO.<PlayerData>execute(PlayerDataMapper.class, MapperConstant.selectByPrimaryKey, playerId)
+							.recover(err -> {
+								deletePlayerServerIdRouteIfOwnedBySelf(playerId);
+								return Future.failedFuture(err);
+							})
+							.compose(r -> {
+								if (r == null) {
+									deletePlayerServerIdRouteIfOwnedBySelf(playerId);
+									return Future.failedFuture(ErrorMsgEnum.player_not_exist.getId() + "");
+								}
+								return loadPlayerFromDb(r);
+							});
+				});
 	}
 
 	/** 
@@ -1497,13 +1548,14 @@ public class PlayerHelper {
 	}
 
 	public static Future<Void> saveSimplePlayerToRedis(Player player) {
-		String key = CacheType.PLAYER_SIMPLE.key(player.getData().getPlayerId());
-		return RedisLocalCache.getInstance().putAsync(key, new SimplePlayer(player));
+		saveSimplePlayerToRedisSync(player);
+		return Future.succeededFuture();
 	}
 
-	/** 
-	 * 同步保存，一般只在初始化时使用
-	 * @param player
+	/**
+	 * 同步保存玩家简要快照至本地二级缓存与 Redis。
+	 *
+	 * @param player 玩家实例
 	 */
 	public static void saveSimplePlayerToRedisSync(Player player) {
 		String key = CacheType.PLAYER_SIMPLE.key(player.getData().getPlayerId());
@@ -1511,14 +1563,23 @@ public class PlayerHelper {
 	}
 
 	public static Future<Player> saveSimplePlayer(Player player) {
-		Future<Void> future = saveSimplePlayerToRedis(player);
-		return future.map(player);
+		saveSimplePlayerToRedisSync(player);
+		return Future.succeededFuture(player);
 	}
+
+	public static Player updateUserServerSync(Player player) {
+		PlayerData data = player.getData();
+		RemoteLoginServerInterface remoteLoginInterfaceProxy = ServerHelper.getRemoteLoginInterfaceProxy();
+		remoteLoginInterfaceProxy.updateUserServer(data.getServerId(), data.getUid(), data.getPlayerId(), data.getName(), player.getLevel());
+		return player;
+	}
+
 	public static Future<Player> updateUserServer(Player player) {
-		PlayerData data = player.getData(); 
-		RemoteLoginServerInterface remoteLoginInterfaceProxy = ServerHelper.getRemoteLoginInterfaceProxy(); 
-		Future<Void> future = remoteLoginInterfaceProxy.updateUserServer(data.getServerId(), data.getUid(), data.getPlayerId(), data.getName(),player.getLevel()); 
-		return future.map(player);
+		try {
+			return Future.succeededFuture(updateUserServerSync(player));
+		} catch (Throwable t) {
+			return Future.failedFuture(t);
+		}
 	}
 
 	/** 
@@ -1570,6 +1631,106 @@ public class PlayerHelper {
 		});
 	}
 
+	/**
+	 * 同步获取玩家分布式锁（非生产环境直接设置节点归属方便快速重登，生产环境执行 CAS 抢占）。
+	 *
+	 * @param playerId 玩家或账号路由 ID
+	 */
+	public static void acquirePlayerDistributedLockSync(long playerId) {
+		AsyncUtils.checkEventLoop();
+		if (RedisUtil.getRedis() == null) {
+			return;
+		}
+		if (!ServerContext.getInstance().getRunMode().isProduction()) {
+			RedisUtil.set(CacheType.PLAYER_SERVER_ID.key(playerId), ServerContext.getInstance().getServerId(), 5, TimeUnit.MINUTES);
+			return;
+		}
+		Boolean locked = AsyncUtils.await(VxHolder.toVertxFuture(IdCache.trySetServerIdAsync(DistributedObjectType.PLAYER, playerId)));
+		if (!Boolean.TRUE.equals(locked)) {
+			throw new LogicException(ErrorMsgEnum.player_lock.getId());
+		}
+	}
+
+	/**
+	 * 同步创建新玩家并等待统一保存通道确切落盘。
+	 *
+	 * @param player 已初始化模块的新玩家
+	 * @return 落盘确认后的原玩家实例
+	 */
+	public static Player savePlayerToDbSync(Player player) {
+		AsyncUtils.checkEventLoop();
+		return AsyncUtils.await(savePlayerToDb(player));
+	}
+
+	/**
+	 * 同步加载玩家独立表模块数据并在目标玩家邮箱内完成初始化。
+	 *
+	 * @param player 已登记的玩家对象
+	 * @return 初始化完毕的玩家对象
+	 */
+	public static Player selectPlayerModuleDataSync(Player player) {
+		AsyncUtils.checkEventLoop();
+		// 先排空该玩家在途独立表异步写，避免从 DB 装载独立表模块时读到旧行
+		DAO.flushSync(player.getPlayerId());
+		List<DbTask> dbTasks = initDbTasks(player);
+		List<Object> results = DAO.executeDbTaskListSync(dbTasks);
+		return PlayerWriteGuard.callInPlayerMailbox(player, () -> applyPlayerModuleFromDb(
+				player, results, ServerContext.getInstance().isSinglePlayerTable()));
+	}
+
+	/**
+	 * 同步构造并从数据库完整加载已有玩家对象。
+	 *
+	 * @param gameClient 客户端连接
+	 * @param dbPlayer 主表数据
+	 * @param account 账号上下文
+	 * @return 已完成模块装载与登录后初始化的玩家实例
+	 */
+	public static Player startLoadPlayerFromDbSync(GameClient gameClient, PlayerData dbPlayer, Account account) {
+		Player player = createPlayer(dbPlayer, account, gameClient);
+		selectPlayerModuleDataSync(player);
+		return initPlayerDataSync(player);
+	}
+
+	/**
+	 * 在目标玩家串行邮箱内同步完成新角色初始资源发放与登录后钩子。
+	 *
+	 * @param player 玩家对象
+	 * @return 原玩家对象
+	 */
+	public static Player initPlayerDataSync(Player player) {
+		if (PlayerWriteGuard.isInPlayerMailbox(player.getPlayerId())) {
+			PlayerWriteGuard.run(player, () -> {
+				if (player.getData().isNew()) {
+					PlayerHelper.addResources(player, GlobalConst.initItems, OpType.Init);
+					PlayerHelper.initNewPlayerData(player);
+				}
+			});
+			PlayerHelper.initAfterLogin(player);
+			return player;
+		}
+		AsyncUtils.checkEventLoop();
+		return AsyncUtils.await(initPlayerData(player));
+	}
+
+	private static Player applyPlayerModuleFromDb(Player player, List<Object> list, boolean single) {
+		ListIterator<?> listIterator = list.listIterator();
+		if (single) {
+			for (BasePlayerModule module : player.getModuleSorted()) {
+				if (module.alwaysStoreDataInStandaloneTable()) {
+					module.loadFromDb(listIterator);
+				} else {
+					module.initFromDbAfter();
+				}
+			}
+		} else {
+			for (BasePlayerModule module : player.getModuleSorted()) {
+				module.loadFromDb(listIterator);
+			}
+		}
+		return player;
+	}
+
 	/** 
 	 * 从数据库中查询玩家除了PlayerData表的其他表数据
 	 * 独立的表存储的玩家模块数据
@@ -1578,7 +1739,9 @@ public class PlayerHelper {
 	 */
 	public static Future<Player> selectPlayerModuleData(Player player) {
 		List<DbTask> dbTasks = initDbTasks(player);
-		return DAO.executeDbTaskList(dbTasks).compose(r -> initPlayerModuleFromDb(player, r));
+		return DAO.flushAsync(player.getPlayerId())
+				.compose(flushed -> DAO.executeDbTaskList(dbTasks))
+				.compose(r -> initPlayerModuleFromDb(player, r));
 	}
 
 	/** 
@@ -1646,179 +1809,254 @@ public class PlayerHelper {
         PlayerWriteGuard.submit(player, task).onFailure(failure -> log.warn("玩家业务任务未完成 playerId={}", playerId, failure));
 	}
 
-	/** 
-	 * 退出，数据存库
-	 * @param playerId
-	 * @return 
+	/**
+	 * 玩家下线与跨服迁出统一落库清理：
+	 * 在虚拟线程（玩家邮箱）内直接并行发起聚合主表快照提交与独立表有序异步写队列排空（{@link DAO#flushAsync(long)}），
+	 * 同步阻塞当前虚拟线程直到两者 100% 确切落盘后，才清理本节点内存并最终释放 Redis 玩家归属路由键，彻底杜绝半下线窗口期插队改内存或跨节点读旧库。
+	 *
+	 * @param playerId 玩家 ID
+	 * @return 已完成的落库清理结果 Future（兼容既有提交器签名）
 	 */
 	public static Future<Object> logout(long playerId) {
+		return logout(playerId, 0L, null);
+	}
+
+	/**
+	 * 玩家下线与跨服迁出统一两阶段落库清理：
+	 * <ul>
+	 *   <li>第一阶段（落盘确认与内存摘除守门）：并行等待主表快照 {@link #saveClientCache(long)} 与独立表有序写通道 {@link DAO#flushAsync(long)} 落盘，随后执行 {@link #clearPlayer(Player)}；此阶段任何失败或超时均立刻中止清理，保留内存脏对象与 Redis {@code PLAYER_SERVER_ID} 归属锁；</li>
+	 *   <li>第二阶段（摘除后辅链路容错与归属锁必释）：一旦 {@code clearPlayer(player)} 返回 {@code true}（数据已确切落盘且内存对象已摘除），后续缓存同步与登录服通知各自独立容错，并在 {@code finally} 中无条件释放 {@code PLAYER_SERVER_ID}，彻底杜绝因 LoginServer 抖动导致的永久路由锁死；</li>
+	 *   <li>若由 EventLoop 线程触发，自动卸载至虚拟线程执行，杜绝 EventLoop 调用同步缓存/RPC 守卫崩溃。</li>
+	 * </ul>
+	 *
+	 * @param playerId 玩家 ID
+	 * @param saveTimeout 最大持久化等待时长（<= 0 时采用默认等待上限）
+	 * @param timeoutUnit 时间单位
+	 * @return 落库清理终态凭证
+	 */
+	public static Future<Object> logout(long playerId, long saveTimeout, TimeUnit timeoutUnit) {
+		if (AsyncUtils.isEventLoopThread()) {
+			Promise<Object> promise = Promise.promise();
+			final cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
+			Thread.ofVirtual().name("player-logout-" + playerId).start(() -> {
+				try (cn.game.util.log.LogContext.Scope ignored = logSnap != null ? logSnap.attachForEntity(playerId) : null) {
+					logoutSyncInternal(playerId, saveTimeout, timeoutUnit);
+					promise.tryComplete();
+				} catch (Throwable t) {
+					promise.tryFail(t);
+				}
+			});
+			return promise.future();
+		}
+		try {
+			logoutSyncInternal(playerId, saveTimeout, timeoutUnit);
+			return Future.succeededFuture();
+		} catch (Throwable e) {
+			return Future.failedFuture(e);
+		}
+	}
+
+	/**
+	 * 基于内存检查点增量累加本次登出期间的在线时长，避免登出落库失败重试时重复累加 {@code now - loginDate}。
+	 */
+	private static void accumulateLogoutGameTime(Player player, PlayerData data) {
+		long nowMs = DateUtil.currentTimeMillis();
+		data.setOfflineTime(nowMs);
+		long baselineMs = player.getLastGameTimeAccountedMs();
+		if (baselineMs <= 0L && StringUtils.isNotBlank(data.getLoginDate())) {
+			java.util.Date loginDate = DateUtil.parseDate(data.getLoginDate());
+			if (loginDate != null) {
+				baselineMs = loginDate.getTime();
+			}
+		}
+		if (baselineMs > 0L && nowMs > baselineMs) {
+			data.setGameTime(data.getGameTime() + (int) ((nowMs - baselineMs) / 1000L));
+			player.setLastGameTimeAccountedMs(nowMs);
+		}
+	}
+
+	private static void logoutSyncInternal(long playerId, long saveTimeout, TimeUnit timeoutUnit) {
 		Player player = PlayerManager.getInstance().getPlayer(playerId);
 		if (player == null) {
-			return Future.succeededFuture();
+			return;
 		}
 		player.setOnline(false);
 		PlayerData data = player.getData();
-		data.setOfflineTime(System.currentTimeMillis());
-		data.setGameTime(data.getGameTime() + (int) ((data.getOfflineTime() - DateUtil.parseDate(data.getLoginDate()).getTime()) / 1000));
+		accumulateLogoutGameTime(player, data);
 
-		return saveClientCache(playerId).compose(r -> {
-			if (!clearPlayer(player)) { throw new IllegalStateException("保存仍有风险或玩家身份已变，禁止退出清理"); }
+		try {
+			Future<List<Object>> mainSaveFuture = saveClientCache(playerId);
+			Future<Void> standaloneFlushFuture = DAO.flushAsync(playerId);
+			Future<?> combined = Future.all(mainSaveFuture, standaloneFlushFuture);
+			if (saveTimeout > 0L && timeoutUnit != null) {
+				AsyncUtils.await(combined, saveTimeout, timeoutUnit);
+			} else {
+				AsyncUtils.await(combined);
+			}
+			if (!clearPlayer(player)) {
+				throw new IllegalStateException("保存仍有风险或玩家身份已变，禁止退出清理");
+			}
+		} catch (Throwable e) {
+			log.error("Error during logout persistence phase for playerId: {}", playerId, e);
+			if (e instanceof RuntimeException re) {
+				throw re;
+			}
+			throw new RuntimeException("Logout persistence failed for playerId=" + playerId, e);
+		}
 
-			// 推送玩家离线的微信通知
-			player.addWechatOfflineNotifyTask();
-
-			GameLogger.logout(player);
-			PushService.getInstance().delPlayerTags(playerId);
-			return Future.succeededFuture();
-		}).compose(v -> {
-			RFuture<Boolean> deleteAsync = RedisUtil.deleteAsync(CacheType.PLAYER_SERVER_ID.key(playerId));
-			return Future.fromCompletionStage(deleteAsync);
-		}).compose(v -> {
-			// 保存SimplePlayer 到redis。
-			return PlayerHelper.saveSimplePlayerToRedis(player);
-		}).compose(v -> {
-			// 更新最近的服务器
-			return PlayerHelper.updateUserServer(player);
-		}).mapEmpty().recover(e -> {
-			log.error("Error during logout cache process for playerId: " + playerId, e);
-			return Future.failedFuture(e);
-		});
-		
+		completePostClearLogoutSideEffectsAndReleaseRouteLock(player);
 	}
-	
+
 	/**
-	 * 退出，数据存库 —— 增加步骤耗时打印
-	 * @param playerId
-	 * @return
+	 * 仅在 {@link #clearPlayer(Player)} 返回 {@code true} 后调用：各辅助通知与二级缓存同步独立容错，{@code finally} 无条件删除 Redis 节点归属锁。
+	 */
+	static void completePostClearLogoutSideEffectsAndReleaseRouteLock(Player player) {
+		long playerId = player.getPlayerId();
+		try {
+			try {
+				player.addWechatOfflineNotifyTask();
+			} catch (Throwable t) {
+				log.warn("logout addWechatOfflineNotifyTask failed: playerId={}", playerId, t);
+			}
+			try {
+				GameLogger.logout(player);
+			} catch (Throwable t) {
+				log.warn("logout GameLogger failed: playerId={}", playerId, t);
+			}
+			try {
+				PushService.getInstance().delPlayerTags(playerId);
+				GameCacheService.getInstance().onPlayerLogout(playerId);
+			} catch (Throwable t) {
+				log.warn("logout local tag/cache cleanup failed: playerId={}", playerId, t);
+			}
+			try {
+				PlayerHelper.saveSimplePlayerToRedisSync(player);
+			} catch (Throwable t) {
+				log.warn("logout saveSimplePlayerToRedisSync failed: playerId={}", playerId, t);
+			}
+			try {
+				PlayerHelper.updateUserServerSync(player);
+			} catch (Throwable t) {
+				log.warn("logout updateUserServerSync failed (route lock will still release): playerId={}", playerId, t);
+			}
+		} finally {
+			deletePlayerServerIdRouteIfOwnedBySelf(playerId);
+		}
+	}
+
+	/**
+	 * 退出并输出各阶段耗时诊断日志（统一在虚拟线程内完成两阶段落库清理与归属锁必释）。
+	 *
+	 * @param playerId 玩家 ID
+	 * @return 落库清理终态凭证
 	 */
 	public static Future<Object> logoutDebug(long playerId) {
-	    final long t0 = System.nanoTime();
+		if (AsyncUtils.isEventLoopThread()) {
+			Promise<Object> promise = Promise.promise();
+			final cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
+			Thread.ofVirtual().name("player-logout-debug-" + playerId).start(() -> {
+				try (cn.game.util.log.LogContext.Scope ignored = logSnap != null ? logSnap.attachForEntity(playerId) : null) {
+					AsyncUtils.await(logoutDebug(playerId));
+					promise.tryComplete();
+				} catch (Throwable t) {
+					promise.tryFail(t);
+				}
+			});
+			return promise.future();
+		}
 
-	    // 用于收集各阶段耗时与数据
-	    class LogoutTiming {
-	        long tStart = t0;
+		final long t0 = System.nanoTime();
+		long tGetPlayerEnd = 0L;
+		long tPrepareDataEnd = 0L;
+		long tSaveClientCacheEnd = 0L;
+		long tClearPlayerEnd = 0L;
+		long tWechatNotifyEnd = 0L;
+		long tGameLoggerEnd = 0L;
+		long tDelTagsEnd = 0L;
+		long tSaveSimplePlayerEnd = 0L;
+		long tDeleteRedisKeyEnd = 0L;
 
-	        long tGetPlayerEnd;
-	        long tPrepareDataEnd;
-	        long tSaveClientCacheEnd;
-	        long tClearPlayerEnd;
-	        long tWechatNotifyEnd;
-	        long tGameLoggerEnd;
-	        long tDelTagsEnd;
-	        long tDeleteRedisKeyEnd;
-	        long tSaveSimplePlayerEnd;
-	        long tAllDone;
+		Player player = PlayerManager.getInstance().getPlayer(playerId);
+		tGetPlayerEnd = System.nanoTime();
+		if (player == null) {
+			long done = System.nanoTime();
+			log.info(String.format(
+					"logout timing | playerId=%d | getPlayer=%dms | total=%dms | note=player not found",
+					playerId, ms(t0, tGetPlayerEnd), ms(t0, done)));
+			return Future.succeededFuture();
+		}
 
-	        Player player;
-	    }
+		player.setOnline(false);
+		PlayerData data = player.getData();
+		accumulateLogoutGameTime(player, data);
+		tPrepareDataEnd = System.nanoTime();
 
-	    LogoutTiming timing = new LogoutTiming();
+		try {
+			AsyncUtils.await(Future.all(saveClientCache(playerId), DAO.flushAsync(playerId)));
+			tSaveClientCacheEnd = System.nanoTime();
+			if (!clearPlayer(player)) {
+				throw new IllegalStateException("保存仍有风险或玩家身份已变，禁止退出清理");
+			}
+			tClearPlayerEnd = System.nanoTime();
+		} catch (Throwable e) {
+			long errNow = System.nanoTime();
+			log.error(String.format(
+					"logout error | playerId=%d | err=%s | getPlayer=%dms | prepareData=%dms | saveClientCache=%dms | clearPlayer=%dms | elapsed=%dms",
+					playerId, String.valueOf(e), safeMs(t0, tGetPlayerEnd), safeMs(tGetPlayerEnd, tPrepareDataEnd),
+					safeMs(tPrepareDataEnd, tSaveClientCacheEnd), safeMs(tSaveClientCacheEnd, tClearPlayerEnd), ms(t0, errNow)), e);
+			return Future.failedFuture(e);
+		}
 
-	    // 步骤1：获取玩家
-	    Player player = PlayerManager.getInstance().getPlayer(playerId);
-	    timing.tGetPlayerEnd = System.nanoTime();
+		try {
+			try {
+				player.addWechatOfflineNotifyTask();
+			} catch (Throwable t) {
+				log.warn("logoutDebug wechatNotify failed: playerId={}", playerId, t);
+			}
+			tWechatNotifyEnd = System.nanoTime();
+			try {
+				GameLogger.logout(player);
+			} catch (Throwable t) {
+				log.warn("logoutDebug GameLogger failed: playerId={}", playerId, t);
+			}
+			tGameLoggerEnd = System.nanoTime();
+			try {
+				PushService.getInstance().delPlayerTags(playerId);
+				GameCacheService.getInstance().onPlayerLogout(playerId);
+			} catch (Throwable t) {
+				log.warn("logoutDebug tag/cache cleanup failed: playerId={}", playerId, t);
+			}
+			tDelTagsEnd = System.nanoTime();
+			try {
+				PlayerHelper.saveSimplePlayerToRedisSync(player);
+			} catch (Throwable t) {
+				log.warn("logoutDebug saveSimplePlayer failed: playerId={}", playerId, t);
+			}
+			tSaveSimplePlayerEnd = System.nanoTime();
+			try {
+				PlayerHelper.updateUserServerSync(player);
+			} catch (Throwable t) {
+				log.warn("logoutDebug updateUserServerSync failed: playerId={}", playerId, t);
+			}
+		} finally {
+			deletePlayerServerIdRouteIfOwnedBySelf(playerId);
+			tDeleteRedisKeyEnd = System.nanoTime();
+		}
 
-	    if (player == null) {
-	        long done = System.nanoTime();
-	        log.info(String.format(
-	                "logout timing | playerId=%d | getPlayer=%dms | total=%dms | note=player not found",
-	                playerId,
-	                ms(timing.tStart, timing.tGetPlayerEnd),
-	                ms(timing.tStart, done)
-	        ));
-	        return Future.succeededFuture();
-	    }
-
-	    timing.player = player;
-
-	    // 步骤2：本地数据准备（标记离线、累计在线时长）
-	    player.setOnline(false);
-	    PlayerData data = player.getData();
-	    data.setOfflineTime(System.currentTimeMillis());
-	    data.setGameTime(data.getGameTime() + (int) ((data.getOfflineTime() - DateUtil.parseDate(data.getLoginDate()).getTime()) / 1000));
-	    timing.tPrepareDataEnd = System.nanoTime();
-
-	    // 步骤3：保存客户端缓存
-	    return saveClientCache(playerId).compose(r -> {
-	        timing.tSaveClientCacheEnd = System.nanoTime();
-
-	        // 步骤4：清理玩家
-	        if (!clearPlayer(player)) { throw new IllegalStateException("保存仍有风险或玩家身份已变，禁止退出清理"); }
-	        timing.tClearPlayerEnd = System.nanoTime();
-
-	        // 步骤5：推送玩家离线微信通知
-	        player.addWechatOfflineNotifyTask();
-	        timing.tWechatNotifyEnd = System.nanoTime();
-
-	        // 步骤6：登出日志
-	        GameLogger.logout(player);
-	        timing.tGameLoggerEnd = System.nanoTime();
-
-	        // 步骤7：删除推送标签
-	        PushService.getInstance().delPlayerTags(playerId);
-	        timing.tDelTagsEnd = System.nanoTime();
-
-	        log.info(String.format(
-	                "logout timing (after saveClientCache block) | playerId=%d | getPlayer=%dms | prepareData=%dms | saveClientCache=%dms | clearPlayer=%dms | wechatNotify=%dms | gameLogger=%dms | delTags=%dms | elapsed=%dms",
-	                playerId,
-	                ms(timing.tStart, timing.tGetPlayerEnd),
-	                ms(timing.tGetPlayerEnd, timing.tPrepareDataEnd),
-	                ms(timing.tPrepareDataEnd, timing.tSaveClientCacheEnd),
-	                ms(timing.tSaveClientCacheEnd, timing.tClearPlayerEnd),
-	                ms(timing.tClearPlayerEnd, timing.tWechatNotifyEnd),
-	                ms(timing.tWechatNotifyEnd, timing.tGameLoggerEnd),
-	                ms(timing.tGameLoggerEnd, timing.tDelTagsEnd),
-	                ms(timing.tStart, timing.tDelTagsEnd)
-	        ));
-	        return Future.succeededFuture();
-	    }).compose(v -> {
-	        // 步骤8：删除 Redis 中的 PLAYER_SERVER_ID
-	        RFuture<Boolean> deleteAsync = RedisUtil.deleteAsync(CacheType.PLAYER_SERVER_ID.key(playerId));
-	        return Future.fromCompletionStage(deleteAsync).onSuccess(x -> {
-	            timing.tDeleteRedisKeyEnd = System.nanoTime();
-	        });
-	    }).compose(v -> {
-	        // 步骤9：保存 SimplePlayer 到 Redis
-	        return PlayerHelper.saveSimplePlayerToRedis(timing.player).onSuccess(x -> {
-	            timing.tSaveSimplePlayerEnd = System.nanoTime();
-
-	            timing.tAllDone = timing.tSaveSimplePlayerEnd;
-	            log.info(String.format(
-	                    "logout timing summary | playerId=%d | getPlayer=%dms | prepareData=%dms | saveClientCache=%dms | clearPlayer=%dms | wechatNotify=%dms | gameLogger=%dms | delTags=%dms | deleteRedisKey=%dms | saveSimplePlayer=%dms | total=%dms",
-	                    playerId,
-	                    ms(timing.tStart, timing.tGetPlayerEnd),
-	                    ms(timing.tGetPlayerEnd, timing.tPrepareDataEnd),
-	                    ms(timing.tPrepareDataEnd, timing.tSaveClientCacheEnd),
-	                    // 注意：clear/wechat/log/delTags 在同一个 onSuccess 里顺序执行
-	                    ms(timing.tSaveClientCacheEnd, timing.tClearPlayerEnd),
-	                    ms(timing.tClearPlayerEnd, timing.tWechatNotifyEnd),
-	                    ms(timing.tWechatNotifyEnd, timing.tGameLoggerEnd),
-	                    ms(timing.tGameLoggerEnd, timing.tDelTagsEnd),
-	                    ms(timing.tDelTagsEnd, timing.tDeleteRedisKeyEnd),
-	                    ms(timing.tDeleteRedisKeyEnd, timing.tSaveSimplePlayerEnd),
-	                    ms(timing.tStart, timing.tAllDone)
-	            ));
-	        });
-	    }).mapEmpty().recover(e -> {
-	        long errNow = System.nanoTime();
-	        // 尽可能输出已采集的各阶段耗时
-	        log.error(String.format(
-	                "logout error | playerId=%d | err=%s | getPlayer=%dms | prepareData=%dms | saveClientCache=%dms | clearPlayer=%dms | wechatNotify=%dms | gameLogger=%dms | delTags=%dms | deleteRedisKey=%dms | saveSimplePlayer=%dms | elapsed=%dms",
-	                playerId,
-	                String.valueOf(e),
-	                safeMs(timing.tStart, timing.tGetPlayerEnd),
-	                safeMs(timing.tGetPlayerEnd, timing.tPrepareDataEnd),
-	                safeMs(timing.tPrepareDataEnd, timing.tSaveClientCacheEnd),
-	                safeMs(timing.tSaveClientCacheEnd, timing.tClearPlayerEnd),
-	                safeMs(timing.tClearPlayerEnd, timing.tWechatNotifyEnd),
-	                safeMs(timing.tWechatNotifyEnd, timing.tGameLoggerEnd),
-	                safeMs(timing.tGameLoggerEnd, timing.tDelTagsEnd),
-	                safeMs(timing.tDelTagsEnd, timing.tDeleteRedisKeyEnd),
-	                safeMs(timing.tDeleteRedisKeyEnd, timing.tSaveSimplePlayerEnd),
-	                ms(timing.tStart, errNow)
-	        ), e);
-	        return Future.failedFuture(e);
-	    });
+		log.info(String.format(
+				"logout timing summary | playerId=%d | getPlayer=%dms | prepareData=%dms | saveClientCache=%dms | clearPlayer=%dms | wechatNotify=%dms | gameLogger=%dms | delTags=%dms | saveSimplePlayer=%dms | deleteRedisKey=%dms | total=%dms",
+				playerId,
+				ms(t0, tGetPlayerEnd),
+				ms(tGetPlayerEnd, tPrepareDataEnd),
+				ms(tPrepareDataEnd, tSaveClientCacheEnd),
+				ms(tSaveClientCacheEnd, tClearPlayerEnd),
+				ms(tClearPlayerEnd, tWechatNotifyEnd),
+				ms(tWechatNotifyEnd, tGameLoggerEnd),
+				ms(tGameLoggerEnd, tDelTagsEnd),
+				ms(tDelTagsEnd, tSaveSimplePlayerEnd),
+				ms(tSaveSimplePlayerEnd, tDeleteRedisKeyEnd),
+				ms(t0, tDeleteRedisKeyEnd)));
+		return Future.succeededFuture();
 	}
 
 	// 将纳秒差转换为毫秒
@@ -1987,7 +2225,7 @@ public class PlayerHelper {
 			newExp -= expConfig.experience;
 			newLevel++;
 			expConfig = getExpConfig(expId, newLevel, id);
-			nextExpConfig = getExpConfig(expId, newLevel, id);
+			nextExpConfig = getExpConfig(expId, newLevel + 1, id);
 		}
 		// 不能升了，设置经验为最大
 		if (expConfig != null && newExp > expConfig.experience) {
@@ -2050,20 +2288,6 @@ public class PlayerHelper {
 	}
 
 	/** 
-	 * 异步获取某玩家虚拟的服务器id
-	 * @param playerId
-	 * @return
-	 */
-	public static Future<String> getServerIdAsync(long playerId) {
-		Player player = PlayerManager.getInstance().getPlayer(playerId);
-		if (player != null) {
-			return Future.succeededFuture(player.getServerId());
-		}
-		Future<SimplePlayer> simplePlayer = RedisLocalCache.getInstance().getAsync(CacheType.PLAYER_SIMPLE.key(playerId));
-		return simplePlayer.map(SimplePlayer::getServerId);
-	}
-
-	/** 
 	 * 获取玩家的逻辑服务器id
 	 * @param playerId
 	 * @return
@@ -2075,7 +2299,7 @@ public class PlayerHelper {
 			return player.getServerId();
 		}
 		SimplePlayer simplePlayer = getSimplePlayer(playerId);
-		return simplePlayer.getServerId();
+		return simplePlayer != null ? simplePlayer.getServerId() : null;
 	}
 
 	/** 
@@ -2089,134 +2313,242 @@ public class PlayerHelper {
 			PlayerHelper.loadPlayerFromDb(playerData).compose(player -> {
 				return modifyPlayerOffline(function, player);
 			}).onFailure(r -> {
-				log.error("loadAndProcessPlayers error, playerId: " + playerData.getPlayerId());
+				cleanupFailedOfflineInit(playerData.getPlayerId(), r);
+				log.error("loadAndProcessPlayers error, playerId: {}", playerData.getPlayerId(), r);
 			}).toCompletionStage().toCompletableFuture().join();
 		};
 		BatchProcessResult processBatchParallel = BatchQueryUtil.processBatchParallel(batchQuery, processor, true);
-		log.info("loadAndProcessPlayers result: " + processBatchParallel);
+		log.info("loadAndProcessPlayers result: {}", processBatchParallel);
 	}
 
 	@Deprecated
 	public static Future<?> modifyPlayerNew(long playerId, Function<Player, Boolean> function) {
 		Player player = PlayerManager.getInstance().getPlayer(playerId);
 		boolean online = player != null;
-		if (player == null) { // 不在本服or不在线
+		if (player == null) {
 			String serverId = PlayerManager.getInstance().getServerId(playerId);
-			if (StringUtils.isEmpty(serverId)) { // 不在线，从数据库中载入
+			if (StringUtils.isEmpty(serverId)) {
 				return PlayerHelper.loadPlayerFromDb(playerId).compose(playerDb -> {
-					log.debug("modifyPlayer from db in current server, playerId: " + playerId + ", serverId: "
-							+ ServerContext.getInstance().getServerId());
+					log.debug("modifyPlayer from db in current server, playerId: {}, serverId: {}",
+							playerId, ServerContext.getInstance().getServerId());
 					return modifyPlayerFinal(function, playerDb, online);
 				}).onFailure(e -> {
-					log.error("modifyPlayer error, playerId: " + playerId);
+					cleanupFailedOfflineInit(playerId, e);
+					log.error("modifyPlayer error, playerId: {}", playerId, e);
 				});
 			} else {
-				// 在其他服务器，转到其他服务器处理。
-				log.debug("modifyPlayer in other server, playerId: " + playerId + ", serverId: " + serverId);
+				log.debug("modifyPlayer in other server, playerId: {}, serverId: {}", playerId, serverId);
 				Optional<Method> currentMethod = MethodUtil.getCurrentMethod(PlayerHelper.class);
 				return runCurrentMethodInOtherServer(serverId, currentMethod.get(), playerId, function);
 			}
 		} else {
-			log.debug("modifyPlayer in current server, playerId: " + playerId + ", serverId: " + ServerContext.getInstance().getServerId());
-			// 本服在线，直接处理
+			log.debug("modifyPlayer in current server, playerId: {}, serverId: {}", playerId, ServerContext.getInstance().getServerId());
 			return modifyPlayerFinal(function, player, online);
 		}
 	}
 
-	/** 
-	 * 在其他服务器上执行当前方法
-	 * @param serverId  服务器id
-	 * @param methodArgs	方法参数
-	 * @return
-	 */
 	@Deprecated
 	private static Future<?> runCurrentMethodInOtherServer(String serverId, Method method, Object... methodArgs) {
 		GameServerInterface gameServerInterface = GameServer.getInstance().getGameServerInterface(CallType.PointToPoint, serverId);
 		Class<?> thisClass = method.getDeclaringClass();
 		if (method.getModifiers() == Modifier.STATIC) {
-			// 当前方法是静态方法， 调用
 			return (Future<?>) gameServerInterface.invokeStatic(thisClass, method.getName(), method.getParameterTypes(), methodArgs);
 		} else {
-			// 如果当前方法是实例方法
 			return (Future<?>) gameServerInterface.invoke2(thisClass.getName(), method.getName(), method.getParameterTypes(), methodArgs);
 		}
 	}
 
-	/** 
-	 * 
-	 * 修改玩家数据, 允许在服务器运行时修改
-	 * 如果玩家在线，直接修改内存数据，否则从数据库中加载数据修改
-	 * 如果玩家在其他服务器，先抛出异常，后续完善,因为Function 不能被序列化到远程服务器
-	 * 需要保证被修改的玩家不在线，或者在本服务器在线。 可以借助远程接口代理实现
-	 * 特殊的修改逻辑，只能预先定义远程接口方法。 
-	 * 
-	 * @param playerId
-	 * @param function 修改数据的方法，结果true表示数据修改了， false表示数据没有修改
-	 */
 	public static Future<?> modifyPlayer(long playerId, Function<Player, Boolean> function) {
 		Player player = PlayerManager.getInstance().getPlayer(playerId);
 		boolean online = player != null;
 		if (player == null) {
-			// 先不处理在其他服务器在线的情况， 后续再处理，如果发生先失败
 			return PlayerHelper.loadPlayerFromDb(playerId).compose(playerDb -> {
 				return modifyPlayerFinal(function, playerDb, online);
 			}).onFailure(e -> {
-				log.error("modifyPlayer error, playerId: " + playerId);
+				cleanupFailedOfflineInit(playerId, e);
+				log.error("modifyPlayer error, playerId: {}", playerId, e);
 			});
 		} else {
 			return modifyPlayerFinal(function, player, online);
 		}
 	}
 
+	private static final Object ONLINE_STALE_FALLBACK = new Object();
+
 	private static Future<?> modifyPlayerFinal(Function<Player, Boolean> function, Player player, boolean online) {
 		Player modify = player;
 		if (online) {
 			GameClient gameClient = player.getGameClient();
 			if (gameClient == null) {
-				log.error("modifyPlayer gameClient is null, playerId: " + player.getPlayerId());
+				log.error("modifyPlayer gameClient is null, playerId: {}", player.getPlayerId());
 				return Future.failedFuture("modifyPlayer gameClient is null, playerId: " + player.getPlayerId());
 			}
-			return ServerContext.getInstance().getProcessor().process(modify.getPlayerId(), () -> PlayerWriteGuard.call(modify, () -> function.apply(modify)), null);
+			long pid = modify.getPlayerId();
+			return ServerContext.getInstance().getProcessor().process(pid, () -> {
+				// 入箱后二次校验玩家是否仍在内存且未进入登出态，防止并发登出导致写入落在已游离对象上静默丢失
+				if (PlayerManager.getInstance().getPlayer(pid) != modify || modify.isIslogouting()) {
+					return ONLINE_STALE_FALLBACK;
+				}
+				return PlayerWriteGuard.call(modify, () -> function.apply(modify));
+			}, null).compose(res -> {
+				if (res == ONLINE_STALE_FALLBACK) {
+					log.info("modifyPlayer 在线实例已登出或失效，自动切回离线加载修改链路: playerId={}", pid);
+					return PlayerHelper.loadPlayerFromDb(pid)
+							.compose(playerDb -> modifyPlayerOffline(function, playerDb))
+							.map(v -> (Object) v)
+							.onFailure(e -> {
+								cleanupFailedOfflineInit(pid, e);
+								log.error("modifyPlayer offline fallback error, playerId: {}", pid, e);
+							});
+				}
+				return Future.<Object>succeededFuture(res);
+			});
 		} else {
 			return modifyPlayerOffline(function, modify);
 		}
 	}
 
 	private static Future<?> modifyPlayerOffline(Function<Player, Boolean> function, Player player) {
-        return ServerContext.getInstance().getProcessor().process(player.getPlayerId(), () -> {
-            PlayerWriteGuard.call(player, () -> function.apply(player));
-            // 保守作用域即使业务返回false也可能有变化，统一保存后才能释放离线对象。
-            return PlayerHelper.saveClientCache(player.getPlayerId());
-        }, result -> result).compose(v -> {
-			// 修改完玩家数据后，需要从缓存中清除数据
-			if (!PlayerHelper.clearPlayer(player)) { return Future.failedFuture("玩家保存未决，保留离线对象与路由"); }
-			RedisUtil.delete(CacheType.PLAYER_SERVER_ID.key(player.getPlayerId()));
+		long playerId = player.getPlayerId();
+		return ServerContext.getInstance().getProcessor().process(playerId, () -> {
+			boolean modified;
+			try {
+				modified = Boolean.TRUE.equals(PlayerWriteGuard.call(player, () -> function.apply(player)));
+			} catch (Throwable t) {
+				// 离线回调抛异常且未发生持久化时，清理临时脏标记并安全释放离线桩与本服路由锁；若存在未决保存则 clearPlayer 返回 false 自动保留防覆盖保护
+				PlayerSaveCoordinator.shared().clearUnpersistedOfflineTempDirty(playerId, player);
+				if (PlayerHelper.clearPlayer(player)) {
+					deletePlayerServerIdRouteIfOwnedBySelf(playerId);
+				}
+				throw t;
+			}
+			if (modified) {
+				// 在该玩家串行虚拟线程邮箱内直接等待主表快照与独立表有序写通道 100% 落盘，随后摘除对象并释放路由锁，彻底消除邮箱外半落盘并发插队窗口
+				AsyncUtils.await(Future.all(PlayerHelper.saveClientCache(playerId), DAO.flushAsync(playerId)));
+			} else {
+				// 只读离线扫描回调返回 false，不触发主表全量落盘，仅排空可能存在的独立表异步写并清除 beginMutation 留下的未落盘临时脏标
+				AsyncUtils.await(DAO.flushAsync(playerId));
+				PlayerSaveCoordinator.shared().clearUnpersistedOfflineTempDirty(playerId, player);
+			}
+			if (!PlayerHelper.clearPlayer(player)) {
+				throw new IllegalStateException("玩家保存未决，保留离线对象与路由 playerId=" + playerId);
+			}
+			deletePlayerServerIdRouteIfOwnedBySelf(playerId);
 			return Future.succeededFuture();
-		});
+		}, result -> result);
 	}
 
-	/** 
-	 * 按照名字或者id查找玩家
-	 * @param playerName
-	 * @param playerId
-	 * @return
+	private static void cleanupFailedOfflineInit(long playerId, Throwable failure) {
+		OfflinePlayerInitializationFailure initFailure = null;
+		Throwable cur = failure;
+		while (cur != null) {
+			if (cur instanceof OfflinePlayerInitializationFailure found) {
+				initFailure = found;
+				break;
+			}
+			cur = cur.getCause();
+		}
+		if (initFailure != null && initFailure.player() != null) {
+			Player failedTemp = initFailure.player();
+			PlayerSaveCoordinator.shared().clearUnpersistedOfflineTempDirty(playerId, failedTemp);
+			if (clearPlayer(failedTemp)) {
+				deletePlayerServerIdRouteIfOwnedBySelf(playerId);
+			}
+		}
+	}
+
+	/**
+	 * 仅当 Redis 中 {@code PLAYER_SERVER_ID} 归属当前节点时才通过 Redis Lua CAS 原子删除，
+	 * 彻底消除 {@code GET + DEL} 之间的 TOCTOU 窗口，避免误删已迁移至其他节点的在线路由锁。
+	 *
+	 * @param playerId 玩家 ID
+	 */
+	public static void deletePlayerServerIdRouteIfOwnedBySelf(long playerId) {
+		if (playerId <= 0L || RedisUtil.getRedis() == null) {
+			return;
+		}
+		try {
+			String currentServerId = ServerContext.getInstance().getServerId();
+			if (StringUtils.isEmpty(currentServerId)) {
+				return;
+			}
+			String key = CacheType.PLAYER_SERVER_ID.key(playerId);
+			if (AsyncUtils.isEventLoopThread()) {
+				cn.game.util.LuaScriptUtil.deleteIfMatchDefaultCodecAsync(key, currentServerId)
+						.exceptionally(err -> {
+							log.error("CRITICAL: async CAS delete PLAYER_SERVER_ID failed: playerId={}", playerId, err);
+							return false;
+						});
+				return;
+			}
+			cn.game.util.LuaScriptUtil.deleteIfMatchDefaultCodec(key, currentServerId);
+		} catch (Throwable t) {
+			log.error("CRITICAL: failed to CAS delete PLAYER_SERVER_ID owned by self: playerId={}", playerId, t);
+		}
+	}
+
+	/**
+	 * 按角色名或角色 ID 同步查找玩家简要信息。
+	 *
+	 * @param playerName 角色名（playerId <= 0 时生效）
+	 * @param playerId 角色 ID
+	 * @return 玩家简要信息（未找到时返回 null）
 	 */
 	public static SimplePlayer searchPlayer(String playerName, long playerId) {
 		if (playerId > 0) {
-			return AsyncUtils.await(searchPlayer(playerId)) ; 
+			return searchPlayer(playerId);
 		} else if (playerName != null) {
-			long playerId2 = PlayerNameManager.getInstance().getPlayerId(playerName); 
-			Future<SimplePlayer> searchPlayer = searchPlayer(playerId2);
-			return AsyncUtils.await(searchPlayer) ;
+			long playerId2 = PlayerNameManager.getInstance().getPlayerId(playerName);
+			if (playerId2 <= 0) {
+				return null;
+			}
+			return searchPlayer(playerId2);
 		}
-		throw new IllegalArgumentException("playerName and playerId can not both be empty") ;
+		throw new IllegalArgumentException("playerName and playerId can not both be empty");
 	}
-	public static Future<SimplePlayer> searchPlayer(long playerId) {
-		if (PlayerManager.getInstance().isOnline(playerId)) {
-			GameServerInterface playerProxy = ServerHelper.getPlayerProxy(playerId); 
-			return playerProxy.getSimplePlayer(playerId); 
+
+	/**
+	 * 按角色 ID 同步获取玩家简要信息（在线走远端同步代理快照，离线走二级缓存）。
+	 *
+	 * @param playerId 角色 ID
+	 * @return 玩家简要信息
+	 */
+	public static SimplePlayer searchPlayer(long playerId) {
+		if (playerId <= 0) {
+			return null;
 		}
-		return PlayerHelper.getSimplePlayerAsync(playerId);
+		if (PlayerManager.getInstance().isOnlineInCurrentServer(playerId)) {
+			Player local = PlayerManager.getInstance().getPlayer(playerId);
+			if (local != null) {
+				return new SimplePlayer(local);
+			}
+		}
+		if (PlayerManager.getInstance().isOnline(playerId)) {
+			try {
+				GameServerInterface playerProxy = ServerHelper.getPlayerNodeProxy(playerId);
+				return playerProxy.getSimplePlayer(playerId);
+			} catch (Exception e) {
+				log.warn("searchPlayer online RPC fallback to Redis cache: playerId={}", playerId, e);
+			}
+		}
+		return PlayerHelper.getSimplePlayer(playerId);
+	}
+
+	/**
+	 * 在虚拟线程中同步校验玩家文本内容是否合法（底层等待微信异步 HTTP 接口返回）。
+	 *
+	 * @param player 发起玩家
+	 * @param msg 待校验文本
+	 * @return true 表示合法可发送，false 表示违规或校验失败
+	 */
+	public static boolean checkContextDataSync(Player player, String msg) {
+		AsyncUtils.checkEventLoop();
+		try {
+			return Boolean.TRUE.equals(AsyncUtils.await(checkContextData(player, msg)));
+		} catch (Exception e) {
+			log.warn("checkContextDataSync failed: playerId={}", player != null ? player.getPlayerId() : 0L, e);
+			return false;
+		}
 	}
 
 	/**
@@ -2233,13 +2565,6 @@ public class PlayerHelper {
 			return Future.succeededFuture(true);
 		}
 		String url = String.format("https://api.weixin.qq.com/wxa/msg_sec_check?access_token=%s", Config.wechatAccessToken);
-		/*{
-			"content": "毛泽东你好",
-				"version":2,
-				"scene":2,
-				"openid": "odN8m7fO2xG_3qneoOMxeWeOcmwQ"
-		
-		}*/
 		Map<String, Object> data = new HashMap<>();
 		data.put("content", msg);
 		data.put("version", 2);
@@ -2250,7 +2575,6 @@ public class PlayerHelper {
 				int errcode = response.getInteger("errcode");
 				if (errcode == 0) {
 					JsonObject dataResult = response.getJsonObject("result");
-//							label	number	命中标签枚举值，100 正常；10001 广告；20001 时政；20002 色情；20003 辱骂；20006 违法犯罪；20008 欺诈；20012 低俗；20013 版权；21000 其他
 					if (dataResult.getInteger("label") == 100) {
 						promise.complete(true);
 						return;
@@ -2259,12 +2583,11 @@ public class PlayerHelper {
 			}
 			promise.complete(false);
 		}, err -> {
-			err.printStackTrace();
+			log.warn("WeChat msg_sec_check HTTP error", err);
 			promise.fail(err);
 		}, data);
 		return promise.future();
 	}
-
 
 	public static SimplePlayer getSimplePlayer(long playerId) {
 		String key = CacheType.PLAYER_SIMPLE.key(playerId);
@@ -2272,7 +2595,7 @@ public class PlayerHelper {
 		try {
 			simplePlayer = RedisLocalCache.getInstance().get(key);
 		} catch (Exception e) {
-			log.warn("getSimplePlayer from cache failed for playerId: " + playerId, e);
+			log.warn("getSimplePlayer from cache failed for playerId: {}", playerId, e);
 		}
 		if (simplePlayer == null) {
 			Player p = PlayerManager.getInstance().getPlayer(playerId);
@@ -2288,12 +2611,8 @@ public class PlayerHelper {
 				fallback.setServerId(ServerContext.getInstance().getServerId() != null ? ServerContext.getInstance().getServerId() : "1");
 				return fallback;
 			}
-			log.warn("getSimplePlayer from redis is null, playerId: " + playerId);
+			log.warn("getSimplePlayer from redis is null, playerId: {}", playerId);
 		}
-		return simplePlayer; 
-	}
-	public static Future<SimplePlayer> getSimplePlayerAsync(long playerId) {
-		String key = CacheType.PLAYER_SIMPLE.key(playerId);
-		return RedisLocalCache.getInstance().getAsync(key);
+		return simplePlayer;
 	}
 }

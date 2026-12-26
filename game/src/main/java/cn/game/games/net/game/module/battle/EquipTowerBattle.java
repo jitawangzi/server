@@ -53,6 +53,7 @@ import java.util.concurrent.TimeUnit;
  * @author QYK
  */
 public class EquipTowerBattle extends XiYouBattleHandler {
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(EquipTowerBattle.class);
     /**
      * 当前层数  助战战斗ID  奖励状态
      */
@@ -118,17 +119,25 @@ public class EquipTowerBattle extends XiYouBattleHandler {
                 helpMap.put(helpId, 0);
             }
         });
-        if(cacheBattleId>0) {
-            BattleConfig battleConfig = BattleManager.instance().get(cacheBattleId);
-            PlayerHelper.addReward(player,battleConfig.FailRandom , OpType.BattleEnd);
+        if (cacheBattleId > 0) {
+            int settledBattleId = cacheBattleId;
+            cacheBattleId = 0;
+            BattleConfig battleConfig = BattleManager.instance().getNullable(settledBattleId);
+            if (battleConfig != null) {
+                PlayerHelper.addReward(player, battleConfig.FailRandom, OpType.BattleEnd);
+            }
         }
     }
 
     @Override
     public void reLogin() {
-        if(cacheBattleId>0) {
-            BattleConfig battleConfig = BattleManager.instance().get(cacheBattleId);
-            PlayerHelper.addReward(player,battleConfig.FailRandom , OpType.BattleEnd);
+        if (cacheBattleId > 0) {
+            int settledBattleId = cacheBattleId;
+            cacheBattleId = 0;
+            BattleConfig battleConfig = BattleManager.instance().getNullable(settledBattleId);
+            if (battleConfig != null) {
+                PlayerHelper.addReward(player, battleConfig.FailRandom, OpType.BattleEnd);
+            }
         }
     }
 
@@ -177,15 +186,24 @@ public class EquipTowerBattle extends XiYouBattleHandler {
         equiptowerHelp.setHelpPlayerId(player.getPlayerId());
         int deltime = (int) (DateUtil.nextDayStartTime(DateUtil.currentTimeMillis(), 1) / 1000);
         equiptowerHelp.setExpiredTime(deltime);
-        Future<@Nullable Object> insert =equiptowerHelp.insert();
-        insert.onFailure(t-> {
-            System.err.println(t);
-        });
-        GameLogger.equiptowerassist(player,floor,help);
-        // 通知在线玩家
+        try {
+            // 等待助战奖励记录确切落库后再打 BI 日志并通知在线好友，杜绝落库失败却仍发放内存可领奖励
+            cn.game.core.util.AsyncUtils.await(equiptowerHelp.insert());
+        } catch (Throwable err) {
+            log.error("EquipTowerBattle addHelpRewards insert failed: playerId={}, helpPlayerId={}, floor={}",
+                    player.getPlayerId(), help, floor, err);
+            return;
+        }
+        GameLogger.equiptowerassist(player, floor, help);
+        // 通知在线玩家（跨节点通过 objectId=0 节点代理单向入队目标玩家邮箱，避免跨玩家互锁；DB 记录已落盘，RPC 瞬态异常降级告警不阻断战斗结算）
         if (PlayerManager.getInstance().isOnline(help)) {
-            GameServerInterface gameServerInterface = GameServer.getInstance().getGameServerInterface(DistributedObjectType.PLAYER, help);
-            gameServerInterface.addEquipTowerHelp(help, equiptowerHelp);
+            try {
+                GameServerInterface gameServerInterface = cn.game.games.net.game.helper.ServerHelper.getPlayerNodeProxy(help);
+                gameServerInterface.addEquipTowerHelp(help, equiptowerHelp);
+            } catch (Throwable rpcErr) {
+                log.warn("EquipTowerBattle addEquipTowerHelp online notify failed (DB persisted): playerId={}, helpPlayerId={}, floor={}",
+                        player.getPlayerId(), help, floor, rpcErr);
+            }
         }
     }
 
@@ -214,15 +232,11 @@ public class EquipTowerBattle extends XiYouBattleHandler {
 
     public List<RewardInfo> getHelpReward(List<Long> helpIds, List<Integer> floors) {
         List<RewardInfo> allReward = new ArrayList<>();
-        if (helpIds.size() > 1) {
-            // 一键领取
-            for (int i = 0; i < helpIds.size(); i++) {
-                getHelpRewardOne(allReward, floors.get(i), helpIds.get(i));
-            }
-        } else if (helpIds.size() == 1){
-            int floor = floors.get(0);
-            long helpId = helpIds.get(0);
-            getHelpRewardOne(allReward, floor, helpId);
+        if (helpIds == null || floors == null || helpIds.isEmpty() || helpIds.size() != floors.size()) {
+            return allReward;
+        }
+        for (int i = 0; i < helpIds.size(); i++) {
+            getHelpRewardOne(allReward, floors.get(i), helpIds.get(i));
         }
         return allReward;
     }

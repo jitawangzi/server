@@ -15,7 +15,7 @@ public final class QuartzInitializer
 	private Properties configFile;
 	private StdSchedulerFactory	factory;
 	private boolean				performShutdown	= true;
-	private Scheduler			scheduler		= null;
+	private volatile Scheduler	scheduler		= null;
 	private int					startDelay		= 0;
 
 	public QuartzInitializer(Properties properties)
@@ -61,14 +61,36 @@ public final class QuartzInitializer
 
 		try
 		{
-			if (scheduler != null)
+			if (scheduler != null && !scheduler.isShutdown())
 			{
-				scheduler.shutdown();
+				// 先进入 standby 阻止任何新触发器启动，再有界等待在途任务收尾（最多 5 秒），最后强制关闭防止停服卡死
+				scheduler.standby();
+				long deadlineNs = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5L);
+				while (!scheduler.getCurrentlyExecutingJobs().isEmpty() && System.nanoTime() < deadlineNs)
+				{
+					try
+					{
+						Thread.sleep(50L);
+					} catch (InterruptedException ie)
+					{
+						Thread.currentThread().interrupt();
+						break;
+					}
+				}
+				java.util.List<org.quartz.JobExecutionContext> remainingJobs = scheduler.getCurrentlyExecutingJobs();
+				if (!remainingJobs.isEmpty())
+				{
+					java.util.List<String> jobKeys = remainingJobs.stream()
+							.map(ctx -> ctx.getJobDetail() != null ? String.valueOf(ctx.getJobDetail().getKey()) : "unknown")
+							.toList();
+					log.warn("Quartz shutdown grace period (5s) expired with {} running job(s): {}",
+							remainingJobs.size(), jobKeys);
+				}
+				scheduler.shutdown(false);
 			}
 		} catch (Exception e)
 		{
-			log.info("Quartz Scheduler failed to shutdown cleanly: " + e.toString());
-			e.printStackTrace();
+			log.error("Quartz Scheduler failed to shutdown cleanly", e);
 		}
 
 		log.info("Quartz Scheduler successful shutdown.");

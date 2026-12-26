@@ -64,10 +64,21 @@ public class GameClientManager {
 	}
 
 	/** 
-	 * 删除一个GameClient
-	 * @param gameClient
+	 * 删除一个 GameClient，推送服务端主动下线通知 {@code PlayerLogoutPush_01100030} 并立即关闭底层连接（用于停服、超时、GM 踢人、异地顶号等服务端主动断连场景）。
+	 * @param gameClient 客户端连接
+	 * @param logoutType 退出原因
 	 */
 	public void removeGameClient(GameClient gameClient, LogoutType logoutType) {
+		detachGameClient(gameClient, logoutType);
+		gameClient.sendProtocol(PlayerLogoutPush_01100030.getDefaultInstance());
+		gameClient.close();
+	}
+
+	/**
+	 * 仅从路由表（session / player / connection）摘除会话引用，不推踢人包且不立即关闭底层连接；
+	 * 供玩家主动退出在落盘完成后发送 {@code PlayerLogoutResponse_01000004} 再关闭通道。
+	 */
+	private void detachGameClient(GameClient gameClient, LogoutType logoutType) {
 		log.info("removeGameClient LogoutType:" + logoutType + " " + gameClient.toDetailString());
 		if (gameClient.getSessionId() != null) {
 			GameClient gameClient2 = clients.get(gameClient.getSessionId());
@@ -84,11 +95,8 @@ public class GameClientManager {
 			}
 		}
 		if (gameClient.getChannel() != null) {
-			connections.remove(gameClient.getChannel().binaryHandlerID());
+			connections.remove(gameClient.getChannel().binaryHandlerID(), gameClient);
 		}
-
-		gameClient.sendProtocol(PlayerLogoutPush_01100030.getDefaultInstance());
-		gameClient.close();
 	}
 
 	public void addGameClientPlayer(GameClient gameClient) {
@@ -114,31 +122,77 @@ public class GameClientManager {
 	}
 
 	/**
+	 * 玩家主动发起 {@code PlayerLogoutRequest_01000003} 退出：
+	 * 先标记登出态并从路由表摘除连接，随后执行完整落盘与清理；底层通道留待调用方在落盘完成后发送 {@code PlayerLogoutResponse_01000004} 再关闭。
+	 *
+	 * @param gameClient 发起主动退出的客户端连接
+	 * @return 落库清理终态凭证
+	 */
+	public Future<?> logoutClientRequest(GameClient gameClient) {
+		long playerId = gameClient.getPlayerId();
+		log.info("GameClient[{}]start client-requested logout", gameClient.toDetailString());
+		Player player = PlayerManager.getInstance().getPlayer(playerId);
+		if (player != null && player.getGameClient() != null && player.getGameClient() != gameClient) {
+			log.info("Skip stale client-requested logout: playerId={} already rebound to newer GameClient", playerId);
+			detachGameClient(gameClient, LogoutType.ClientRequest);
+			return Future.succeededFuture();
+		}
+		if (player != null) {
+			player.setIslogouting(true);
+		}
+		detachGameClient(gameClient, LogoutType.ClientRequest);
+		broadcastOnlineToOtherServer(playerId, false, null);
+		return PlayerHelper.logout(playerId, 0L, null);
+	}
+
+	/**
 	 * 玩家退出，清除缓存，保存数据
-	 * @param gameClient
-	 * @return 
+	 * @param gameClient 客户端连接
+	 * @param logoutType 登出原因
+	 * @return 落库清理终态凭证
 	 */
 	public Future<?> logout(GameClient gameClient, LogoutType logoutType) {
+		return logout(gameClient, logoutType, 0L, null);
+	}
+
+	public Future<?> logout(GameClient gameClient, LogoutType logoutType, long saveTimeout, TimeUnit timeoutUnit) {
 		long playerId = gameClient.getPlayerId();
 		log.info("GameClient[{}]start logout", gameClient.toDetailString());
 		Player player = PlayerManager.getInstance().getPlayer(playerId);
+		if (player != null && player.getGameClient() != null && player.getGameClient() != gameClient) {
+			log.info("Skip stale GameClient logout (type={}): playerId={} already rebound to newer GameClient",
+					logoutType, playerId);
+			detachGameClient(gameClient, logoutType);
+			gameClient.close();
+			return Future.succeededFuture();
+		}
 		if (player != null) {
 			player.setIslogouting(true);
 		}
 		removeGameClient(gameClient, logoutType);
 		broadcastOnlineToOtherServer(playerId, false, null);
-		return PlayerHelper.logout(playerId);
+		return PlayerHelper.logout(playerId, saveTimeout, timeoutUnit);
 	}
 
 	/**
-	 * 玩家退出
-	 * @param playerId
-	 * @return 
+	 * 玩家退出（即使网络连接已先一步断开移除，只要玩家实例仍驻留内存，仍须走完整落盘与独立表排空清理，防止跨节点迁移读旧库）。
+	 * @param playerId 玩家 ID
+	 * @return 落盘与清理完成凭证
 	 */
 	public Future<?> logout(long playerId, LogoutType logoutType) {
+		return logout(playerId, logoutType, 0L, null);
+	}
+
+	public Future<?> logout(long playerId, LogoutType logoutType, long saveTimeout, TimeUnit timeoutUnit) {
 		GameClient gameClient = getGameClientByPlayer(playerId);
 		if (gameClient != null) {
-			return logout(gameClient, logoutType);
+			return logout(gameClient, logoutType, saveTimeout, timeoutUnit);
+		}
+		Player resident = PlayerManager.getInstance().getPlayer(playerId);
+		if (resident != null) {
+			resident.setIslogouting(true);
+			broadcastOnlineToOtherServer(playerId, false, null);
+			return PlayerHelper.logout(playerId, saveTimeout, timeoutUnit);
 		}
 		return Future.succeededFuture();
 	}
@@ -178,23 +232,34 @@ public class GameClientManager {
 	}
 
 	/**
-	 * 同步持久化所有玩家的数据，一般用在服务器关闭时
+	 * 同步持久化所有活跃及断线驻留玩家的数据，一般用在服务器关闭时。
 	 */
 	public void storeAllPlayers() {
 		storeAllPlayers(Config.shutdownWaitTimeSeconds);
 	}
 
 	/**
-	 * 同步持久化所有玩家的数据，受外部停服预算约束。
+	 * 在指定总时间预算内同步持久化所有活跃及断线驻留玩家的数据，保证停服流程受共享截止线约束。
 	 *
-	 * @param maxWaitSeconds 总等待预算（秒，至少 1 秒）
+	 * @param maxWaitSeconds 最大总等待秒数
 	 */
 	public void storeAllPlayers(long maxWaitSeconds) {
 		final long overallTimeoutSec = Math.max(1L, maxWaitSeconds);
-		final long perLogoutTimeoutSec = Math.max(1L, Math.min(10L, overallTimeoutSec / 10L));
-		final long overallDeadlineNs = System.nanoTime() + TimeUnit.SECONDS.toNanos(overallTimeoutSec);
+		final long perLogoutTimeoutSec = Math.max(1L, Math.min(10L, Math.max(1L, overallTimeoutSec / 3L)));
+		final long deadlineNs = System.nanoTime() + TimeUnit.SECONDS.toNanos(overallTimeoutSec);
 
-		final List<GameClient> snapshot = new ArrayList<>(players.values());
+		java.util.LinkedHashSet<Long> targetPlayerIds = new java.util.LinkedHashSet<>();
+		for (Long pid : players.keySet()) {
+			if (pid != null && pid > 0L && !cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(pid)) {
+				targetPlayerIds.add(pid);
+			}
+		}
+		for (Long pid : PlayerManager.getInstance().getAllPlayer().keySet()) {
+			if (pid != null && pid > 0L && !cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(pid)) {
+				targetPlayerIds.add(pid);
+			}
+		}
+		final List<Long> snapshot = new ArrayList<>(targetPlayerIds);
 		final int total = snapshot.size();
 
 		StopWatch watch = new StopWatch();
@@ -205,8 +270,7 @@ public class GameClientManager {
 			return;
 		}
 
-		// ===== 限制并发数 =====
-		final int maxConcurrent = 8; //
+		final int maxConcurrent = 8;
 		final Semaphore semaphore = new Semaphore(maxConcurrent);
 
 		AtomicInteger finished = new AtomicInteger(0);
@@ -215,76 +279,63 @@ public class GameClientManager {
 		AtomicInteger failed = new AtomicInteger(0);
 
 		Promise<Void> allDone = Promise.promise();
+		boolean budgetExhausted = false;
 
 		for (int idx = 0; idx < total; idx++) {
-			GameClient gc = snapshot.get(idx);
-			long pid = gc.getPlayerId();
+			long pid = snapshot.get(idx);
+			long remNs = deadlineNs - System.nanoTime();
+			if (remNs <= 0L) {
+				budgetExhausted = true;
+				log.warn("storeAllPlayers: overall budget ({}s) exhausted before scheduling player {} (remaining={})",
+						overallTimeoutSec, pid, total - idx);
+				break;
+			}
 			boolean acquired = false;
 			final java.util.concurrent.atomic.AtomicBoolean completed = new java.util.concurrent.atomic.AtomicBoolean(false);
 			try {
-				long remNs = overallDeadlineNs - System.nanoTime();
-				if (remNs <= 0L) {
-					log.warn("storeAllPlayers: overall budget ({}s) exhausted before scheduling player {} (remaining={})",
-							overallTimeoutSec, pid, total - idx);
-					break;
-				}
-				// 获取许可，受共享停服总预算约束，避免异常任务耗尽许可导致永久阻塞
-				if (!semaphore.tryAcquire(remNs, TimeUnit.NANOSECONDS)) {
+				acquired = semaphore.tryAcquire(remNs, TimeUnit.NANOSECONDS);
+				if (!acquired) {
+					budgetExhausted = true;
 					log.warn("storeAllPlayers: semaphore acquire timed out within overall budget ({}s) for player {} (remaining={})",
 							overallTimeoutSec, pid, total - idx);
 					break;
 				}
-				acquired = true;
+				long playerBudgetSec = Math.max(1L, Math.min(perLogoutTimeoutSec,
+						Math.max(1L, TimeUnit.NANOSECONDS.toSeconds(deadlineNs - System.nanoTime()))));
+				Future<?> f = PlayerHelper.submitRecovery(
+						pid,
+						() -> logout(pid, LogoutType.ServerClose, playerBudgetSec, TimeUnit.SECONDS))
+						.timeout(playerBudgetSec + 2L, TimeUnit.SECONDS);
 
-				ServerContext.getInstance().getProcessor().process(pid, () -> {
-					try {
-						Future<?> f = logout(gc, LogoutType.ServerClose).timeout(perLogoutTimeoutSec, TimeUnit.SECONDS);
-						f.onComplete(ar -> {
-							if (!completed.compareAndSet(false, true)) {
-								return;
-							}
-							// ===== 完成后精确释放一次许可 =====
-							semaphore.release();
+				f.onComplete(ar -> {
+					if (!completed.compareAndSet(false, true)) {
+						return;
+					}
+					semaphore.release();
 
-							int done = finished.incrementAndGet();
-							if (ar.succeeded()) {
-								succeeded.incrementAndGet();
-							} else if (ar.cause() instanceof java.util.concurrent.TimeoutException) {
-								timeouts.incrementAndGet();
-								log.warn("storeAllPlayers: logout timeout for player {}", pid);
-							} else {
-								failed.incrementAndGet();
-								log.warn("storeAllPlayers: logout failed for player {}", pid, ar.cause());
-							}
+					int done = finished.incrementAndGet();
+					if (ar.succeeded()) {
+						succeeded.incrementAndGet();
+					} else if (ar.cause() instanceof java.util.concurrent.TimeoutException) {
+						timeouts.incrementAndGet();
+						log.warn("storeAllPlayers: logout timeout for player {}", pid);
+					} else {
+						failed.incrementAndGet();
+						log.warn("storeAllPlayers: logout failed for player {}", pid, ar.cause());
+					}
 
-							if (done % 50 == 0 || done == total) {
-								log.info("storeAllPlayers progress {}/{}", done, total);
-							}
+					if (done % 50 == 0 || done == total) {
+						log.info("storeAllPlayers progress {}/{}", done, total);
+					}
 
-							if (done == total && !allDone.future().isComplete()) {
-								allDone.tryComplete();
-							}
-						});
-					} catch (Throwable syncErr) {
-						if (completed.compareAndSet(false, true)) {
-							semaphore.release();
-							int done = finished.incrementAndGet();
-							failed.incrementAndGet();
-							log.warn("storeAllPlayers: synchronous logout failed for player {}", pid, syncErr);
-							if (done % 50 == 0 || done == total) {
-								log.info("storeAllPlayers progress {}/{}", done, total);
-							}
-							if (done == total && !allDone.future().isComplete()) {
-								allDone.tryComplete();
-							}
-						}
+					if (done == total && !allDone.future().isComplete()) {
+						allDone.tryComplete();
 					}
 				});
 			} catch (Throwable t) {
 				if (t instanceof InterruptedException) {
 					Thread.currentThread().interrupt();
 				}
-				// 仅在已成功获取许可且尚未完成时释放一次，防止中断时超额释放
 				if (completed.compareAndSet(false, true)) {
 					if (acquired) {
 						semaphore.release();
@@ -307,17 +358,17 @@ public class GameClientManager {
 			}
 		}
 
-		long remainingMs = TimeUnit.NANOSECONDS.toMillis(overallDeadlineNs - System.nanoTime());
-		if (remainingMs > 0L && !allDone.future().isComplete()) {
+		long finalRemMs = TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime());
+		if (!budgetExhausted && finalRemMs > 0L && !allDone.future().isComplete()) {
 			try {
-				AsyncUtils.await(allDone.future().timeout(remainingMs, TimeUnit.MILLISECONDS),
-						remainingMs + 1000L, TimeUnit.MILLISECONDS);
+				AsyncUtils.await(allDone.future().timeout(finalRemMs, TimeUnit.MILLISECONDS),
+						finalRemMs + 1000L, TimeUnit.MILLISECONDS);
 			} catch (Exception e) {
 				log.warn("storeAllPlayers overall wait ended with {}: finished={}/{} (ok={}, timeout={}, fail={})",
 						e.getClass().getSimpleName(), finished.get(), total, succeeded.get(), timeouts.get(), failed.get());
 			}
 		} else if (!allDone.future().isComplete()) {
-			log.warn("storeAllPlayers overall budget ({}s) reached before all tasks completed: finished={}/{} (ok={}, timeout={}, fail={})",
+			log.warn("storeAllPlayers stopped early due to shutdown budget ({}s): finished={}/{} (ok={}, timeout={}, fail={})",
 					overallTimeoutSec, finished.get(), total, succeeded.get(), timeouts.get(), failed.get());
 		}
 		watch.stop();
@@ -388,7 +439,9 @@ public class GameClientManager {
 	 * @param serverIds
 	 */
 	public void broadcastOnlineToOtherServer(long playerId, boolean online, List<String> serverIds) {
-
+		if (playerId <= 0L) {
+			return;
+		}
 		GamePlayerOnlinePush_7d000010 message = GamePlayerOnlinePush_7d000010.newBuilder()
 				.setPlayerId(playerId)
 				.setOnline(online)

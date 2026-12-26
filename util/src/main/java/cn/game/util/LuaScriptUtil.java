@@ -43,13 +43,14 @@ public class LuaScriptUtil {
 		TRY_SET_WITH_EXPECT("try_set_with_expect.lua", "条件设置键值对并指定过期时间，仅当键不存在或当前值与预期值相同时才设置", true),
         ZSET_COPY_TOPN("zset_copy_topN.lua", "将源ZSET的前N名复制到目标ZSET，默认不清空目标,支持按member值筛选", true),
 		DELETE_IF_MATCH("delete_if_match.lua", "匹配指定值时安全删除键", true),
+		ZSET_ADJUST_SCORE("zset_adjust_score.lua", "原子增减ZSET分数（支持缺失初始化底分、下限钳位与时间小数位）", true),
         ; 
 
 		private final String filename;
 		private final String description;
 		private String content;
 		private final boolean useSha1;
-		private String sha1;
+		private volatile String sha1;
 
 		LuaScript(String filename, String description, boolean useSha1) {
 			this.filename = filename;
@@ -66,13 +67,19 @@ public class LuaScriptUtil {
 		}
 
 		public String getContent() {
+			LuaScriptUtil.ensureInitialized();
 			return content;
 		}
 
 		public String getSha1() {
+			LuaScriptUtil.ensureInitialized();
 			return sha1;
 		}
 
+	}
+
+	private static void ensureInitialized() {
+		// 访问外部类静态方法以触发 LuaScriptUtil 静态块完成脚本加载
 	}
 
 	static {
@@ -130,7 +137,7 @@ public class LuaScriptUtil {
 			return null;
 		}
 		RScript rScript = RedisUtil.getRedis().getScript();
-		logger.info("Script content: " + script.getContent());
+		logger.debug("Script content: {}", script.getContent());
 		return rScript.scriptLoad(script.getContent());
 	}
 
@@ -181,15 +188,18 @@ public class LuaScriptUtil {
 					return;
 				}
 				updateScriptSha(script, newSha);
-				executeLuaScriptAsync(script, codec, keys, values).whenComplete((val2, ex2) -> {
-					if (ex2 != null) {
-						result.completeExceptionally(ex2);
-					} else {
-						@SuppressWarnings("unchecked")
-						T casted2 = (T) val2;
-						result.complete(casted2);
-					}
-				});
+				rScript.evalShaAsync(RScript.Mode.READ_WRITE, newSha, RScript.ReturnType.VALUE, keys, values)
+						.whenComplete((val2, ex2) -> {
+							long evalElapsed = (System.nanoTime() - startNanos) / 1_000_000L;
+							logDuration("evalShaAsync(after-lazy-load)", script, keys, values, evalElapsed, true, ex2);
+							if (ex2 != null) {
+								result.completeExceptionally(ex2);
+							} else {
+								@SuppressWarnings("unchecked")
+								T casted2 = (T) val2;
+								result.complete(casted2);
+							}
+						});
 			});
 			return result;
 		}
@@ -248,26 +258,24 @@ public class LuaScriptUtil {
 		return result;
 	}
 
-	/* 辅助方法：判断是否为 NOSCRIPT 错误 */
+	/* 辅助方法：沿完整 cause 链判断是否为 NOSCRIPT 错误（设深度上限防循环引用） */
 	private static boolean isNoScript(Throwable t) {
-		if (t == null)
-			return false;
-		String msg = t.getMessage();
-		if (msg == null && t.getCause() != null) {
-			msg = t.getCause().getMessage();
+		Throwable cur = t;
+		int depth = 0;
+		while (cur != null && depth++ < 12) {
+			String msg = cur.getMessage();
+			if (msg != null && msg.toUpperCase().contains("NOSCRIPT")) {
+				return true;
+			}
+			cur = cur.getCause();
 		}
-		return msg != null && msg.toUpperCase().contains("NOSCRIPT");
+		return false;
 	}
 
-	/* 辅助方法：更新 LuaScript 枚举实例中的 sha1 字段 */
-	private static synchronized void updateScriptSha(LuaScript script, String newSha) {
-		try {
-			java.lang.reflect.Field f = LuaScript.class.getDeclaredField("sha1");
-			f.setAccessible(true);
-			f.set(script, newSha);
-		} catch (Exception e) {
-			// 记录日志或抛出运行时异常，视你项目需要
-			logger.warn("Failed to update script sha1 for {}: {}", script.getFilename(), e.toString());
+	/* 辅助方法：直接更新 volatile sha1 字段（空值不覆盖有效缓存），避免反射失败与 JMM 可见性隐患 */
+	private static void updateScriptSha(LuaScript script, String newSha) {
+		if (newSha != null && !newSha.isEmpty()) {
+			script.sha1 = newSha;
 		}
 	}
 
@@ -329,20 +337,48 @@ public class LuaScriptUtil {
 	// 批量：每个调用对应一组 keys 和 values，返回每个调用的结果 Object 列表（由调用方再做类型映射）
 	public static CompletionStage<List<Object>> executeLuaScriptBatchAsync(LuaScript script, Codec codec, List<List<Object>> batchedKeys,
 			List<Object[]> batchedValues) {
-		if (RedisUtil.getRedis() == null) {
+		if (batchedKeys == null || batchedValues == null || batchedKeys.size() != batchedValues.size()) {
+			throw new IllegalArgumentException("executeLuaScriptBatchAsync keys and values must be non-null and equal size");
+		}
+		if (batchedKeys.isEmpty()) {
+			return CompletableFuture.completedFuture(Collections.emptyList());
+		}
+		return executeLuaScriptBatchAsync(script, codec, batchedKeys, batchedValues, 1, false);
+	}
+
+	private static CompletionStage<List<Object>> executeLuaScriptBatchAsync(
+			LuaScript script,
+			Codec codec,
+			List<List<Object>> batchedKeys,
+			List<Object[]> batchedValues,
+			int remainingRetries,
+			boolean lazyLoaded) {
+		RedissonClient client = clientProvider();
+		if (client == null) {
 			return CompletableFuture.completedFuture(Collections.emptyList());
 		}
 		final long startNanos = System.nanoTime();
 
 		if (script.useSha1 && script.getSha1() == null) {
+			if (lazyLoaded) {
+				return CompletableFuture.failedFuture(new IllegalStateException(
+						"Lua script sha1 unavailable after lazy load: " + script.getFilename()));
+			}
 			CompletableFuture<List<Object>> result = new CompletableFuture<>();
-			RedisUtil.getRedis().getScript().scriptLoadAsync(script.getContent()).whenComplete((newSha, loadEx) -> {
+			RScript loadScript = (codec == null) ? client.getScript() : client.getScript(codec);
+			loadScript.scriptLoadAsync(script.getContent()).whenComplete((newSha, loadEx) -> {
 				if (loadEx != null) {
 					result.completeExceptionally(loadEx);
 					return;
 				}
+				if (newSha == null || newSha.isEmpty()) {
+					result.completeExceptionally(new IllegalStateException(
+							"Lua script lazy load returned empty sha1: " + script.getFilename()));
+					return;
+				}
 				updateScriptSha(script, newSha);
-				executeLuaScriptBatchAsync(script, codec, batchedKeys, batchedValues).whenComplete((v2, ex2) -> {
+				// 冷启动懒加载不消耗 NOSCRIPT 重试额度，确保集群单分片尚未缓存脚本时仍保有 1 次 NOSCRIPT 重试机会
+				executeLuaScriptBatchAsync(script, codec, batchedKeys, batchedValues, remainingRetries, true).whenComplete((v2, ex2) -> {
 					if (ex2 != null) {
 						result.completeExceptionally(ex2);
 					} else {
@@ -353,13 +389,14 @@ public class LuaScriptUtil {
 			return result;
 		}
 
-		RBatch batch = RedisUtil.getRedis().createBatch();
+		RBatch batch = client.createBatch();
 		RScriptAsync batchScript = (codec == null) ? batch.getScript() : batch.getScript(codec);
 
 		List<RFuture<Object>> futures = new ArrayList<>(batchedKeys.size());
 		if (script.useSha1) {
+			String sha1 = script.getSha1();
 			for (int i = 0; i < batchedKeys.size(); i++) {
-				futures.add(batchScript.evalShaAsync(RScript.Mode.READ_WRITE, script.getSha1(), RScript.ReturnType.VALUE,
+				futures.add(batchScript.evalShaAsync(RScript.Mode.READ_WRITE, sha1, RScript.ReturnType.VALUE,
 						batchedKeys.get(i), batchedValues.get(i)));
 			}
 		} else {
@@ -374,11 +411,64 @@ public class LuaScriptUtil {
 			long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L;
 
 			if (batchEx != null) {
-				// 如果 NOSCRIPT，reload + retry once
-				if (script.useSha1 && isNoScript(batchEx)) {
+				// 如果 NOSCRIPT 且仍有剩余重试额度，仅筛选失败项中属于 NOSCRIPT 的子集重试，避免多槽位 RBatch 重放已成功的非幂等脚本
+				if (script.useSha1 && isNoScript(batchEx) && remainingRetries > 0) {
+					Object[] mergedResults = new Object[futures.size()];
+					List<Integer> retryIndices = new ArrayList<>();
+					List<List<Object>> retryKeys = new ArrayList<>();
+					List<Object[]> retryValues = new ArrayList<>();
+					boolean anySucceeded = false;
+					boolean anyUnknownIncomplete = false;
+					Throwable nonNoScriptErr = null;
+					for (int i = 0; i < futures.size(); i++) {
+						RFuture<Object> f = futures.get(i);
+						if (f.isSuccess()) {
+							anySucceeded = true;
+							mergedResults[i] = f.getNow();
+						} else if (f.isDone() && f.cause() != null && !isNoScript(f.cause())) {
+							nonNoScriptErr = f.cause();
+							break;
+						} else if (f.isDone() && isNoScript(f.cause())) {
+							retryIndices.add(i);
+							retryKeys.add(batchedKeys.get(i));
+							retryValues.add(batchedValues.get(i));
+						} else {
+							anyUnknownIncomplete = true;
+						}
+					}
+					if (nonNoScriptErr != null) {
+						logDuration("batch.executeAsync partial non-NOSCRIPT", script, null, null, elapsedMs, false, nonNoScriptErr);
+						result.completeExceptionally(nonNoScriptErr);
+						return;
+					}
+					if (anySucceeded && anyUnknownIncomplete) {
+						// 部分分片已成功但其余子 future 状态未知/未完成，直接失败避免合并结果留下 null 空洞或重放已执行脚本
+						logDuration("batch.executeAsync partial incomplete", script, null, null, elapsedMs, false, batchEx);
+						result.completeExceptionally(batchEx);
+						return;
+					}
+					// 若 Redisson 整批抛 NOSCRIPT 且未逐项标记单个 future（且无已成功项），则整批均未生效，安全全量重试
+					if (retryIndices.isEmpty() && !anySucceeded) {
+						for (int i = 0; i < batchedKeys.size(); i++) {
+							retryIndices.add(i);
+							retryKeys.add(batchedKeys.get(i));
+							retryValues.add(batchedValues.get(i));
+						}
+					}
+					if (retryIndices.isEmpty()) {
+						logDuration("batch.executeAsync partial unknown", script, null, null, elapsedMs, false, batchEx);
+						result.completeExceptionally(batchEx);
+						return;
+					}
+
 					logDuration("batch.executeAsync NOSCRIPT", script, null, null, elapsedMs, true, null);
 
 					RedissonClient c2 = clientProvider();
+					if (c2 == null) {
+						result.completeExceptionally(new IllegalStateException(
+								"Redis client unavailable while reloading Lua script: " + script.getFilename(), batchEx));
+						return;
+					}
 					RScript rScript = (codec == null) ? c2.getScript() : c2.getScript(codec);
 
 					final long loadStart = System.nanoTime();
@@ -389,17 +479,26 @@ public class LuaScriptUtil {
 							result.completeExceptionally(loadEx);
 							return;
 						}
+						if (newSha == null || newSha.isEmpty()) {
+							result.completeExceptionally(new IllegalStateException(
+									"Lua script reload returned empty sha1: " + script.getFilename(), batchEx));
+							return;
+						}
 						updateScriptSha(script, newSha);
 
-						// 重建 batch 再执行一次
+						// 仅对 NOSCRIPT 子集重建 batch 重试一次，按原索引合并已成功结果
 						final long retryStart = System.nanoTime();
-						executeLuaScriptBatchAsync(script, codec, batchedKeys, batchedValues).whenComplete((v2, ex2) -> {
+						executeLuaScriptBatchAsync(script, codec, retryKeys, retryValues, remainingRetries - 1, true).whenComplete((v2, ex2) -> {
 							long retryElapsed = (System.nanoTime() - retryStart) / 1_000_000L;
 							logDuration("batch.retry", script, null, null, retryElapsed, true, ex2);
-							if (ex2 != null)
+							if (ex2 != null) {
 								result.completeExceptionally(ex2);
-							else
-								result.complete(v2);
+							} else {
+								for (int idx = 0; idx < retryIndices.size() && idx < v2.size(); idx++) {
+									mergedResults[retryIndices.get(idx)] = v2.get(idx);
+								}
+								result.complete(new ArrayList<>(Arrays.asList(mergedResults)));
+							}
 						});
 					});
 				} else {
@@ -438,6 +537,9 @@ public class LuaScriptUtil {
 	public static CompletionStage<Double> updateScoreIfGreater(String key, long member, double newScore) {
 		return executeLuaScriptAsync(LuaScript.UPDATE_SET_SCORE_IF_GREATER, LongCodec.INSTANCE, List.of(key), member, newScore)
 				.thenApply(result -> {
+					if (result == null) {
+						return 0.0;
+					}
 					if (result instanceof Number) {
 						return ((Number) result).doubleValue();
 					}
@@ -613,6 +715,44 @@ public class LuaScriptUtil {
 			return num.intValue() == 1;
 		}
 		return false;
+	}
+
+	/**
+	 * 当使用 Redisson 默认编解码写入的 key（如 {@link #trySetWithExpect} / {@link RedisUtil#set} 写入的路由键）当前值等于 expectedValue 时，
+	 * 原子执行 CAS 删除，彻底消除 {@code GET + DEL} 之间的 TOCTOU 窗口与编解码不匹配问题。
+	 *
+	 * @param key Redis 键
+	 * @param expectedValue 预期字符串值
+	 * @return true 表示匹配并成功删除
+	 */
+	public static boolean deleteIfMatchDefaultCodec(String key, String expectedValue) {
+		if (RedisUtil.getRedis() == null) {
+			return false;
+		}
+		Object res = executeLuaScript(LuaScript.DELETE_IF_MATCH, null, List.of(key), expectedValue);
+		if (res instanceof Number num) {
+			return num.intValue() == 1;
+		}
+		return false;
+	}
+
+	/**
+	 * {@link #deleteIfMatchDefaultCodec(String, String)} 的异步版本，供无法阻塞的 EventLoop 兜底路径调用。
+	 *
+	 * @param key Redis 键
+	 * @param expectedValue 预期字符串值
+	 * @return 异步删除结果
+	 */
+	public static CompletionStage<Boolean> deleteIfMatchDefaultCodecAsync(String key, String expectedValue) {
+		if (RedisUtil.getRedis() == null) {
+			return CompletableFuture.completedFuture(false);
+		}
+		return executeLuaScriptAsync(LuaScript.DELETE_IF_MATCH, null, List.of(key), expectedValue).thenApply(res -> {
+			if (res instanceof Number num) {
+				return num.intValue() == 1;
+			}
+			return false;
+		});
 	}
 
 }

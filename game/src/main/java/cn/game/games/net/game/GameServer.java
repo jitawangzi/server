@@ -471,6 +471,7 @@ public class GameServer implements GameServerMBean {
 
 	public void shutdown() {
 		if (!shuttingDown.compareAndSet(false, true)) {
+			LoggerType.Stdout.logger.info("Game Server shutdown already in progress, skipping duplicate invocation.");
 			return;
 		}
 		final long shutdownDeadlineNs = System.nanoTime() + TimeUnit.SECONDS.toNanos(50); // 预留 10s 给 finally 刷盘，避免触发外部 SHUTDOWN_TIMEOUT_SEC(60s) SIGKILL
@@ -522,6 +523,14 @@ public class GameServer implements GameServerMBean {
 			}
 			stopWatch.split();
 			LoggerType.Stdout.logger.info("Game Server undeploy wsVerticle complete, use time {} ms", stopWatch.getSplitTime());
+			// 先停止定时任务调度（standby 阻断新触发并有界等待在途任务），避免与 storeAllPlayers/DAO.flushAll 并发写库
+			try {
+				if (quartzInitializer != null) {
+					quartzInitializer.destroyed();
+				}
+			} catch (Throwable e) {
+				LoggerType.Stdout.logger.error("destroy quartzInitializer fail on shutdown", e);
+			}
 
 			LoggerType.Stdout.logger.info("start storeAllPlayers on shutdown");
 			// 先同步存储并登出所有玩家（期间 PlayerHelper 会提交离线微信通知，须在关闭 SchedulerService/TaskManager/VxContextRegistry 之前完成）
@@ -531,11 +540,16 @@ public class GameServer implements GameServerMBean {
 					LoggerType.Stdout.logger.warn("storeAllPlayers: shared shutdown budget exhausted before store, fallback to 1s best-effort");
 				}
 				long storeBudgetSec = remSec > 5L
-						? Math.min(Config.shutdownWaitTimeSeconds, remSec - 5L)
+						? Math.min(Config.shutdownWaitTimeSeconds, Math.min(25L, remSec - 5L))
 						: Math.min(Config.shutdownWaitTimeSeconds, Math.max(1L, remSec));
 				GameClientManager.getInstance().storeAllPlayers(storeBudgetSec);
 			} catch (Throwable e) {
 				LoggerType.Stdout.logger.error("storeAllPlayers fail on shutdown", e);
+			}
+			try {
+				cn.game.games.util.DAO.flushAll(Math.max(1L, Math.min(15L, remainingShutdownSeconds(shutdownDeadlineNs))), TimeUnit.SECONDS);
+			} catch (Throwable e) {
+				LoggerType.Stdout.logger.error("DAO.flushAll fail on shutdown", e);
 			}
 			stopWatch.split();
 			LoggerType.Stdout.logger.info("Game Server storeAllPlayers complete, use time {} ms", stopWatch.getSplitTime());
@@ -567,18 +581,18 @@ public class GameServer implements GameServerMBean {
 			stopWatch.split();
 			LoggerType.Stdout.logger.info("VxContextRegistry shutdown complete, use time {} ms", stopWatch.getSplitTime());
 			
+			// 排空关服阶段残余异步写库任务（空队列时毫秒级返回）
+			try {
+				cn.game.games.util.DAO.flushAll(Math.max(1L, Math.min(5L, remainingShutdownSeconds(shutdownDeadlineNs))), TimeUnit.SECONDS);
+			} catch (Throwable e) {
+				LoggerType.Stdout.logger.error("DAO.flushAll tail drain fail on shutdown", e);
+			}
+
 			// 关闭系统服务
 			try {
 				SpringContextLoader.close();
 			} catch (Throwable e) {
 				LoggerType.Stdout.logger.error("close SpringContext fail on shutdown", e);
-			}
-			try {
-				if (quartzInitializer != null) {
-					quartzInitializer.destroyed();
-				}
-			} catch (Throwable e) {
-				LoggerType.Stdout.logger.error("destroy quartzInitializer fail on shutdown", e);
 			}
 
 			try {

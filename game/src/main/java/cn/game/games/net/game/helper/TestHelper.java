@@ -163,8 +163,8 @@ public class TestHelper {
 			}
 			if (!PlayerHelper.clearPlayer(playerDelete)) { throw new IllegalStateException("保存未决或身份变化，禁止删档"); }
 		}
-		// 删除数据库
-		DAO.execute(PlayerDataMapper.class, MapperConstant.deleteByPrimaryKey, deletePlayerId);
+		// 删除数据库（显式按 playerId 路由到对应有序写通道）
+		DAO.execute(deletePlayerId, PlayerDataMapper.class, MapperConstant.deleteByPrimaryKey, deletePlayerId);
 		// 删除login账号
 		VxHolder.requestRemoteServer(ServerType.Login, LoginPlayerDeleteRequest_7d000080.newBuilder().setPlayerId(deletePlayerId).build());
 	}
@@ -202,12 +202,12 @@ public class TestHelper {
 			player.getData().setServerId(targetServer);
 			PlayerHelper.saveSimplePlayerToRedis(player);
 
-			// 换排行榜
+			// 换排行榜（先同步迁入目标服再删除源服条目）
 			for (RankType rankType : RankType.values()) {
 				RankEntry rankEntry = RankService.getInstance().getRankEntry(serverId, rankType, playerId);
-				if (rankEntry.getScore() > 0) {
-					RankService.getInstance().setScoreAsync(targetServer, rankType, rankEntry.getId(), rankEntry.getScore());
-					RankService.getInstance().removeRankAsync(rankType, serverId, playerId);
+				if (rankEntry != null && rankEntry.getScore() > 0) {
+					RankService.getInstance().setScore(targetServer, rankType, rankEntry.getId(), rankEntry.getScore());
+					RankService.getInstance().removeRank(rankType, serverId, playerId);
 				}
 			}
 			return true;
@@ -312,40 +312,29 @@ public class TestHelper {
 		tasks.add(new DbTask(EquiptowerHelpMapper.class, MapperConstant.deleteByPlayerId, playerId));
 		tasks.add(new DbTask(GuildJoinMapper.class, MapperConstant.deleteByPrimaryKey, playerId));
 
-		DAO.execute(PlayerDataMapper.class, MapperConstant.selectByPrimaryKey, playerId).toCompletionStage().thenCompose(r -> {
-			PlayerData playerData = (PlayerData) r;
-			// 名字
+		PlayerData playerData = DAO.executeSync(PlayerDataMapper.class, MapperConstant.selectByPrimaryKey, playerId);
+		if (playerData == null) {
+			return;
+		}
+		try {
 			PlayerNameManager.getInstance().removeName(playerData.getName());
-			// 排行榜
-			for (RankType rankType : RankType.values()) {
-				RankService.getInstance().removeRankAsync(rankType, playerData.getServerId(), playerData.getPlayerId());
-			}
+			RankService.getInstance().removeRank(playerData.getServerId(), playerData.getPlayerId());
 			long unionId = playerData.getUnionId();
 			if (unionId > 0) {
-				VxHolder.vertx.executeBlocking(() -> {
-					GuildServiceInterface guildProxy = ServerHelper.getGuildProxy(unionId);
-					guildProxy.quitGuild(unionId, playerId, playerData.getName());
-					return null; 
-				});
+				GuildServiceInterface guildProxy = ServerHelper.getGuildProxy(unionId);
+				guildProxy.quitGuild(unionId, playerId, playerData.getName());
 			}
-			// 简要数据
 			String key = CacheType.PLAYER_SIMPLE.key(playerId);
-			return RedisLocalCache.getInstance().deleteAsync(key).thenApply(result -> playerData);
-		})
-				.thenCompose(playerData -> DAO.executeDbTaskList(tasks).toCompletionStage().thenApply(result -> playerData))
-				.thenCompose(playerData -> {
-					// 删除login账号,这里可以使用传递下来的playerData
-					return VxHolder
-							.requestRemoteServer(ServerType.Login,
-									LoginPlayerDeleteRequest_7d000080.newBuilder()
-											.setPlayerId(playerData.getPlayerId())
-											.setAccount(playerData.getDeviceId())
-											.build())
-							.toCompletionStage();
-				})
-				.exceptionally(e -> {
-					log.error("", e);
-					return null;
-				});
+			RedisLocalCache.getInstance().delete(key);
+			DAO.executeDbTaskListSync(tasks);
+			cn.game.core.util.AsyncUtils.await(VxHolder.requestRemoteServer(
+					ServerType.Login,
+					LoginPlayerDeleteRequest_7d000080.newBuilder()
+							.setPlayerId(playerData.getPlayerId())
+							.setAccount(playerData.getDeviceId())
+							.build()));
+		} catch (Exception e) {
+			log.error("TestHelper deletePlayer error: playerId={}", playerId, e);
+		}
 	}
 }

@@ -135,7 +135,7 @@ public class VertxRouterConfig {
 	// ==================== 中间件构造方法 ====================
 	private Handler<RoutingContext> createRequestLogger() {
 		return ctx -> {
-			long startTime = System.currentTimeMillis();
+			long startNs = System.nanoTime();
 			String incomingTrace = ctx.request().getHeader("X-Trace-Id");
 			String requestId = sanitizeTraceId(incomingTrace);
 			String serverId = ServerContext.getInstance().getServerId();
@@ -154,7 +154,7 @@ public class VertxRouterConfig {
 
 			// 响应结束回调
 			ctx.response().endHandler(v -> {
-				long duration = System.currentTimeMillis() - startTime;
+				long duration = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs);
 				String playerId = ctx.get(CTX_PLAYER_ID);
 				String accountId = ctx.get(CTX_ACCOUNT_ID);
 				try (LogContext.Scope logScope = LogContext.replace(playerId, accountId, serverId, requestId, null, msgName)) {

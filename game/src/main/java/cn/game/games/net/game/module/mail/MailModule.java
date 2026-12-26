@@ -50,17 +50,49 @@ public class MailModule extends BasePlayerModule  {
 	private volatile long globalMailId;
 
 	public Future<@Nullable Object> sendOnline(Mail mail, boolean notify) {
-
-		Future<@Nullable Object> mailFuture = addMail(mail);
-		if (notify) {
-			MailInfo mailInfo = PbBuilder.buildMailInfo(mail);
-			player.getGameClient().sendProtocol(MailNewPush_12010001.newBuilder().setMail(mailInfo).build());
+		Future<@Nullable Object> mailFuture = mail.insert();
+		if (mailFuture == null || mailFuture.succeeded()) {
+			// 同步直通/沙盒静音路径已直接完成，立即挂载内存并按需推送
+			attachPersistedOnline(mail, notify);
+			return mailFuture;
 		}
-		return mailFuture; 
+		// 仅在数据库落库确认成功后，回到目标玩家串行邮箱挂载内存并推送客户端，杜绝落库失败产生可领取幽灵邮件
+		mailFuture.onSuccess(v -> {
+			cn.game.games.net.game.helper.PlayerWriteGuard.runOrSubmitAsync(player, () -> {
+				if (cn.game.games.net.game.manager.PlayerManager.getInstance().getPlayer(playerId) == player
+						&& !player.isIslogouting()) {
+					attachPersistedOnline(mail, notify);
+				}
+			}).onFailure(dispatchErr -> log.warn("在线邮件落库后入箱推送失败（玩家重登可完整加载）: playerId={}, mailId={}",
+					playerId, mail.getId(), dispatchErr));
+		}).onFailure(err -> log.error("在线邮件异步落库失败（未挂载内存亦未推送客户端）: playerId={}, mailId={}",
+				playerId, mail.getId(), err));
+		return mailFuture;
 	}
 
-	private Future<@Nullable Object> addMail(Mail mail) {
+	/**
+	 * 挂载已完成数据库落盘的邮件至在线玩家内存并按需推送客户端（不重复执行 {@code mail.insert()}）。
+	 *
+	 * @param mail 已确切入库的邮件实体
+	 * @param notify 是否推送 {@code MailNewPush_12010001}
+	 */
+	public void attachPersistedOnline(Mail mail, boolean notify) {
+		putMailInMemory(mail);
+		pushOnlineMail(mail, notify);
+	}
 
+	private void pushOnlineMail(Mail mail, boolean notify) {
+		if (notify && player.getGameClient() != null) {
+			try {
+				MailInfo mailInfo = PbBuilder.buildMailInfo(mail);
+				player.getGameClient().sendProtocol(MailNewPush_12010001.newBuilder().setMail(mailInfo).build());
+			} catch (Throwable t) {
+				log.warn("在线邮件推送客户端失败（邮件已入库）: playerId={}, mailId={}", playerId, mail.getId(), t);
+			}
+		}
+	}
+
+	private void putMailInMemory(Mail mail) {
 		if (MailHelper.isNoticeMail(mail)) {
 			if (notice != null) {
 				delete(notice.getId());
@@ -70,7 +102,6 @@ public class MailModule extends BasePlayerModule  {
 			}
 		}
 		mails.put(mail.getId(), mail);
-		return mail.insert();
 	}
 
 	public Mail get(long id) {
@@ -320,14 +351,14 @@ public class MailModule extends BasePlayerModule  {
 //			MailConfig mailConfig = MailManager.instance().get(noticeMailId); 
 			if (notice == null) {
 				Mail mail = Mail.valueOfMailId(playerId, noticeMailId);
-				addMail(mail);
+				sendOnline(mail, false);
 			} else {
 				// 更新公告邮件
 				if (notice.getMailId() != 0 && notice.getMailId() != noticeMailId) {
 					Mail mail = Mail.valueOfMailId(playerId, noticeMailId);
 					this.mails.remove(notice.getId());
 					notice = null;
-					addMail(mail);
+					sendOnline(mail, false);
 				}
 			}
 		}

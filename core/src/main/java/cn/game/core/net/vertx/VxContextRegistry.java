@@ -163,14 +163,16 @@ public class VxContextRegistry {
 	}
 
 	/** 
-	 * 关闭
+	 * 关闭（默认最长等待 10 秒）。
 	 */
 	public void shutdown() {
 		waitAllTaskFinish(10L);
 	}
 
 	/**
-	 * 带超时的关闭，配合停机共享 deadline 使用。
+	 * 在指定时间预算内关闭并等待 EventLoop 任务排空，配合停机共享 deadline 使用。
+	 *
+	 * @param timeoutSeconds 最大等待秒数
 	 */
 	public void shutdown(long timeoutSeconds) {
 		waitAllTaskFinish(timeoutSeconds);
@@ -191,7 +193,7 @@ public class VxContextRegistry {
 		if (snapshot == null || snapshot.length == 0 || timeoutSeconds <= 0L) {
 			return;
 		}
-		long start = System.currentTimeMillis();
+		long startNs = System.nanoTime();
 
 		CountDownLatch latch = new CountDownLatch(snapshot.length);
 
@@ -216,7 +218,8 @@ public class VxContextRegistry {
 			Thread.currentThread().interrupt();
 			log.error("Interrupted while waiting for tasks to finish", e);
 		}
-		log.info("All tasks finished, remaining contexts: {} use time: {} ms", latch.getCount(), System.currentTimeMillis() - start);
+		log.info("All tasks finished, remaining contexts: {} use time: {} ms", latch.getCount(),
+				TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs));
 	}
 }
 

@@ -160,15 +160,22 @@ public class CrossServer {
 
 	private void shutdown() {
 		if (!shuttingDown.compareAndSet(false, true)) {
+			LoggerType.Stdout.logger.info("CrossServer shutdown already in progress, skipping duplicate invocation.");
 			return;
 		}
+		final long shutdownDeadlineNs = System.nanoTime() + TimeUnit.SECONDS.toNanos(50); // 预留 10s 给 finally 刷盘
 		StopWatch stopWatch = new StopWatch();
 		stopWatch.start();
 		try {
 			LoggerType.Stdout.logger.info("CrossServer shutdown start");
 
+			try {
+				long vxBudgetSec = Math.max(1L, Math.min(10L, remainingShutdownSeconds(shutdownDeadlineNs)));
+				cn.game.core.net.vertx.VxContextRegistry.getInstance().shutdown(vxBudgetSec);
+			} catch (Throwable e) {
+				LoggerType.Stdout.logger.error("Failed to shutdown VxContextRegistry on CrossServer shutdown", e);
+			}
 			// 先同步阻塞完成跨服活动与公会数据落库保存
-			final long shutdownDeadlineNs = System.nanoTime() + TimeUnit.SECONDS.toNanos(50); // 预留 10s 给 finally 刷盘
 			try {
 				cn.game.util.log.Log4j2ApolloLoader.prepareShutdown();
 			} catch (Throwable e) {
@@ -189,6 +196,11 @@ public class CrossServer {
 				}
 			} catch (Exception e) {
 				LoggerType.Stdout.logger.error("Failed to saveAll guild data", e);
+			}
+			try {
+				cn.game.games.util.DAO.flushAll(Math.max(1L, Math.min(15L, remainingShutdownSeconds(shutdownDeadlineNs))), TimeUnit.SECONDS);
+			} catch (Throwable e) {
+				LoggerType.Stdout.logger.error("Failed to flush DAO lanes on CrossServer shutdown", e);
 			}
 
 			// 数据落库完成后再清除路由缓存

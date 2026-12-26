@@ -461,14 +461,20 @@ public class ActivityHandler extends GameBaseHandler {
                 Collections.sort(rewardTaskIds);
             }
             log.info(String.format("ActivityQingShen rewardTaskIds:%s", rewardTaskIds));
-            rewardTaskIds.forEach(taskId -> {
+            boolean anySucceeded = false;
+            for (Integer taskId : rewardTaskIds) {
                 List<RewardInfo> reward = playerActivity.receive(taskId);
                 if (reward == null) {
-                    client.sendProtocol(res, ErrorMsgEnum.request_parameter_error.getId());
-                    return;
+                    if (!anySucceeded) {
+                        client.sendProtocol(res, ErrorMsgEnum.request_parameter_error.getId());
+                        return;
+                    }
+                    // 前序任务已成功发奖，退出循环并正常刷新活动与回传已发放奖励，防止客户端状态脱节
+                    break;
                 }
+                anySucceeded = true;
                 res.addAllRewards(reward);
-            });
+            }
             playerActivity.checkRefreshActivity();
             client.sendProtocol(res.build());
         }
@@ -686,7 +692,7 @@ public class ActivityHandler extends GameBaseHandler {
         ActivityServerOpenRankListResponse_11000204 defaultInstance = ActivityServerOpenRankListResponse_11000204.getDefaultInstance();
         ActivityServerOpenRankListResponse_11000204.Builder resp = ActivityServerOpenRankListResponse_11000204.newBuilder();
         Player player = PlayerManager.getInstance().getPlayer(client.getPlayerId());
-        if (pageSize > 100) {
+        if (page < 1 || pageSize <= 0 || pageSize > 100) {
             client.sendProtocol(defaultInstance, ErrorMsgEnum.request_parameter_error.ID);
             return;
         }
@@ -718,11 +724,9 @@ public class ActivityHandler extends GameBaseHandler {
                 }
             }
         }
-        CompletionStage<RankInfo> rankInfo = RankHelper.getRankInfo(player, rankType, page, pageSize);
-        rankInfo.thenAccept(r -> {
-            resp.setRankInfo(r);
-            client.sendProtocol(resp.build());
-        }).exceptionally(player::handleFailFunction);
+        RankInfo rankInfo = RankHelper.getRankInfo(player, rankType, page, pageSize);
+        resp.setRankInfo(rankInfo);
+        client.sendProtocol(resp.build());
     }
 
     private void serverOpenRankReward(NetClient client, Object message) {

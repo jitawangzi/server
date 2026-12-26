@@ -22,20 +22,20 @@ public class EventLoopHealthChecker {
 					}
 					dispatched = true;
 					final int index = i;
-					final long start = System.currentTimeMillis();
-					ctx.runOnContext(v -> checkDelay(index, start));
+					final long startNs = System.nanoTime();
+					ctx.runOnContext(v -> checkDelay(index, startNs));
 				}
 			}
 			if (!dispatched) {
-				final long start = System.currentTimeMillis();
-				vertx.runOnContext(v -> checkDelay(0, start));
+				final long startNs = System.nanoTime();
+				vertx.runOnContext(v -> checkDelay(0, startNs));
 			}
 		});
 	}
 
-	private static void checkDelay(int index, long start) {
+	private static void checkDelay(int index, long startNs) {
 		try (cn.game.util.log.LogContext.Scope logScope = cn.game.util.log.LogContext.emptySnapshot().attach()) {
-			long delay = System.currentTimeMillis() - start;
+			long delay = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs);
 			if (delay > 100) {
 				LOGGER.warn("EventLoop-{} 响应延迟: {}ms", index, delay);
 				String currentThreadName = Thread.currentThread().getName();

@@ -39,10 +39,10 @@ public class GuildOptLog implements GuildConstants.GuildEventHandler {
 			long targetPlayerId = (long) params[0];
 			int oldPosition = (int) params[1];
 			int newPosition = (int) params[2];
-			PlayerManager.getInstance().getSimplePlayerFromRedisAsync(targetPlayerId).onSuccess(simplePlayer -> {
+			var simplePlayer = PlayerManager.getInstance().getSimplePlayerFromRedis(targetPlayerId);
+			if (simplePlayer != null) {
 				addLog(info, type.getId(), simplePlayer.getName(), oldPosition + "", newPosition + "");
-
-			});
+			}
 		}
 
 		case CHANGE_ZONG_MEN_NAME -> {

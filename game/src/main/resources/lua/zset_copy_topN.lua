@@ -17,14 +17,22 @@ local dest  = KEYS[2]
 local topN  = tonumber(ARGV[1])
 local clearDest = tonumber(ARGV[2] or "1")
 local expireSeconds = tonumber(ARGV[3] or "0")
--- 获取可选的筛选阈值
-local minMemberVal = nil
-if ARGV[4] then
-    minMemberVal = tonumber(ARGV[4])
+
+if src == dest then
+  return {err="src and dest must differ"}
 end
 
-if topN == nil or topN <= 0 then
-  return {err="topN must be > 0"}
+-- 获取可选的筛选阈值（注意：Lua 5.1 数值基于 IEEE 754 double，仅保证 2^53 内整数精确比较，不适用于 18~19 位雪花 ID）
+local minMemberVal = nil
+if ARGV[4] ~= nil and ARGV[4] ~= "" then
+    minMemberVal = tonumber(ARGV[4])
+    if minMemberVal == nil or minMemberVal ~= minMemberVal or minMemberVal == math.huge or minMemberVal == -math.huge then
+        return {err="minMemberValue must be a finite number"}
+    end
+end
+
+if topN == nil or topN ~= topN or topN == math.huge or topN == -math.huge or topN <= 0 then
+  return {err="topN must be a finite number > 0"}
 end
 
 -- 1. 清空目标
@@ -45,13 +53,14 @@ if n > size then
   n = size
 end
 
--- 2. 取前 n 名
+-- 2. 取前 n 名并分批 ZADD（每批最多 500 条 = 1000 参数），避免 topN >= 4000 触及 Lua 5.1 unpack 栈上限
 local entries = redis.call('ZREVRANGE', src, 0, n - 1, 'WITHSCORES')
 
 local copiedCount = 0
 if #entries > 0 then
-  local args = {dest}
-  
+  local BATCH_ARGS_LIMIT = 1000
+  local batchArgs = {}
+
   for i = 1, #entries, 2 do
     local memberStr = entries[i]
     local score  = entries[i+1]
@@ -67,15 +76,18 @@ if #entries > 0 then
     end
 
     if shouldCopy then
-        table.insert(args, score)
-        table.insert(args, memberStr)
+        table.insert(batchArgs, score)
+        table.insert(batchArgs, memberStr)
         copiedCount = copiedCount + 1
+        if #batchArgs >= BATCH_ARGS_LIMIT then
+            redis.call('ZADD', dest, unpack(batchArgs))
+            batchArgs = {}
+        end
     end
   end
-  
-  -- 4. 执行 ZADD (只有当 args 长度大于 1，即有实际元素时)
-  if #args > 1 then
-    redis.call('ZADD', unpack(args))
+
+  if #batchArgs > 0 then
+    redis.call('ZADD', dest, unpack(batchArgs))
   end
 end
 

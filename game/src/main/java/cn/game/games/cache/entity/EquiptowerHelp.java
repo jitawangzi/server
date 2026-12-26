@@ -124,4 +124,9 @@ public class EquiptowerHelp implements Serializable, DbEntity {
 	public Object primaryKey() {
 		return id;
 	}
+
+	@Override
+	public long ownerId() {
+		return playerId;
+	}
 }

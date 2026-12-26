@@ -106,13 +106,11 @@ public class GGameVertxTest {
 		String serverId = "login_test";
 		RemoteLoginServerInterface remoteLoginServerInterface = RpcFactory.getImpl(RemoteLoginServerInterface.class,
 				ServerContext.getInstance().getRpcClient(), CallType.PointToPoint, serverId, ServerType.Login);
-		Future<Long> future = remoteLoginServerInterface.getUid2("testSessionId");
-		future.onComplete(r -> {
-			if (r.succeeded()) {
-				LoggerType.Stdout.logger.info("Game Server login server uid:{}", r.result());
-			} else {
-				LoggerType.Stdout.logger.error("Game Server login server getUid failed", r.cause());
-			}
-		});
+		try {
+			long uid = remoteLoginServerInterface.getUid("testSessionId");
+			LoggerType.Stdout.logger.info("Game Server login server uid:{}", uid);
+		} catch (Exception e) {
+			LoggerType.Stdout.logger.error("Game Server login server getUid failed", e);
+		}
 	}
 }

@@ -177,6 +177,32 @@ public class ServerHelper {
 	}
 
 	/**
+	 * 获取玩家所在 GameServer 节点的非实体阻塞路由代理（跨节点时 RPC objectId 置为 0，由目标节点内部通过 {@link PlayerWriteGuard} 单向入队或重入处理，彻底消除跨玩家双向同步互锁）。
+	 *
+	 * @param playerId 目标玩家 ID
+	 * @return 本服单例或远端节点级代理
+	 */
+	public static GameServerInterface getPlayerNodeProxy(long playerId) {
+		CallType callType = CallType.PointToPoint;
+		String serverId = IdCache.getServerId(DistributedObjectType.PLAYER, playerId);
+		if (StringUtils.isEmpty(serverId)) {
+			callType = CallType.LoadBalancer;
+		}
+		boolean isSandboxWithoutRpc = ServerContext.getInstance().getRpcClient() == null
+				|| (ServerContext.getInstance().getRpcClient() instanceof VertxRpcClient
+						&& ((VertxRpcClient) ServerContext.getInstance().getRpcClient()).getVertx() == null);
+		if (isSandboxWithoutRpc) {
+			return ClassHelper.getSingletonInstance(GameServerInterface.class);
+		}
+		if (ServerContext.getInstance().getServerType() == ServerType.Game
+				&& (StringUtils.isEmpty(serverId) || serverId.equals(ServerContext.getInstance().getServerId()))) {
+			return ClassHelper.getSingletonInstance(GameServerInterface.class);
+		}
+		return RpcFactory.getImpl(GameServerInterface.class, ServerContext.getInstance().getRpcClient(),
+				callType, serverId, ServerType.Game, 0L);
+	}
+
+	/**
 	 * 获取指定 GameServer 节点的严格点对点远程代理（禁止静默降级 LoadBalancer，objectId 固定为 0 防止远端玩家邮箱自死锁）
 	 *
 	 * @param serverId 目标 GameServer 节点 ID

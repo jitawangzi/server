@@ -120,7 +120,13 @@ class RpcClientSemanticsTest {
         }
     }
 
-    /** 异步广播维持无返回值语义，不发送需要响应的请求。 */
+    /** 仅提供无返回值广播签名，保持主契约接口原有方法集不变。 */
+    private interface VoidBroadcastContract {
+        /** 单向无返回值广播。 */
+        void fireAndForgetBroadcast();
+    }
+
+    /** 异步与无返回值广播均维持单向发布语义，不发送需要响应的单节点请求。 */
     @Test
     void broadcastDoesNotPretendToReceiveRemoteResult() throws Exception {
         for (String name : List.of("vertx", "stage", "jdk")) {
@@ -129,6 +135,24 @@ class RpcClientSemanticsTest {
             Assertions.assertEquals(1, client.broadcasts);
             Assertions.assertEquals(0, client.requests);
         }
+        StubClient voidClient = new StubClient(Future.failedFuture("must not request"));
+        Assertions.assertNull(voidClient.invoke(
+                CallType.Broadcast,
+                VoidBroadcastContract.class.getDeclaredMethod("fireAndForgetBroadcast"),
+                new Object[0],
+                "target",
+                7));
+        Assertions.assertEquals(1, voidClient.broadcasts);
+        Assertions.assertEquals(0, voidClient.requests);
+
+        StubClient invalidSyncBroadcastClient = new StubClient(Future.failedFuture("must not request"));
+        Assertions.assertThrows(IllegalArgumentException.class, () -> invalidSyncBroadcastClient.invoke(
+                CallType.Broadcast,
+                Contract.class.getDeclaredMethod("sync"),
+                new Object[0],
+                "target",
+                7));
+        Assertions.assertEquals(0, invalidSyncBroadcastClient.requests);
     }
 
     /**

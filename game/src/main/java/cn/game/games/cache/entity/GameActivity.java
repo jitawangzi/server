@@ -140,5 +140,10 @@ public class GameActivity implements Serializable, DbEntity {
 		return id;
 	}
 
+	@Override
+	public long ownerId() {
+		return id;
+	}
+
 
 }

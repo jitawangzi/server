@@ -302,6 +302,11 @@ public class Mail implements Serializable, DbEntity {
 		return id;
 	}
 
+	@Override
+	public long ownerId() {
+		return playerId;
+	}
+
 	private transient List<Goods> attachmentList;
 
 	public List<Goods> getAttachmentList() {

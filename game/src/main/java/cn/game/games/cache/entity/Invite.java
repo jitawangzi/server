@@ -81,4 +81,9 @@ public class Invite implements Serializable, DbEntity {
 	public Object primaryKey() {
 		return id;
 	}
+
+	@Override
+	public long ownerId() {
+		return playerId;
+	}
 }

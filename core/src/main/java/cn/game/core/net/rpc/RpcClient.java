@@ -135,6 +135,14 @@ public interface RpcClient {
 		if (java.util.concurrent.Future.class.isAssignableFrom(returnType)) {
 			return handleJdkFuture(callType, command, targetAddr, startLong);
 		}
+		// 广播模式的 void 方法属于单向发布，不应走单节点同步 request 等待回包
+		if (callType == CallType.Broadcast) {
+			if (returnType == void.class || returnType == Void.class) {
+				broadcast(targetAddr, command, VxHolder.withTraceHeaders(VxHolder.universalOptions));
+				return null;
+			}
+			throw new IllegalArgumentException("Broadcast RPC only supports void or Future return types, actual: " + returnType.getName());
+		}
 
 		// 其他情况同步调用处理
 		return handleSyncCall(command, targetAddr);
@@ -231,6 +239,14 @@ public interface RpcClient {
 			Object decoded = decodeResponse(message.body());
 			succeeded = true;
 			return decoded;
+		} catch (InterruptedException ie) {
+		    Thread.currentThread().interrupt();
+		    failedOutcome = TimingMetrics.failureOutcome(ie);
+		    String safeCmd = String.valueOf(command);
+		    String scene = MessageFormat.format("远程调用被中断: targetAddr[{0}] command[{1}] thread[{2}]",
+		            targetAddr, safeCmd, Thread.currentThread().getName());
+		    ExceptionHelper.rethrowWithPolicy(ie, log, scene);
+		    return null; // 不会到达
 		} catch (Exception e) {
 		    failedOutcome = TimingMetrics.failureOutcome(e);
 		    String safeCmd = cn.game.util.log.LogContext.maskSensitiveText(String.valueOf(command));

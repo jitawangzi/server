@@ -87,91 +87,72 @@ public class FriendHandler extends GameBaseHandler {
 	}
 
 	protected void list(NetClient client, Object message) {
-
-		FriendListRequest_30000001 req = (FriendListRequest_30000001) message;
-//		boolean local = req.getLocal();
-
 		FriendListResponse_30000002.Builder response = FriendListResponse_30000002.newBuilder();
 		Player player = PlayerManager.getInstance().getPlayer(client.getPlayerId());
 		FriendModule friendModule = player.getModule(FriendModule.class);
 		List<Friend> allFriends = friendModule.getAllFriends();
-		List<String> ids = allFriends.stream().map(r -> r.getFriendId()).map(r -> CacheType.PLAYER_SIMPLE.key(r)).collect(Collectors.toList());
-		Future<List<SimplePlayer>> multiGetAsync = RedisLocalCache.getInstance().multiGetAsync(ids);
-		multiGetAsync.map(result -> {
-			for (int i = 0; i < result.size(); i++) {
-				SimplePlayer simplePlayer = result.get(i);
-				FriendInfo.Builder friendBuilder = FriendInfo.newBuilder();
-				Friend friend = allFriends.get(i);
-				friendBuilder.setGift(friend.toFriendGiftInfo());
-				friendBuilder.setPlayer(simplePlayer.toSimplePlayerInfo());
-				response.addFriends(friendBuilder);
+		List<String> ids = allFriends.stream().map(Friend::getFriendId).map(CacheType.PLAYER_SIMPLE::key).collect(Collectors.toList());
+		List<SimplePlayer> result = RedisLocalCache.getInstance().multiGet(ids);
+		for (int i = 0; i < result.size(); i++) {
+			SimplePlayer simplePlayer = result.get(i);
+			if (simplePlayer == null) {
+				continue;
 			}
-			client.sendProtocol(response.build());
-			return null;
-		}).onFailure(player::handleFail);
+			FriendInfo.Builder friendBuilder = FriendInfo.newBuilder();
+			Friend friend = allFriends.get(i);
+			friendBuilder.setGift(friend.toFriendGiftInfo());
+			friendBuilder.setPlayer(simplePlayer.toSimplePlayerInfo());
+			response.addFriends(friendBuilder);
+		}
+		client.sendProtocol(response.build());
 	}
 
 	protected void blackList(NetClient client, Object message) {
-
 		FriendBlackListResponse_30000052.Builder resp = FriendBlackListResponse_30000052.newBuilder();
-
 		Player player = PlayerManager.getInstance().getPlayer(client.getPlayerId());
 		FriendModule friendModule = player.getModule(FriendModule.class);
 		List<Friend> allFriends = friendModule.getAllBlack();
-		List<String> ids = allFriends.stream().map(r -> r.getFriendId()).map(r -> CacheType.PLAYER_SIMPLE.key(r)).collect(Collectors.toList());
-		Future<List<SimplePlayer>> multiGetAsync = RedisLocalCache.getInstance().multiGetAsync(ids);
-		multiGetAsync.onSuccess(result -> {
-			for (int i = 0; i < result.size(); i++) {
-				SimplePlayer simplePlayer = result.get(i);
+		List<String> ids = allFriends.stream().map(Friend::getFriendId).map(CacheType.PLAYER_SIMPLE::key).collect(Collectors.toList());
+		List<SimplePlayer> result = RedisLocalCache.getInstance().multiGet(ids);
+		for (SimplePlayer simplePlayer : result) {
+			if (simplePlayer != null) {
 				resp.addPlayers(simplePlayer.toSimplePlayerInfo());
 			}
-			client.sendProtocol(resp.build());
-		}).onFailure(player::handleFail);
+		}
+		client.sendProtocol(resp.build());
 	}
 
 	protected void applyList(NetClient client, Object message) {
-
 		FriendApplyListResponse_30000054.Builder resp = FriendApplyListResponse_30000054.newBuilder();
-
 		Player player = PlayerManager.getInstance().getPlayer(client.getPlayerId());
 		FriendModule friendModule = player.getModule(FriendModule.class);
 		List<String> ids = friendModule
 				.getAllApplications()
 				.values()
 				.stream()
-				.map(r -> r.getApplyPlayerId())
-				.map(r -> CacheType.PLAYER_SIMPLE.key(r))
+				.map(FriendApplication::getApplyPlayerId)
+				.map(CacheType.PLAYER_SIMPLE::key)
 				.collect(Collectors.toList());
-		Future<List<SimplePlayer>> multiGetAsync = RedisLocalCache.getInstance().multiGetAsync(ids);
-		multiGetAsync.map(result -> {
-			resp.addAllPlayers(PbBuilder.buildSimplePlayerInfos(result));
-			client.sendProtocol(resp.build());
-			return null;
-		}).onFailure(player::handleFail);
+		List<SimplePlayer> result = RedisLocalCache.getInstance().multiGet(ids);
+		resp.addAllPlayers(PbBuilder.buildSimplePlayerInfos(result));
+		client.sendProtocol(resp.build());
 	}
 
 	protected void recommend(NetClient client, Object message) {
-		FriendRecommendRequest_30000003 req = (FriendRecommendRequest_30000003) message;
-//		boolean refresh = req.getRefresh();
 		FriendRecommendResponse_30000004.Builder resp = FriendRecommendResponse_30000004.newBuilder();
-
 		Player player = PlayerManager.getInstance().getPlayer(client.getPlayerId());
 		FriendModule friendModule = player.getModule(FriendModule.class);
-		Future<List<SimplePlayer>> playersFuture = null;
+		List<SimplePlayer> players;
 		if (friendModule.getRefreshCount() >= GlobalConst.FriendFresh) {
-			playersFuture = RedisLocalCache
-					.getInstance()
-					.multiGetAsync(CacheType.PLAYER_SIMPLE, friendModule.getLastRefreshPlayers().stream().map(String::valueOf).toArray(String[]::new));
+			players = RedisLocalCache.getInstance().multiGet(
+					CacheType.PLAYER_SIMPLE,
+					friendModule.getLastRefreshPlayers().stream().map(String::valueOf).toArray(String[]::new));
 		} else {
-			playersFuture = PlayerManager.getInstance().searchPlayersAsync(player);
+			players = PlayerManager.getInstance().searchPlayers(player);
 		}
 		friendModule.setRefreshCount(friendModule.getRefreshCount() + 1);
-		playersFuture.map(result -> {
-			resp.addAllPlayers(PbBuilder.buildSimplePlayerInfos(result));
-			client.sendProtocol(resp.build());
-			return null;
-		}).onFailure(player::handleFail);
-
+		resp.addAllPlayers(PbBuilder.buildSimplePlayerInfos(players));
+		client.sendProtocol(resp.build());
 	}
 	protected void apply(NetClient client, Object message) {
 		FriendApplyRequest_30000005 request = (FriendApplyRequest_30000005) message;
@@ -379,9 +360,10 @@ public class FriendHandler extends GameBaseHandler {
 					VxHolder.requestRemoteServer(serverId, build);
 				}
 			} else if (!isSandboxFriendRpcBlocked(playerId, friendId)) {
-				// 统一经由 DAO.execute 派发，确保沙盒旁路与双域持久化审计均生效
-				DAO.execute(FriendMapper.class, "updateFriendGifted", playerId, friendId, true)
-						.onFailure(player::handleFail);
+				// 统一经由带 ownerId 的 DAO.execute 派发：按接收方有序写通道落库，并确保沙盒旁路与双域持久化审计均生效
+				DAO.execute(friendId, FriendMapper.class, "updateFriendGifted", friendId, playerId, true)
+						.onFailure(err -> log.error("FriendHandler gift updateFriendGifted failed: senderId={}, recvFriendId={}",
+								playerId, friendId, err));
 			}
 
 			friend.setGift(true);
@@ -452,7 +434,6 @@ public class FriendHandler extends GameBaseHandler {
 		client.sendProtocol(FriendDeleteResponse_3000000a.getDefaultInstance());
 	}
 	protected void remoteDelete(NetClient client, Object message) {
-
 		FriendDelPush_30000024 request = (FriendDelPush_30000024) message;
 		long playerId = request.getPlayerId();
 		long friendId = request.getFriendId();
@@ -461,12 +442,16 @@ public class FriendHandler extends GameBaseHandler {
 			return;
 		}
 
-		FriendHelper.deleteFriend(playerId, friendId);
-
+		Player target = findPlayer(playerId);
+		if (target != null) {
+			submitPlayerMutation(target, () -> FriendHelper.deleteFriend(playerId, friendId))
+					.onFailure(failure -> log.warn("跨服删除好友写入失败 playerId={}, friendId={}", playerId, friendId, failure));
+		} else {
+			FriendHelper.deleteFriend(playerId, friendId);
+		}
 	}
 
 	protected void remoteGift(NetClient client, Object message) {
-
 		FriendGiftPush_30000028 request = (FriendGiftPush_30000028) message;
 		long sendPlayerId = request.getSendPlayerId();
 		long recvPlayerId = request.getRecvPlayerId();
@@ -475,19 +460,32 @@ public class FriendHandler extends GameBaseHandler {
 			return;
 		}
 
+		Runnable applyOffline = () -> DAO.execute(recvPlayerId, FriendMapper.class, "updateFriendGifted", recvPlayerId, sendPlayerId, true)
+				.onFailure(err -> log.error("跨服好友赠礼离线回退更新失败 recvPlayerId={}, sendPlayerId={}",
+						recvPlayerId, sendPlayerId, err));
+
 		Player target = findPlayer(recvPlayerId);
-		if (target == null) {
-			log.warn("跨服好友赠礼目标玩家已离线，跳过内存修改 recvPlayerId={} sendPlayerId={}", recvPlayerId, sendPlayerId);
-			return;
+		if (target != null) {
+			submitPlayerMutation(target, () -> {
+				Player current = PlayerManager.getInstance().getPlayer(recvPlayerId);
+				if (current == null || current != target || current.isIslogouting()) {
+					applyOffline.run();
+					return;
+				}
+				FriendModule friendModule = current.getModule(FriendModule.class);
+				Friend friend = friendModule.getFriend(sendPlayerId);
+				if (friend != null) {
+					friend.setGifted(true);
+					DAO.update(friend);
+				}
+			}).onFailure(failure -> {
+				log.warn("跨服好友赠礼入箱失败，回退按接收方有序写通道落库 recvPlayerId={}, sendPlayerId={}",
+						recvPlayerId, sendPlayerId, failure);
+				applyOffline.run();
+			});
+		} else {
+			applyOffline.run();
 		}
-		submitPlayerMutation(target, () -> {
-			FriendModule friendModule = target.getModule(FriendModule.class);
-			Friend friend = friendModule.getFriend(sendPlayerId);
-			if (friend != null) {
-				friend.setGifted(true);
-				DAO.update(friend);
-			}
-		}).onFailure(failure -> log.warn("跨服好友赠礼邮箱写入失败 recvPlayerId={} sendPlayerId={}", recvPlayerId, sendPlayerId, failure));
 	}
 
 	private static boolean isSandboxFriendRpcBlocked(long playerId, long targetPlayerId) {

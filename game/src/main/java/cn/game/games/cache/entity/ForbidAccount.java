@@ -143,6 +143,11 @@ public class ForbidAccount implements Serializable, DbEntity {
 		return playerId;
 	}
 
+	@Override
+	public long ownerId() {
+		return playerId;
+	}
+
 	public static ForbidAccount valueOf(Player p, String reason, Date unblockTime) {
 		ForbidAccount f = new ForbidAccount();
 		f.setPlayerId(p.getPlayerId());

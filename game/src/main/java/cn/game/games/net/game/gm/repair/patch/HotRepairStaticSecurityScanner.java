@@ -352,7 +352,7 @@ public final class HotRepairStaticSecurityScanner {
 			violations.add("禁止反射调用 Class." + methodName);
 		}
 		if ("DAO".equals(s) || "cn.game.games.util.DAO".equals(s)) {
-			if ("executeSync".equals(methodName) || "invoke".equals(methodName)) {
+			if ("executeSync".equals(methodName) || "executeDbTaskListSync".equals(methodName) || "invoke".equals(methodName)) {
 				violations.add("禁止直接调用 DAO." + methodName);
 			}
 		}
@@ -489,8 +489,9 @@ public final class HotRepairStaticSecurityScanner {
 			violations.add(where + " 禁止调用 PlayerDataMapper.executeSql");
 			return;
 		}
-		// 5. DAO.executeSync / DAO.invoke
-		if ("cn/game/games/util/DAO".equals(owner) && ("executeSync".equals(name) || "invoke".equals(name))) {
+		// 5. DAO.executeSync / DAO.executeDbTaskListSync / DAO.invoke
+		if ("cn/game/games/util/DAO".equals(owner)
+				&& ("executeSync".equals(name) || "executeDbTaskListSync".equals(name) || "invoke".equals(name))) {
 			violations.add(where + " 禁止直接调用 DAO." + name);
 			return;
 		}

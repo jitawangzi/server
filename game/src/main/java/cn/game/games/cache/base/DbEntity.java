@@ -48,5 +48,15 @@ public interface DbEntity {
 	public default void beforeSave() {
 	};
 
+	/**
+	 * 返回实体归属的有序持久化路由 ID（玩家独立表实体返回 playerId，公会/活动实体返回其实体 ID，无特定归属的全局实体返回 0）。
+	 * {@link DAO} 异步写通道按大于 0 的归属 ID 路由至严格 FIFO 的虚拟线程队列，保证同一归属实体的增删改顺序一致并支持按 ID 排空栅栏。
+	 *
+	 * @return 归属实体 ID，无序全局表返回 0
+	 */
+	public default long ownerId() {
+		return 0L;
+	}
+
 	public Object primaryKey();
 }

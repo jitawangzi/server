@@ -4872,6 +4872,104 @@
     "targetSymbol" : "MUTABLE_INSTANCE_FIELD:watchDirs:[Ljava/lang/String;",
     "maxAllowedCount" : 1,
     "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.base.ServerContext",
+    "memberSignature" : "handleStartFail(Ljava/lang/Throwable;)V",
+    "targetSymbol" : "java/lang/System.err",
+    "maxAllowedCount" : 1,
+    "reason" : "dev 停启日志加固：日志框架初始化前启动失败兜底输出 stderr"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.util.VertxFutureConverter$ExecutorHolder",
+    "memberSignature" : "<clinit>()V",
+    "targetSymbol" : "java/util/concurrent/Executors.newCachedThreadPool:(Ljava/util/concurrent/ThreadFactory;)Ljava/util/concurrent/ExecutorService;",
+    "maxAllowedCount" : 1,
+    "reason" : "dev 基础设施：VertxFutureConverter 异步桥接守护线程池"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.core.util.VertxFutureConverter$ExecutorHolder",
+    "memberSignature" : "lambda$static$0(Ljava/lang/Runnable;)Ljava/lang/Thread;",
+    "targetSymbol" : "java/lang/Thread.<init>:(Ljava/lang/Runnable;Ljava/lang/String;)V",
+    "maxAllowedCount" : 1,
+    "reason" : "dev 基础设施：VertxFutureConverter 守护线程工厂"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.data.DataServer",
+    "memberSignature" : "main([Ljava/lang/String;)V",
+    "targetSymbol" : "java/lang/Thread.<init>:(Ljava/lang/Runnable;Ljava/lang/String;)V",
+    "maxAllowedCount" : 1,
+    "reason" : "dev 停服钩子：DataServer JVM ShutdownHook 注册"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.handler.ServerHandler",
+    "memberSignature" : "gameOp(Lcn/game/core/net/client/NetClient;Ljava/lang/Object;)V",
+    "targetSymbol" : "java/lang/Thread.ofVirtual:()Ljava/lang/Thread$Builder$OfVirtual;",
+    "maxAllowedCount" : 1,
+    "reason" : "dev GM 异步运维操作虚拟线程调度"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.helper.PlayerHelper",
+    "memberSignature" : "deletePlayerServerIdRouteIfOwnedBySelf(J)V",
+    "targetSymbol" : "java/util/concurrent/CompletionStage.exceptionally:(Ljava/util/function/Function;)Ljava/util/concurrent/CompletionStage;",
+    "maxAllowedCount" : 1,
+    "reason" : "sync 路由归属原子清理 Lua 异步兜底异常日志"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.helper.PlayerHelper",
+    "memberSignature" : "logout(JJLjava/util/concurrent/TimeUnit;)Lio/vertx/core/Future;",
+    "targetSymbol" : "java/lang/Thread.ofVirtual:()Ljava/lang/Thread$Builder$OfVirtual;",
+    "maxAllowedCount" : 1,
+    "reason" : "sync 登出两阶段落库与独立表排空虚拟线程调度"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.helper.PlayerHelper",
+    "memberSignature" : "logoutDebug(J)Lio/vertx/core/Future;",
+    "targetSymbol" : "java/lang/Thread.ofVirtual:()Ljava/lang/Thread$Builder$OfVirtual;",
+    "maxAllowedCount" : 1,
+    "reason" : "sync 诊断登出两阶段落库与独立表排空虚拟线程调度"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.rank.RankService",
+    "memberSignature" : "reward([Ljava/lang/String;[I)V",
+    "targetSymbol" : "java/lang/Thread.ofVirtual:()Ljava/lang/Thread$Builder$OfVirtual;",
+    "maxAllowedCount" : 1,
+    "reason" : "sync 排行榜结算有界并发扇出虚拟线程"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.rank.RankService",
+    "memberSignature" : "serverOpenActivityReward([Ljava/lang/String;[I)V",
+    "targetSymbol" : "java/lang/Thread.ofVirtual:()Ljava/lang/Thread$Builder$OfVirtual;",
+    "maxAllowedCount" : 1,
+    "reason" : "sync 开服活动排行榜结算有界并发扇出虚拟线程"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.util.DAO",
+    "memberSignature" : "enqueueToOwnerLane(JLcn/game/games/util/DAO$LaneJob;)V",
+    "targetSymbol" : "java/lang/Thread.ofVirtual:()Ljava/lang/Thread$Builder$OfVirtual;",
+    "maxAllowedCount" : 1,
+    "reason" : "sync DAO 按归属实体 ID 隔离的有序异步写通道虚拟线程"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.util.DAO",
+    "memberSignature" : "submitAsync(JLjava/lang/String;Ljava/util/concurrent/Callable;)Lio/vertx/core/Future;",
+    "targetSymbol" : "java/lang/Thread.ofVirtual:()Ljava/lang/Thread$Builder$OfVirtual;",
+    "maxAllowedCount" : 1,
+    "reason" : "sync DAO 无归属异步数据库任务虚拟线程调度"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.login.net.clientpacket.vertx.wechat.IOSPayOrderProcessor",
+    "memberSignature" : "startRefreshAccessTokenTask()V",
+    "targetSymbol" : "java/lang/Thread.<init>:(Ljava/lang/Runnable;Ljava/lang/String;)V",
+    "maxAllowedCount" : 1,
+    "reason" : "dev 支付模块微信 AccessToken 刷新守护线程"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.util.log.LogContext",
+    "memberSignature" : "formatMaskedThrowable(Ljava/lang/Throwable;)Ljava/lang/String;",
+    "targetSymbol" : "java/lang/Throwable.printStackTrace:(Ljava/io/PrintWriter;)V",
+    "maxAllowedCount" : 1,
+    "reason" : "dev 日志脱敏工具将异常堆栈写入 StringWriter 进行敏感信息脱敏"
   } ],
   "approvedExempts" : [ ]
 }

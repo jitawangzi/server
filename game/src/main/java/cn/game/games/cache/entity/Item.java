@@ -110,6 +110,11 @@ public class Item implements Serializable, DbEntity {
 		return id;
 	}
 
+	@Override
+	public long ownerId() {
+		return playerId;
+	}
+
 	public ItemInfo toItemInfo() {
 		return ItemInfo.newBuilder().setId(this.configId).setCount((int) this.count).build();
 	}

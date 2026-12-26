@@ -383,6 +383,9 @@ public class GuildService implements RemoteProxy, GuildServiceInterface {
 	public int addGuildAsset(long guildId, long playerId, int assetId, int value) {
 		Guild guildInfo = GuildManager.getInstance().getGuild(guildId);
 		if (guildInfo == null) {
+			if (isOfflineVirtualSandboxGuild(guildId, playerId)) {
+				return 0;
+			}
 			fail(ErrorMsgEnum.zong_men_not_exist);
 		}
 		int oldLevel = guildInfo.getLv(); 
@@ -467,12 +470,21 @@ public class GuildService implements RemoteProxy, GuildServiceInterface {
 	public void donate(long guildId, long playerId, int donateType) {
 		Guild guild = GuildManager.getInstance().getGuild(guildId);
 		if (guild == null) {
+			if (isOfflineVirtualSandboxGuild(guildId, playerId)) {
+				return;
+			}
 			fail(ErrorMsgEnum.zong_men_not_exist);
 		}
 		GuildMember member = guild.getMember(playerId); 
 		if (member != null) {
 			member.setTotalDonateCount(member.getTotalDonateCount() + 1);
 		}
+	}
+
+	private static boolean isOfflineVirtualSandboxGuild(long guildId, long playerId) {
+		return cn.game.core.net.vertx.VxHolder.vertx == null
+				&& guildId > 0L
+				&& cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(playerId);
 	}
 
 	@Override

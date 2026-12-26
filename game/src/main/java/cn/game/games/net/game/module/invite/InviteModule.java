@@ -68,10 +68,9 @@ public class InviteModule extends BasePlayerModule {
         Invite invite = new Invite();
         invite.setPlayerId(invitePid);
         invite.setDstPid(playerId);
-        DAO.insert(invite).onSuccess((h)->{
-            GameLogger.invite(player,invitePid);
-            notifyLvUpToInvitePlayer(new PlayerEvent(EventTypeEnum.LevelUp,Asset.playerExp.ID,0));
-        });
+        cn.game.core.util.AsyncUtils.await(DAO.insert(invite));
+        GameLogger.invite(player, invitePid);
+        notifyLvUpToInvitePlayer(new PlayerEvent(EventTypeEnum.LevelUp, Asset.playerExp.ID, 0));
     }
 
     private void notifyLvUpToInvitePlayer(PlayerEvent event) {
@@ -85,27 +84,18 @@ public class InviteModule extends BasePlayerModule {
             return;
         }
         int exp = event.getIntParameter(0);
-        int level = event.getIntParameter(1);
         if (exp != Asset.playerExp.ID) {
             return;
         }
-        // 在切入异步阻塞线程前于玩家邮箱域内提取局部值，避免工作线程跨线程 GETFIELD 触发串行域读违背
-        final long targetInvitePid = this.invitePid;
-        final long selfPlayerId = this.playerId;
-        final int currentLevel = player.getLevel();
-        VxHolder.executeBlockingWithTimeout(()->{
-            String inviteServerId = PlayerManager.getInstance().getServerId(targetInvitePid);
-            if (!StringUtils.isEmpty(inviteServerId)){
-                ServerMsg.NotifyInviteBindAndLvUpRequest_7d000041.Builder req = ServerMsg.NotifyInviteBindAndLvUpRequest_7d000041.newBuilder();
-                req.setPid(targetInvitePid);
-                req.setTargetPid(selfPlayerId);
-                req.setLv(currentLevel);
-                log.info(String.format("notifyLvUpToInvitePlayer req:%s",req));
-//                PlayerHelper.sendRemotePlayer(invitePid,req.build(),true);
-                VxHolder.sendRemoteServer(inviteServerId,req.build());
-            }
-            return null;
-        });
+        String inviteServerId = PlayerManager.getInstance().getServerId(invitePid);
+        if (!StringUtils.isEmpty(inviteServerId)){
+            ServerMsg.NotifyInviteBindAndLvUpRequest_7d000041.Builder req = ServerMsg.NotifyInviteBindAndLvUpRequest_7d000041.newBuilder();
+            req.setPid(invitePid);
+            req.setTargetPid(playerId);
+            req.setLv(player.getLevel());
+            log.info("notifyLvUpToInvitePlayer req:{}", req);
+            VxHolder.sendRemoteServer(inviteServerId, req.build());
+        }
     }
 
     public void updateTargetLv(long targetPid, int lv){
@@ -162,21 +152,20 @@ public class InviteModule extends BasePlayerModule {
     @Override
     protected void initFromDb(ListIterator<?> iterator) {
         List<Invite> inviteList = (List<Invite>) iterator.next();
-        List<Long> targetPids = new ArrayList<>();
-        inviteList.forEach(invite -> {targetPids.add(invite.getDstPid());});
-        cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
-        getTargetLvMap(targetPids).onSuccess(lvMap ->{
-            try (cn.game.util.log.LogContext.Scope s = logSnap.attach()) {
-                lvMap.forEach( (targetPid ,lv) ->{
-                    updateTargetLv(targetPid,lv);
-                });
-                checkRedHot();
-            }
-        }).onFailure(e ->{
-            try (cn.game.util.log.LogContext.Scope s = logSnap.attach()) {
-                org.slf4j.LoggerFactory.getLogger(InviteModule.class).error("initFromDb getTargetLvMap failed", e);
-            }
-        });
+        if (inviteList == null || inviteList.isEmpty()) {
+            return;
+        }
+        List<Long> targetPids = new ArrayList<>(inviteList.size());
+        for (Invite invite : inviteList) {
+            targetPids.add(invite.getDstPid());
+        }
+        try {
+            Map<Long, Integer> lvMap = getTargetLvMap(targetPids);
+            lvMap.forEach(this::updateTargetLv);
+            checkRedHot();
+        } catch (Exception e) {
+            log.error("initFromDb getTargetLvMap failed: playerId={}", playerId, e);
+        }
     }
 
     @Override
@@ -184,15 +173,22 @@ public class InviteModule extends BasePlayerModule {
         return true;
     }
 
-
-	/** 
-	 * 获取邀请到的目标玩家id和等级
-	 * @return
+	/**
+	 * 同步获取被邀请目标玩家的等级映射。
+	 *
+	 * @param targetPlayers 被邀请玩家 ID 列表
+	 * @return 目标玩家 ID -> 等级映射
 	 */
-	private Future<Map<Long, Integer>> getTargetLvMap(List<Long> targetPlayers) {
-		return PlayerManager.getInstance()
-				.batchGetSimplePlayerListFromRedisAsync(targetPlayers)
-				.map(list -> list.stream().collect(Collectors.toMap(player -> player.id, player -> player.level)));
+	private Map<Long, Integer> getTargetLvMap(List<Long> targetPlayers) {
+		List<cn.game.games.core.SimplePlayer> list = PlayerManager.getInstance()
+				.batchGetSimplePlayerListFromRedis(targetPlayers);
+		Map<Long, Integer> result = new HashMap<>(list.size());
+		for (cn.game.games.core.SimplePlayer sp : list) {
+			if (sp != null) {
+				result.put(sp.id, sp.level);
+			}
+		}
+		return result;
 	}
 
     public Map<Long, Integer> getTargetLvMap() {

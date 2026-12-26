@@ -106,6 +106,16 @@ public class Player {
 	private static transient Logger log = LoggerFactory.getLogger(Player.class);
 
 	private long playerId;
+	/** 上次登出结算 gameTime 的时间戳（毫秒，仅内存态，避免登出落库失败重试时重复累加在线时长）。 */
+	private transient long lastGameTimeAccountedMs;
+
+	public long getLastGameTimeAccountedMs() {
+		return lastGameTimeAccountedMs;
+	}
+
+	public void setLastGameTimeAccountedMs(long lastGameTimeAccountedMs) {
+		this.lastGameTimeAccountedMs = lastGameTimeAccountedMs;
+	}
 	private transient static Set<Class<? extends BasePlayerModule>> allModuleClass;
 	static {
 		allModuleClass = ClassHelper.findSubclasses("cn.game.games", BasePlayerModule.class);

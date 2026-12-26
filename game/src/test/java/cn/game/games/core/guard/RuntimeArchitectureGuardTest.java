@@ -3733,17 +3733,15 @@ public class RuntimeArchitectureGuardTest {
 					sentinelMethod.invoke(null, String.class, "value"),
 					"不可访问字段哨兵必须使用全限定类名避免跨包同名类碰撞");
 
-			// SimpleCacheManager.join & DAO.executeSync 必须原样透传 ArchitectureInvariantError
-			java.lang.reflect.Method joinMethod = cn.game.core.cache.SimpleCacheManager.class.getDeclaredMethod(
-					"join", java.util.concurrent.CompletionStage.class);
-			joinMethod.setAccessible(true);
-			java.util.concurrent.CompletableFuture<Object> failedStage = java.util.concurrent.CompletableFuture.failedFuture(
-					new ArchitectureInvariantError("CACHE_JOIN_INVARIANT", GUARD_TEST_PLAYER_ID, "test"));
-			java.lang.reflect.InvocationTargetException joinIte = Assertions.assertThrows(
-					java.lang.reflect.InvocationTargetException.class,
-					() -> joinMethod.invoke(null, failedStage));
-			Assertions.assertInstanceOf(ArchitectureInvariantError.class, joinIte.getCause(),
-					"SimpleCacheManager.join 必须直接解包重抛 ArchitectureInvariantError");
+			// SimpleCacheManager 同步加载 & DAO.executeSync 必须原样透传 ArchitectureInvariantError
+			Assertions.assertThrows(ArchitectureInvariantError.class,
+					() -> cn.game.core.cache.SimpleCacheManager.getInstance().get(
+							cn.game.core.cache.CacheDataType.GUILD_SIMPLE_INFO,
+							"guard-invariant-key-" + GUARD_TEST_PLAYER_ID,
+							k -> {
+								throw new ArchitectureInvariantError("CACHE_LOAD_INVARIANT", GUARD_TEST_PLAYER_ID, "test");
+							}),
+					"SimpleCacheManager 同步加载必须原样透传 ArchitectureInvariantError");
 			Assertions.assertThrows(ArchitectureInvariantError.class,
 					() -> cn.game.games.util.DAO.executeSync(() -> {
 						throw new RuntimeException(new ArchitectureInvariantError("DAO_SYNC_INVARIANT", GUARD_TEST_PLAYER_ID, "test"));
@@ -4387,14 +4385,14 @@ public class RuntimeArchitectureGuardTest {
 			cn.game.games.net.game.manager.PlayerNameManager nameMgr =
 					cn.game.games.net.game.manager.PlayerNameManager.getInstance();
 			Assertions.assertNull(nameMgr.saveName2IdSync("沙盒名", GUARD_TEST_PLAYER_ID));
-			Assertions.assertNull(nameMgr.saveName2Id("沙盒名", GUARD_TEST_PLAYER_ID).toCompletableFuture().join());
+			Assertions.assertNull(nameMgr.saveName2Id("沙盒名", GUARD_TEST_PLAYER_ID));
 			Assertions.assertFalse(rankSvc.removeRankAsync(
 					cn.game.protocol.generated.enume.RankType.Guild, "s1", GUARD_TEST_PLAYER_ID).toCompletableFuture().join());
 			rankSvc.removeRankAsync(GUARD_TEST_PLAYER_ID);
 			SandboxExecutionGuard.setSandboxThreadMuted(true);
 			try {
-				Assertions.assertTrue(nameMgr.tryCreateUser("沙盒静音名").toCompletableFuture().join());
-				Assertions.assertEquals(0L, nameMgr.removeName("沙盒静音名").toCompletableFuture().join());
+				Assertions.assertTrue(nameMgr.tryCreateUser("沙盒静音名"));
+				Assertions.assertEquals(0L, nameMgr.removeName("沙盒静音名"));
 				rankSvc.removeRank(cn.game.protocol.generated.enume.RankType.Guild);
 				rankSvc.removeRankAsync(cn.game.protocol.generated.enume.RankType.Guild).join();
 				rankSvc.rewardGm(1);
