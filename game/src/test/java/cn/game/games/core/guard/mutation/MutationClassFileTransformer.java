@@ -108,8 +108,8 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 	private final AtomicBoolean discoveredInCurrentWindow = new AtomicBoolean(false);
 	/** 当前目标类所属类加载器 */
 	private volatile ClassLoader targetClassLoader;
-	/** 当前目标类是否为 BasePlayerModule 子类 */
-	private volatile boolean targetIsPlayerModuleSubclass;
+	/** 当前目标类及其 BasePlayerModule 继承链（不含 BasePlayerModule 基类本身）内部名集合，用于 PUTFIELD 精准限定模块归属 */
+	private volatile Set<String> targetModuleOwnerInternals = Collections.emptySet();
 	/** 可选的方法名白名单过滤（为空表示扫描类中全部合规业务方法） */
 	private volatile Set<String> allowedMethodNames = Collections.emptySet();
 	/** 可选的启用算子集合 */
@@ -143,8 +143,7 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 		this.lastTransformError = null;
 		this.discoverInternalName = targetClass.getName().replace('.', '/');
 		this.targetClassLoader = targetClass.getClassLoader();
-		this.targetIsPlayerModuleSubclass = BasePlayerModule.class.isAssignableFrom(targetClass)
-				&& !BasePlayerModule.class.equals(targetClass);
+		this.targetModuleOwnerInternals = collectModuleOwnerInternals(targetClass);
 		this.allowedMethodNames = (methodFilter == null || methodFilter.isEmpty())
 				? Collections.emptySet()
 				: Set.copyOf(methodFilter);
@@ -175,10 +174,20 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 		this.activeMutantApplied.set(false);
 		this.lastTransformError = null;
 		this.targetClassLoader = targetClass.getClassLoader();
-		this.targetIsPlayerModuleSubclass = BasePlayerModule.class.isAssignableFrom(targetClass)
-				&& !BasePlayerModule.class.equals(targetClass);
+		this.targetModuleOwnerInternals = collectModuleOwnerInternals(targetClass);
 		this.activeMutant = point;
 		this.mode = Mode.MUTATE;
+	}
+
+	private static Set<String> collectModuleOwnerInternals(Class<?> targetClass) {
+		if (!BasePlayerModule.class.isAssignableFrom(targetClass) || BasePlayerModule.class.equals(targetClass)) {
+			return Collections.emptySet();
+		}
+		Set<String> owners = new HashSet<>();
+		for (Class<?> c = targetClass; c != null && !BasePlayerModule.class.equals(c) && !Object.class.equals(c); c = c.getSuperclass()) {
+			owners.add(c.getName().replace('.', '/'));
+		}
+		return Set.copyOf(owners);
 	}
 
 	/**
@@ -282,7 +291,7 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 					continue;
 				}
 				List<CandidateMutation> candidates = classifyCandidates(
-						internalName, methodName, methodDesc, elements, i, targetIsPlayerModuleSubclass);
+						internalName, methodName, methodDesc, elements, i, targetModuleOwnerInternals);
 				for (CandidateMutation cand : candidates) {
 					int thisOrdinal = candidateOrdinal++;
 					if (!enabledOperators.contains(cand.operator)) {
@@ -337,7 +346,7 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 								mutant,
 								elements,
 								backwardLoopHeaders,
-								targetIsPlayerModuleSubclass));
+								targetModuleOwnerInternals));
 					} else {
 						methodBuilder.with(methodElement);
 					}
@@ -414,39 +423,49 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 	}
 
 	/**
-	 * 严格过滤纯单字段读取 Getter（仅允许 {@code [ALOAD_0,] GETFIELD/GETSTATIC, *RETURN} 及可选的第一阶段守卫织入指令），
+	 * 严格过滤纯单字段读取 Getter（仅允许 {@code [ALOAD_0,] GETFIELD/GETSTATIC, *RETURN} 及第一阶段守卫织入的
+	 * {@code dup; ldc ownerDisplay; ldc fieldName; invokestatic beforeRead} 序列），
 	 * 绝不基于指令总数宽泛跳过无分支的短纯业务方法（如 {@code add(a, b)} 或常量返回方法）。
 	 */
 	private static boolean isTrivialFieldAccessor(List<CodeElement> elements) {
+		List<java.lang.classfile.Instruction> insts = new ArrayList<>();
+		for (CodeElement elem : elements) {
+			if (elem instanceof java.lang.classfile.Instruction inst) {
+				insts.add(inst);
+			}
+		}
 		int fieldReadCount = 0;
 		int returnCount = 0;
-		for (CodeElement elem : elements) {
-			if (elem instanceof LineNumber || elem instanceof LabelTarget) {
+		for (int i = 0; i < insts.size(); i++) {
+			java.lang.classfile.Instruction inst = insts.get(i);
+			// 精准跳过第一阶段 ModuleFieldAccessTransformer 织入的 [ldc ownerDisplay, ldc fieldName, invokestatic beforeRead] 三指令序列
+			if (i + 2 < insts.size()
+					&& inst instanceof java.lang.classfile.instruction.ConstantInstruction
+					&& insts.get(i + 1) instanceof java.lang.classfile.instruction.ConstantInstruction
+					&& insts.get(i + 2) instanceof InvokeInstruction inv
+					&& isFrameworkGuardOrLoggerOwner(inv.owner().asInternalName())) {
+				i += 2;
 				continue;
 			}
-			// 忽略伪指令（LocalVariable / ExceptionCatch 等非字节码指令）
-			if (!(elem instanceof java.lang.classfile.Instruction)) {
-				continue;
-			}
-			if (elem instanceof InvokeInstruction inv) {
+			if (inst instanceof InvokeInstruction inv) {
 				if (isFrameworkGuardOrLoggerOwner(inv.owner().asInternalName())) {
 					continue;
 				}
 				return false;
 			}
-			if (elem instanceof FieldInstruction fi
+			if (inst instanceof FieldInstruction fi
 					&& (fi.opcode() == Opcode.GETFIELD || fi.opcode() == Opcode.GETSTATIC)) {
 				fieldReadCount++;
 				continue;
 			}
-			if (elem instanceof ReturnInstruction ri && ri.opcode() != Opcode.RETURN) {
+			if (inst instanceof ReturnInstruction ri && ri.opcode() != Opcode.RETURN) {
 				returnCount++;
 				continue;
 			}
-			if (elem instanceof LoadInstruction li && li.typeKind() == TypeKind.REFERENCE && li.slot() == 0) {
+			if (inst instanceof LoadInstruction li && li.typeKind() == TypeKind.REFERENCE && li.slot() == 0) {
 				continue;
 			}
-			if (elem instanceof StackInstruction si && si.opcode() == Opcode.DUP) {
+			if (inst instanceof StackInstruction si && si.opcode() == Opcode.DUP) {
 				continue;
 			}
 			return false;
@@ -463,7 +482,7 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 			String methodDesc,
 			List<CodeElement> elements,
 			int index,
-			boolean isPlayerModuleSubclass) {
+			Set<String> targetModuleOwnerInternals) {
 		CodeElement elem = elements.get(index);
 
 		if (elem instanceof BranchInstruction bi) {
@@ -577,10 +596,11 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 
 		if (elem instanceof FieldInstruction fi && fi.opcode() == Opcode.PUTFIELD) {
 			String fieldName = fi.name().stringValue();
-			if (isPlayerModuleSubclass
+			String fieldOwner = fi.owner().asInternalName();
+			if (targetModuleOwnerInternals.contains(fieldOwner)
 					&& !fieldName.contains("$")
 					&& !ModuleFieldAccessTransformer.BASE_MODULE_FRAMEWORK_FIELDS.contains(fieldName)
-					&& !ModuleFieldAccessTransformer.BASE_MODULE_INTERNAL.equals(fi.owner().asInternalName())) {
+					&& !ModuleFieldAccessTransformer.BASE_MODULE_INTERNAL.equals(fieldOwner)) {
 				String fieldDesc = fi.type().stringValue();
 				return List.of(new CandidateMutation(
 						MutationOperator.GAME_PERSISTENCE_AND_RESET_REMOVAL,
@@ -921,53 +941,43 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 	 * 识别 {@code DAO.execute(Class, String, Object...)} / {@code DAO.executeSync(Class, String, Object...)}
 	 * 中的只读查询（{@code select*}/{@code count*}/{@code find*}/{@code query*}/{@code get*}/{@code list*}/{@code load*}/{@code exist*}），
 	 * 避免把读库误标为 {@code CRITICAL} 写持久化变异点。
+	 * <p>
+	 * 通过校验紧邻 {@code ANEWARRAY java/lang/Object} 之前的 {@code [ClassConstant(*Mapper), String/MapperConstant, arrayLen]}
+	 * 完整参数签名前缀，精确穿透参数内部的 {@code String.format(...)} 等内嵌 {@code ANEWARRAY} 与三目分支。
+	 * </p>
 	 */
 	private static boolean isDaoExecuteReadQuery(List<CodeElement> elements, int invokeIdx) {
-		// 先定位变长参数数组构造指令 ANEWARRAY java/lang/Object，再向前越过数组长度整型压栈指令读取第 2 参方法名
-		int varargsArrayIdx = -1;
-		int inspected = 0;
-		for (int k = invokeIdx - 1; k >= 0 && inspected < 40; k--) {
+		for (int k = invokeIdx - 1; k >= 0; k--) {
 			CodeElement elem = elements.get(k);
-			if (!(elem instanceof java.lang.classfile.Instruction)) {
+			if (!(elem instanceof java.lang.classfile.instruction.NewReferenceArrayInstruction nra)
+					|| !"java/lang/Object".equals(nra.componentType().asInternalName())) {
 				continue;
 			}
-			inspected++;
-			if (elem instanceof BranchInstruction) {
-				break;
-			}
-			if (elem instanceof java.lang.classfile.instruction.NewReferenceArrayInstruction nra
-					&& "java/lang/Object".equals(nra.componentType().asInternalName())) {
-				varargsArrayIdx = k;
-				break;
-			}
-		}
-		if (varargsArrayIdx < 0) {
-			return false;
-		}
-		boolean skippedArrayLen = false;
-		for (int k = varargsArrayIdx - 1; k >= 0; k--) {
-			CodeElement elem = elements.get(k);
-			if (!(elem instanceof java.lang.classfile.Instruction)) {
+			// 向上提取紧邻该 ANEWARRAY 之前的 3 条真实指令：[prev3=MapperClass, prev2=methodName, prev1=arrayLen]
+			java.lang.classfile.Instruction prev1 = previousRealInstruction(elements, k - 1);
+			if (!(prev1 instanceof java.lang.classfile.instruction.ConstantInstruction)) {
 				continue;
 			}
-			if (!skippedArrayLen) {
-				if (elem instanceof java.lang.classfile.instruction.ConstantInstruction) {
-					skippedArrayLen = true;
-					continue;
-				}
-				return false;
+			int prev1Idx = previousRealInstructionIndex(elements, k - 1);
+			int prev2Idx = previousRealInstructionIndex(elements, prev1Idx - 1);
+			if (prev2Idx < 0) {
+				continue;
 			}
-			String daoMethodName = null;
-			if (elem instanceof java.lang.classfile.instruction.ConstantInstruction ci
-					&& ci.constantValue() instanceof String s) {
-				daoMethodName = s;
-			} else if (elem instanceof FieldInstruction fi
-					&& fi.opcode() == Opcode.GETSTATIC
-					&& fi.owner().asInternalName().endsWith("MapperConstant")) {
-				daoMethodName = fi.name().stringValue();
-			}
+			CodeElement prev2 = elements.get(prev2Idx);
+			String daoMethodName = extractDaoMethodName(prev2);
 			if (daoMethodName == null || daoMethodName.isEmpty()) {
-				return false;
+				continue;
+			}
+			int prev3Idx = previousRealInstructionIndex(elements, prev2Idx - 1);
+			if (prev3Idx < 0) {
+				continue;
+			}
+			CodeElement prev3 = elements.get(prev3Idx);
+			// 必须命中 Mapper.class 常量（排除 String.format("%d_%d", a, b) 等内嵌变长数组）
+			if (!(prev3 instanceof java.lang.classfile.instruction.ConstantInstruction ci3)
+					|| !(ci3.constantValue() instanceof ClassDesc cd)
+					|| !cd.descriptorString().endsWith("Mapper;")) {
+				continue;
 			}
 			String lower = daoMethodName.toLowerCase(Locale.ROOT);
 			return lower.startsWith("select")
@@ -982,12 +992,39 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 		return false;
 	}
 
+	private static int previousRealInstructionIndex(List<CodeElement> elements, int startIdx) {
+		for (int i = startIdx; i >= 0; i--) {
+			if (elements.get(i) instanceof java.lang.classfile.Instruction) {
+				return i;
+			}
+		}
+		return -1;
+	}
+
+	private static java.lang.classfile.Instruction previousRealInstruction(List<CodeElement> elements, int startIdx) {
+		int idx = previousRealInstructionIndex(elements, startIdx);
+		return idx >= 0 ? (java.lang.classfile.Instruction) elements.get(idx) : null;
+	}
+
+	private static String extractDaoMethodName(CodeElement elem) {
+		if (elem instanceof java.lang.classfile.instruction.ConstantInstruction ci
+				&& ci.constantValue() instanceof String s) {
+			return s;
+		}
+		if (elem instanceof FieldInstruction fi
+				&& fi.opcode() == Opcode.GETSTATIC
+				&& fi.owner().asInternalName().endsWith("MapperConstant")) {
+			return fi.name().stringValue();
+		}
+		return null;
+	}
+
 	/**
 	 * 安全剥离方法调用指令并保持操作数栈高度与返回类型 100% 平衡。
 	 *
 	 * @param builder 字节码构建器
 	 * @param inv 原方法调用指令
-	 * @param preferTrueForPay 针对扣费/支付方法在返回 boolean 或 Future 时注入伪成功真值
+	 * @param preferTrueForPay 针对扣费/支付方法在返回 boolean 或 {@code Player.pay* Future<Boolean>} 时注入伪成功真值
 	 */
 	private static void emitElidedInvocation(CodeBuilder builder, InvokeInstruction inv, boolean preferTrueForPay) {
 		MethodTypeDesc mtd = inv.typeSymbol();
@@ -1025,7 +1062,7 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 			case "Ljava/util/Set;" ->
 					builder.invokestatic(COLLECTIONS_DESC, "emptySet", MTD_EMPTY_SET);
 			case "Lio/vertx/core/Future;" -> {
-				if (preferTrueForPay) {
+				if (preferTrueForPay && inv.name().stringValue().startsWith("pay")) {
 					builder.getstatic(BOOLEAN_BOX_DESC, "TRUE", BOOLEAN_BOX_DESC);
 				} else {
 					builder.aconst_null();
@@ -1170,7 +1207,7 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 		private final MutationPoint targetMutant;
 		private final List<CodeElement> originalElements;
 		private final Set<Label> backwardLoopHeaders;
-		private final boolean isPlayerModuleSubclass;
+		private final Set<String> targetModuleOwnerInternals;
 		private int currentIndex;
 		private int candidateOrdinal;
 
@@ -1178,11 +1215,11 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 				MutationPoint targetMutant,
 				List<CodeElement> originalElements,
 				Set<Label> backwardLoopHeaders,
-				boolean isPlayerModuleSubclass) {
+				Set<String> targetModuleOwnerInternals) {
 			this.targetMutant = targetMutant;
 			this.originalElements = originalElements;
 			this.backwardLoopHeaders = backwardLoopHeaders;
-			this.isPlayerModuleSubclass = isPlayerModuleSubclass;
+			this.targetModuleOwnerInternals = targetModuleOwnerInternals;
 		}
 
 		@Override
@@ -1210,7 +1247,7 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 					targetMutant.methodDescriptor(),
 					originalElements,
 					idx,
-					isPlayerModuleSubclass);
+					targetModuleOwnerInternals);
 			if (candidates.isEmpty()) {
 				builder.with(element);
 				return;

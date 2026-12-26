@@ -1,6 +1,7 @@
 package cn.game.games.core.guard.mutation;
 
 import java.lang.annotation.Annotation;
+import java.lang.reflect.AnnotatedElement;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -35,17 +36,18 @@ import cn.game.games.net.game.gm.acceptance.ModuleAcceptanceReport;
  * 行为契约：
  * <ul>
  *   <li>支持标准非 private 无参 {@code @Test} 及完整生命周期（{@code @BeforeAll}/{@code @BeforeEach}/{@code @AfterEach}/{@code @AfterAll}）；</li>
- *   <li>按方法签名去重继承重写方法（保留最派生实现），避免父子类同名方法双跑；</li>
- *   <li>遇到 {@code @ParameterizedTest}/{@code @RepeatedTest}/{@code @TestFactory}/{@code @Nested}（含父类与深层嵌套）、
- *       接口默认 {@code @Test}/生命周期方法、带参 {@code @Test}/生命周期方法或 {@code private} 测试/生命周期方法时立即快速失败，绝不静默丢弃用例；</li>
- *   <li>在多类、方法过滤或 {@link #composite(List)} 场景下，任一非禁用测试类无匹配方法或任一子探针执行 0 用例时立即报错，防止被其他探针掩盖；</li>
+ *   <li>按方法签名去重实例重写方法（保留最派生实现），同时按所属类保留父类与子类各自的 {@code static @BeforeAll/@AfterAll}（符合 JUnit 5 规范）；</li>
+ *   <li>递归检查元注解与继承链，遇到组合注解、{@code @ParameterizedTest}/{@code @RepeatedTest}/{@code @TestFactory}/{@code @Nested}、
+ *       接口默认 {@code @Test}/生命周期、带参或 {@code private} 方法、{@code static @Test/@BeforeEach/@AfterEach} 以及
+ *       {@code PER_METHOD} 下非 {@code static @BeforeAll/@AfterAll} 时立即 Fail-Fast 报错；</li>
+ *   <li>在多类、方法过滤或 {@link #composite(List)} 场景下，任一非禁用测试类无匹配方法或任一子探针执行 0 用例时立即报错；</li>
  *   <li>仅将顶层直接抛出的 {@code TestAbortedException} 记为跳过（不误判业务异常链内嵌套）；{@code @AfterAll} 抛出异常时在无主失败场景下显式返回失败。</li>
  * </ul>
  * </p>
  */
 public final class JUnit5ProbeRunner {
 
-	/** 当前轻量执行器不支持的高级 JUnit 5 注解类名集合（遇到即快速失败，防止静默漏跑） */
+	/** 当前轻量执行器不支持的高级 JUnit 5 注解类名集合（含元注解递归检查，遇到即快速失败，防止静默漏跑） */
 	private static final Set<String> UNSUPPORTED_JUNIT_ANNOTATIONS = Set.of(
 			"org.junit.jupiter.params.ParameterizedTest",
 			"org.junit.jupiter.api.RepeatedTest",
@@ -206,9 +208,9 @@ public final class JUnit5ProbeRunner {
 	}
 
 	private static VerificationProbe.ProbeExecutionResult runSingleTestClass(Class<?> testClass, Set<String> methodFilter) {
-		rejectUnsupportedJUnitConstructs(testClass);
-
 		boolean perClassLifecycle = isPerClassLifecycle(testClass);
+		rejectUnsupportedJUnitConstructs(testClass, perClassLifecycle);
+
 		List<Method> beforeAllMethods = collectAnnotatedMethods(testClass, BeforeAll.class, true);
 		List<Method> beforeEachMethods = collectAnnotatedMethods(testClass, BeforeEach.class, true);
 		List<Method> testMethods = collectTestMethods(testClass, methodFilter);
@@ -306,10 +308,10 @@ public final class JUnit5ProbeRunner {
 	}
 
 	/**
-	 * 递归检查整个继承链（含父类、深层嵌套类与全部实现接口）上不支持的 JUnit 5 语法、带参测试/生命周期方法与 private 测试/生命周期方法，
-	 * 遇不支持特性立即 Fail-Fast 报错，杜绝静默丢弃用例或与标准 JUnit 5 语义不一致。
+	 * 递归检查整个继承链（含父类、深层嵌套类与全部实现接口）上不支持的 JUnit 5 语法、组合元注解、
+	 * 带参/private/非法 static 修饰符的测试与生命周期方法，遇不支持特性立即 Fail-Fast 报错。
 	 */
-	private static void rejectUnsupportedJUnitConstructs(Class<?> testClass) {
+	private static void rejectUnsupportedJUnitConstructs(Class<?> testClass, boolean perClassLifecycle) {
 		Set<Class<?>> visitedNested = new HashSet<>();
 		Set<Class<?>> visitedInterfaces = new HashSet<>();
 		Queue<Class<?>> interfaceQueue = new ArrayDeque<>();
@@ -325,7 +327,7 @@ public final class JUnit5ProbeRunner {
 				if (m.isBridge() || m.isSynthetic() || m.isAnnotationPresent(Disabled.class)) {
 					continue;
 				}
-				checkUnsupportedMethodConstructs(c, m, false);
+				checkUnsupportedMethodConstructs(c, m, false, perClassLifecycle);
 			}
 		}
 
@@ -340,7 +342,7 @@ public final class JUnit5ProbeRunner {
 				if (m.isBridge() || m.isSynthetic() || m.isAnnotationPresent(Disabled.class)) {
 					continue;
 				}
-				checkUnsupportedMethodConstructs(iface, m, true);
+				checkUnsupportedMethodConstructs(iface, m, true, perClassLifecycle);
 			}
 		}
 	}
@@ -350,33 +352,40 @@ public final class JUnit5ProbeRunner {
 			if (!visited.add(nested)) {
 				continue;
 			}
-			for (Annotation ann : nested.getAnnotations()) {
-				if (UNSUPPORTED_JUNIT_ANNOTATIONS.contains(ann.annotationType().getName())) {
-					throw new UnsupportedOperationException(
-							"UNSUPPORTED_JUNIT5_CONSTRUCT: JUnit5ProbeRunner 暂不支持 @Nested 嵌套测试类 "
-									+ nested.getName() + "，请拆分为独立顶层无参 @Test 测试类");
-				}
+			String unsupported = findUnsupportedAnnotationRecursive(nested);
+			if (unsupported != null) {
+				throw new UnsupportedOperationException(
+						"UNSUPPORTED_JUNIT5_CONSTRUCT: JUnit5ProbeRunner 暂不支持 @" + unsupported
+								+ " 嵌套测试类 " + nested.getName() + "，请拆分为独立顶层无参 @Test 测试类");
 			}
 			rejectNestedClassesRecursively(nested, visited);
 		}
 	}
 
-	private static void checkUnsupportedMethodConstructs(Class<?> owner, Method m, boolean fromInterface) {
-		for (Annotation ann : m.getAnnotations()) {
-			String annName = ann.annotationType().getName();
-			if (UNSUPPORTED_JUNIT_ANNOTATIONS.contains(annName)) {
-				throw new UnsupportedOperationException(
-						"UNSUPPORTED_JUNIT5_CONSTRUCT: JUnit5ProbeRunner 暂不支持 @"
-								+ ann.annotationType().getSimpleName() + " 方法 "
-								+ owner.getSimpleName() + "#" + m.getName() + "，请改写为无参 @Test 方法");
-			}
+	private static void checkUnsupportedMethodConstructs(
+			Class<?> owner,
+			Method m,
+			boolean fromInterface,
+			boolean perClassLifecycle) {
+		String unsupported = findUnsupportedAnnotationRecursive(m);
+		if (unsupported != null) {
+			throw new UnsupportedOperationException(
+					"UNSUPPORTED_JUNIT5_CONSTRUCT: JUnit5ProbeRunner 暂不支持 @" + unsupported
+							+ " 方法 " + owner.getSimpleName() + "#" + m.getName() + "，请改写为无参 @Test 方法");
 		}
-		boolean isTestOrLifecycle = m.isAnnotationPresent(Test.class)
-				|| m.isAnnotationPresent(BeforeAll.class)
-				|| m.isAnnotationPresent(BeforeEach.class)
-				|| m.isAnnotationPresent(AfterEach.class)
-				|| m.isAnnotationPresent(AfterAll.class);
-		if (!isTestOrLifecycle) {
+		// 拦截组合元注解（例如自定义 @FastTest 内部元标注了 @Test/@BeforeEach 等，轻量执行器不会执行它，必须 Fail-Fast）
+		boolean directTest = m.isAnnotationPresent(Test.class);
+		boolean directBeforeAll = m.isAnnotationPresent(BeforeAll.class);
+		boolean directBeforeEach = m.isAnnotationPresent(BeforeEach.class);
+		boolean directAfterEach = m.isAnnotationPresent(AfterEach.class);
+		boolean directAfterAll = m.isAnnotationPresent(AfterAll.class);
+		boolean isDirectTestOrLifecycle = directTest || directBeforeAll || directBeforeEach || directAfterEach || directAfterAll;
+		if (!isDirectTestOrLifecycle && hasMetaAnnotatedJUnitLifecycleOrTest(m)) {
+			throw new UnsupportedOperationException(
+					"UNSUPPORTED_JUNIT5_CONSTRUCT: JUnit5ProbeRunner 暂不支持组合元注解测试/生命周期方法 "
+							+ owner.getSimpleName() + "#" + m.getName() + "，请直接使用标准 @Test/@Before*/@After*");
+		}
+		if (!isDirectTestOrLifecycle) {
 			return;
 		}
 		if (fromInterface) {
@@ -384,16 +393,71 @@ public final class JUnit5ProbeRunner {
 					"UNSUPPORTED_JUNIT5_CONSTRUCT: JUnit5ProbeRunner 暂不支持接口默认/静态测试或生命周期方法 "
 							+ owner.getSimpleName() + "#" + m.getName() + "，请声明在测试类继承链中");
 		}
-		if (Modifier.isPrivate(m.getModifiers())) {
+		int mod = m.getModifiers();
+		if (Modifier.isPrivate(mod)) {
 			throw new UnsupportedOperationException(
 					"UNSUPPORTED_JUNIT5_CONSTRUCT: 标准 JUnit 5 会忽略 private 测试或生命周期方法 "
 							+ owner.getSimpleName() + "#" + m.getName() + "，请改为 package-private 或 public");
+		}
+		if ((directTest || directBeforeEach || directAfterEach) && Modifier.isStatic(mod)) {
+			throw new UnsupportedOperationException(
+					"UNSUPPORTED_JUNIT5_CONSTRUCT: @Test/@BeforeEach/@AfterEach 不允许声明为 static 方法 "
+							+ owner.getSimpleName() + "#" + m.getName());
+		}
+		if ((directBeforeAll || directAfterAll) && !perClassLifecycle && !Modifier.isStatic(mod)) {
+			throw new UnsupportedOperationException(
+					"UNSUPPORTED_JUNIT5_CONSTRUCT: PER_METHOD 生命周期下 @BeforeAll/@AfterAll 必须声明为 static 方法 "
+							+ owner.getSimpleName() + "#" + m.getName());
 		}
 		if (m.getParameterCount() > 0) {
 			throw new UnsupportedOperationException(
 					"UNSUPPORTED_JUNIT5_CONSTRUCT: JUnit5ProbeRunner 暂不支持带参数注入的测试/生命周期方法 "
 							+ owner.getSimpleName() + "#" + m.getName());
 		}
+	}
+
+	private static String findUnsupportedAnnotationRecursive(AnnotatedElement element) {
+		Set<Class<? extends Annotation>> visited = new HashSet<>();
+		Queue<Annotation> queue = new ArrayDeque<>(List.of(element.getAnnotations()));
+		while (!queue.isEmpty()) {
+			Annotation ann = queue.poll();
+			Class<? extends Annotation> type = ann.annotationType();
+			if (!visited.add(type) || type.getName().startsWith("java.lang.annotation.")) {
+				continue;
+			}
+			if (UNSUPPORTED_JUNIT_ANNOTATIONS.contains(type.getName())) {
+				return type.getSimpleName();
+			}
+			queue.addAll(List.of(type.getAnnotations()));
+		}
+		return null;
+	}
+
+	private static boolean hasMetaAnnotatedJUnitLifecycleOrTest(Method m) {
+		Set<Class<? extends Annotation>> visited = new HashSet<>();
+		Queue<Annotation> queue = new ArrayDeque<>();
+		for (Annotation direct : m.getAnnotations()) {
+			Class<? extends Annotation> type = direct.annotationType();
+			if (visited.add(type) && !type.getName().startsWith("java.lang.annotation.")) {
+				queue.addAll(List.of(type.getAnnotations()));
+			}
+		}
+		while (!queue.isEmpty()) {
+			Annotation ann = queue.poll();
+			Class<? extends Annotation> type = ann.annotationType();
+			if (!visited.add(type) || type.getName().startsWith("java.lang.annotation.")) {
+				continue;
+			}
+			if (Test.class.equals(type)
+					|| BeforeAll.class.equals(type)
+					|| BeforeEach.class.equals(type)
+					|| AfterEach.class.equals(type)
+					|| AfterAll.class.equals(type)) {
+				return true;
+			}
+			queue.addAll(List.of(type.getAnnotations()));
+		}
+		return false;
 	}
 
 	/**
@@ -456,8 +520,9 @@ public final class JUnit5ProbeRunner {
 	}
 
 	/**
-	 * 自顶向下收集类继承链声明方法，并按非 private 方法签名 {@code (name, parameterTypes)} 去重保留最派生重写实现，
-	 * 彻底避免子类重写 {@code @Test}/{@code @BeforeEach}/{@code @AfterEach} 后父子重复执行。
+	 * 自顶向下收集类继承链声明方法：
+	 * 实例重写方法按签名 {@code (name, parameterTypes)} 去重保留最派生实现；
+	 * {@code private} 与 {@code static} 方法按声明类保留（避免子类同名 {@code static @BeforeAll/@AfterAll} 覆盖丢弃父类钩子）。
 	 */
 	private static List<Method> collectDeduplicatedDeclaredMethodsTopDown(Class<?> leaf) {
 		List<Class<?>> classes = new ArrayList<>();
@@ -476,7 +541,8 @@ public final class JUnit5ProbeRunner {
 					continue;
 				}
 				String sig = m.getName() + Arrays.toString(m.getParameterTypes());
-				String key = Modifier.isPrivate(m.getModifiers())
+				int mod = m.getModifiers();
+				String key = (Modifier.isPrivate(mod) || Modifier.isStatic(mod))
 						? (c.getName() + "#" + sig)
 						: sig;
 				dedup.put(key, m);

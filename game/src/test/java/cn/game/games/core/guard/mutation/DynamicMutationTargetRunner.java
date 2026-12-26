@@ -10,8 +10,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Queue;
 import java.util.Set;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
@@ -23,6 +22,14 @@ import org.slf4j.LoggerFactory;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
+import com.github.javaparser.JavaParser;
+import com.github.javaparser.ParseResult;
+import com.github.javaparser.ParserConfiguration;
+import com.github.javaparser.ast.CompilationUnit;
+import com.github.javaparser.ast.ImportDeclaration;
+import com.github.javaparser.ast.expr.FieldAccessExpr;
+import com.github.javaparser.ast.expr.MethodCallExpr;
+import com.github.javaparser.ast.type.ClassOrInterfaceType;
 
 import cn.game.core.base.RunMode;
 import cn.game.core.base.ServerContext;
@@ -53,9 +60,26 @@ public class DynamicMutationTargetRunner {
 
 	private static final Logger log = LoggerFactory.getLogger(DynamicMutationTargetRunner.class);
 
-	/** 匹配测试源码中的项目内 import 语句，用于开启净室校验时递归追踪跨文件测试辅助类 */
-	private static final Pattern IMPORT_CLASS_PATTERN =
-			Pattern.compile("(?m)^\\s*import\\s+(?:static\\s+)?(cn\\.game\\.[A-Za-z0-9_$.]+)\\s*;");
+	/** 第二阶段门禁平台自身精确类白名单（不再按宽泛包前缀跳过，防止有人将白盒辅助类藏进 guard.mutation/cleanroom 包绕过） */
+	private static final Set<String> PLATFORM_INFRA_FQCNS = Set.of(
+			"cn.game.games.core.guard.cleanroom.CleanRoomIsolationPolicy",
+			"cn.game.games.core.guard.cleanroom.CleanRoomIsolationVerifier",
+			"cn.game.games.core.guard.cleanroom.CleanRoomViolation",
+			"cn.game.games.core.guard.cleanroom.CleanRoomViolationKind",
+			"cn.game.games.core.guard.mutation.DynamicMutationTargetRunner",
+			"cn.game.games.core.guard.mutation.InJvmMutationEngine",
+			"cn.game.games.core.guard.mutation.JUnit5ProbeRunner",
+			"cn.game.games.core.guard.mutation.MutantOutcome",
+			"cn.game.games.core.guard.mutation.MutationClassFileTransformer",
+			"cn.game.games.core.guard.mutation.MutationExecutionWatchdog",
+			"cn.game.games.core.guard.mutation.MutationGateConfig",
+			"cn.game.games.core.guard.mutation.MutationGateReport",
+			"cn.game.games.core.guard.mutation.MutationOperator",
+			"cn.game.games.core.guard.mutation.MutationPoint",
+			"cn.game.games.core.guard.mutation.MutationSeverity",
+			"cn.game.games.core.guard.mutation.MutationStatus",
+			"cn.game.games.core.guard.mutation.MutationTimeoutError",
+			"cn.game.games.core.guard.mutation.VerificationProbe");
 
 	/**
 	 * 独立 Surefire JVM 启动时初始化轻量级测试运行模式、类扫描注册表、正式配表与事件总线；
@@ -125,6 +149,9 @@ public class DynamicMutationTargetRunner {
 			}
 		}
 
+		// P1-1: 扫描 src/main/java 中禁用包下的全部真实生产类注入 forbiddenFqcn（封堵 ItemUse/Backpack 等非标准后缀漏扫）
+		collectProductionClassesInPackages(resolveMainSourceRoot(), forbiddenPackages, forbiddenFqcn);
+
 		List<Class<?>> testClasses = new ArrayList<>();
 		String rawTestClasses = readConfig("mutation.gate.testClasses", "AI_MUTATION_GATE_TEST_CLASSES", "");
 		if (!rawTestClasses.isEmpty()) {
@@ -136,7 +163,7 @@ public class DynamicMutationTargetRunner {
 			}
 		}
 
-		// 净室 AST 协议黑盒与非空断言强校验（requireCleanRoom=true 时强制反查绑定全部 testClasses 源码并递归扫跨文件辅助类）
+		// 净室 AST 协议黑盒与非空断言强校验（requireCleanRoom=true 时反查绑定全部 testClasses 源码并基于 AST 递归扫跨文件辅助类）
 		String rawCleanRoomFiles = readConfig("mutation.gate.cleanRoomTestFiles", "AI_MUTATION_GATE_CLEAN_ROOM_FILES", "");
 		boolean requireCleanRoom = Boolean.parseBoolean(
 				readConfig("mutation.gate.requireCleanRoom", "AI_MUTATION_GATE_REQUIRE_CLEAN_ROOM", "false"));
@@ -222,8 +249,8 @@ public class DynamicMutationTargetRunner {
 	}
 
 	/**
-	 * 校验显式声明的净室测试文件、所有实际执行的 {@code testClasses} 对应源码（当 {@code requireCleanRoom=true} 时）
-	 * 以及同测试源码根下被导入的跨文件辅助类，彻底封堵“传入无关干净文件”或“白盒逻辑藏进 TestHelper 辅助类”的绕过路径。
+	 * 校验显式声明的净室测试文件、所有实际执行的 {@code testClasses} 对应源码（当 {@code requireCleanRoom=true} 时），
+	 * 并通过 JavaParser AST（开启 Unicode 预解码）递归追踪同包兄弟类、通配导入、非 {@code cn.game} 导入与无 import 全限定名辅助类。
 	 */
 	static void verifyCleanRoomSources(
 			String rawCleanRoomFiles,
@@ -231,7 +258,22 @@ public class DynamicMutationTargetRunner {
 			List<Class<?>> testClasses,
 			Set<String> forbiddenFqcn,
 			Set<String> forbiddenPackages) throws IOException {
-		Path testSourceRoot = resolveTestSourceRoot();
+		verifyCleanRoomSourcesWithRoot(
+				rawCleanRoomFiles,
+				requireCleanRoom,
+				testClasses,
+				forbiddenFqcn,
+				forbiddenPackages,
+				resolveTestSourceRoot());
+	}
+
+	static void verifyCleanRoomSourcesWithRoot(
+			String rawCleanRoomFiles,
+			boolean requireCleanRoom,
+			List<Class<?>> testClasses,
+			Set<String> forbiddenFqcn,
+			Set<String> forbiddenPackages,
+			Path testSourceRoot) throws IOException {
 		Set<Path> primaryFiles = new LinkedHashSet<>();
 
 		if (rawCleanRoomFiles != null && !rawCleanRoomFiles.isEmpty()) {
@@ -276,7 +318,7 @@ public class DynamicMutationTargetRunner {
 				if (!violations.isEmpty()) {
 					throw new AssertionError(CleanRoomIsolationVerifier.formatViolations(violations));
 				}
-				enqueueImportedTestHelpers(primary, testSourceRoot, audited, helperQueue);
+				enqueueReferencedTestHelpers(primary, testSourceRoot, audited, helperQueue);
 			}
 		}
 
@@ -289,11 +331,15 @@ public class DynamicMutationTargetRunner {
 			if (!violations.isEmpty()) {
 				throw new AssertionError(CleanRoomIsolationVerifier.formatViolations(violations));
 			}
-			enqueueImportedTestHelpers(helperFile, testSourceRoot, audited, helperQueue);
+			enqueueReferencedTestHelpers(helperFile, testSourceRoot, audited, helperQueue);
 		}
 	}
 
-	private static void enqueueImportedTestHelpers(
+	/**
+	 * 基于 JavaParser AST（开启 JLS §3.3 Unicode 预解码）发现全部跨文件测试辅助类（P0-2）：
+	 * 涵盖同包兄弟源码、显式导入（不限 cn.game）、通配导入与无 import 的全限定名引用，且仅豁免精确平台框架类。
+	 */
+	private static void enqueueReferencedTestHelpers(
 			Path javaFile,
 			Path testSourceRoot,
 			Set<Path> audited,
@@ -301,29 +347,180 @@ public class DynamicMutationTargetRunner {
 		if (testSourceRoot == null || !Files.isDirectory(testSourceRoot)) {
 			return;
 		}
-		String content = Files.readString(javaFile, StandardCharsets.UTF_8);
-		Matcher matcher = IMPORT_CLASS_PATTERN.matcher(content);
-		while (matcher.find()) {
-			String imported = matcher.group(1);
-			if (imported.startsWith("cn.game.games.core.guard.cleanroom.")
-					|| imported.startsWith("cn.game.games.core.guard.mutation.")) {
-				continue;
-			}
-			Path candidate = resolveSourceFileForClass(testSourceRoot, imported);
-			if (candidate == null) {
-				// 兼容 import static XxxHelper.methodName
-				int lastDot = imported.lastIndexOf('.');
-				if (lastDot > 0) {
-					candidate = resolveSourceFileForClass(testSourceRoot, imported.substring(0, lastDot));
+		Path normalizedRoot = testSourceRoot.toAbsolutePath().normalize();
+
+		// 1. 同包兄弟 *.java 文件（无需 import 即可互调，封堵同包 Helper 绕过）
+		Path parentDir = javaFile.getParent();
+		if (parentDir != null && parentDir.toAbsolutePath().normalize().startsWith(normalizedRoot)) {
+			enqueueDirectoryJavaFiles(parentDir, normalizedRoot, audited, helperQueue);
+		}
+
+		String raw = Files.readString(javaFile, StandardCharsets.UTF_8);
+		if (!raw.isEmpty() && raw.charAt(0) == '\uFEFF') {
+			raw = raw.substring(1);
+		}
+		ParserConfiguration cfg = new ParserConfiguration()
+				.setLanguageLevel(ParserConfiguration.LanguageLevel.BLEEDING_EDGE)
+				.setPreprocessUnicodeEscapes(true);
+		ParseResult<CompilationUnit> parsed = new JavaParser(cfg).parse(raw);
+		if (!parsed.isSuccessful() || parsed.getResult().isEmpty()) {
+			return;
+		}
+		CompilationUnit cu = parsed.getResult().get();
+
+		// 2. 全部 import（含非 cn.game 包、通配导入与 static 导入）
+		for (ImportDeclaration imp : cu.getImports()) {
+			String name = imp.getNameAsString();
+			if (imp.isAsterisk()) {
+				if (imp.isStatic()) {
+					enqueueIfTestHelper(name, normalizedRoot, audited, helperQueue);
+				} else {
+					Path pkgDir = normalizedRoot.resolve(name.replace('.', '/'));
+					if (Files.isDirectory(pkgDir)) {
+						enqueueDirectoryJavaFiles(pkgDir, normalizedRoot, audited, helperQueue);
+					}
 				}
-			}
-			if (candidate != null && Files.isRegularFile(candidate)) {
-				Path normalized = candidate.toAbsolutePath().normalize();
-				if (!audited.contains(normalized)) {
-					helperQueue.add(normalized);
+			} else {
+				enqueueIfTestHelper(name, normalizedRoot, audited, helperQueue);
+				int lastDot = name.lastIndexOf('.');
+				if (lastDot > 0) {
+					enqueueIfTestHelper(name.substring(0, lastDot), normalizedRoot, audited, helperQueue);
 				}
 			}
 		}
+
+		// 3. 无 import 直接书写的全限定名类型与静态调用（如 com.evil.WhiteboxHelper.peek(player)）
+		for (ClassOrInterfaceType cit : cu.findAll(ClassOrInterfaceType.class)) {
+			String qn = cit.getNameWithScope();
+			if (qn.contains(".")) {
+				enqueueIfTestHelper(qn, normalizedRoot, audited, helperQueue);
+			}
+		}
+		for (MethodCallExpr call : cu.findAll(MethodCallExpr.class)) {
+			if (call.getScope().isPresent()) {
+				String scopeText = call.getScope().get().toString();
+				if (scopeText.contains(".")) {
+					enqueueIfTestHelper(scopeText, normalizedRoot, audited, helperQueue);
+				}
+			}
+		}
+		for (FieldAccessExpr fae : cu.findAll(FieldAccessExpr.class)) {
+			String scopeText = fae.getScope().toString();
+			if (scopeText.contains(".")) {
+				enqueueIfTestHelper(scopeText, normalizedRoot, audited, helperQueue);
+			}
+		}
+	}
+
+	private static void enqueueDirectoryJavaFiles(
+			Path dir,
+			Path normalizedRoot,
+			Set<Path> audited,
+			Queue<Path> helperQueue) throws IOException {
+		try (Stream<Path> entries = Files.list(dir)) {
+			for (Path p : entries.toList()) {
+				if (!Files.isRegularFile(p) || !p.getFileName().toString().endsWith(".java")) {
+					continue;
+				}
+				Path norm = p.toAbsolutePath().normalize();
+				String fqcn = toFqcnUnderRoot(normalizedRoot, norm);
+				if (fqcn != null && isExemptPlatformInfraClass(fqcn)) {
+					continue;
+				}
+				if (!audited.contains(norm) && !helperQueue.contains(norm)) {
+					helperQueue.add(norm);
+				}
+			}
+		}
+	}
+
+	private static void enqueueIfTestHelper(
+			String candidateFqcn,
+			Path normalizedRoot,
+			Set<Path> audited,
+			Queue<Path> helperQueue) {
+		if (candidateFqcn == null || candidateFqcn.isBlank() || !candidateFqcn.contains(".")) {
+			return;
+		}
+		if (isExemptPlatformInfraClass(candidateFqcn)) {
+			return;
+		}
+		Path candidate = resolveSourceFileForClass(normalizedRoot, candidateFqcn);
+		if (candidate != null && Files.isRegularFile(candidate)) {
+			Path norm = candidate.toAbsolutePath().normalize();
+			if (!audited.contains(norm) && !helperQueue.contains(norm)) {
+				helperQueue.add(norm);
+			}
+		}
+	}
+
+	private static boolean isExemptPlatformInfraClass(String fqcn) {
+		String topLevel = fqcn;
+		int dollar = topLevel.indexOf('$');
+		if (dollar > 0) {
+			topLevel = topLevel.substring(0, dollar);
+		}
+		return PLATFORM_INFRA_FQCNS.contains(topLevel);
+	}
+
+	private static String toFqcnUnderRoot(Path root, Path javaFile) {
+		if (!javaFile.startsWith(root)) {
+			return null;
+		}
+		String rel = root.relativize(javaFile).toString().replace('\\', '/');
+		if (!rel.endsWith(".java")) {
+			return null;
+		}
+		return rel.substring(0, rel.length() - 5).replace('/', '.');
+	}
+
+	/**
+	 * 扫描 {@code src/main/java} 中禁用包下的全部真实生产类注入 {@code forbiddenFqcn}，
+	 * 彻底解决同包下非标准后缀生产类（如 {@code ItemUse}/{@code Backpack}/{@code Account}）的漏扫问题（P1-1）。
+	 */
+	static void collectProductionClassesInPackages(
+			Path mainSourceRoot,
+			Set<String> forbiddenPackages,
+			Set<String> forbiddenFqcn) throws IOException {
+		if (mainSourceRoot == null || !Files.isDirectory(mainSourceRoot) || forbiddenPackages == null || forbiddenPackages.isEmpty()) {
+			return;
+		}
+		Path normalizedRoot = mainSourceRoot.toAbsolutePath().normalize();
+		for (String rawPkg : forbiddenPackages) {
+			String pkg = rawPkg.trim();
+			while (pkg.endsWith(".*") || pkg.endsWith(".")) {
+				pkg = pkg.endsWith(".*") ? pkg.substring(0, pkg.length() - 2).trim() : pkg.substring(0, pkg.length() - 1).trim();
+			}
+			if (pkg.isEmpty()) {
+				continue;
+			}
+			Path pkgDir = normalizedRoot.resolve(pkg.replace('.', '/'));
+			if (!Files.isDirectory(pkgDir)) {
+				continue;
+			}
+			try (Stream<Path> walk = Files.walk(pkgDir)) {
+				for (Path p : walk.toList()) {
+					if (Files.isRegularFile(p) && p.getFileName().toString().endsWith(".java")) {
+						String fqcn = toFqcnUnderRoot(normalizedRoot, p.toAbsolutePath().normalize());
+						if (fqcn != null && !fqcn.isEmpty()) {
+							forbiddenFqcn.add(fqcn);
+						}
+					}
+				}
+			}
+		}
+	}
+
+	private static Path resolveMainSourceRoot() {
+		Path direct = Path.of("src/main/java");
+		if (Files.isDirectory(direct)) {
+			return direct.toAbsolutePath().normalize();
+		}
+		Path fromRepoRoot = Path.of("game/src/main/java");
+		if (Files.isDirectory(fromRepoRoot)) {
+			return fromRepoRoot.toAbsolutePath().normalize();
+		}
+		return direct.toAbsolutePath().normalize();
 	}
 
 	private static Path resolveTestSourceRoot() {

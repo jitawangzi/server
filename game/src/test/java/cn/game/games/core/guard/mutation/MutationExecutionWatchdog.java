@@ -9,13 +9,20 @@ import java.util.concurrent.TimeUnit;
  * 变异方法死循环自毁与阻塞强中断看门狗。
  * <p>
  * 采用单不可变 {@code volatile WatchdogEpoch} 原子引用 + {@code synchronized (epoch)} 三态状态机
- * （{@code ARMED -> DISARMED / TIMED_OUT}），彻底消除定时器与 {@link #disarm()} 之间的 TOCTOU 中断泄漏竞态；
+ * （{@code ARMED -> DISARMED / TIMED_OUT}），彻底消除定时器与 {@link #disarm()} 之间的 TOCTOU 中断泄漏与发布竞态；
+ * 超时后在 {@code STATE_TIMED_OUT} 期间按 100ms 间隔有界重发中断（最多 20 次直至 {@link #disarm()}），
+ * 压制被测代码捕获并吞掉单次 {@link InterruptedException} 后的自旋阻塞；
  * 同时在 {@link #checkDeadline()} 中严格校验当前线程为 {@code ownerThread}，避免污染同进程 Vert.x/Netty 后台线程。
  * </p>
  */
 public final class MutationExecutionWatchdog {
 
-	/** 后台单守护定时器，用于在探针阻塞（sleep/wait/lock/IO）或吞掉 Error 时触发线程中断 */
+	/** 超时后周期重发中断间隔（毫秒） */
+	private static final long REINTERRUPT_PERIOD_MILLIS = 100L;
+	/** 单纪元最大周期重发中断次数上限（防止极端场景无限刷中断） */
+	private static final int MAX_REINTERRUPT_ATTEMPTS = 20;
+
+	/** 后台单守护定时器，用于在探针阻塞（sleep/wait/lock/IO）或吞掉 Error/InterruptedException 时触发线程中断 */
 	private static final ScheduledExecutorService WATCHDOG_TIMER = Executors.newSingleThreadScheduledExecutor(r -> {
 		Thread t = new Thread(r, "mutation-watchdog-timer");
 		t.setDaemon(true);
@@ -29,7 +36,7 @@ public final class MutationExecutionWatchdog {
 	}
 
 	/**
-	 * 开启单变异执行超时保护窗口（包含协作式截止时间与后台定时中断保护）。
+	 * 开启单变异执行超时保护窗口（包含协作式截止时间与后台有界周期定时中断保护）。
 	 *
 	 * @param timeoutMillis 最大允许执行时长（毫秒，最小保底 50ms）
 	 */
@@ -39,9 +46,16 @@ public final class MutationExecutionWatchdog {
 		long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(effectiveMs);
 		Thread owner = Thread.currentThread();
 		WatchdogEpoch epoch = new WatchdogEpoch(deadline, owner);
-		// 先发布 currentEpoch 再调度定时器，消除极端线程调度延迟下的提前触发窗口
-		currentEpoch = epoch;
-		epoch.timerTask = WATCHDOG_TIMER.schedule(() -> epoch.triggerTimerInterruptIfArmed(), effectiveMs, TimeUnit.MILLISECONDS);
+		// 在 epoch 监视器内完成定时任务调度与绑定，避免外部并发 disarm() 漏取消未赋值的 timerTask
+		synchronized (epoch) {
+			currentEpoch = epoch;
+			ScheduledFuture<?> task = WATCHDOG_TIMER.scheduleAtFixedRate(
+					epoch::triggerTimerInterruptIfActive,
+					effectiveMs,
+					REINTERRUPT_PERIOD_MILLIS,
+					TimeUnit.MILLISECONDS);
+			epoch.attachTimerTask(task);
+		}
 	}
 
 	/**
@@ -55,10 +69,6 @@ public final class MutationExecutionWatchdog {
 		currentEpoch = null;
 		if (epoch == null) {
 			return false;
-		}
-		ScheduledFuture<?> task = epoch.timerTask;
-		if (task != null) {
-			task.cancel(false);
 		}
 		boolean triggered = epoch.disarmAndReturnTimedOut();
 		if (triggered && Thread.currentThread() == epoch.ownerThread) {
@@ -106,17 +116,37 @@ public final class MutationExecutionWatchdog {
 		private final long deadlineNanos;
 		private final Thread ownerThread;
 		private volatile int state = STATE_ARMED;
-		private volatile ScheduledFuture<?> timerTask;
+		private ScheduledFuture<?> timerTask;
+		private int interruptAttempts;
 
 		private WatchdogEpoch(long deadlineNanos, Thread ownerThread) {
 			this.deadlineNanos = deadlineNanos;
 			this.ownerThread = ownerThread;
 		}
 
-		private synchronized void triggerTimerInterruptIfArmed() {
+		private synchronized void attachTimerTask(ScheduledFuture<?> task) {
+			if (state == STATE_DISARMED) {
+				task.cancel(false);
+			} else {
+				this.timerTask = task;
+			}
+		}
+
+		private synchronized void triggerTimerInterruptIfActive() {
+			if (state == STATE_DISARMED) {
+				if (timerTask != null) {
+					timerTask.cancel(false);
+				}
+				return;
+			}
 			if (state == STATE_ARMED) {
 				state = STATE_TIMED_OUT;
+			}
+			if (interruptAttempts < MAX_REINTERRUPT_ATTEMPTS) {
+				interruptAttempts++;
 				ownerThread.interrupt();
+			} else if (timerTask != null) {
+				timerTask.cancel(false);
 			}
 		}
 
@@ -130,8 +160,10 @@ public final class MutationExecutionWatchdog {
 
 		private synchronized boolean disarmAndReturnTimedOut() {
 			boolean wasTimedOut = (state == STATE_TIMED_OUT);
-			if (state == STATE_ARMED) {
-				state = STATE_DISARMED;
+			state = STATE_DISARMED;
+			if (timerTask != null) {
+				timerTask.cancel(false);
+				timerTask = null;
 			}
 			return wasTimedOut;
 		}

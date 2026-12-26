@@ -328,13 +328,15 @@ public final class InJvmMutationEngine {
 
 	/**
 	 * 检查主异常 {@code cause} 链是否因看门狗超时或看门狗中断失败；
-	 * 同时处理被测代码捕获 {@link InterruptedException}/{@link MutationTimeoutError} 后重新包装并丢失 {@code cause} 的场景：
-	 * 当看门狗已真实超时且主异常并非业务断言/架构守卫失败时，统一归类为 {@code TIMED_OUT}（防止逃逸 {@code maxTimedOutRatio} 门禁）；
-	 * 若主异常链中明确存在 {@link AssertionError} 或 {@link ArchitectureInvariantError}，则保留为 {@code KILLED}（避免 teardown 超时误降级）。
+	 * 同时处理被测代码捕获 {@link InterruptedException}/{@link MutationTimeoutError} 后重新包装并丢失 {@code cause} 的场景
+	 * （包含测试层 {@code catch (Throwable t) { Assertions.fail("...: " + t.getMessage()); }} 未传 cause 但消息含超时特征的场景）：
+	 * 当看门狗已真实超时且主异常并非独立业务断言/架构守卫失败时，统一归类为 {@code TIMED_OUT}（防止逃逸 {@code maxTimedOutRatio} 门禁）；
+	 * 若主异常链中明确存在与超时无关的 {@link AssertionError} 或 {@link ArchitectureInvariantError}，则保留为 {@code KILLED}（避免 teardown 超时误降级）。
 	 */
 	private static boolean isPrimaryCauseTimeout(Throwable root, boolean watchdogTimedOut) {
 		Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
 		boolean hasAssertionOrArchFailure = false;
+		boolean assertionMessageMentionsTimeout = false;
 		for (Throwable cur = root; cur != null && visited.add(cur); cur = cur.getCause()) {
 			if (cur instanceof MutationTimeoutError) {
 				return true;
@@ -344,7 +346,17 @@ public final class InJvmMutationEngine {
 			}
 			if (cur instanceof AssertionError || cur instanceof ArchitectureInvariantError) {
 				hasAssertionOrArchFailure = true;
+				String msg = cur.getMessage();
+				if (watchdogTimedOut && msg != null
+						&& (msg.contains("MutationTimeoutError")
+								|| msg.contains("看门狗")
+								|| msg.contains("sleep interrupted"))) {
+					assertionMessageMentionsTimeout = true;
+				}
 			}
+		}
+		if (watchdogTimedOut && assertionMessageMentionsTimeout) {
+			return true;
 		}
 		return watchdogTimedOut && !hasAssertionOrArchFailure;
 	}
