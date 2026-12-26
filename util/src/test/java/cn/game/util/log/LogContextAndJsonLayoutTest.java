@@ -1794,4 +1794,44 @@ public class LogContextAndJsonLayoutTest {
 		Assertions.assertEquals("a...", LogContext.truncateSafely("a" + emoji + "b", 2, "...", false));
 		Assertions.assertEquals("http://u:***...", LogContext.truncateSafely("http://u:SECRET123@host", 15, "...", true));
 	}
+
+	@Test
+	public void testRound47PemRedosUnclosedNestedArraysAndJwtUnderscore() {
+		// P1-1: 重复未闭合 PEM 头跳过 Rule[00] 保持线性耗时
+		String pem400 = "-----BEGIN PRIVATE KEY-----\n".repeat(400);
+		String pem800 = "-----BEGIN PRIVATE KEY-----\n".repeat(800);
+		long t0 = System.nanoTime();
+		LogContext.maskSensitiveText(pem400);
+		long d400 = (System.nanoTime() - t0) / 1_000_000L;
+		long t1 = System.nanoTime();
+		LogContext.maskSensitiveText(pem800);
+		long d800 = (System.nanoTime() - t1) / 1_000_000L;
+		Assertions.assertTrue(d800 < Math.max(d400 * 3L, 200L), "d400=" + d400 + "ms d800=" + d800 + "ms");
+
+		// P1-2: 闭合子数组后紧跟未闭合元素
+		Assertions.assertEquals("token=[***", LogContext.maskSensitiveText("token=[[1,2],\"s3cr3tVal"));
+		Assertions.assertEquals("token=[***", LogContext.maskSensitiveText("token=[a, [1,2], \"s3cr3tVal"));
+
+		// P2-5: 引号内含 ']'、>64 项与跨行嵌套未闭合数组
+		Assertions.assertEquals("token=[***", LogContext.maskSensitiveText("token=[\"a]b\",\"s3cr3tVal"));
+		StringBuilder arr70 = new StringBuilder("token=[");
+		for (int i = 0; i < 70; i++) {
+			if (i > 0) {
+				arr70.append(',');
+			}
+			arr70.append("\"v").append(i).append('"');
+		}
+		arr70.append(",\"s3cr3tVal");
+		Assertions.assertEquals("token=[***", LogContext.maskSensitiveText(arr70.toString()));
+		Assertions.assertEquals("token=[***", LogContext.maskSensitiveText("token=[\"a\",\n[\"s3cr3t"));
+		Assertions.assertEquals("token=[***\nnext=ok", LogContext.maskSensitiveText("token=[\"a\",\n[\"s3cr3t\nnext=ok"));
+		Assertions.assertEquals("tokens=[***\nnext=ok", LogContext.maskSensitiveText("tokens=[\"s1\",\nnext=ok"));
+		Assertions.assertEquals("token=[***], playerId=10086", LogContext.maskSensitiveText("token=[1,2], playerId=10086"));
+
+		// P2-7: JWT 下划线前缀
+		Assertions.assertEquals("tok_***",
+				LogContext.maskSensitiveText("tok_eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N"));
+		Assertions.assertEquals("jwt_***",
+				LogContext.maskSensitiveText("jwt_eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N"));
+	}
 }

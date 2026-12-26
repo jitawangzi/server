@@ -197,19 +197,22 @@ public class GameServerImpl implements GameServerInterface {
 	public Future<String> executeOpsRepair(String repairId, long playerId, String paramsJson, String reason,
 			boolean dryRun, String operator, boolean kickAfterRepair, String traceId) {
 		Promise<String> promise = Promise.promise();
+		final cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
 		// 毫秒级切出 0 号邮箱，防止万级内置算子跨服转发阻塞目标服 0 号邮箱
 		Thread.ofVirtual()
 				.name("ops-repair-remote-exec-" + playerId)
 				.start(() -> {
-					try {
-						cn.game.games.net.game.gm.GmResult result = cn.game.games.net.game.gm.repair.OpsRepairService.getInstance()
-								.executeOnlineRemote(repairId, playerId, paramsJson, reason, dryRun, operator, kickAfterRepair, traceId);
-						promise.complete(JsonUtil.toJsonString(result));
-					} catch (Throwable t) {
-						cn.game.games.net.game.gm.GmResult fail = cn.game.games.net.game.gm.GmResult.fail(
-								ErrorMsgEnum.unknown, "远端节点执行在线修数异常: " + t.getMessage());
-						fail.withTraceId(traceId).withDryRun(dryRun);
-						promise.complete(JsonUtil.toJsonString(fail));
+					try (cn.game.util.log.LogContext.Scope logScope = logSnap.attachForEntity(playerId)) {
+						try {
+							cn.game.games.net.game.gm.GmResult result = cn.game.games.net.game.gm.repair.OpsRepairService.getInstance()
+									.executeOnlineRemote(repairId, playerId, paramsJson, reason, dryRun, operator, kickAfterRepair, traceId);
+							promise.complete(JsonUtil.toJsonString(result));
+						} catch (Throwable t) {
+							cn.game.games.net.game.gm.GmResult fail = cn.game.games.net.game.gm.GmResult.fail(
+									ErrorMsgEnum.unknown, "远端节点执行在线修数异常: " + t.getMessage());
+							fail.withTraceId(traceId).withDryRun(dryRun);
+							promise.complete(JsonUtil.toJsonString(fail));
+						}
 					}
 				});
 		return promise.future();
@@ -219,19 +222,22 @@ public class GameServerImpl implements GameServerInterface {
 	public Future<String> executeOpsRepairWithPatch(String repairId, long playerId, String paramsJson, String reason,
 			boolean dryRun, String operator, boolean kickAfterRepair, String traceId, String expectedPatchSha256) {
 		Promise<String> promise = Promise.promise();
+		final cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
 		Thread.ofVirtual()
 				.name("ops-patch-remote-exec-" + playerId)
 				.start(() -> {
-					try {
-						cn.game.games.net.game.gm.GmResult result = cn.game.games.net.game.gm.repair.OpsRepairService.getInstance()
-								.executeOnlineRemoteWithPatch(repairId, playerId, paramsJson, reason, dryRun,
-										operator, kickAfterRepair, traceId, expectedPatchSha256);
-						promise.complete(JsonUtil.toJsonString(result));
-					} catch (Throwable t) {
-						cn.game.games.net.game.gm.GmResult fail = cn.game.games.net.game.gm.GmResult.fail(
-								ErrorMsgEnum.unknown, "远端节点执行热补丁在线修数异常: " + t.getMessage());
-						fail.withTraceId(traceId).withDryRun(dryRun);
-						promise.complete(JsonUtil.toJsonString(fail));
+					try (cn.game.util.log.LogContext.Scope logScope = logSnap.attachForEntity(playerId)) {
+						try {
+							cn.game.games.net.game.gm.GmResult result = cn.game.games.net.game.gm.repair.OpsRepairService.getInstance()
+									.executeOnlineRemoteWithPatch(repairId, playerId, paramsJson, reason, dryRun,
+											operator, kickAfterRepair, traceId, expectedPatchSha256);
+							promise.complete(JsonUtil.toJsonString(result));
+						} catch (Throwable t) {
+							cn.game.games.net.game.gm.GmResult fail = cn.game.games.net.game.gm.GmResult.fail(
+									ErrorMsgEnum.unknown, "远端节点执行热补丁在线修数异常: " + t.getMessage());
+							fail.withTraceId(traceId).withDryRun(dryRun);
+							promise.complete(JsonUtil.toJsonString(fail));
+						}
 					}
 				});
 		return promise.future();
@@ -240,29 +246,32 @@ public class GameServerImpl implements GameServerInterface {
 	@Override
 	public Future<String> loadOpsRepairPatch(String jarFileName, String expectedSha256, String operator, String traceId) {
 		Promise<String> promise = Promise.promise();
+		final cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
 		// 严格移出 0 号邮箱：在独立虚拟线程中执行本地磁盘 I/O、SHA-256 校验、JAR 预扫描与隔离加载
 		Thread.ofVirtual()
 				.name("ops-patch-remote-load-" + (jarFileName != null ? jarFileName : "unknown"))
 				.start(() -> {
-					String serverId = resolveCurrentServerId();
-					Map<String, Object> nodeResult = new LinkedHashMap<>();
-					nodeResult.put("serverId", serverId);
-					nodeResult.put("traceId", traceId != null ? traceId : "");
-					try {
-						HotRepairPatchBundle bundle = HotRepairPatchRegistry.getInstance()
-								.loadLocalPatch(jarFileName, expectedSha256, operator);
-						nodeResult.put("ok", true);
-						nodeResult.put("patchId", bundle.getPatchId());
-						nodeResult.put("jarFileName", bundle.getJarFileName());
-						nodeResult.put("sha256", bundle.getSha256());
-						nodeResult.put("state", bundle.getState().name());
-						nodeResult.put("repairIds", bundle.getRepairIds());
-						nodeResult.put("message", "ok");
-					} catch (Throwable t) {
-						nodeResult.put("ok", false);
-						nodeResult.put("error", HotRepairPatchRegistry.describeThrowable(t));
+					try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
+						String serverId = resolveCurrentServerId();
+						Map<String, Object> nodeResult = new LinkedHashMap<>();
+						nodeResult.put("serverId", serverId);
+						nodeResult.put("traceId", traceId != null ? traceId : "");
+						try {
+							HotRepairPatchBundle bundle = HotRepairPatchRegistry.getInstance()
+									.loadLocalPatch(jarFileName, expectedSha256, operator);
+							nodeResult.put("ok", true);
+							nodeResult.put("patchId", bundle.getPatchId());
+							nodeResult.put("jarFileName", bundle.getJarFileName());
+							nodeResult.put("sha256", bundle.getSha256());
+							nodeResult.put("state", bundle.getState().name());
+							nodeResult.put("repairIds", bundle.getRepairIds());
+							nodeResult.put("message", "ok");
+						} catch (Throwable t) {
+							nodeResult.put("ok", false);
+							nodeResult.put("error", HotRepairPatchRegistry.describeThrowable(t));
+						}
+						promise.complete(JsonUtil.toJsonString(nodeResult));
 					}
-					promise.complete(JsonUtil.toJsonString(nodeResult));
 				});
 		return promise.future();
 	}
@@ -303,21 +312,24 @@ public class GameServerImpl implements GameServerInterface {
 	@Override
 	public Future<String> screenOnlinePlayers(String filterJson, String traceId) {
 		Promise<String> promise = Promise.promise();
+		final cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
 		// 毫秒级切出 0 号邮箱，只读扫描本服在线内存玩家轻量摘要
 		Thread.ofVirtual()
 				.name("ops-screening-remote-" + (traceId != null ? traceId : "0"))
 				.start(() -> {
-					try {
-						String json = cn.game.games.net.game.gm.repair.OpsPlayerScreeningService.getInstance()
-								.screenLocalOnlinePlayers(filterJson, traceId);
-						promise.complete(json);
-					} catch (Throwable t) {
-						Map<String, Object> fail = new LinkedHashMap<>();
-						fail.put("serverId", resolveCurrentServerId());
-						fail.put("ok", false);
-						fail.put("error", HotRepairPatchRegistry.describeThrowable(t));
-						fail.put("items", List.of());
-						promise.complete(JsonUtil.toJsonString(fail));
+					try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
+						try {
+							String json = cn.game.games.net.game.gm.repair.OpsPlayerScreeningService.getInstance()
+									.screenLocalOnlinePlayers(filterJson, traceId);
+							promise.complete(json);
+						} catch (Throwable t) {
+							Map<String, Object> fail = new LinkedHashMap<>();
+							fail.put("serverId", resolveCurrentServerId());
+							fail.put("ok", false);
+							fail.put("error", HotRepairPatchRegistry.describeThrowable(t));
+							fail.put("items", List.of());
+							promise.complete(JsonUtil.toJsonString(fail));
+						}
 					}
 				});
 		return promise.future();
@@ -331,21 +343,24 @@ public class GameServerImpl implements GameServerInterface {
 			String operator,
 			String traceId) {
 		Promise<String> promise = Promise.promise();
+		final cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
 		// 毫秒级切出 0 号邮箱，在独立虚拟线程拉取 Redis 制品槽并执行内存隔离加载
 		Thread.ofVirtual()
 				.name("ops-patch-remote-artifact-" + (artifactName != null ? artifactName : "unknown"))
 				.start(() -> {
-					try {
-						Map<String, Object> res = cn.game.games.net.game.gm.repair.patch.HotRepairPatchClusterCoordinator
-								.getInstance()
-								.loadFromArtifactSlot(artifactKey, artifactName, expectedSha256, operator, traceId);
-						promise.complete(JsonUtil.toJsonString(res));
-					} catch (Throwable t) {
-						Map<String, Object> fail = new LinkedHashMap<>();
-						fail.put("serverId", resolveCurrentServerId());
-						fail.put("ok", false);
-						fail.put("error", HotRepairPatchRegistry.describeThrowable(t));
-						promise.complete(JsonUtil.toJsonString(fail));
+					try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
+						try {
+							Map<String, Object> res = cn.game.games.net.game.gm.repair.patch.HotRepairPatchClusterCoordinator
+									.getInstance()
+									.loadFromArtifactSlot(artifactKey, artifactName, expectedSha256, operator, traceId);
+							promise.complete(JsonUtil.toJsonString(res));
+						} catch (Throwable t) {
+							Map<String, Object> fail = new LinkedHashMap<>();
+							fail.put("serverId", resolveCurrentServerId());
+							fail.put("ok", false);
+							fail.put("error", HotRepairPatchRegistry.describeThrowable(t));
+							promise.complete(JsonUtil.toJsonString(fail));
+						}
 					}
 				});
 		return promise.future();
@@ -354,22 +369,25 @@ public class GameServerImpl implements GameServerInterface {
 	@Override
 	public Future<String> dryRunCodeHotUpdate(String requestJson) {
 		Promise<String> promise = Promise.promise();
+		final cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
 		// 严格毫秒级切出 0 号邮箱，避免磁盘 IO / ASM 预检 / retransform 阻塞 VertxRPCService
 		Thread.ofVirtual()
 				.name("gm-hotupdate-rpc-", 0)
 				.start(() -> {
-					String serverId = resolveCurrentServerId();
-					try {
-						Map<String, Object> req = parseRpcRequestMap(requestJson);
-						String artifactName = asString(req.get("artifactName"));
-						String expectedSha256 = asString(req.get("expectedSha256"));
-						String operator = asString(req.get("operator"));
-						String reason = asString(req.get("reason"));
-						Map<String, Object> res = CodeHotUpdateManager.getInstance()
-								.dryRun(artifactName, expectedSha256, operator, reason);
-						promise.complete(JsonUtil.toJsonString(res));
-					} catch (Throwable t) {
-						promise.complete(JsonUtil.toJsonString(buildHotUpdateRpcError(serverId, "DRYRUN_RPC_ERROR", t)));
+					try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
+						String serverId = resolveCurrentServerId();
+						try {
+							Map<String, Object> req = parseRpcRequestMap(requestJson);
+							String artifactName = asString(req.get("artifactName"));
+							String expectedSha256 = asString(req.get("expectedSha256"));
+							String operator = asString(req.get("operator"));
+							String reason = asString(req.get("reason"));
+							Map<String, Object> res = CodeHotUpdateManager.getInstance()
+									.dryRun(artifactName, expectedSha256, operator, reason);
+							promise.complete(JsonUtil.toJsonString(res));
+						} catch (Throwable t) {
+							promise.complete(JsonUtil.toJsonString(buildHotUpdateRpcError(serverId, "DRYRUN_RPC_ERROR", t)));
+						}
 					}
 				});
 		return promise.future();
@@ -378,23 +396,26 @@ public class GameServerImpl implements GameServerInterface {
 	@Override
 	public Future<String> applyCodeHotUpdate(String requestJson) {
 		Promise<String> promise = Promise.promise();
+		final cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
 		Thread.ofVirtual()
 				.name("gm-hotupdate-rpc-", 0)
 				.start(() -> {
-					String serverId = resolveCurrentServerId();
-					try {
-						Map<String, Object> req = parseRpcRequestMap(requestJson);
-						String txId = asString(req.get("txId"));
-						String artifactName = asString(req.get("artifactName"));
-						String expectedSha256 = asString(req.get("expectedSha256"));
-						String operator = asString(req.get("operator"));
-						String reason = asString(req.get("reason"));
-						Map<String, String> baselineMap = asStringMap(req.get("expectedClassCurrentSha256Map"));
-						Map<String, Object> res = CodeHotUpdateManager.getInstance()
-								.apply(txId, artifactName, expectedSha256, baselineMap, operator, reason);
-						promise.complete(JsonUtil.toJsonString(res));
-					} catch (Throwable t) {
-						promise.complete(JsonUtil.toJsonString(buildHotUpdateRpcError(serverId, "APPLY_RPC_ERROR", t)));
+					try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
+						String serverId = resolveCurrentServerId();
+						try {
+							Map<String, Object> req = parseRpcRequestMap(requestJson);
+							String txId = asString(req.get("txId"));
+							String artifactName = asString(req.get("artifactName"));
+							String expectedSha256 = asString(req.get("expectedSha256"));
+							String operator = asString(req.get("operator"));
+							String reason = asString(req.get("reason"));
+							Map<String, String> baselineMap = asStringMap(req.get("expectedClassCurrentSha256Map"));
+							Map<String, Object> res = CodeHotUpdateManager.getInstance()
+									.apply(txId, artifactName, expectedSha256, baselineMap, operator, reason);
+							promise.complete(JsonUtil.toJsonString(res));
+						} catch (Throwable t) {
+							promise.complete(JsonUtil.toJsonString(buildHotUpdateRpcError(serverId, "APPLY_RPC_ERROR", t)));
+						}
 					}
 				});
 		return promise.future();
@@ -403,21 +424,24 @@ public class GameServerImpl implements GameServerInterface {
 	@Override
 	public Future<String> rollbackCodeHotUpdate(String requestJson) {
 		Promise<String> promise = Promise.promise();
+		final cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
 		Thread.ofVirtual()
 				.name("gm-hotupdate-rpc-", 0)
 				.start(() -> {
-					String serverId = resolveCurrentServerId();
-					try {
-						Map<String, Object> req = parseRpcRequestMap(requestJson);
-						String mode = asString(req.get("mode"));
-						String txId = asString(req.get("txId"));
-						String operator = asString(req.get("operator"));
-						String reason = asString(req.get("reason"));
-						Map<String, Object> res = CodeHotUpdateManager.getInstance()
-								.rollback(mode, txId, operator, reason);
-						promise.complete(JsonUtil.toJsonString(res));
-					} catch (Throwable t) {
-						promise.complete(JsonUtil.toJsonString(buildHotUpdateRpcError(serverId, "ROLLBACK_RPC_ERROR", t)));
+					try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
+						String serverId = resolveCurrentServerId();
+						try {
+							Map<String, Object> req = parseRpcRequestMap(requestJson);
+							String mode = asString(req.get("mode"));
+							String txId = asString(req.get("txId"));
+							String operator = asString(req.get("operator"));
+							String reason = asString(req.get("reason"));
+							Map<String, Object> res = CodeHotUpdateManager.getInstance()
+									.rollback(mode, txId, operator, reason);
+							promise.complete(JsonUtil.toJsonString(res));
+						} catch (Throwable t) {
+							promise.complete(JsonUtil.toJsonString(buildHotUpdateRpcError(serverId, "ROLLBACK_RPC_ERROR", t)));
+						}
 					}
 				});
 		return promise.future();
@@ -426,15 +450,18 @@ public class GameServerImpl implements GameServerInterface {
 	@Override
 	public Future<String> queryCodeHotUpdateStatus() {
 		Promise<String> promise = Promise.promise();
+		final cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
 		Thread.ofVirtual()
 				.name("gm-hotupdate-rpc-", 0)
 				.start(() -> {
-					String serverId = resolveCurrentServerId();
-					try {
-						Map<String, Object> snap = CodeHotUpdateManager.getInstance().buildLocalStatusSnapshot(serverId);
-						promise.complete(JsonUtil.toJsonString(snap));
-					} catch (Throwable t) {
-						promise.complete(JsonUtil.toJsonString(buildHotUpdateRpcError(serverId, "STATUS_RPC_ERROR", t)));
+					try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
+						String serverId = resolveCurrentServerId();
+						try {
+							Map<String, Object> snap = CodeHotUpdateManager.getInstance().buildLocalStatusSnapshot(serverId);
+							promise.complete(JsonUtil.toJsonString(snap));
+						} catch (Throwable t) {
+							promise.complete(JsonUtil.toJsonString(buildHotUpdateRpcError(serverId, "STATUS_RPC_ERROR", t)));
+						}
 					}
 				});
 		return promise.future();

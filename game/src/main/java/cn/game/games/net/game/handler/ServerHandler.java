@@ -260,15 +260,21 @@ public class ServerHandler extends GameBaseHandler {
 			try {
 				ProcessBuilder pb = new ProcessBuilder("/bin/sh", "/server/bin/restart_background.sh");
 				pb.directory(new File("/server/bin/"));
+				pb.redirectErrorStream(true);
 				Process process = pb.start();
-				// 等待脚本执行完成
-				int exitCode = process.waitFor();
-				log.info("restart.sh exitCode: " + exitCode);
-				// 读取脚本的输出
-				BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()));
-				String line;
-				while ((line = reader.readLine()) != null) {
-					log.info(line);
+				// 先消费完合并后的 stdout/stderr，避免子进程写满管道缓冲导致 waitFor 死锁
+				try (BufferedReader reader = new BufferedReader(
+						new InputStreamReader(process.getInputStream(), java.nio.charset.StandardCharsets.UTF_8))) {
+					String line;
+					while ((line = reader.readLine()) != null) {
+						log.info(line);
+					}
+				}
+				if (process.waitFor(60, java.util.concurrent.TimeUnit.SECONDS)) {
+					log.info("restart.sh exitCode: {}", process.exitValue());
+				} else {
+					process.destroyForcibly();
+					log.warn("restart.sh timed out after 60s and was destroyed");
 				}
 
 			} catch (IOException | InterruptedException e) {
@@ -688,6 +694,11 @@ public class ServerHandler extends GameBaseHandler {
 		ProtobufProtocol protocol = new ProtobufProtocol(
 				PbProtocol.getInstance().getMsgId("GamePlayerRequest_7d000015"), request, -1);
 		GameClient gameClient = GameClientManager.getInstance().getGameClientByPlayer(playerId);
+		if (gameClient == null) {
+			resp.setErrorCode(ErrorMsgEnum.not_online.getId());
+			client.sendProtocol(resp.build());
+			return;
+		}
 		PlayerHelper.addTask(playerId, () -> {
 			dispatch(gameClient, protocol);
 		});
@@ -852,7 +863,7 @@ public class ServerHandler extends GameBaseHandler {
 						try (LogContext.Scope logScope = logSnap.attachForEntity(playerId)) {
 							// 重新广播在线信息
 							VxHolder.broadcastRemoteServer(ServerType.Game,
-									GamePlayerOnlinePush_7d000010.newBuilder().setOnline(true)
+									GamePlayerOnlinePush_7d000010.newBuilder().setPlayerId(playerId).setOnline(true)
 											.setServerId(ServerContext.getInstance().getServerId()).build());
 						}
 					}, 5000);

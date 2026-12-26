@@ -13,7 +13,7 @@ public class RestServer extends AbstractVerticle {
 
 	// 重写start方法，加入我们的rest服务处理逻辑
 	@Override
-	public void start() throws Exception {
+	public void start(io.vertx.core.Promise<Void> startPromise) throws Exception {
 
 		com.ctrip.framework.apollo.Config config = ConfigService.getAppConfig(); // config instance is singleton for
 		// each namespace and is never null
@@ -88,8 +88,14 @@ public class RestServer extends AbstractVerticle {
 					log.error("Connection error: ", error);
 				})
 				.listen(vertHttpPort)
-				.onSuccess(server -> log.info("HTTP server started on port " + vertHttpPort))
-				.onFailure(error -> log.error("Failed to start HTTP server: " + error.getMessage()));
+				.onSuccess(server -> {
+					log.info("HTTP server started on port " + vertHttpPort);
+					startPromise.complete();
+				})
+				.onFailure(error -> {
+					log.error("Failed to start HTTP server on port " + vertHttpPort, error);
+					startPromise.fail(error);
+				});
 	}
 
 	/** 

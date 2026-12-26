@@ -132,6 +132,10 @@ public class GuildHelper {
 				}
 				return null;
 			}
+		}).onFailure(err -> {
+			try (cn.game.util.log.LogContext.Scope logScope = logSnap.attach()) {
+				GuildManager.log.error("notifyMsgToPlayer failed playerId={} msgId={}", playerId, msgId, err);
+			}
 		});
 	}
 

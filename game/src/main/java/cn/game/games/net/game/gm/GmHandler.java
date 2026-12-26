@@ -110,7 +110,7 @@ public class GmHandler extends GmBaseHandler {
 		try {
 			playerId = Long.parseLong(req.getPlayerId());
 		} catch (NumberFormatException e) {
-			log.warn("0x77 tdLv playerId格式非法: playerId={}", req.getPlayerId(), e);
+			log.warn("0x77 tdLv playerId格式非法: playerId={}", sanitizeGmOptText(req.getPlayerId()), e);
 			client.sendProtocol(resp, ErrorMsgEnum.request_parameter_error.getId());
 			return;
 		}
@@ -524,7 +524,7 @@ public class GmHandler extends GmBaseHandler {
 			try {
 				targetPids.add(Long.parseLong(rawPlayerId.trim()));
 			} catch (NumberFormatException e) {
-				log.warn("0x77 forbidAccount playerId 非法: {}", rawPlayerId, e);
+				log.warn("0x77 forbidAccount playerId 非法: {}", sanitizeGmOptText(rawPlayerId), e);
 				sendAndRecordOpt(client, request, response.build(), ErrorMsgEnum.request_parameter_error, "封号");
 				return;
 			}
