@@ -1,5 +1,6 @@
 package cn.game.games.core.guard.cleanroom;
 
+import java.util.LinkedHashSet;
 import java.util.Set;
 
 /**
@@ -17,11 +18,52 @@ public record CleanRoomIsolationPolicy(
 		boolean enforceNonEmptyAssertions) {
 
 	/**
-	 * 归一化防御性拷贝。
+	 * 归一化防御性拷贝（自动裁剪空白并剥离包前缀尾部多余的 {@code .*} 或 {@code .}，防止静默失配）。
 	 */
 	public CleanRoomIsolationPolicy {
-		forbiddenClasses = forbiddenClasses == null ? Set.of() : Set.copyOf(forbiddenClasses);
-		forbiddenPackagePrefixes = forbiddenPackagePrefixes == null ? Set.of() : Set.copyOf(forbiddenPackagePrefixes);
+		forbiddenClasses = normalizeClasses(forbiddenClasses);
+		forbiddenPackagePrefixes = normalizePackagePrefixes(forbiddenPackagePrefixes);
+	}
+
+	private static Set<String> normalizeClasses(Set<String> raw) {
+		if (raw == null || raw.isEmpty()) {
+			return Set.of();
+		}
+		Set<String> cleaned = new LinkedHashSet<>();
+		for (String entry : raw) {
+			if (entry == null) {
+				continue;
+			}
+			String trimmed = entry.trim();
+			if (!trimmed.isEmpty()) {
+				cleaned.add(trimmed);
+			}
+		}
+		return Set.copyOf(cleaned);
+	}
+
+	private static Set<String> normalizePackagePrefixes(Set<String> raw) {
+		if (raw == null || raw.isEmpty()) {
+			return Set.of();
+		}
+		Set<String> cleaned = new LinkedHashSet<>();
+		for (String entry : raw) {
+			if (entry == null) {
+				continue;
+			}
+			String s = entry.trim();
+			while (s.endsWith(".*") || s.endsWith(".")) {
+				if (s.endsWith(".*")) {
+					s = s.substring(0, s.length() - 2).trim();
+				} else {
+					s = s.substring(0, s.length() - 1).trim();
+				}
+			}
+			if (!s.isEmpty()) {
+				cleaned.add(s);
+			}
+		}
+		return Set.copyOf(cleaned);
 	}
 
 	/**

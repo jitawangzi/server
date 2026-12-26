@@ -1,9 +1,11 @@
 package cn.game.games.core.guard.mutation;
 
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
@@ -11,8 +13,11 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInfo;
 import org.junit.jupiter.api.parallel.Isolated;
+import org.opentest4j.TestAbortedException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -463,6 +468,11 @@ public class MutationGatePlatformTest {
 
 		MutationGateReport liveReport = InJvmMutationEngine.execute(liveItemCfg);
 		liveReport.assertGatePassed();
+		long liveCriticalCount = liveReport.getOutcomes().stream()
+				.filter(o -> o.point().operator().isCritical())
+				.count();
+		Assertions.assertTrue(liveCriticalCount > 0,
+				"真实生产类 ItemHandler#sell 必须检出至少 1 个 CRITICAL 高危游戏领域变异点");
 		Assertions.assertEquals(0, liveReport.getCriticalSurvivors().size(),
 				"真实生产类 ItemHandler#sell 的扣道具、发分解奖励与错误码回包等高危变异必须 100% 杀死");
 
@@ -823,12 +833,14 @@ public class MutationGatePlatformTest {
 				"变异导致进入 Thread.sleep(5000) 时必须被守护定时看门狗中断并记为 TIMED_OUT");
 		Assertions.assertFalse(Thread.currentThread().isInterrupted(), "disarm 后不得残留当前线程中断标志");
 
-		// 6. JUnit5ProbeRunner 继承重写方法去重、TestAbortedException 跳过与 @AfterAll 失败透传
-		OverrideChildFixture.INVOCATIONS.set(0);
+		// 6. JUnit5ProbeRunner 继承重写方法去重（精准区分父/子类执行）、TestAbortedException 跳过与 @AfterAll 失败透传
+		OverrideParentFixture.PARENT_INVOCATIONS.set(0);
+		OverrideChildFixture.CHILD_INVOCATIONS.set(0);
 		VerificationProbe.ProbeExecutionResult overrideRes = JUnit5ProbeRunner
 				.forTestClasses(List.of(OverrideChildFixture.class)).execute();
 		Assertions.assertTrue(overrideRes.passed());
-		Assertions.assertEquals(1, OverrideChildFixture.INVOCATIONS.get(), "子类重写 @Test 方法只能执行 1 次，不得父子双跑");
+		Assertions.assertEquals(0, OverrideParentFixture.PARENT_INVOCATIONS.get(), "被重写的父类 @Test 方法不得执行");
+		Assertions.assertEquals(1, OverrideChildFixture.CHILD_INVOCATIONS.get(), "子类重写 @Test 方法必须精准执行 1 次");
 
 		VerificationProbe.ProbeExecutionResult abortedRes = JUnit5ProbeRunner
 				.forTestClasses(List.of(AbortedAssumptionFixture.class)).execute();
@@ -909,7 +921,7 @@ public class MutationGatePlatformTest {
 				() -> InJvmMutationEngine.execute(linkageCfg));
 		Assertions.assertTrue(linkageEx.getMessage().contains("INVALID_MUTANT_BYTECODE"));
 
-		// 9. P3 算子扩容：IDIV/IREM/FMUL/DMUL/位移 与 F/D/B/S/C 原生返回值变异均须生成且可被强断言 100% 杀死
+		// 9. P3 算子扩容与短纯业务方法防误跳过：覆盖除/模/浮点乘/全向位移/异或、F/D/B/S/C 返回值及 <=4 指令纯函数 add/feeRate
 		VerificationProbe numericMathProbe = new VerificationProbe() {
 			@Override
 			public String getProbeName() {
@@ -920,14 +932,18 @@ public class MutationGatePlatformTest {
 			public ProbeExecutionResult execute() {
 				try {
 					Assertions.assertEquals(45, P3NumericAndMathFixture.calcDiscountAndMod(200, 5, 7));
+					Assertions.assertEquals(37L, P3NumericAndMathFixture.calcLongDivAndShift(64L, 4L, 2));
+					Assertions.assertEquals(1073741831, P3NumericAndMathFixture.calcIntShiftsAndXor(32, 2, -16));
 					Assertions.assertEquals(15.0f, P3NumericAndMathFixture.scaleFloat(6.0f, 5.0f, 2.0f), 1e-5f);
 					Assertions.assertEquals(20.0d, P3NumericAndMathFixture.scaleDouble(8.0d, 5.0d, 2.0d), 1e-9d);
 					Assertions.assertEquals((byte) 16, P3NumericAndMathFixture.shiftByte(4, 2));
 					Assertions.assertEquals((short) 5, P3NumericAndMathFixture.modShort(25L, 10L));
 					Assertions.assertEquals('C', P3NumericAndMathFixture.shiftChar(268L, 2));
-					return ProbeExecutionResult.success(6);
+					Assertions.assertEquals(8, P3NumericAndMathFixture.add(3, 5));
+					Assertions.assertEquals(5, P3NumericAndMathFixture.feeRate());
+					return ProbeExecutionResult.success(10);
 				} catch (Throwable t) {
-					return ProbeExecutionResult.failure(6, "p3NumericMath", t);
+					return ProbeExecutionResult.failure(10, "p3NumericMath", t);
 				}
 			}
 		};
@@ -943,14 +959,18 @@ public class MutationGatePlatformTest {
 				true);
 		MutationGateReport numericMathReport = InJvmMutationEngine.execute(numericMathCfg);
 		numericMathReport.assertGatePassed();
-		Assertions.assertTrue(numericMathReport.getTotalMutants() >= 15,
-				"扩展后的除模/浮点乘/位移与 F/D/B/S/C 返回值算子应至少产出 15 个变异点，实际=" + numericMathReport.getTotalMutants());
+		Assertions.assertEquals(29, numericMathReport.getTotalMutants(),
+				"扩展后的算术/位移/异或、F/D/B/S/C 返回值与短纯函数 add/feeRate 应精确产出 29 个变异点且 100% 杀死");
 
-		// 10. P3 超时占比上限防假绿守卫：>= 3 个变异点全量超时即使 score=1.00 也必须阻断门禁；非法上限配置须被拒绝
+		// 10. P3 超时占比上限与非正超时配置校验：>= 3 个变异点全量超时即使 score=1.00 也必须阻断门禁
 		Assertions.assertThrows(IllegalArgumentException.class, () -> new MutationGateConfig(
 				List.of(P3NumericAndMathFixture.class), okProbe, Set.of(), Set.of(), 0.80, true, 500L, 0, true, Double.NaN));
 		Assertions.assertThrows(IllegalArgumentException.class, () -> new MutationGateConfig(
 				List.of(P3NumericAndMathFixture.class), okProbe, Set.of(), Set.of(), 0.80, true, 500L, 0, true, 0.0));
+		Assertions.assertThrows(IllegalArgumentException.class, () -> new MutationGateConfig(
+				List.of(P3NumericAndMathFixture.class), okProbe, Set.of(), Set.of(), 0.80, true, 0L, 0, true, 0.50));
+		Assertions.assertThrows(IllegalArgumentException.class, () -> new MutationGateConfig(
+				List.of(P3NumericAndMathFixture.class), okProbe, Set.of(), Set.of(), 0.80, true, -10L, 0, true, 0.50));
 		VerificationProbe allTimeoutProbe = new VerificationProbe() {
 			private boolean baseline = true;
 
@@ -986,6 +1006,326 @@ public class MutationGatePlatformTest {
 		Assertions.assertFalse(timeoutRatioReport.isGatePassed(), "超过 maxTimedOutRatio 必须阻断假绿放行");
 		AssertionError ratioErr = Assertions.assertThrows(AssertionError.class, timeoutRatioReport::assertGatePassed);
 		Assertions.assertTrue(ratioErr.getMessage().contains("超时占比异常阻断"));
+	}
+
+	/**
+	 * 第二轮对抗审计核心漏洞专项回归：
+	 * 覆盖方法引用反射绕过（CR-01）、同名内部类/方法遮蔽伪造（CR-02）、早退/finally 吞断言（CR-04）、
+	 * 空壳断言 4 类绕过（CR-05）、字符串拼接/文本块（CR-06）、AST 声明/作用域盲区（CR-07）、
+	 * 反射/FFM 黑名单与安全导入/BOM/尾点/空文件（CR-08~CR-10）、Watchdog 线程隔离（T2-01/T2-03）、
+	 * 包装超时丢失 cause 归类（T2-04）、会话级唯一 mutantId（T2-08）及 JUnit5 探针全量 Fail-Fast（T3-01/T3-03/T3-08）。
+	 */
+	@Test
+	public void testAuditRound2CleanRoomBypassWatchdogAndProbeHardening() throws Exception {
+		// CR-10: 尾点包前缀自动归一化
+		CleanRoomIsolationPolicy policy = CleanRoomIsolationPolicy.strictBlackbox(
+				Set.of("cn.game.games.net.game.module.shop.ShopModule", "cn.game.games.net.game.module.shop.ShopHandler"),
+				Set.of("cn.game.games.net.game.module.shop."));
+
+		// CR-01 & CR-06: 方法引用反射黑名单 + 字符串拼接/文本块绕过
+		String methodRefAndConcatSrc = """
+				import java.util.function.Function;
+				import java.util.function.BiConsumer;
+				import org.junit.jupiter.api.Assertions;
+				import org.junit.jupiter.api.Test;
+				public class MethodRefBypassTest {
+				    @Test
+				    public void bypass() {
+				        Function<String, Class<?>> loader = Class::forName;
+				        String fqcn = "cn.game.games.net.game.module.shop." + "ShopModule";
+				        loader.apply("cn.game.games.net.game.module.shop." + "ShopModule");
+				        String block = \"\"\"
+				                cn.game.games.net.game.module.shop.ShopModule
+				                \"\"\";
+				        System.out.println(fqcn + block);
+				        Assertions.assertTrue(true);
+				    }
+				}
+				""";
+		List<CleanRoomViolation> cr01Violations = CleanRoomIsolationVerifier.verifySource("MethodRefBypassTest.java", methodRefAndConcatSrc, policy);
+		Assertions.assertTrue(hasKind(cr01Violations, CleanRoomViolationKind.REFLECTION_BACKDOOR),
+				"Class::forName 方法引用必须触发 REFLECTION_BACKDOOR");
+		Assertions.assertTrue(hasKind(cr01Violations, CleanRoomViolationKind.FORBIDDEN_IMPL_COUPLING),
+				"字符串拼接的禁止类 FQCN 必须触发 FORBIDDEN_IMPL_COUPLING");
+
+		// CR-02: 同名内部类遮蔽 Assertions 与 import static + 局部重载伪造 ensureHandlerRegistered
+		String shadowedAssertSrc = """
+				import org.junit.jupiter.api.Test;
+				public class FakeAssertTest {
+				    static class Assertions {
+				        static void assertTrue(boolean b) {}
+				    }
+				    @Test
+				    public void vacuous() {
+				        Assertions.assertTrue(false);
+				    }
+				}
+				""";
+		Assertions.assertTrue(
+				hasKind(CleanRoomIsolationVerifier.verifySource("FakeAssertTest.java", shadowedAssertSrc, policy),
+						CleanRoomViolationKind.VACUOUS_TEST_NO_ASSERTION),
+				"同名内部类 Assertions 遮蔽必须被拦截");
+
+		String spoofedStaticExemptSrc = """
+				import static cn.game.games.net.game.gm.acceptance.InProcessAcceptanceKit.ensureHandlerRegistered;
+				import cn.game.games.net.game.module.shop.ShopHandler;
+				import org.junit.jupiter.api.Assertions;
+				import org.junit.jupiter.api.Test;
+				public class SpoofedExemptTest {
+				    static void ensureHandlerRegistered(String fake, java.util.function.Supplier<ShopHandler> s) {}
+				    @Test
+				    public void bypass() {
+				        ensureHandlerRegistered("fake", ShopHandler::new);
+				        Assertions.assertTrue(true);
+				    }
+				}
+				""";
+		Assertions.assertTrue(
+				hasKind(CleanRoomIsolationVerifier.verifySource("SpoofedExemptTest.java", spoofedStaticExemptSrc, policy),
+						CleanRoomViolationKind.FORBIDDEN_IMPL_COUPLING),
+				"保留 import static 后局部声明同名 ensureHandlerRegistered 重载必须被拦截");
+
+		// CR-04: catch(AssertionError) 早退 return 与 finally { return; } 吞断言
+		String earlyReturnCatchSrc = """
+				import org.junit.jupiter.api.Assertions;
+				import org.junit.jupiter.api.Test;
+				public class CatchBypassTest {
+				    @Test
+				    public void earlyReturn() {
+				        try { Assertions.fail("boom"); }
+				        catch (AssertionError e) { if (true) { return; } throw e; }
+				    }
+				    @Test
+				    public void finallyReturn() {
+				        try { Assertions.fail("boom"); }
+				        catch (AssertionError e) { try { throw e; } finally { return; } }
+				    }
+				}
+				""";
+		long swallowCount = CleanRoomIsolationVerifier.verifySource("CatchBypassTest.java", earlyReturnCatchSrc, policy).stream()
+				.filter(v -> v.kind() == CleanRoomViolationKind.SWALLOWED_ASSERTION_ERROR)
+				.count();
+		Assertions.assertEquals(2L, swallowCount, "早退 return 与 finally { return; } 两种吞断言绕过均必须被拦截");
+
+		// CR-05: 局部 executeContractCase()、if (false) 死代码断言、变量重赋值空回调、重载方法引用空壳
+		String vacuousVariantsSrc = """
+				import org.junit.jupiter.api.Assertions;
+				import org.junit.jupiter.api.Test;
+				public class VacuousVariantsTest {
+				    private void executeContractCase() {}
+				    private void verify() {}
+				    private void verify(int x) { Assertions.assertTrue(x > 0); }
+				    @Test
+				    public void t1() { executeContractCase(); }
+				    @Test
+				    public void t2() { if (false) { Assertions.fail("dead"); } }
+				    @Test
+				    public void t3(Object ctx) {
+				        Runnable r = () -> Assertions.assertTrue(true);
+				        r = () -> {};
+				        ((cn.game.games.net.game.gm.acceptance.AcceptanceContext) ctx).executeContractCase("C1", "t", r);
+				    }
+				    @Test
+				    public void t4(Object ctx) {
+				        ((cn.game.games.net.game.gm.acceptance.AcceptanceContext) ctx).executeContractCase("C2", "t", this::verify);
+				    }
+				}
+				""";
+		long vacuousCount = CleanRoomIsolationVerifier.verifySource("VacuousVariantsTest.java", vacuousVariantsSrc, policy).stream()
+				.filter(v -> v.kind() == CleanRoomViolationKind.VACUOUS_TEST_NO_ASSERTION)
+				.count();
+		Assertions.assertTrue(vacuousCount >= 5L,
+				"CR-05 的局部空 executeContractCase、if(false) 死代码、变量重赋值空回调与含空重载的方法引用均必须拦截，实际=" + vacuousCount);
+
+		// CR-07 & CR-08: WildcardType、ArrayCreationExpr、RecordDeclaration、(mod).x()、匿名类捕获外层 var 与动态 getModule(var)
+		String astBlindSpotsSrc = """
+				import java.util.List;
+				import org.junit.jupiter.api.Assertions;
+				import org.junit.jupiter.api.Test;
+				public class AstBlindSpotsTest {
+				    record Wrapper(cn.game.games.net.game.module.shop.ShopModule m) {}
+				    @Test
+				    public void probe(cn.game.games.cache.entity.Player player, Class<?> dynClass) {
+				        List<? extends cn.game.games.net.game.module.shop.ShopModule> list = List.of();
+				        Object arr = new cn.game.games.net.game.module.shop.ShopModule[1];
+				        var mod = player.getModule(dynClass);
+				        Runnable r = new Runnable() {
+				            @Override
+				            public void run() { (mod).toString(); }
+				        };
+				        r.run();
+				        Assertions.assertNotNull(arr);
+				        Assertions.assertNotNull(list);
+				    }
+				}
+				""";
+		List<CleanRoomViolation> cr07Violations = CleanRoomIsolationVerifier.verifySource("AstBlindSpotsTest.java", astBlindSpotsSrc, policy);
+		Assertions.assertTrue(cr07Violations.size() >= 4,
+				"record 组件、WildcardType、new ShopModule[1]、动态 getModule(var) 与匿名类捕获 (mod) 均必须拦截，实际=" + cr07Violations.size());
+
+		// CR-09 & CR-10: UTF-8 BOM 剥离、显式导入安全包同名类不误报、空文件必须拦截
+		String bomSafeImportedSrc = "\uFEFF" + """
+				package cn.game.games.net.game.module.shop;
+				import cn.game.games.net.game.gm.acceptance.InProcessAcceptanceKit;
+				import com.example.safe.ShopModule;
+				import org.junit.jupiter.api.Assertions;
+				import org.junit.jupiter.api.Test;
+				public class BomSafeImportTest {
+				    @Test
+				    public void ok() {
+				        ShopModule safe = null;
+				        Assertions.assertNull(safe);
+				    }
+				}
+				""";
+		List<CleanRoomViolation> safeBomViolations = CleanRoomIsolationVerifier.verifySource("BomSafeImportTest.java", bomSafeImportedSrc, policy);
+		Assertions.assertTrue(safeBomViolations.isEmpty(),
+				"带 UTF-8 BOM 且显式导入安全包同名类的测试不得被误杀: " + safeBomViolations);
+		Assertions.assertTrue(
+				hasKind(CleanRoomIsolationVerifier.verifySource("EmptyCommentOnly.java", "// empty file\n", policy),
+						CleanRoomViolationKind.VACUOUS_TEST_NO_ASSERTION),
+				"空/纯注释测试文件必须触发 VACUOUS_TEST_NO_ASSERTION");
+
+		// T2-01 & T2-03: Watchdog 仅作用于 ownerThread，主线程触发超时后，无关后台线程调用 checkDeadline 不得抛错或受污染
+		MutationExecutionWatchdog.arm(60L);
+		try {
+			try {
+				Thread.sleep(200L);
+			} catch (InterruptedException expectedByWatchdog) {
+				// 预期：ownerThread 到达 60ms 预算后被看门狗守护定时器中断
+			}
+			Assertions.assertTrue(MutationExecutionWatchdog.isTimedOut(), "60ms 到期后 ownerThread 对应纪元应已进入 TIMED_OUT 态");
+			AtomicReference<Throwable> bgError = new AtomicReference<>();
+			Thread bgThread = new Thread(() -> {
+				try {
+					MutationExecutionWatchdog.checkDeadline();
+				} catch (Throwable t) {
+					bgError.set(t);
+				}
+			}, "unrelated-bg-thread");
+			bgThread.start();
+			bgThread.join(1000L);
+			Assertions.assertNull(bgError.get(), "无关后台线程调用 checkDeadline() 不得被主线程看门狗误伤");
+		} finally {
+			MutationExecutionWatchdog.disarm();
+			Assertions.assertFalse(Thread.currentThread().isInterrupted(), "disarm 后主线程不得残留中断标志");
+		}
+
+		// T2-04: 捕获超时/中断后丢弃 cause 重新包装为普通 RuntimeException 时，仍必须归类为 TIMED_OUT
+		VerificationProbe rewrappedTimeoutProbe = new VerificationProbe() {
+			private boolean first = true;
+
+			@Override
+			public String getProbeName() {
+				return "RewrappedTimeoutProbe";
+			}
+
+			@Override
+			public ProbeExecutionResult execute() {
+				if (first) {
+					first = false;
+					return ProbeExecutionResult.success(1);
+				}
+				try {
+					Thread.sleep(400L);
+					return ProbeExecutionResult.success(1);
+				} catch (InterruptedException e) {
+					// 刻意丢弃 cause 包装为普通 RuntimeException，检验 T2-04 兜底归类
+					return ProbeExecutionResult.failure(1, "rewrapped", new RuntimeException("operation cancelled without cause"));
+				}
+			}
+		};
+		MutationGateConfig rewrappedCfg = new MutationGateConfig(
+				List.of(AuditRound1BlockingFixture.class),
+				rewrappedTimeoutProbe,
+				Set.of("returnOrBlock"),
+				Set.of(MutationOperator.NEGATE_CONDITIONALS),
+				1.00,
+				true,
+				100L,
+				0,
+				true);
+		MutationGateReport rewrappedReport = InJvmMutationEngine.execute(rewrappedCfg);
+		Assertions.assertEquals(1, rewrappedReport.getTimedOutCount(),
+				"丢弃 cause 重新包装超时异常时必须仍归类为 TIMED_OUT 而非 KILLED");
+		Assertions.assertEquals(0, rewrappedReport.getKilledCount());
+
+		// T2-08: 同一变异会话扫描多个目标类时，mutantId 必须全局唯一递增（不因切换类重置为 M001）
+		MutationGateConfig multiClassCfg = new MutationGateConfig(
+				List.of(SampleLoopCalculator.class, P3NumericAndMathFixture.class),
+				new VerificationProbe() {
+					@Override
+					public String getProbeName() {
+						return "MultiClassIdUniquenessProbe";
+					}
+
+					@Override
+					public ProbeExecutionResult execute() {
+						try {
+							Assertions.assertEquals(4, SampleLoopCalculator.countToTarget(4));
+							Assertions.assertEquals(8, P3NumericAndMathFixture.add(3, 5));
+							return ProbeExecutionResult.success(2);
+						} catch (Throwable t) {
+							return ProbeExecutionResult.failure(2, "multiClass", t);
+						}
+					}
+				},
+				Set.of("countToTarget", "add"),
+				Set.of(MutationOperator.MATH_AND_INCREMENTS, MutationOperator.RETURN_VALUES),
+				0.80,
+				false,
+				200L,
+				0,
+				true);
+		MutationGateReport multiClassReport = InJvmMutationEngine.execute(multiClassCfg);
+		Set<String> uniqueIds = new HashSet<>();
+		for (MutantOutcome o : multiClassReport.getOutcomes()) {
+			Assertions.assertTrue(uniqueIds.add(o.point().mutantId()),
+					"同会话多类变异必须生成全局唯一 mutantId，发现冲突: " + o.point().mutantId());
+		}
+		Assertions.assertTrue(uniqueIds.size() >= 4);
+
+		// T3-01, T3-03 & T3-08: JUnit5ProbeRunner 严格拒绝带参生命周期、private @Test、接口默认 @Test、父类 @Nested、空过滤与空子探针，且不误跳过包装的 TestAbortedException
+		Assertions.assertThrows(UnsupportedOperationException.class,
+				() -> JUnit5ProbeRunner.forTestClasses(List.of(ParameterizedLifecycleFixture.class)).execute());
+		Assertions.assertThrows(UnsupportedOperationException.class,
+				() -> JUnit5ProbeRunner.forTestClasses(List.of(PrivateTestFixture.class)).execute());
+		Assertions.assertThrows(UnsupportedOperationException.class,
+				() -> JUnit5ProbeRunner.forTestClasses(List.of(InterfaceDefaultTestFixture.class)).execute());
+		Assertions.assertThrows(UnsupportedOperationException.class,
+				() -> JUnit5ProbeRunner.forTestClasses(List.of(InheritedNestedChildFixture.class)).execute());
+		Assertions.assertThrows(IllegalStateException.class,
+				() -> JUnit5ProbeRunner.forTestClassesAndMethods(List.of(OverrideChildFixture.class), Set.of("nonExistentMethod")).execute());
+		VerificationProbe okUnitProbe = new VerificationProbe() {
+			@Override
+			public String getProbeName() {
+				return "OkUnitProbe";
+			}
+
+			@Override
+			public ProbeExecutionResult execute() {
+				return ProbeExecutionResult.success(1);
+			}
+		};
+		VerificationProbe zeroUnitProbe = new VerificationProbe() {
+			@Override
+			public String getProbeName() {
+				return "ZeroUnitProbe";
+			}
+
+			@Override
+			public ProbeExecutionResult execute() {
+				return ProbeExecutionResult.success(0);
+			}
+		};
+		Assertions.assertThrows(IllegalStateException.class,
+				() -> JUnit5ProbeRunner.composite(List.of(okUnitProbe, zeroUnitProbe)).execute(),
+				"composite() 中任意子探针返回 0 执行用例必须立即 Fail-Fast");
+
+		VerificationProbe.ProbeExecutionResult wrappedAbortRes = JUnit5ProbeRunner
+				.forTestClasses(List.of(WrappedAbortedCauseFixture.class)).execute();
+		Assertions.assertFalse(wrappedAbortRes.passed(),
+				"业务 RuntimeException 包装 TestAbortedException 时不得误判为假设跳过");
 	}
 
 	@SuppressWarnings("unchecked")
@@ -1051,7 +1391,7 @@ public class MutationGatePlatformTest {
 	}
 
 	/**
-	 * P3 数值与算术算子扩容回归夹具（覆盖除/模/浮点乘/位移与 float/double/byte/short/char 返回值）。
+	 * P3 数值与算术算子扩容回归夹具（覆盖除/模/浮点乘/全向位移/异或、float/double/byte/short/char 返回值与短纯函数）。
 	 */
 	public static class P3NumericAndMathFixture {
 
@@ -1059,6 +1399,19 @@ public class MutationGatePlatformTest {
 			int q = price / divisor;
 			int r = q % mod;
 			return q + r;
+		}
+
+		public static long calcLongDivAndShift(long total, long divisor, int shift) {
+			long q = total / divisor;
+			long lsh = q << shift;
+			long rsh = lsh >> 1;
+			return rsh ^ 5L;
+		}
+
+		public static int calcIntShiftsAndXor(int value, int shift, int negValue) {
+			int a = value >> shift;
+			int b = negValue >>> shift;
+			return (a ^ 3) + b;
 		}
 
 		public static float scaleFloat(float a, float b, float c) {
@@ -1080,17 +1433,25 @@ public class MutationGatePlatformTest {
 		public static char shiftChar(long value, int shift) {
 			return (char) (value >>> shift);
 		}
+
+		public static int add(int a, int b) {
+			return a + b;
+		}
+
+		public static int feeRate() {
+			return 5;
+		}
 	}
 
 	/**
-	 * 继承方法重写去重父类夹具。
+	 * 继承方法重写去重父类夹具（与子类分离计数器以防父子误调假绿）。
 	 */
 	public static class OverrideParentFixture {
-		static final AtomicInteger INVOCATIONS = new AtomicInteger();
+		static final AtomicInteger PARENT_INVOCATIONS = new AtomicInteger();
 
 		@Test
 		public void testSingleOverride() {
-			INVOCATIONS.incrementAndGet();
+			PARENT_INVOCATIONS.incrementAndGet();
 			Assertions.assertTrue(true);
 		}
 	}
@@ -1099,11 +1460,84 @@ public class MutationGatePlatformTest {
 	 * 继承方法重写去重子类夹具。
 	 */
 	public static class OverrideChildFixture extends OverrideParentFixture {
+		static final AtomicInteger CHILD_INVOCATIONS = new AtomicInteger();
+
 		@Override
 		@Test
 		public void testSingleOverride() {
-			INVOCATIONS.incrementAndGet();
+			CHILD_INVOCATIONS.incrementAndGet();
 			Assertions.assertTrue(true);
+		}
+	}
+
+	/**
+	 * 带参数生命周期方法 Fail-Fast 回归夹具。
+	 */
+	public static class ParameterizedLifecycleFixture {
+		@BeforeEach
+		public void setUp(TestInfo info) {
+		}
+
+		@Test
+		public void testDummy() {
+			Assertions.assertTrue(true);
+		}
+	}
+
+	/**
+	 * private @Test Fail-Fast 回归夹具。
+	 */
+	public static class PrivateTestFixture {
+		@Test
+		private void hiddenPrivateTest() {
+			Assertions.assertTrue(true);
+		}
+	}
+
+	/**
+	 * 接口默认 @Test Fail-Fast 回归接口与实现夹具。
+	 */
+	public interface DefaultMethodTestContract {
+		@Test
+		default void defaultInterfaceTest() {
+			Assertions.assertTrue(true);
+		}
+	}
+
+	public static class InterfaceDefaultTestFixture implements DefaultMethodTestContract {
+		@Test
+		public void ownTest() {
+			Assertions.assertTrue(true);
+		}
+	}
+
+	/**
+	 * 父类声明 @Nested 嵌套类 Fail-Fast 回归夹具。
+	 */
+	public static class InheritedNestedParentFixture {
+		@Nested
+		public class InnerNestedCases {
+			@Test
+			public void nestedTest() {
+				Assertions.assertTrue(true);
+			}
+		}
+	}
+
+	public static class InheritedNestedChildFixture extends InheritedNestedParentFixture {
+		@Test
+		public void childTest() {
+			Assertions.assertTrue(true);
+		}
+	}
+
+	/**
+	 * 业务异常包装 TestAbortedException 不得被误判为假设跳过的回归夹具。
+	 */
+	public static class WrappedAbortedCauseFixture {
+		@Test
+		public void testWrappedAbort() {
+			throw new RuntimeException("business wrapped error", new TestAbortedException("inner abort"));
 		}
 	}
 

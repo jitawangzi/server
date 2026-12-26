@@ -20,8 +20,10 @@ import java.lang.classfile.instruction.IncrementInstruction;
 import java.lang.classfile.instruction.InvokeInstruction;
 import java.lang.classfile.instruction.LabelTarget;
 import java.lang.classfile.instruction.LineNumber;
+import java.lang.classfile.instruction.LoadInstruction;
 import java.lang.classfile.instruction.OperatorInstruction;
 import java.lang.classfile.instruction.ReturnInstruction;
+import java.lang.classfile.instruction.StackInstruction;
 import java.lang.constant.ClassDesc;
 import java.lang.constant.ConstantDescs;
 import java.lang.constant.MethodTypeDesc;
@@ -38,10 +40,12 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import cn.game.core.hotupdate.HotUpdateInstrumentationBridge;
 import cn.game.games.core.BasePlayerModule;
 import cn.game.games.core.guard.ModuleFieldAccessTransformer;
 
@@ -116,6 +120,8 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 	private volatile MutationPoint activeMutant;
 	/** 标记当前激活变异点是否在最近一次 retransformClasses 中真实命中并写入字节码 */
 	private final AtomicBoolean activeMutantApplied = new AtomicBoolean(false);
+	/** 会话级全局单调递增变异序号（避免不同包下同名目标类产生重复 mutantId） */
+	private final AtomicInteger sessionMutantSeq = new AtomicInteger(1);
 	/** 转换期捕获到的内部异常（用于 Fail-Closed 诊断） */
 	private volatile Throwable lastTransformError;
 
@@ -211,6 +217,9 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 			Class<?> classBeingRedefined,
 			ProtectionDomain protectionDomain,
 			byte[] classfileBuffer) {
+		if (HotUpdateInstrumentationBridge.isCapturingRawBytecode(classBeingRedefined)) {
+			return null;
+		}
 		Mode currentMode = this.mode;
 		if (currentMode == Mode.IDLE || className == null || classfileBuffer == null || classfileBuffer.length == 0) {
 			return null;
@@ -249,7 +258,6 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 		String dotClassName = internalName.replace('/', '.');
 		String simpleClassName = extractSimpleName(internalName);
 
-		int globalIndex = 1;
 		for (MethodModel method : model.methods()) {
 			if (!isEligibleMethod(method, isRecord, isEnum)) {
 				continue;
@@ -283,7 +291,7 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 					String mutantId = String.format(
 							Locale.ROOT,
 							"M%03d:%s:%s#%s@L%d#%d",
-							globalIndex++,
+							sessionMutantSeq.getAndIncrement(),
 							cand.operator.name(),
 							simpleClassName,
 							methodName,
@@ -406,13 +414,12 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 	}
 
 	/**
-	 * 过滤纯单字段读取 Getter（例如 {@code aload_0; getfield; *return}），避免无业务逻辑的样板访问器稀释变异分母。
+	 * 严格过滤纯单字段读取 Getter（仅允许 {@code [ALOAD_0,] GETFIELD/GETSTATIC, *RETURN} 及可选的第一阶段守卫织入指令），
+	 * 绝不基于指令总数宽泛跳过无分支的短纯业务方法（如 {@code add(a, b)} 或常量返回方法）。
 	 */
 	private static boolean isTrivialFieldAccessor(List<CodeElement> elements) {
-		int realInstCount = 0;
-		boolean hasInvoke = false;
-		boolean hasBranch = false;
-		boolean hasPutField = false;
+		int fieldReadCount = 0;
+		int returnCount = 0;
 		for (CodeElement elem : elements) {
 			if (elem instanceof LineNumber || elem instanceof LabelTarget) {
 				continue;
@@ -422,21 +429,29 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 				continue;
 			}
 			if (elem instanceof InvokeInstruction inv) {
-				String owner = inv.owner().asInternalName();
-				if (isFrameworkGuardOrLoggerOwner(owner)) {
+				if (isFrameworkGuardOrLoggerOwner(inv.owner().asInternalName())) {
 					continue;
 				}
-				hasInvoke = true;
+				return false;
 			}
-			if (elem instanceof BranchInstruction) {
-				hasBranch = true;
+			if (elem instanceof FieldInstruction fi
+					&& (fi.opcode() == Opcode.GETFIELD || fi.opcode() == Opcode.GETSTATIC)) {
+				fieldReadCount++;
+				continue;
 			}
-			if (elem instanceof FieldInstruction fi && fi.opcode() == Opcode.PUTFIELD) {
-				hasPutField = true;
+			if (elem instanceof ReturnInstruction ri && ri.opcode() != Opcode.RETURN) {
+				returnCount++;
+				continue;
 			}
-			realInstCount++;
+			if (elem instanceof LoadInstruction li && li.typeKind() == TypeKind.REFERENCE && li.slot() == 0) {
+				continue;
+			}
+			if (elem instanceof StackInstruction si && si.opcode() == Opcode.DUP) {
+				continue;
+			}
+			return false;
 		}
-		return !hasInvoke && !hasBranch && !hasPutField && realInstCount <= 4;
+		return fieldReadCount == 1 && returnCount == 1;
 	}
 
 	/**
@@ -1079,8 +1094,10 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 			case DDIV -> Opcode.DMUL;
 			case IAND -> Opcode.IOR;
 			case IOR -> Opcode.IAND;
+			case IXOR -> Opcode.IAND;
 			case LAND -> Opcode.LOR;
 			case LOR -> Opcode.LAND;
+			case LXOR -> Opcode.LAND;
 			case ISHL -> Opcode.ISHR;
 			case ISHR -> Opcode.ISHL;
 			case IUSHR -> Opcode.ISHL;

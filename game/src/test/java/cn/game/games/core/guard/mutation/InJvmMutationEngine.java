@@ -327,10 +327,14 @@ public final class InJvmMutationEngine {
 	}
 
 	/**
-	 * 仅检查主异常 {@code cause} 链是否因看门狗超时或看门狗中断失败，避免将主断言失败后 teardown 超时误判为 {@code TIMED_OUT}。
+	 * 检查主异常 {@code cause} 链是否因看门狗超时或看门狗中断失败；
+	 * 同时处理被测代码捕获 {@link InterruptedException}/{@link MutationTimeoutError} 后重新包装并丢失 {@code cause} 的场景：
+	 * 当看门狗已真实超时且主异常并非业务断言/架构守卫失败时，统一归类为 {@code TIMED_OUT}（防止逃逸 {@code maxTimedOutRatio} 门禁）；
+	 * 若主异常链中明确存在 {@link AssertionError} 或 {@link ArchitectureInvariantError}，则保留为 {@code KILLED}（避免 teardown 超时误降级）。
 	 */
 	private static boolean isPrimaryCauseTimeout(Throwable root, boolean watchdogTimedOut) {
 		Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+		boolean hasAssertionOrArchFailure = false;
 		for (Throwable cur = root; cur != null && visited.add(cur); cur = cur.getCause()) {
 			if (cur instanceof MutationTimeoutError) {
 				return true;
@@ -338,8 +342,11 @@ public final class InJvmMutationEngine {
 			if (watchdogTimedOut && cur instanceof InterruptedException) {
 				return true;
 			}
+			if (cur instanceof AssertionError || cur instanceof ArchitectureInvariantError) {
+				hasAssertionOrArchFailure = true;
+			}
 		}
-		return false;
+		return watchdogTimedOut && !hasAssertionOrArchFailure;
 	}
 
 	private static String summarizeThrowable(Throwable t) {

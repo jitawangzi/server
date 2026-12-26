@@ -5,14 +5,16 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
-import java.util.IdentityHashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Queue;
 import java.util.Set;
 
 import org.junit.jupiter.api.AfterAll;
@@ -32,10 +34,12 @@ import cn.game.games.net.game.gm.acceptance.ModuleAcceptanceReport;
  * <p>
  * 行为契约：
  * <ul>
- *   <li>支持标准无参 {@code @Test} 及完整生命周期（{@code @BeforeAll}/{@code @BeforeEach}/{@code @AfterEach}/{@code @AfterAll}）；</li>
+ *   <li>支持标准非 private 无参 {@code @Test} 及完整生命周期（{@code @BeforeAll}/{@code @BeforeEach}/{@code @AfterEach}/{@code @AfterAll}）；</li>
  *   <li>按方法签名去重继承重写方法（保留最派生实现），避免父子类同名方法双跑；</li>
- *   <li>遇到 {@code @ParameterizedTest}/{@code @RepeatedTest}/{@code @TestFactory}/{@code @Nested} 或带参 {@code @Test} 时快速失败报错，绝不静默丢弃用例；</li>
- *   <li>识别 {@code org.opentest4j.TestAbortedException} 记为跳过而非杀死变异；{@code @AfterAll} 抛出异常时在无主失败场景下显式返回失败，不静默吞没。</li>
+ *   <li>遇到 {@code @ParameterizedTest}/{@code @RepeatedTest}/{@code @TestFactory}/{@code @Nested}（含父类与深层嵌套）、
+ *       接口默认 {@code @Test}/生命周期方法、带参 {@code @Test}/生命周期方法或 {@code private} 测试/生命周期方法时立即快速失败，绝不静默丢弃用例；</li>
+ *   <li>在多类、方法过滤或 {@link #composite(List)} 场景下，任一非禁用测试类无匹配方法或任一子探针执行 0 用例时立即报错，防止被其他探针掩盖；</li>
+ *   <li>仅将顶层直接抛出的 {@code TestAbortedException} 记为跳过（不误判业务异常链内嵌套）；{@code @AfterAll} 抛出异常时在无主失败场景下显式返回失败。</li>
  * </ul>
  * </p>
  */
@@ -162,7 +166,7 @@ public final class JUnit5ProbeRunner {
 	}
 
 	/**
-	 * 将多个验证探针串联为首败短路复合探针。
+	 * 将多个验证探针串联为首败短路复合探针；任一子探针静默返回 0 执行用例时立即 Fail-Fast，防止被其他子探针掩盖。
 	 *
 	 * @param probes 子探针列表
 	 * @return 复合验证探针
@@ -191,6 +195,10 @@ public final class JUnit5ProbeRunner {
 					if (!res.passed()) {
 						return ProbeExecutionResult.failure(totalRan, res.failingCaseName(), res.failureThrowable());
 					}
+					if (res.executedCases() <= 0) {
+						throw new IllegalStateException(
+								"EMPTY_SUB_PROBE_EXECUTED: 复合探针中的子探针 " + probe.getProbeName() + " 实际执行用例数为 0，拒绝被其他探针掩盖");
+					}
 				}
 				return ProbeExecutionResult.success(totalRan);
 			}
@@ -208,7 +216,9 @@ public final class JUnit5ProbeRunner {
 		List<Method> afterAllMethods = collectAnnotatedMethods(testClass, AfterAll.class, false);
 
 		if (testMethods.isEmpty()) {
-			return VerificationProbe.ProbeExecutionResult.success(0);
+			throw new IllegalStateException(
+					"NO_MATCHING_TEST_METHODS: 测试类 " + testClass.getName()
+							+ " 未匹配到任何可执行无参 @Test 方法 filter=" + methodFilter);
 		}
 
 		Object sharedInstance = null;
@@ -296,10 +306,50 @@ public final class JUnit5ProbeRunner {
 	}
 
 	/**
-	 * 对当前轻量执行器未覆盖的高级 JUnit 5 语法（参数化、重复测试、动态工厂、嵌套类与带参 @Test）快速报错，防止静默丢弃用例。
+	 * 递归检查整个继承链（含父类、深层嵌套类与全部实现接口）上不支持的 JUnit 5 语法、带参测试/生命周期方法与 private 测试/生命周期方法，
+	 * 遇不支持特性立即 Fail-Fast 报错，杜绝静默丢弃用例或与标准 JUnit 5 语义不一致。
 	 */
 	private static void rejectUnsupportedJUnitConstructs(Class<?> testClass) {
-		for (Class<?> nested : testClass.getDeclaredClasses()) {
+		Set<Class<?>> visitedNested = new HashSet<>();
+		Set<Class<?>> visitedInterfaces = new HashSet<>();
+		Queue<Class<?>> interfaceQueue = new ArrayDeque<>();
+
+		for (Class<?> c = testClass; c != null && c != Object.class; c = c.getSuperclass()) {
+			rejectNestedClassesRecursively(c, visitedNested);
+			for (Class<?> iface : c.getInterfaces()) {
+				if (visitedInterfaces.add(iface)) {
+					interfaceQueue.add(iface);
+				}
+			}
+			for (Method m : c.getDeclaredMethods()) {
+				if (m.isBridge() || m.isSynthetic() || m.isAnnotationPresent(Disabled.class)) {
+					continue;
+				}
+				checkUnsupportedMethodConstructs(c, m, false);
+			}
+		}
+
+		while (!interfaceQueue.isEmpty()) {
+			Class<?> iface = interfaceQueue.poll();
+			for (Class<?> superIface : iface.getInterfaces()) {
+				if (visitedInterfaces.add(superIface)) {
+					interfaceQueue.add(superIface);
+				}
+			}
+			for (Method m : iface.getDeclaredMethods()) {
+				if (m.isBridge() || m.isSynthetic() || m.isAnnotationPresent(Disabled.class)) {
+					continue;
+				}
+				checkUnsupportedMethodConstructs(iface, m, true);
+			}
+		}
+	}
+
+	private static void rejectNestedClassesRecursively(Class<?> owner, Set<Class<?>> visited) {
+		for (Class<?> nested : owner.getDeclaredClasses()) {
+			if (!visited.add(nested)) {
+				continue;
+			}
 			for (Annotation ann : nested.getAnnotations()) {
 				if (UNSUPPORTED_JUNIT_ANNOTATIONS.contains(ann.annotationType().getName())) {
 					throw new UnsupportedOperationException(
@@ -307,38 +357,50 @@ public final class JUnit5ProbeRunner {
 									+ nested.getName() + "，请拆分为独立顶层无参 @Test 测试类");
 				}
 			}
-		}
-		for (Class<?> c = testClass; c != null && c != Object.class; c = c.getSuperclass()) {
-			for (Method m : c.getDeclaredMethods()) {
-				if (m.isAnnotationPresent(Disabled.class)) {
-					continue;
-				}
-				for (Annotation ann : m.getAnnotations()) {
-					String annName = ann.annotationType().getName();
-					if (UNSUPPORTED_JUNIT_ANNOTATIONS.contains(annName)) {
-						throw new UnsupportedOperationException(
-								"UNSUPPORTED_JUNIT5_CONSTRUCT: JUnit5ProbeRunner 暂不支持 @"
-										+ ann.annotationType().getSimpleName() + " 方法 "
-										+ c.getSimpleName() + "#" + m.getName() + "，请改写为无参 @Test 方法");
-					}
-				}
-				if (m.isAnnotationPresent(Test.class) && m.getParameterCount() > 0) {
-					throw new UnsupportedOperationException(
-							"UNSUPPORTED_JUNIT5_CONSTRUCT: JUnit5ProbeRunner 暂不支持带参数注入的 @Test 方法 "
-									+ c.getSimpleName() + "#" + m.getName());
-				}
-			}
+			rejectNestedClassesRecursively(nested, visited);
 		}
 	}
 
-	private static boolean isTestAbortedException(Throwable t) {
-		Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
-		for (Throwable cur = t; cur != null && visited.add(cur); cur = cur.getCause()) {
-			if (ABORTED_EXCEPTION_NAMES.contains(cur.getClass().getName())) {
-				return true;
+	private static void checkUnsupportedMethodConstructs(Class<?> owner, Method m, boolean fromInterface) {
+		for (Annotation ann : m.getAnnotations()) {
+			String annName = ann.annotationType().getName();
+			if (UNSUPPORTED_JUNIT_ANNOTATIONS.contains(annName)) {
+				throw new UnsupportedOperationException(
+						"UNSUPPORTED_JUNIT5_CONSTRUCT: JUnit5ProbeRunner 暂不支持 @"
+								+ ann.annotationType().getSimpleName() + " 方法 "
+								+ owner.getSimpleName() + "#" + m.getName() + "，请改写为无参 @Test 方法");
 			}
 		}
-		return false;
+		boolean isTestOrLifecycle = m.isAnnotationPresent(Test.class)
+				|| m.isAnnotationPresent(BeforeAll.class)
+				|| m.isAnnotationPresent(BeforeEach.class)
+				|| m.isAnnotationPresent(AfterEach.class)
+				|| m.isAnnotationPresent(AfterAll.class);
+		if (!isTestOrLifecycle) {
+			return;
+		}
+		if (fromInterface) {
+			throw new UnsupportedOperationException(
+					"UNSUPPORTED_JUNIT5_CONSTRUCT: JUnit5ProbeRunner 暂不支持接口默认/静态测试或生命周期方法 "
+							+ owner.getSimpleName() + "#" + m.getName() + "，请声明在测试类继承链中");
+		}
+		if (Modifier.isPrivate(m.getModifiers())) {
+			throw new UnsupportedOperationException(
+					"UNSUPPORTED_JUNIT5_CONSTRUCT: 标准 JUnit 5 会忽略 private 测试或生命周期方法 "
+							+ owner.getSimpleName() + "#" + m.getName() + "，请改为 package-private 或 public");
+		}
+		if (m.getParameterCount() > 0) {
+			throw new UnsupportedOperationException(
+					"UNSUPPORTED_JUNIT5_CONSTRUCT: JUnit5ProbeRunner 暂不支持带参数注入的测试/生命周期方法 "
+							+ owner.getSimpleName() + "#" + m.getName());
+		}
+	}
+
+	/**
+	 * 仅识别顶层直接抛出的假设中止异常（与标准 JUnit 5 行为一致，避免业务异常包装了中止异常后被误跳过）。
+	 */
+	private static boolean isTestAbortedException(Throwable t) {
+		return t != null && ABORTED_EXCEPTION_NAMES.contains(t.getClass().getName());
 	}
 
 	private static boolean isPerClassLifecycle(Class<?> testClass) {
