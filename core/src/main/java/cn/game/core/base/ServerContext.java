@@ -3,6 +3,7 @@ package cn.game.core.base;
 import java.io.IOException;
 import java.lang.management.ManagementFactory;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -64,9 +65,14 @@ public class ServerContext {
 
 	private static final ServerContext instance = new ServerContext();
 	public static final String SERVER_RUN_MODE = "server.run.mode";
+	/** POSIX 兼容的运行模式环境变量名（优先级高于旧键 {@link #SERVER_RUN_MODE}） */
+	public static final String ENV_SERVER_RUN_MODE = "SERVER_RUN_MODE";
 	private static final String LEADER_PATH = "/server/leader/";
 	private boolean pressureDev = Boolean.getBoolean("pressureDev");
-	private RunMode runMode = RunMode.PRODUCTION;
+	/** 当前服务运行模式，未显式初始化前默认处于最安全的生产模式 */
+	private volatile RunMode runMode = RunMode.PRODUCTION;
+	/** 标记是否已从系统属性或环境变量完成过运行模式懒初始化 */
+	private volatile boolean runModeInitialized;
 	private RLock lock;
 	private String serverId;
 	private ServerType serverType = ServerType.Game; // 默认是游戏服务器类型;
@@ -168,19 +174,55 @@ public class ServerContext {
 		checkServerId(serverId);
 	}
 
+	private volatile RuntimeException runModeInitError;
+
 	public RunMode getRunMode() {
+		if (!runModeInitialized) {
+			synchronized (this) {
+				if (!runModeInitialized) {
+					initRunModeFromEnvironment();
+				}
+			}
+		}
+		RuntimeException initError = runModeInitError;
+		if (initError != null) {
+			throw initError;
+		}
 		return runMode;
 	}
 
 	public void setRunMode() {
-		String mode = System.getProperty(SERVER_RUN_MODE);
-		if (mode == null) {
-			mode = System.getenv(SERVER_RUN_MODE);
+		synchronized (this) {
+			initRunModeFromEnvironment();
 		}
-		if (mode != null) {
-			this.runMode = RunMode.valueOf(mode.toUpperCase());
-		}
+	}
 
+	private void initRunModeFromEnvironment() {
+		String mode = System.getProperty(SERVER_RUN_MODE);
+		if (mode == null || mode.trim().isBlank()) {
+			String envMode = System.getenv(ENV_SERVER_RUN_MODE);
+			if (envMode != null && !envMode.trim().isBlank()) {
+				mode = envMode;
+			}
+		}
+		if (mode == null || mode.trim().isBlank()) {
+			String legacyEnvMode = System.getenv(SERVER_RUN_MODE);
+			if (legacyEnvMode != null && !legacyEnvMode.trim().isBlank()) {
+				mode = legacyEnvMode;
+			}
+		}
+		// 跳过空白字符串以防误抛 IllegalArgumentException；未配置时维持既有运行模式（启动默认 PRODUCTION）
+		try {
+			if (mode != null && !mode.trim().isBlank()) {
+				this.runMode = RunMode.valueOf(mode.trim().toUpperCase(Locale.ROOT));
+			}
+			this.runModeInitError = null;
+			this.runModeInitialized = true;
+		} catch (IllegalArgumentException e) {
+			this.runModeInitError = e;
+			this.runModeInitialized = true;
+			throw e;
+		}
 	}
 
 	public boolean isPressureDev() {
@@ -341,7 +383,10 @@ public class ServerContext {
 			String pid = runtimeName.split("@")[0];
 			attacher.attachAndLoad(pid, agentPath);
 			if (!HotUpdateInstrumentationBridge.syncAfterDynamicAttach()) {
-				HotUpdateRuntimeState.markAgentmainActive(HotUpdateInstrumentationBridge.PRIMARY_AGENT_CLASS, System.currentTimeMillis());
+				String err = "Dynamic attach finished but Instrumentation probe returned absent";
+				HotUpdateRuntimeState.markAttachFailed(err);
+				log.warn("受控动态 Attach 后未能探测到有效 Instrumentation，已标记为 ATTACH_FAILED, pid={}", pid);
+				return HotUpdateRuntimeState.getStatus();
 			}
 			logger().info("受控动态 Attach 热更新代理成功, pid={}, mode={}, agent={}",
 					pid, HotUpdateRuntimeState.getAttachMode(), HotUpdateRuntimeState.getAgentClassName());

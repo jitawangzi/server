@@ -189,7 +189,10 @@ public class ProtocolSimulationService {
 			Map<String, Object> beforeSnapshot = null;
 			TraceBuilder traceBuilder = null;
 			ProtocolCaptureSession captureSession = null;
+			ProtocolCaptureSession prevCapture = null;
+			boolean capturePushed = false;
 			Throwable executionException = null;
+			cn.game.core.guard.ArchitectureInvariantError invariantError = null;
 			int finalErrorCode = 0;
 			List<String> warnings = new ArrayList<>();
 
@@ -207,45 +210,78 @@ public class ProtocolSimulationService {
 			}
 
 			try {
-				// (1) 采集前置快照
+				// 采集前置快照
 				if (req.isWithDiff()) {
 					try {
 						beforeSnapshot = explicitInspectService.captureModulesSnapshot(player, req.getDiffModules());
 					} catch (Throwable t) {
-						log.warn("模拟发包前置Diff快照采集异常 playerId={}", playerId, t);
-						warnings.add("前置Diff快照采集异常: " + t.getMessage());
+						cn.game.core.guard.ArchitectureInvariantError found = cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
+						if (found != null) {
+							log.error("模拟发包前置Diff快照触发架构不变量违背 playerId={} msg={} code={}",
+									playerId, finalMsgName, found.getInvariantCode(), found);
+							// 仅保存首个根因不变量错误，避免后续步骤覆盖真实源头
+							if (invariantError == null) {
+								invariantError = found;
+							}
+						} else {
+							log.warn("模拟发包前置Diff快照采集异常 playerId={}", playerId, t);
+							warnings.add("前置Diff快照采集异常: " + t.getMessage());
+						}
 					}
 				}
 
-				// (2) 开启隔离 Trace
-				if (req.isWithTrace()) {
+				// 开启隔离 Trace
+				if (invariantError == null && req.isWithTrace()) {
 					try {
 						traceBuilder = RequestTraceService.getInstance().beginForcedTrace(playerId, finalMsgId, finalMsgName, req.getSeq());
 					} catch (Throwable t) {
-						log.warn("开启强制Trace录制异常 playerId={}", playerId, t);
-						warnings.add("开启强制Trace失败: " + t.getMessage());
+						cn.game.core.guard.ArchitectureInvariantError found = cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
+						if (found != null) {
+							log.error("开启强制Trace触发架构不变量违背 playerId={} msg={} code={}",
+									playerId, finalMsgName, found.getInvariantCode(), found);
+							invariantError = found;
+							executionException = invariantError;
+							finalErrorCode = ErrorMsgEnum.unknown.getId();
+						} else {
+							log.warn("开启强制Trace录制异常 playerId={}", playerId, t);
+							warnings.add("开启强制Trace失败: " + t.getMessage());
+						}
 					}
 				}
 
-				// (3) 挂载 ThreadLocal 捕获探针
-				captureSession = new ProtocolCaptureSession(playerId, finalClient, req.isMirrorToRealClient());
-				GameClient.beginThreadLocalCapture(captureSession);
-
-				// (4) 构造正式协议对象并经由 Dispatcher 分发
-				IProtocol<?> protocolObj = new ProtobufProtocol(finalMsgId, finalReqMessage, req.getSeq());
-				Dispatcher dispatcher = this.explicitDispatcher != null ? this.explicitDispatcher : new DispatcherImpl();
-				dispatcher.dispatch(finalClient, protocolObj);
+				// 仅在前置快照未违背架构不变量时继续进入真实协议分发
+				if (invariantError == null) {
+					captureSession = new ProtocolCaptureSession(playerId, finalClient, req.isMirrorToRealClient());
+					prevCapture = GameClient.pushThreadLocalCapture(captureSession);
+					capturePushed = true;
+					IProtocol<?> protocolObj = new ProtobufProtocol(finalMsgId, finalReqMessage, req.getSeq());
+					Dispatcher dispatcher = this.explicitDispatcher != null ? this.explicitDispatcher : new DispatcherImpl();
+					dispatcher.dispatch(finalClient, protocolObj);
+				}
 
 			} catch (LogicException le) {
 				executionException = le;
 				finalErrorCode = le.getErrorCode();
 			} catch (Throwable t) {
-				executionException = t;
-				finalErrorCode = ErrorMsgEnum.unknown.getId();
-				log.warn("协议模拟业务执行抛出异常 playerId={} msg={}", playerId, finalMsgName, t);
+				cn.game.core.guard.ArchitectureInvariantError found = cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
+				if (found != null) {
+					log.error("协议模拟业务执行触发架构不变量违背 playerId={} msg={} code={}",
+							playerId, finalMsgName, found.getInvariantCode(), found);
+					if (invariantError == null) {
+						invariantError = found;
+					}
+					executionException = invariantError;
+					finalErrorCode = ErrorMsgEnum.unknown.getId();
+				} else {
+					executionException = t;
+					finalErrorCode = ErrorMsgEnum.unknown.getId();
+					log.warn("协议模拟业务执行抛出异常 playerId={} msg={}", playerId, finalMsgName, t);
+				}
 			} finally {
-				// 严格无条件清理探针与 Trace 上下文 (EX-06, INV-CAPTURE-HOOK-CLEANUP)
-				GameClient.endThreadLocalCapture();
+				// 严格无条件清理/还原探针与 Trace 上下文（支持嵌套协议模拟不清空外层捕获会话）
+				if (capturePushed) {
+					GameClient.popThreadLocalCapture(prevCapture);
+				}
 				if (isSandboxPlayer && !prevSandboxMuted) {
 					cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.setSandboxThreadMuted(false);
 				}
@@ -255,7 +291,18 @@ public class ProtocolSimulationService {
 					try {
 						traceRecord = RequestTraceService.getInstance().endForcedTrace(traceBuilder, finalErrorCode);
 					} catch (Throwable t) {
-						log.warn("结束强制Trace清理异常 playerId={}", playerId, t);
+						cn.game.core.guard.ArchitectureInvariantError found = cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
+						if (found != null) {
+							log.error("结束强制Trace触发架构不变量违背 playerId={} msg={} code={}",
+									playerId, finalMsgName, found.getInvariantCode(), found);
+							if (invariantError == null) {
+								invariantError = found;
+							} else if (invariantError != found) {
+								invariantError.addSuppressed(found);
+							}
+						} else {
+							log.warn("结束强制Trace清理异常 playerId={}", playerId, t);
+						}
 					}
 				}
 
@@ -266,25 +313,58 @@ public class ProtocolSimulationService {
 						Map<String, Object> afterSnapshot = explicitInspectService.captureModulesSnapshot(player, req.getDiffModules());
 						diffList = GmStateDiffUtil.computeNestedDiff(beforeSnapshot, afterSnapshot);
 					} catch (Throwable t) {
-						log.warn("模拟发包后置Diff快照比对异常 playerId={}", playerId, t);
-						warnings.add("后置Diff快照比对异常: " + t.getMessage());
+						cn.game.core.guard.ArchitectureInvariantError found = cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
+						if (found != null) {
+							log.error("模拟发包后置Diff快照触发架构不变量违背 playerId={} msg={} code={}",
+									playerId, finalMsgName, found.getInvariantCode(), found);
+							if (invariantError == null) {
+								invariantError = found;
+							} else if (invariantError != found) {
+								invariantError.addSuppressed(found);
+							}
+						} else {
+							log.warn("模拟发包后置Diff快照比对异常 playerId={}", playerId, t);
+							warnings.add("后置Diff快照比对异常: " + t.getMessage());
+						}
 					}
 				}
 
-				// 整理捕获包结果
-				Map<String, Object> outcome = assembleOutcome(playerId, finalMsgId, finalMsgName, req.getSeq(),
-						finalReqMessage, captureSession, finalErrorCode, executionException, traceRecord, diffList, warnings, elapsedMs(invokeStartNs));
-				future.complete(outcome);
+				// 命中不变量错误时通过 completeExceptionally 立即唤醒等待方并跳过常规成功回包组装
+				if (invariantError != null) {
+					future.completeExceptionally(invariantError);
+				} else {
+					try {
+						Map<String, Object> outcome = assembleOutcome(playerId, finalMsgId, finalMsgName, req.getSeq(),
+								finalReqMessage, captureSession, finalErrorCode, executionException, traceRecord, diffList, warnings, elapsedMs(invokeStartNs));
+						future.complete(outcome);
+					} catch (Throwable assembleErr) {
+						log.error("模拟发包结果组装异常 playerId={} msg={}", playerId, finalMsgName, assembleErr);
+						future.completeExceptionally(assembleErr);
+					}
+				}
 			}
 		});
 
 		try {
 			return future.get(timeoutMs, TimeUnit.MILLISECONDS);
+		} catch (java.util.concurrent.ExecutionException ee) {
+			cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(ee);
+			if (invariant != null) {
+				log.error("协议模拟异步执行解包到架构不变量违背，原样重抛 playerId={} msgId={} code={}",
+						playerId, HexUtil.toHexString(msgId), invariant.getInvariantCode(), invariant);
+				throw invariant;
+			}
+			log.warn("协议模拟异步执行异常 playerId={}", playerId, ee);
+			return failResult(playerId, msgId, msgName, req.getSeq(),
+					ErrorMsgEnum.unknown.getId(), "执行异常: " + ee.getMessage(), requestMessage, elapsedMs(startNs));
 		} catch (TimeoutException te) {
 			log.warn("协议模拟等待邮箱执行超时 playerId={} msgId={}", playerId, HexUtil.toHexString(msgId));
 			return failResult(playerId, msgId, msgName, req.getSeq(),
 					ErrorMsgEnum.unknown.getId(), "协议在玩家邮箱内执行超时 (" + timeoutMs + "ms)", requestMessage, elapsedMs(startNs));
 		} catch (Exception e) {
+			if (e instanceof InterruptedException) {
+				Thread.currentThread().interrupt();
+			}
 			log.warn("协议模拟等待执行中断或异常 playerId={}", playerId, e);
 			return failResult(playerId, msgId, msgName, req.getSeq(),
 					ErrorMsgEnum.unknown.getId(), "执行中断: " + e.getMessage(), requestMessage, elapsedMs(startNs));
@@ -335,6 +415,8 @@ public class ProtocolSimulationService {
 		@SuppressWarnings("unchecked")
 		Map<String, Object>[] attemptResults = new Map[n];
 		AtomicInteger baseSeq = new AtomicInteger(Math.max(1, baseReq.getSeq()));
+		java.util.concurrent.atomic.AtomicReference<cn.game.core.guard.ArchitectureInvariantError> firstInvariantError =
+				new java.util.concurrent.atomic.AtomicReference<>();
 
 		for (int i = 0; i < n; i++) {
 			final int index = i;
@@ -354,7 +436,22 @@ public class ProtocolSimulationService {
 					cloned.setTimeoutMs(baseReq.getTimeoutMs());
 					attemptResults[index] = invoke(cloned);
 				} catch (Throwable t) {
-					log.warn("并发协议测试工作线程异常 idx={} playerId={}", index, playerId, t);
+					if (t instanceof InterruptedException) {
+						Thread.currentThread().interrupt();
+					}
+					cn.game.core.guard.ArchitectureInvariantError found = cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
+					if (found != null) {
+						if (!firstInvariantError.compareAndSet(null, found)) {
+							cn.game.core.guard.ArchitectureInvariantError first = firstInvariantError.get();
+							if (first != null && first != found) {
+								first.addSuppressed(found);
+							}
+						}
+						log.error("并发协议测试工作线程捕获架构不变量违背 idx={} playerId={} code={}",
+								index, playerId, found.getInvariantCode(), found);
+					} else {
+						log.warn("并发协议测试工作线程异常 idx={} playerId={}", index, playerId, t);
+					}
 					attemptResults[index] = failResult(playerId, baseReq.resolveMsgId(), baseReq.getMsgName(), index + 1,
 							ErrorMsgEnum.unknown.getId(), "并发执行异常: " + t.getMessage(), null, 0L);
 				} finally {
@@ -363,14 +460,28 @@ public class ProtocolSimulationService {
 			});
 		}
 
+		boolean completed = false;
+		boolean interrupted = false;
 		try {
 			readyLatch.await(3, TimeUnit.SECONDS);
 			startLatch.countDown();
 			long waitMs = Math.max(10000L, (long) Math.max(500, baseReq.getTimeoutMs()) * 2L);
-			doneLatch.await(waitMs, TimeUnit.MILLISECONDS);
+			completed = doneLatch.await(waitMs, TimeUnit.MILLISECONDS);
+			if (!completed) {
+				log.warn("并发协议连发测试等待超时 playerId={} waitMs={} remaining={}",
+						playerId, waitMs, doneLatch.getCount());
+			}
 		} catch (InterruptedException ie) {
+			interrupted = true;
 			Thread.currentThread().interrupt();
 			log.warn("等待并发协议连发测试完成被中断 playerId={}", playerId, ie);
+		}
+
+		cn.game.core.guard.ArchitectureInvariantError concurrentInvariant = firstInvariantError.get();
+		if (concurrentInvariant != null) {
+			log.error("并发协议连发测试存在架构不变量违背，原样重抛 playerId={} code={}",
+					playerId, concurrentInvariant.getInvariantCode(), concurrentInvariant);
+			throw concurrentInvariant;
 		}
 
 		Map<String, Object> afterState = captureSnapshotSafe(player, monitorModules);
@@ -420,13 +531,21 @@ public class ProtocolSimulationService {
 			attempts.add(attemptSummary);
 		}
 
+		boolean timedOut = !completed && !interrupted;
 		List<String> warnings = new ArrayList<>();
+		if (timedOut) {
+			warnings.add("并发任务未全部在超时窗口内结束，剩余未完成数: " + doneLatch.getCount());
+		} else if (interrupted) {
+			warnings.add("等待并发任务完成期间线程被中断");
+		}
 		if (successCount > 1) {
 			warnings.add("并发 " + n + " 次请求中有 " + successCount + " 次返回成功；若目标接口属于限购/领奖/消耗类一次性操作，请排查并发锁或幂等防刷机制");
 		}
 
 		Map<String, Object> summary = new LinkedHashMap<>();
-		summary.put("ok", true);
+		summary.put("ok", completed && !interrupted);
+		summary.put("timedOut", timedOut);
+		summary.put("interrupted", interrupted);
 		summary.put("playerId", playerId);
 		summary.put("msgId", resolvedMsgId);
 		summary.put("msgIdHex", HexUtil.toHexString(resolvedMsgId));
@@ -458,6 +577,12 @@ public class ProtocolSimulationService {
 				}
 			}
 		} catch (Throwable t) {
+			cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
+			if (invariant != null) {
+				log.error("并发测试采集快照触发架构不变量违背，原样重抛 playerId={} code={}",
+						player.getPlayerId(), invariant.getInvariantCode(), invariant);
+				throw invariant;
+			}
 			log.warn("并发测试采集玩家模块快照异常 playerId={}", player.getPlayerId(), t);
 		}
 		return Collections.emptyMap();

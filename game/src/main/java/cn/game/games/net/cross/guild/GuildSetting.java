@@ -70,7 +70,9 @@ public class GuildSetting implements GuildConstants.GuildEventHandler {
      * @return 是否成功
      */
     public boolean changeGuildName(Guild guildInfo, String newName, String operatorName) {
-        if (RedisUtil.getRedis() != null) {
+        boolean isSandboxGuild = cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxGuildId(guildInfo.getId())
+                || cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted();
+        if (!isSandboxGuild && RedisUtil.getRedis() != null) {
             boolean trySet = RedisUtil.trySet(GuildHelper.getNameKey(newName), newName); 
             if (!trySet) {
                 // 名称修改失败,已经存在了
@@ -79,7 +81,9 @@ public class GuildSetting implements GuildConstants.GuildEventHandler {
         }
 
         // 删除旧的公会名称id映射
-        guildInfo.delGuildNameIdRedisData();
+        if (!isSandboxGuild) {
+            guildInfo.delGuildNameIdRedisData();
+        }
         guildInfo.getData().setName(newName);
         // 名称修改：玩家昵称修改公会名称为公会昵称
         guildInfo.handleEvent(GuildConstants.GuildEvenType.CHANGE_ZONG_MEN_NAME, operatorName, newName);

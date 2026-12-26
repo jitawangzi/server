@@ -30,6 +30,15 @@ public class CostProvisioner {
         if (player == null || cost == null || cost.length < 2) {
             return;
         }
+        Long cur = cn.game.core.guard.MailboxExecutionScope.currentEntityId();
+        if (cur == null || cur.longValue() != player.getPlayerId()) {
+            cn.game.core.guard.MailboxExecutionScope.runWithEntity(player.getPlayerId(), () -> provisionCostArrayInternal(player, cost, multiplier));
+            return;
+        }
+        provisionCostArrayInternal(player, cost, multiplier);
+    }
+
+    private static void provisionCostArrayInternal(Player player, int[] cost, int multiplier) {
         int effectiveMultiplier = Math.max(1, multiplier);
         for (int i = 0; i + 1 < cost.length; i += 2) {
             int resourceId = cost[i];
@@ -38,6 +47,12 @@ public class CostProvisioner {
                 try {
                     PlayerHelper.addResources(player, resourceId, (int) Math.min(Integer.MAX_VALUE, (long) amount * effectiveMultiplier), OpType.GM, false);
                 } catch (Throwable t) {
+                    cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
+                    if (invariant != null) {
+                        log.error("造数补齐资源触发架构不变量违背 playerId={} id={} code={}",
+                                player.getPlayerId(), resourceId, invariant.getInvariantCode(), invariant);
+                        throw invariant;
+                    }
                     log.warn("补齐资源消耗异常: playerId={} id={} count={}", player.getPlayerId(), resourceId, amount, t);
                     throw new AcceptanceFixtureException("造数补齐资源失败: resourceId=" + resourceId + " count=" + amount, t, true);
                 }
@@ -72,6 +87,16 @@ public class CostProvisioner {
         if (player == null || purchaseParameter == null || purchaseParameter.length == 0 || purchaseParameter[0] == 0) {
             return;
         }
+        Long cur = cn.game.core.guard.MailboxExecutionScope.currentEntityId();
+        if (cur == null || cur.longValue() != player.getPlayerId()) {
+            cn.game.core.guard.MailboxExecutionScope.runWithEntity(player.getPlayerId(),
+                    () -> provisionShopPaymentInternal(player, purchaseParameter, count));
+            return;
+        }
+        provisionShopPaymentInternal(player, purchaseParameter, count);
+    }
+
+    private static void provisionShopPaymentInternal(Player player, int[] purchaseParameter, int count) {
         int effectiveCount = Math.max(1, count);
         int costType = purchaseParameter[0];
 
@@ -92,6 +117,12 @@ public class CostProvisioner {
                 // 广告类型支付无需额外补货币
             }
         } catch (Throwable t) {
+            cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
+            if (invariant != null) {
+                log.error("商店支付造数触发架构不变量违背 playerId={} costType={} code={}",
+                        player.getPlayerId(), costType, invariant.getInvariantCode(), invariant);
+                throw invariant;
+            }
             log.warn("商店支付造数失败: playerId={} costType={}", player.getPlayerId(), costType, t);
             throw new AcceptanceFixtureException("商店支付造数失败: costType=" + costType, t, true);
         }

@@ -225,17 +225,19 @@ public class ModuleAcceptancePlatformTest {
         Assertions.assertNotNull(sandboxPlayer);
 
         try {
-            // 1. 验证 CostProvisioner 代金券预充与 RMB 直购同步完成
+            cn.game.core.guard.MailboxExecutionScope.runWithEntity(sandboxPlayerId, () -> {
+            // 验证 CostProvisioner 代金券预充与 RMB 直购同步完成
             int[] rmbCost = new int[]{2, 68, 1001};
             CostProvisioner.provisionShopPayment(sandboxPlayer, rmbCost, 1);
             Future<Boolean> payFuture = sandboxPlayer.pay(PayType.ShopItem, 1, rmbCost);
             Assertions.assertTrue(payFuture.isComplete(), "代金券充值后 RMB 直购必须同步完成");
             Assertions.assertEquals(Boolean.TRUE, payFuture.result(), "代金券抵扣应返回成功");
 
-            // 2. 验证 ConditionSatisfier 全功能解锁与虚拟公会设置
+            // 验证 ConditionSatisfier 全功能解锁与虚拟公会设置
             ConditionSatisfier.satisfyAllFunctionsAndBaseLevel(sandboxPlayer, 80, 10, 1005);
             ConditionSatisfier.setSandboxGuildContext(sandboxPlayer, 99L);
             Assertions.assertEquals(99L, sandboxPlayer.getGuildId(), "虚拟公会上下文设置失败");
+            });
 
             // 3. 验证微环中的四态精准归因
             List<String> declaredBranches = List.of("BRANCH_A", "BRANCH_B", "BRANCH_C", "BRANCH_D", "BRANCH_E");
@@ -378,9 +380,13 @@ public class ModuleAcceptancePlatformTest {
             @Override public void runMatrixScan(AcceptanceContext context) {}
         };
         engine.registerSuite(dummySuite);
-        ModuleAcceptanceReport dummyReport = engine.runSuite(0x7e, AcceptanceRunMode.CONTRACT, null, 10);
-        Assertions.assertTrue(dummyReport.getWarnings().stream().anyMatch(w -> w.contains("UNCOVERED_BRANCH:BRANCH_UNCOVERED")),
-                "未覆盖分支必须生成 UNCOVERED_BRANCH 告警");
+        try {
+            ModuleAcceptanceReport dummyReport = engine.runSuite(0x7e, AcceptanceRunMode.CONTRACT, null, 10);
+            Assertions.assertTrue(dummyReport.getWarnings().stream().anyMatch(w -> w.contains("UNCOVERED_BRANCH:BRANCH_UNCOVERED")),
+                    "未覆盖分支必须生成 UNCOVERED_BRANCH 告警");
+        } finally {
+            engine.unregisterSuite(0x7e);
+        }
 
         // 9. 声明关联配表但 MATRIX_SCAN 扫描 0 行时必须生成 MATRIX_EMPTY 告警
         ModuleAcceptanceSuite emptyMatrixSuite = new ModuleAcceptanceSuite() {
@@ -395,9 +401,13 @@ public class ModuleAcceptancePlatformTest {
             @Override public void runMatrixScan(AcceptanceContext context) {}
         };
         engine.registerSuite(emptyMatrixSuite);
-        ModuleAcceptanceReport emptyMatrixReport = engine.runSuite(0x7c, AcceptanceRunMode.ALL, null, 10);
-        Assertions.assertTrue(emptyMatrixReport.getWarnings().stream().anyMatch(w -> w.startsWith("MATRIX_EMPTY:")),
-                "声明了关联配表但矩阵扫描 0 行时必须生成 MATRIX_EMPTY 告警: " + emptyMatrixReport.getWarnings());
+        try {
+            ModuleAcceptanceReport emptyMatrixReport = engine.runSuite(0x7c, AcceptanceRunMode.ALL, null, 10);
+            Assertions.assertTrue(emptyMatrixReport.getWarnings().stream().anyMatch(w -> w.startsWith("MATRIX_EMPTY:")),
+                    "声明了关联配表但矩阵扫描 0 行时必须生成 MATRIX_EMPTY 告警: " + emptyMatrixReport.getWarnings());
+        } finally {
+            engine.unregisterSuite(0x7c);
+        }
     }
 
     /**
@@ -471,9 +481,19 @@ public class ModuleAcceptancePlatformTest {
         cn.game.games.cache.entity.GuildData dummyGuildData = new cn.game.games.cache.entity.GuildData();
         dummyGuildData.setId(889999999L);
         dummyGuildData.setName("沙盒测试旁路");
-        Assertions.assertTrue(SandboxExecutionGuard.shouldBypassDaoMethod("insert", dummyGuildData));
-        Assertions.assertTrue(SandboxExecutionGuard.shouldBypassDaoMethod("deleteByPrimaryKey", 889999999L),
-                "已登记在 SANDBOX_GUILD_IDS 中的沙盒公会主键按 Long 执行 deleteByPrimaryKey 必须被旁路");
+        try {
+            cn.game.core.guard.MailboxExecutionScope.runWithEntity(PlayerSaveCoordinator.SANDBOX_PLAYER_ID_MIN + 1L, () -> {
+                Assertions.assertTrue(SandboxExecutionGuard.shouldBypassDaoMethod(
+                        cn.game.games.net.data.mapper.GuildDataMapper.class, "insert", dummyGuildData));
+            });
+            Assertions.assertTrue(SandboxExecutionGuard.shouldBypassDaoMethod(
+                            cn.game.games.net.data.mapper.GuildDataMapper.class, "deleteByPrimaryKey", 889999999L),
+                    "已登记在 SANDBOX_GUILD_IDS 中的沙盒公会主键按 GuildDataMapper 执行 deleteByPrimaryKey 必须被旁路");
+            Assertions.assertFalse(SandboxExecutionGuard.shouldBypassDaoMethod((Class<?>) null, "deleteByPrimaryKey", 889999999L),
+                    "未传 Mapper 类型时不得因沙盒公会主键发生跨表数值碰撞误拦");
+        } finally {
+            SandboxExecutionGuard.unregisterSandboxGuild(889999999L);
+        }
     }
 
     /**
@@ -652,6 +672,25 @@ public class ModuleAcceptancePlatformTest {
         Assertions.assertThrows(IllegalStateException.class, () -> {
             engine.runSuite(0x1152, AcceptanceRunMode.CONTRACT, null, 10, true);
         }, "离线 JUnit 未启动真实 GameServer+CrossServer 集群时，0x1152 requireLiveCluster=true 必须硬拦截");
+
+        // 0x11 跨服世界Boss 与 0x1153 跨服矿山双节点拓扑声明及离线强校验回归
+        ModuleAcceptanceSuite cwbSuite = engine.getSuite(0x11);
+        Assertions.assertNotNull(cwbSuite, "ModuleAcceptanceEngine 必须自动注册 0x11 CrossWorldBossModuleAcceptanceSuite");
+        Assertions.assertEquals("crossWorldBoss", cwbSuite.getModuleKey());
+        Assertions.assertEquals(List.of(cn.game.util.ServerType.Game, cn.game.util.ServerType.Cross),
+                cwbSuite.getRequiredServerTypes(), "0x11 套件必须声明依赖 Game 与 Cross 双节点");
+        Assertions.assertThrows(IllegalStateException.class, () -> {
+            engine.runSuite(0x11, AcceptanceRunMode.CONTRACT, null, 10, true);
+        }, "离线 JUnit 下 0x11 requireLiveCluster=true 必须硬拦截");
+
+        ModuleAcceptanceSuite cmSuite = engine.getSuite(0x1153);
+        Assertions.assertNotNull(cmSuite, "ModuleAcceptanceEngine 必须自动注册 0x1153 CrossMineModuleAcceptanceSuite");
+        Assertions.assertEquals("crossMine", cmSuite.getModuleKey());
+        Assertions.assertEquals(List.of(cn.game.util.ServerType.Game, cn.game.util.ServerType.Cross),
+                cmSuite.getRequiredServerTypes(), "0x1153 套件必须声明依赖 Game 与 Cross 双节点");
+        Assertions.assertThrows(IllegalStateException.class, () -> {
+            engine.runSuite(0x1153, AcceptanceRunMode.CONTRACT, null, 10, true);
+        }, "离线 JUnit 下 0x1153 requireLiveCluster=true 必须硬拦截");
     }
 
     private static void reloadFresh(long id) {

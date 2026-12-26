@@ -146,7 +146,11 @@ public class GuildHelper {
 	 * @param notifyPlayerId
 	 */
 	public static void broadcastNotifyMsgToPlayer(Message msg, int msgId, List<Long> notifyPlayerId) {
-		if (msg == null || notifyPlayerId == null || notifyPlayerId.isEmpty() || VxHolder.vertx == null) {
+		if (msg == null
+				|| VxHolder.vertx == null
+				|| cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted()
+				|| notifyPlayerId == null
+				|| notifyPlayerId.isEmpty()) {
 			return;
 		}
 		ServerMsg.NotifyGuildMsgToGame_7d000047.Builder builder = ServerMsg.NotifyGuildMsgToGame_7d000047.newBuilder();
@@ -154,7 +158,14 @@ public class GuildHelper {
 		builder.setData(msg.toByteString());
 		Set<String> serverIdList = new HashSet<>();
 		StringBuilder pidSb = new StringBuilder("pid:[");
-		for (long playerId : notifyPlayerId) {
+		for (Long pidObj : notifyPlayerId) {
+			if (pidObj == null) {
+				continue;
+			}
+			long playerId = pidObj;
+			if (cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(playerId)) {
+				continue;
+			}
 			builder.addPlayerId(playerId);
 			String serverId = IdCache.getPlayerServerId(playerId);
 			if (StringUtils.isEmpty(serverId)) {
@@ -163,11 +174,14 @@ public class GuildHelper {
 			serverIdList.add(serverId);
 			pidSb.append(playerId).append(",");
 		}
+		if (serverIdList.isEmpty() || builder.getPlayerIdCount() == 0) {
+			return;
+		}
 		if (pidSb.charAt(pidSb.length() - 1) == ',') {
 			pidSb.deleteCharAt(pidSb.length() - 1);
 		}
 		pidSb.append("]");
-		String msgType = msg != null ? msg.getClass().getSimpleName() : "null";
+		String msgType = msg.getClass().getSimpleName();
 		GuildManager.log.info("notifyMsgToPlayer msgId={} msgType={} serverIdList={} pidSb={}",
 				msgId, msgType, serverIdList, pidSb);
 		ServerMsg.NotifyGuildMsgToGame_7d000047 req = builder.build();
@@ -182,7 +196,11 @@ public class GuildHelper {
 	 * @param msg
 	 */
 	public static void sendMsgToPlayer(long playerId, Message msg) {
-
+		if (VxHolder.vertx == null
+				|| cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted()
+				|| cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(playerId)) {
+			return;
+		}
 		String serverId = IdCache.getPlayerServerId(playerId);
 		GuildManager.log.info("sendMsgToPlayer playerId={} serverId={} msgType={}",
 				playerId, serverId, msg != null ? msg.getClass().getSimpleName() : "null");

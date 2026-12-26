@@ -88,6 +88,15 @@ public class PointRewardModule extends BasePlayerModule {
 	 * @return
 	 */
 	public ResultObject<List<RewardInfo>> addReward(PointRewardType type, int subType, long count, boolean isLocalPoint, int... index) {
+		// 先于 canReward 校验非 -1 请求索引是否重复，保留 repeat_request 业务错误码且避免半截发奖
+		if (index != null && index.length > 1 && index[0] != -1) {
+			java.util.Set<Integer> seenIndices = new java.util.HashSet<>(index.length);
+			for (int ix : index) {
+				if (!seenIndices.add(ix)) {
+					return ResultObject.fail(ErrorMsgEnum.repeat_request.getId());
+				}
+			}
+		}
 
 		if (!canReward(type, subType, count, isLocalPoint, index)) {
 			return ResultObject.fail(ErrorMsgEnum.request_parameter_error.getId());
@@ -108,41 +117,36 @@ public class PointRewardModule extends BasePlayerModule {
 
 		List<RewardInfo> totalRewards = new ArrayList<>();
 
-		// Check if index is -1 to indicate all rewards
 		if (index[0] == -1) {
+			if (randomRewardStage == null && fixRewardStage == null) {
+				throw new IllegalArgumentException(
+						MessageFormat.format("Invalid reward type,type[{}]subType[{}]index[{}]", type, subType, index));
+			}
 			for (int i = 0; i < conditionStage.length; i++) {
-				if (!activeRewardList.contains(i)) {
-					long point = count > 0 ? count : player.getCurrencyModule().getCount(pointType);
-					int needPoint = conditionStage[i];
-					if (point >= needPoint) {
-						List<RewardInfo> reward;
-						if (randomRewardStage != null) {
-							reward = PlayerHelper.addReward(player, randomRewardStage[i], welfareValue, opType);
-						} else if (fixRewardStage != null) {
-							reward = PlayerHelper.addResources(player, GameUtil.arrayAddition(fixRewardStage[i], welfareValue), opType);
-						} else {
-							throw new IllegalArgumentException(
-									MessageFormat.format("Invalid reward type,type[{}]subType[{}]index[{}]", type, subType, index));
-						}
-						totalRewards.addAll(reward);
-						activeRewardList.add(i);
+				if (activeRewardList.contains(i)) {
+					continue;
+				}
+				if (fixRewardStage != null && i >= fixRewardStage.length) {
+					continue;
+				}
+				if (randomRewardStage != null && i >= randomRewardStage.length) {
+					continue;
+				}
+				long point = count > 0 ? count : player.getCurrencyModule().getCount(pointType);
+				int needPoint = conditionStage[i];
+				if (point >= needPoint) {
+					List<RewardInfo> reward;
+					if (randomRewardStage != null) {
+						reward = PlayerHelper.addReward(player, randomRewardStage[i], welfareValue, opType);
+					} else {
+						reward = PlayerHelper.addResources(player, GameUtil.arrayAddition(fixRewardStage[i], welfareValue), opType);
 					}
+					totalRewards.addAll(reward);
+					activeRewardList.add(i);
 				}
 			}
 		} else {
-
 			for (int ix : index) {
-
-				if (activeRewardList.contains(ix)) {
-					return ResultObject.fail(ErrorMsgEnum.repeat_request.getId());
-				}
-
-				long point = count > 0 ? count : player.getCurrencyModule().getCount(pointType);
-				int needPoint = conditionStage[ix];
-				if (point < needPoint && isLocalPoint) {
-					return ResultObject.fail(ErrorMsgEnum.illegal_request.getId());
-				}
-
 				List<RewardInfo> reward = null;
 				if (randomRewardStage != null) {
 					reward = PlayerHelper.addReward(player, randomRewardStage[ix], welfareValue, opType);
@@ -169,54 +173,72 @@ public class PointRewardModule extends BasePlayerModule {
 	 * @return
 	 */
 	public boolean canReward(PointRewardType type, int subType, long count, boolean isLocalPoint, int... index) {
-
+		if (index == null || index.length == 0) {
+			return false;
+		}
 		PointRewardData data = PointRewardData.valueOf(player, type, subType);
 		int[] conditionStage = data.conditionStage;
 		int[] randomRewardStage = data.randomRewardStage;
 		int[][] fixRewardStage = data.fixRewardStage;
 		int pointType = data.pointType;
 
-		if (fixRewardStage != null) {
-			for (int ix : index) {
-				if (ix >= fixRewardStage.length) {
-					return false;
-				}
-			}
+		// 阶段奖励配置缺失时与 addReward 保持同口径拒绝领奖，防止 canReward 返回 true 后 addReward 抛 IllegalArgumentException
+		if (randomRewardStage == null && fixRewardStage == null) {
+			return false;
 		}
-		if (randomRewardStage != null) {
-			for (int ix : index) {
-				if (ix >= randomRewardStage.length) {
-					return false;
-				}
-			}
-		}
-
 		List<Integer> activeRewardList = getActiveRewardList(type, subType);
 
-		// Check if index is -1 to indicate all rewards
+		// -1 表示一键领取所有满足条件的未领档位：须仅传单个 -1，且存在至少一个未越界、满足积分条件的未领档位
 		if (index[0] == -1) {
+			if (index.length != 1) {
+				return false;
+			}
+			boolean hasClaimable = false;
 			for (int i = 0; i < conditionStage.length; i++) {
-				if (!activeRewardList.contains(i)) {
-					long point = count > 0 ? count : player.getCurrencyModule().getCount(pointType);
-					int needPoint = conditionStage[i];
-					if (point < needPoint && isLocalPoint) {
-						return false;
-					}
+				if (activeRewardList.contains(i)) {
+					continue;
+				}
+				if (fixRewardStage != null && i >= fixRewardStage.length) {
+					continue;
+				}
+				if (randomRewardStage != null && i >= randomRewardStage.length) {
+					continue;
+				}
+				long point = count > 0 ? count : player.getCurrencyModule().getCount(pointType);
+				int needPoint = conditionStage[i];
+				// 与 addReward(-1) 保持严格同口径：避免 isLocalPoint=false 且 count=0 时预检放行但实际返回空奖励
+				if (point >= needPoint) {
+					hasClaimable = true;
+					break;
 				}
 			}
-		} else {
+			return hasClaimable;
+		}
+		java.util.Set<Integer> seenIndices = new java.util.HashSet<>(index.length);
+		for (int ix : index) {
+			if (!seenIndices.add(ix)) {
+				return false;
+			}
+			if (ix < 0 || ix >= conditionStage.length) {
+				return false;
+			}
+			if (fixRewardStage != null && ix >= fixRewardStage.length) {
+				return false;
+			}
+			if (randomRewardStage != null && ix >= randomRewardStage.length) {
+				return false;
+			}
+		}
 
-			for (int ix : index) {
-
-				if (activeRewardList.contains(ix)) {
+		for (int ix : index) {
+			if (activeRewardList.contains(ix)) {
+				return false;
+			}
+			if (isLocalPoint) {
+				long point = count > 0 ? count : player.getCurrencyModule().getCount(pointType);
+				int needPoint = conditionStage[ix];
+				if (point < needPoint) {
 					return false;
-				}
-				if (isLocalPoint) {
-					long point = count > 0 ? count : player.getCurrencyModule().getCount(pointType);
-					int needPoint = conditionStage[ix];
-					if (point < needPoint) {
-						return false;
-					}
 				}
 			}
 		}

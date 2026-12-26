@@ -222,6 +222,14 @@ public class GuildModuleAcceptanceSuite implements ModuleAcceptanceSuite {
                 Map<String, Object> res = InProcessAcceptanceKit.invokeProto(player.getPlayerId(), PbProtocol.GuildLogRequest_40000025, req);
                 InProcessAcceptanceKit.assertProtocolSuccess(res);
             });
+        } catch (Throwable t) {
+            // 若契约阶段发生未捕获异常（如 ArchitectureInvariantError），runMatrixScan 不会被调用，必须立即回收跨服沙盒公会防泄漏
+            try {
+                clearPlayerGuild(player);
+            } catch (Throwable cleanupErr) {
+                t.addSuppressed(cleanupErr);
+            }
+            throw t;
         } finally {
             // 在 ALL 模式下且未熔断时保留跨服沙盒公会供 runMatrixScan 直接复用，由 runMatrixScan 的 finally 统一解散回收
             if (ctx.getMode() != AcceptanceRunMode.ALL || ctx.isCircuitBroken()) {
@@ -386,7 +394,15 @@ public class GuildModuleAcceptanceSuite implements ModuleAcceptanceSuite {
                 if (existing != null && existing.getSimpleInfo().getId() > 0) {
                     return currentGuildId;
                 }
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                cn.game.core.guard.ArchitectureInvariantError invariant =
+                        cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
+                if (invariant != null) {
+                    log.error("查询已有沙盒公会触发架构不变量违背 guildId={} code={}",
+                            currentGuildId, invariant.getInvariantCode(), invariant);
+                    throw invariant;
+                }
+                log.warn("查询已有沙盒公会失败，将重建临时沙盒公会 guildId={}", currentGuildId, t);
             }
         }
         player.getGuildModule().setDisbandCount(0);
@@ -417,10 +433,20 @@ public class GuildModuleAcceptanceSuite implements ModuleAcceptanceSuite {
      */
     private void clearPlayerGuild(Player player) {
         long oldGuildId = player.getGuildId();
+        cn.game.core.guard.ArchitectureInvariantError invariantToThrow = null;
         if (oldGuildId > 0) {
             try {
                 ServerHelper.getGuildProxy(oldGuildId).dissolveGuild(oldGuildId, player.getPlayerId());
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                cn.game.core.guard.ArchitectureInvariantError invariant =
+                        cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
+                if (invariant != null) {
+                    log.error("解散沙盒公会触发架构不变量违背 guildId={} code={}",
+                            oldGuildId, invariant.getInvariantCode(), invariant);
+                    invariantToThrow = invariant;
+                } else {
+                    log.warn("解散临时沙盒公会失败（仍将继续清理本地挂载） guildId={}", oldGuildId, t);
+                }
             }
             if (player.getGuildId() > 0) {
                 player.getGuildModule().quit(0);
@@ -429,5 +455,8 @@ public class GuildModuleAcceptanceSuite implements ModuleAcceptanceSuite {
         player.getGuildModule().setDisbandCount(0);
         player.getGuildModule().setNextJoinTimer(0);
         ConditionSatisfier.clearSandboxGuildContext(player);
+        if (invariantToThrow != null) {
+            throw invariantToThrow;
+        }
     }
 }

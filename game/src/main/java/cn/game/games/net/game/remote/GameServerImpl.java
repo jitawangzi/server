@@ -157,6 +157,8 @@ public class GameServerImpl implements GameServerInterface {
 
 	@Override
 	public Future<?> rename(long playerId, String newName) {
+        final boolean sandboxRename = cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(playerId)
+                || cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted();
         return PlayerManager.getInstance().getPlayerAsync(playerId).compose(player ->
                 PlayerWriteGuard.submitValue(player, () -> {
                     // 同一玩家邮箱内等待外部校验；外部回调不再直接修改玩家字段。
@@ -164,13 +166,17 @@ public class GameServerImpl implements GameServerInterface {
                     if (!cn.game.core.util.AsyncUtils.await(PlayerHelper.checkContextData(player, newName))) {
                         throw new LogicException(ErrorMsgEnum.player_name_illegal.ID);
                     }
-                    if (!cn.game.core.util.AsyncUtils.await(Future.fromCompletionStage(PlayerNameManager.getInstance().tryCreateUser(newName)))) {
-                        throw new LogicException(ErrorMsgEnum.player_name_repeat.ID);
+                    if (!sandboxRename) {
+                        if (!cn.game.core.util.AsyncUtils.await(Future.fromCompletionStage(PlayerNameManager.getInstance().tryCreateUser(newName)))) {
+                            throw new LogicException(ErrorMsgEnum.player_name_repeat.ID);
+                        }
+                        cn.game.core.util.AsyncUtils.await(Future.fromCompletionStage(PlayerNameManager.getInstance().saveName2Id(newName, playerId)));
+                        cn.game.core.util.AsyncUtils.await(Future.fromCompletionStage(PlayerNameManager.getInstance().removeName(oldName)));
                     }
-                    cn.game.core.util.AsyncUtils.await(Future.fromCompletionStage(PlayerNameManager.getInstance().saveName2Id(newName, playerId)));
-                    cn.game.core.util.AsyncUtils.await(Future.fromCompletionStage(PlayerNameManager.getInstance().removeName(oldName)));
                     player.getData().setName(newName);
-                    cn.game.core.util.AsyncUtils.await(PlayerHelper.saveSimplePlayer(player));
+                    if (!sandboxRename) {
+                        cn.game.core.util.AsyncUtils.await(PlayerHelper.saveSimplePlayer(player));
+                    }
                     GameSSLogger.getInstance().logrolename(player, newName);
                     return null;
                 }));
@@ -208,6 +214,14 @@ public class GameServerImpl implements GameServerInterface {
 									.executeOnlineRemote(repairId, playerId, paramsJson, reason, dryRun, operator, kickAfterRepair, traceId);
 							promise.complete(JsonUtil.toJsonString(result));
 						} catch (Throwable t) {
+							cn.game.core.guard.ArchitectureInvariantError invariant =
+									cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
+							if (invariant != null) {
+								log.error("远端节点执行在线修数触发架构不变量违背 repairId={} playerId={} code={}",
+										repairId, playerId, invariant.getInvariantCode(), invariant);
+								promise.fail(invariant);
+								return;
+							}
 							cn.game.games.net.game.gm.GmResult fail = cn.game.games.net.game.gm.GmResult.fail(
 									ErrorMsgEnum.unknown, "远端节点执行在线修数异常: " + t.getMessage());
 							fail.withTraceId(traceId).withDryRun(dryRun);
@@ -233,6 +247,14 @@ public class GameServerImpl implements GameServerInterface {
 											operator, kickAfterRepair, traceId, expectedPatchSha256);
 							promise.complete(JsonUtil.toJsonString(result));
 						} catch (Throwable t) {
+							cn.game.core.guard.ArchitectureInvariantError invariant =
+									cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
+							if (invariant != null) {
+								log.error("远端节点执行热补丁在线修数触发架构不变量违背 repairId={} playerId={} code={}",
+										repairId, playerId, invariant.getInvariantCode(), invariant);
+								promise.fail(invariant);
+								return;
+							}
 							cn.game.games.net.game.gm.GmResult fail = cn.game.games.net.game.gm.GmResult.fail(
 									ErrorMsgEnum.unknown, "远端节点执行热补丁在线修数异常: " + t.getMessage());
 							fail.withTraceId(traceId).withDryRun(dryRun);

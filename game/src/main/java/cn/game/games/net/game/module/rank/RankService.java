@@ -244,7 +244,17 @@ public class RankService {
 	 * @param score 要增加或减少的分数 (正数为增加，负数为减少)
 	 */
 	public void batchUpdateScore(String serverId, RankType type, Collection<Long> playerIds, long score) {
-	    if (playerIds == null || playerIds.isEmpty()) {
+	    if (playerIds == null || playerIds.isEmpty()
+	            || cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted()) {
+	        return;
+	    }
+	    List<Long> filteredIds = new ArrayList<>(playerIds.size());
+	    for (Long playerId : playerIds) {
+	        if (playerId != null && !cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(playerId)) {
+	            filteredIds.add(playerId);
+	        }
+	    }
+	    if (filteredIds.isEmpty()) {
 	        return;
 	    }
 	    String rankKey = getKey(serverId, type);
@@ -257,7 +267,7 @@ public class RankService {
 	    RScoredSortedSetAsync<Long> rankSet = batch.getScoredSortedSet(rankKey, LongCodec.INSTANCE);
 
 	    // 3. 将所有更新分数的命令添加到batch中
-	    for (Long playerId : playerIds) {
+	    for (Long playerId : filteredIds) {
 	        // 这里调用的是异步方法，但它不会立即执行，而是被添加到批处理队列中
 	        rankSet.addScoreAsync(playerId, score);
 	    }
@@ -276,25 +286,30 @@ public class RankService {
 	 * @return 返回一个RFuture，当批量操作完成时，可以通过它获取结果
 	 */
 	public RFuture<BatchResult<?>> batchUpdateScoreAsync(String serverId, RankType type, Collection<Long> playerIds, long score) {
-	    // 1. 创建 RBatch 实例
-	    RBatch batch = RedisUtil.getRedis().createBatch();
-
-	    // 2. 检查 playerIds 是否为空
-	    if (playerIds == null || playerIds.isEmpty()) {
-	        // 如果没有玩家ID，直接执行这个空的batch。
-	        // 这会立即返回一个已完成的RFuture，其结果是一个空的BatchResult。
-	        // 这是在旧版本中返回一个“已完成的Future”的最佳实践。
-	        return batch.executeAsync();
+	    // 1. 先检查空集合与沙盒静默上下文并过滤沙盒玩家，避免无谓创建 RBatch 或离线空 Redis 下 NPE
+	    if (playerIds == null || playerIds.isEmpty()
+	            || cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted()) {
+	        return RedisUtil.getRedis() != null ? RedisUtil.getRedis().createBatch().executeAsync() : null;
 	    }
-	    
-	    // 3. 如果playerIds不为空，则添加命令
+	    List<Long> filteredIds = new ArrayList<>(playerIds.size());
+	    for (Long playerId : playerIds) {
+	        if (playerId != null && !cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(playerId)) {
+	            filteredIds.add(playerId);
+	        }
+	    }
+	    if (filteredIds.isEmpty()) {
+	        return RedisUtil.getRedis() != null ? RedisUtil.getRedis().createBatch().executeAsync() : null;
+	    }
+
+	    // 2. 创建 RBatch 并添加真实玩家命令
+	    RBatch batch = RedisUtil.getRedis().createBatch();
 	    String rankKey = getKey(serverId, type);
 	    RScoredSortedSetAsync<Long> rankSet = batch.getScoredSortedSet(rankKey, LongCodec.INSTANCE);
 
-	    for (Long playerId : playerIds) {
+	    for (Long playerId : filteredIds) {
 	        rankSet.addScoreAsync(playerId, score);
 	    }
-	    // 4. 异步执行批处理
+	    // 3. 异步执行批处理
 	    return batch.executeAsync();
 	}
 
@@ -609,6 +624,9 @@ public class RankService {
 	 * @return 异步操作的Future
 	 */
 	public void removeRank(RankType type) {
+		if (cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted()) {
+			return;
+		}
 		String[] serverIds = ServerHelper.getServerIds();
 		for (int i = 0; i < serverIds.length; i++) {
 			String serverId = serverIds[i];
@@ -624,6 +642,9 @@ public class RankService {
 	 * @return 异步操作的Future
 	 */
 	public CompletableFuture<Void> removeRankAsync(RankType type) {
+		if (cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted()) {
+			return CompletableFuture.completedFuture(null);
+		}
 		String[] serverIds = ServerHelper.getServerIds();
 		CompletableFuture<Boolean>[] futures = new CompletableFuture[serverIds.length];
 		for (int i = 0; i < futures.length; i++) {
@@ -634,6 +655,9 @@ public class RankService {
 	}
 
 	public CompletableFuture<Boolean> removeRankAsync(RankType type, String serverId) {
+		if (cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted()) {
+			return CompletableFuture.completedFuture(Boolean.FALSE);
+		}
 		String key = getKey(serverId, type);
 
 		RFuture<Boolean> rank = RedisUtil.deleteAsync(key);
@@ -648,6 +672,11 @@ public class RankService {
 	 * @return
 	 */
 	public RFuture<Boolean> removeRankAsync(RankType type, String serverId, long targetId) {
+		if (cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted()
+				|| cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(targetId)
+				|| (type == RankType.Guild && cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxGuildId(targetId))) {
+			return new org.redisson.misc.CompletableFutureWrapper<>(Boolean.FALSE);
+		}
 		RScoredSortedSet<Long> rank = getRankSet(serverId, type);
 		return rank.removeAsync(targetId);
 	}
@@ -658,6 +687,10 @@ public class RankService {
 	 * @return
 	 */
 	public void removeRankAsync(long playerId) {
+		if (cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted()
+				|| cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(playerId)) {
+			return;
+		}
 		PlayerHelper.getServerIdAsync(playerId).map(serverId -> {
 			for (RankType rankType : RankType.values()) {
 				removeRankAsync(rankType, serverId, playerId);
@@ -784,6 +817,10 @@ public class RankService {
 	 * @return
 	 */
 	public CompletableFuture<Double> updateMaxValueAsync(String serverId, RankType type, long playerId, double newValue) {
+		if (cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(playerId)
+				|| cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted()) {
+			return CompletableFuture.completedFuture(0.0);
+		}
 		String key = getKey(serverId, type);
 		RScoredSortedSet<Long> sortedSet = RedisUtil.getRedis().getScoredSortedSet(key, LongCodec.INSTANCE);
 
@@ -818,6 +855,10 @@ public class RankService {
 	 * @return
 	 */
 	public CompletionStage<Double> updateMaxValueAsyncRScript(String serverId, RankType type, long playerId, double newValue) {
+		if (cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(playerId)
+				|| cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted()) {
+			return CompletableFuture.completedFuture(0.0);
+		}
 		String key = getKey(serverId, type);
 		return LuaScriptUtil.updateScoreIfGreater(key, playerId, newValue);
 	}
@@ -838,9 +879,19 @@ public class RankService {
 	 * @param rankId
 	 */
 	public void rewardGm(int rankId) {
+		if (ServerContext.getInstance().getRunMode() == null
+				|| ServerContext.getInstance().getRunMode().isProduction()) {
+			throw new cn.game.core.exception.LogicException(cn.game.protocol.manual.ErrorMsgEnum.production_gm_not_allow.ID);
+		}
+		if (cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted()) {
+			return;
+		}
 		reward(rankId,true);
 	}
 	private void reward(int rankId,boolean gm) {
+		if (cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted()) {
+			return;
+		}
 		log.info("pre rank reward,rankId[{}] server[{}]", rankId, ServerContext.getInstance().getServerId());
 
 		RankConfig rankConfig = RankManager.instance().get(rankId);
@@ -940,6 +991,9 @@ public class RankService {
 				});
 	}
 	public CompletionStage<Void> setNpcToRankTest(String serverId) {
+		if (cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted()) {
+			return CompletableFuture.completedFuture(null);
+		}
 		// 准备NPC数据
 		Map<Long, Long> npcScores = new HashMap<>();
 		List<DaShengNPCConfig> list2 = DaShengNPCManager.instance().list();
@@ -1129,6 +1183,10 @@ public class RankService {
     public long onRealScoreChangedUpdateSum(String serverId, long playerId,
                                             RankType realType, RankType sumType,
                                             long newB) {
+        if (cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(playerId)
+                || cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted()) {
+            return 0L;
+        }
         String realKey = getRealKey(serverId, realType);
         String sumKey  = getSumKey(serverId, sumType);
 
@@ -1157,6 +1215,10 @@ public class RankService {
     public CompletionStage<Long> onRealScoreChangedUpdateSumAsync(String serverId, long playerId,
                                                                   RankType realType, RankType sumType,
                                                                   long newB) {
+        if (cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(playerId)
+                || cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted()) {
+            return CompletableFuture.completedFuture(0L);
+        }
         String realKey = getRealKey(serverId, realType);
         String sumKey  = getSumKey(serverId, sumType);
 
@@ -1189,6 +1251,10 @@ public class RankService {
     public long onHistScoreChangedUpdateSum(String serverId, long playerId,
                                             RankType histType, RankType sumType,
                                             long newA) {
+        if (cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(playerId)
+                || cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted()) {
+            return 0L;
+        }
         String histKey = getHistKey(serverId, histType);
         String sumKey  = getSumKey(serverId, sumType);
 
@@ -1220,16 +1286,27 @@ public class RankService {
     public void batchUpdateRealScoreAndSum(String serverId,
                                            RankType realType, RankType sumType,
                                            Map<Long, Long> newBMap) {
-        if (newBMap == null || newBMap.isEmpty()) {
+        if (newBMap == null || newBMap.isEmpty()
+                || cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted()) {
+            return;
+        }
+        Map<Long, Long> filteredMap = new HashMap<>(newBMap.size());
+        for (Map.Entry<Long, Long> e : newBMap.entrySet()) {
+            if (e.getKey() != null && e.getValue() != null
+                    && !cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(e.getKey())) {
+                filteredMap.put(e.getKey(), e.getValue());
+            }
+        }
+        if (filteredMap.isEmpty()) {
             return;
         }
         String realKey = getRealKey(serverId, realType);
         String sumKey  = getSumKey(serverId, sumType);
 
         // 先读旧B（简单实现：逐个get；若QPS更高可做缓存或分片优化）
-        Map<Long, Long> oldBMap = new HashMap<>(newBMap.size());
+        Map<Long, Long> oldBMap = new HashMap<>(filteredMap.size());
         RScoredSortedSet<Long> real = getRankSet(realKey);
-        for (Map.Entry<Long, Long> e : newBMap.entrySet()) {
+        for (Map.Entry<Long, Long> e : filteredMap.entrySet()) {
             Double b = real.getScore(e.getKey());
             oldBMap.put(e.getKey(), b == null ? 0L : b.longValue());
         }
@@ -1239,7 +1316,7 @@ public class RankService {
         RScoredSortedSetAsync<Long> realAsync = batch.getScoredSortedSet(realKey, LongCodec.INSTANCE);
         RScoredSortedSetAsync<Long> sumAsync  = batch.getScoredSortedSet(sumKey,  LongCodec.INSTANCE);
 
-        for (Map.Entry<Long, Long> e : newBMap.entrySet()) {
+        for (Map.Entry<Long, Long> e : filteredMap.entrySet()) {
             long pid = e.getKey();
             long newB = e.getValue();
             long oldB = oldBMap.getOrDefault(pid, 0L);

@@ -177,6 +177,12 @@ public class FuncModule extends BasePlayerModule {
 				try {
 					setFuncOpen(initialUI);
 				} catch (Throwable t) {
+					cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
+					if (invariant != null) {
+						log.error("GM一键解锁功能触发架构不变量违背 func={}, playerId={}, code={}",
+								initialUI, player != null ? player.getPlayerId() : 0L, invariant.getInvariantCode(), invariant);
+						throw invariant;
+					}
 					log.warn("GM一键解锁功能触发FuncOpen监听异常 func={}, playerId={}", initialUI, player != null ? player.getPlayerId() : 0L, t);
 				}
 				newlyUnlocked++;

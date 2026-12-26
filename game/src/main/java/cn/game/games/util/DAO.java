@@ -5,7 +5,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Callable;
 
-import org.apache.poi.ss.formula.functions.T;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.util.ReflectionUtils;
@@ -84,12 +83,22 @@ public class DAO {
 	/**
 	 * 同步执行数据库操作,少用
 	 * @param blockingCode 
-	 * @throws Exception 
+	 * @return 执行结果（沙盒静音上下文下旁路返回 null）
 	 */
-	public static T executeSync(Callable<T> blockingCode) {
+	public static <T> @Nullable T executeSync(Callable<T> blockingCode) {
+		if (cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted()) {
+			log.warn("DAO.executeSync(Callable) 命中沙盒静音上下文，已旁路跳过真实数据库调用");
+			return null;
+		}
 		try {
 			return blockingCode.call();
 		} catch (Exception e) {
+			cn.game.core.guard.ArchitectureInvariantError invariant =
+					cn.game.core.guard.ArchitectureInvariantError.findInChain(e);
+			if (invariant != null) {
+				log.error("DAO.executeSync 捕获架构不变量违背 code={}", invariant.getInvariantCode(), invariant);
+				throw invariant;
+			}
 			log.error("Error executing blocking code", e);
 			throw new RuntimeException("Error executing blocking code", e);
 		}
@@ -101,12 +110,22 @@ public class DAO {
 	 * @return
 	 */
 	public static Future<List<Object>> executeDbTaskList(List<DbTask> tasks) {
+		if (tasks != null) {
+			for (DbTask dbTask : tasks) {
+				if (dbTask != null) {
+					// 在沙盒短路之前登记写意图，确保独立分表验收玩家也能完成持久化闭环对账
+					cn.game.games.core.guard.RequestInvariantAuditor.recordDaoOperation(
+							dbTask.getMapper(), dbTask.getMethod(), dbTask.getArg());
+				}
+			}
+		}
 		if (cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted() || tasks == null || tasks.isEmpty()) {
 			return Future.succeededFuture(java.util.Collections.emptyList());
 		}
 		List<DbTask> effectiveTasks = new ArrayList<>(tasks.size());
 		for (DbTask dbTask : tasks) {
-			if (dbTask != null && !cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.shouldBypassDaoMethod(dbTask.getMethod(), dbTask.getArg())) {
+			if (dbTask != null && !cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.shouldBypassDaoMethod(
+					dbTask.getMapper(), dbTask.getMethod(), dbTask.getArg())) {
 				effectiveTasks.add(dbTask);
 			}
 		}
@@ -116,7 +135,7 @@ public class DAO {
 		return VxHolder.executeBlockingWithTimeout(() -> {
 			List<Object> ret = new ArrayList<>();
 			for (DbTask dbTask : effectiveTasks) {
-				Object result = invoke(dbTask.getMapper(), dbTask.getMethod(), dbTask.getArg());
+				Object result = invokeInternal(dbTask.getMapper(), dbTask.getMethod(), false, dbTask.getArg());
 				ret.add(result);
 			}
 			return ret;
@@ -125,10 +144,11 @@ public class DAO {
 	}
 
 	public static <T> Future<@Nullable T> execute(Class<?> mapperClass, String method, Object... args) {
-		if (cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.shouldBypassDaoMethod(method, args)) {
+		cn.game.games.core.guard.RequestInvariantAuditor.recordDaoOperation(mapperClass, method, args);
+		if (cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.shouldBypassDaoMethod(mapperClass, method, args)) {
 			return Future.succeededFuture(null);
 		}
-		return VxHolder.executeBlockingWithTimeout(() -> (T) invoke(mapperClass, method, args));
+		return VxHolder.executeBlockingWithTimeout(() -> invokeInternal(mapperClass, method, false, args));
 	}
 
 	public static <T> Future<@Nullable T> execute(Callable<T> blockingCode) {
@@ -136,23 +156,36 @@ public class DAO {
 			return Future.succeededFuture(null);
 		}
 		boolean muted = cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted();
-		if (!muted) {
+		cn.game.games.core.guard.RequestInvariantAuditor.RequestAuditSession auditSession =
+				cn.game.games.core.guard.RequestInvariantAuditor.currentSession();
+		if (!muted && auditSession == null) {
 			return VxHolder.executeBlockingWithTimeout(blockingCode);
 		}
 		return VxHolder.executeBlockingWithTimeout(() -> {
-			boolean prev = cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted();
-			cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.setSandboxThreadMuted(true);
+			boolean prevMuted = cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted();
+			if (muted) {
+				cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.setSandboxThreadMuted(true);
+			}
 			try {
-				return blockingCode.call();
+				return cn.game.games.core.guard.RequestInvariantAuditor.callWithInheritedSession(auditSession, blockingCode);
 			} finally {
-				cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.setSandboxThreadMuted(prev);
+				if (muted) {
+					cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.setSandboxThreadMuted(prevMuted);
+				}
 			}
 		});
 	}
 
-	@SuppressWarnings("unchecked")
 	public static <T> T invoke(Class<?> mapperClass, String method, Object... args) {
-		if (cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.shouldBypassDaoMethod(method, args)) {
+		return invokeInternal(mapperClass, method, true, args);
+	}
+
+	@SuppressWarnings("unchecked")
+	private static <T> T invokeInternal(Class<?> mapperClass, String method, boolean recordAudit, Object... args) {
+		if (recordAudit) {
+			cn.game.games.core.guard.RequestInvariantAuditor.recordDaoOperation(mapperClass, method, args);
+		}
+		if (cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.shouldBypassDaoMethod(mapperClass, method, args)) {
 			log.debug("SandboxExecutionGuard bypassed DAO.invoke: mapperClass[{}]method[{}]",
 					mapperClass != null ? mapperClass.getSimpleName() : "null", method);
 			return (T) defaultReturnValueForBypassedMethod(mapperClass, method);
@@ -161,14 +194,14 @@ public class DAO {
 			log.debug("execute db operation: mapperClass[{}]method[{}]args[{}]", mapperClass.getSimpleName(), method,
 					JsonUtil.toJsonString(args));
 		}
-		long start = System.currentTimeMillis();
+		long startNanos = System.nanoTime();
 		Object targetObject = SpringContextLoader.getContext().getBean(mapperClass);
 		Method method2 = MapperConstant.getMethod(mapperClass, method);
 		Object result = ReflectionUtils.invokeMethod(method2, targetObject, args);
-		long end = System.currentTimeMillis();
-		if (end - start > 100) {
+		long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L;
+		if (elapsedMs > 100) {
 			log.warn("Slow DB operation: mapperClass[{}]method[{}]args[{}] took {} ms", mapperClass.getSimpleName(), method,
-					args.getClass().getName(), (end - start));
+					args != null ? args.getClass().getName() : "null", elapsedMs);
 		}
 		return (T) result;
 	}
@@ -216,7 +249,9 @@ public class DAO {
 				return '\0';
 			}
 			return null;
-		} catch (Throwable ignored) {
+		} catch (Exception e) {
+			log.warn("读取绕过 DAO 方法默认返回值失败 mapper={} method={}",
+					mapperClass != null ? mapperClass.getSimpleName() : "null", methodName, e);
 			return null;
 		}
 	}

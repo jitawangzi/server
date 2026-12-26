@@ -1,6 +1,5 @@
 package cn.game.login.net.clientpacket.vertx;
 
-import java.util.EnumMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.BiConsumer;
@@ -41,19 +40,16 @@ import io.vertx.ext.web.RoutingContext;
 public class VertxThirdPartyConfirmReq implements BaseVertxHandler {
 
 	private static final Logger log = LoggerFactory.getLogger(VertxThirdPartyConfirmReq.class);
-	private final Map<AccountChannelType, ThirdPartyAuthHandler> handlers = new EnumMap<>(AccountChannelType.class);
+	private final Map<AccountChannelType, ThirdPartyAuthHandler> handlers;
 	private final UserMapper userMapper;
 
 	public VertxThirdPartyConfirmReq() {
 		this.userMapper = SpringContextLoader.getContext().getBean(UserMapper.class);
-		initHandlers();
-	}
-
-	private void initHandlers() {
-		handlers.put(AccountChannelType.OFFICIAL, new OfficialAuthHandler());
-		handlers.put(AccountChannelType.WECHAT, new WechatAuthHandler());
-		handlers.put(AccountChannelType.CHANGYOU, new ChangyouAuthHandler());
-		handlers.put(AccountChannelType.CHANNEL_TYPE_NONE, new NoneAuthHandler());
+		this.handlers = Map.of(
+				AccountChannelType.OFFICIAL, new OfficialAuthHandler(),
+				AccountChannelType.WECHAT, new WechatAuthHandler(),
+				AccountChannelType.CHANGYOU, new ChangyouAuthHandler(),
+				AccountChannelType.CHANNEL_TYPE_NONE, new NoneAuthHandler());
 	}
 
 	@Override

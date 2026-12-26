@@ -34,9 +34,9 @@ public abstract class BaseHandler implements Handler {
 	@Autowired
 	protected Dispatcher dispatcher;
 
-	protected PbProtocol protocolParser = PbProtocol.getInstance();
+	protected final PbProtocol protocolParser = PbProtocol.getInstance();
 
-	protected final Map<Integer, Invoker> CMD_INVOKERS = new HashMap<Integer, Invoker>();
+	protected final Map<Integer, Invoker> CMD_INVOKERS = new java.util.concurrent.ConcurrentHashMap<Integer, Invoker>();
 
 	protected abstract void inititialize();
 
@@ -50,6 +50,16 @@ public abstract class BaseHandler implements Handler {
 	 */
 	public boolean checkExt(NetClient client, IProtocol<?> protocol) {
 		return true;
+	}
+
+	/**
+	 * 即将实际进入业务 Invoker 执行前触发的扩展钩子。
+	 * 仅在 {@code client.needProcess(protocol)} 与 {@code checkExt} 均通过后调用，重复 seq 缓存重放不会触发。
+	 *
+	 * @param client 当前请求连接
+	 * @param protocol 已解码的请求协议
+	 */
+	protected void beforeInvokerInvoke(NetClient client, IProtocol<?> protocol) {
 	}
 
 	@PostConstruct
@@ -67,10 +77,16 @@ public abstract class BaseHandler implements Handler {
 				try {
 					Object message = protocol.getData();
 					if (client.needProcess(protocol) && this.checkExt(client, protocol)) {
+						this.beforeInvokerInvoke(client, protocol);
 						invoker.invoke(client, message);
 						client.afterProcess(protocol);
 					}
 				}catch (Exception e) {
+					cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(e);
+					if (invariant != null) {
+						log.error("协议处理捕获被包装的架构不变量违背，原样重抛 msgId={}", HexUtil.toHexString(protocol.getMsgID()), invariant);
+						throw invariant;
+					}
 					int errorCode = ErrorMsgEnum.unknown.getId() ; 
 					Object protocolData = protocol.getData();
 					String safeData = protocolData != null ? LogContext.maskSensitiveText(String.valueOf(protocolData)) : "null";

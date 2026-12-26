@@ -45,6 +45,16 @@ public class ConditionSatisfier {
         if (player == null) {
             return;
         }
+        Long cur = cn.game.core.guard.MailboxExecutionScope.currentEntityId();
+        if (cur == null || cur.longValue() != player.getPlayerId()) {
+            cn.game.core.guard.MailboxExecutionScope.runWithEntity(player.getPlayerId(),
+                    () -> satisfyAllFunctionsAndBaseLevelInternal(player, targetLevel, targetVipLevel, targetMainBattleId));
+            return;
+        }
+        satisfyAllFunctionsAndBaseLevelInternal(player, targetLevel, targetVipLevel, targetMainBattleId);
+    }
+
+    private static void satisfyAllFunctionsAndBaseLevelInternal(Player player, int targetLevel, int targetVipLevel, int targetMainBattleId) {
         if (targetLevel > 0) {
             player.getData().setLevel(targetLevel);
             if (player.getPlayerModule() != null && player.getPlayerModule().getExpLevelMap() != null) {
@@ -99,6 +109,15 @@ public class ConditionSatisfier {
         if (player == null) {
             return;
         }
+        Long cur = cn.game.core.guard.MailboxExecutionScope.currentEntityId();
+        if (cur == null || cur.longValue() != player.getPlayerId()) {
+            cn.game.core.guard.MailboxExecutionScope.runWithEntity(player.getPlayerId(), () -> satisfyConditionsInternal(player, conditionIds));
+            return;
+        }
+        satisfyConditionsInternal(player, conditionIds);
+    }
+
+    private static void satisfyConditionsInternal(Player player, int... conditionIds) {
         satisfyAllFunctionsAndBaseLevel(player, 100, 15, 100);
         if (conditionIds != null) {
             for (int conditionId : conditionIds) {
@@ -155,6 +174,16 @@ public class ConditionSatisfier {
         if (player == null || player.getGuildModule() == null) {
             return;
         }
+        Long cur = cn.game.core.guard.MailboxExecutionScope.currentEntityId();
+        if (cur == null || cur.longValue() != player.getPlayerId()) {
+            cn.game.core.guard.MailboxExecutionScope.runWithEntity(player.getPlayerId(),
+                    () -> setSandboxGuildContextInternal(player, virtualGuildId));
+            return;
+        }
+        setSandboxGuildContextInternal(player, virtualGuildId);
+    }
+
+    private static void setSandboxGuildContextInternal(Player player, long virtualGuildId) {
         try {
             Field field = GuildModule.class.getDeclaredField("guildJoin");
             field.setAccessible(true);

@@ -300,26 +300,36 @@ public class Guild {
 	 * @param quitType 2 会长主动解散 3 公会活跃度低强制解散 4 只剩会长了，退出公会解散
 	 */
 	public void dissolveGuild(int quitType) {
-
+		boolean isSandboxGuild = cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxGuildId(getId())
+				|| cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted();
 		// 删除所有玩家
 		module.removeAllMember(quitType);
 		if (RedisUtil.getRedis() != null) {
-			// 删除公会排行榜
-			RankService.getInstance().removeRankAsync(RankType.Guild, data.getServerId(), getId());
-			// 删除公会名称 id 映射
-			delGuildNameIdRedisData();
-			// 删除公会 simple 对象
+			if (!isSandboxGuild) {
+				// 删除公会排行榜
+				RankService.getInstance().removeRankAsync(RankType.Guild, data.getServerId(), getId());
+				// 删除公会名称 id 映射
+				delGuildNameIdRedisData();
+			}
+			// 删除公会 simple 对象（实时集群验收路由复用期间可能写入，解散时统一清理）
 			RedisLocalCache.getInstance().deleteAsync(CacheType.ZONG_MEN_SIMPLE_DATA.key(getId()));
 			// 删除公会所在服务器映射
 			GuildManager.getInstance().clearGuildServerId(data.getId());
 		}
-		// 删除数据库公会
+		// 删除数据库公会（先在未注销沙盒 ID 前走 DAO.delete 触发沙盒旁路）
 		DAO.delete(data);
+		if (isSandboxGuild) {
+			cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.unregisterSandboxGuild(getId());
+		}
 		GuildManager.getInstance().delGuild(data.getId());
 		GuildManager.log.info("解散公会成功 id:" + getId() + " name:" + getName() + "");
 	}
 
 	void delGuildNameIdRedisData() {
+		if (cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxGuildId(getId())
+				|| cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted()) {
+			return;
+		}
 		if (RedisUtil.getRedis() != null) {
 			RedisUtil.delete(GuildHelper.getNameKey(getName()));
 		}

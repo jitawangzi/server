@@ -115,7 +115,7 @@ public class GlobalActivityManager extends AbstractActivityManager {
 		}
 		insert.setConfigId(activity.getId());
 		insert.setState((byte) activity.getState());
-		insert.setServerId(serverId);
+		insert.setServerId(getServerId());
 		insert.setCreateTime(cn.game.util.DateUtil.currentTimeMillis());
 		insert.setParams(activity.toSaveString());
 		return insert.insert() ; 

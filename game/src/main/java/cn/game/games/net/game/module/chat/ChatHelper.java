@@ -20,6 +20,9 @@ public class ChatHelper {
 	 * @param 给哪个服广播
 	 */
 	public static void marquee(String content, String serverId) {
+		if (cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted()) {
+			return;
+		}
 
 		ChatMessageInfo.Builder chatBuilder = ChatMessageInfo.newBuilder();
 		chatBuilder.setChatType(ChatType.MARQUEE);

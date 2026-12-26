@@ -248,11 +248,21 @@ public class Player {
 
 	@AiExport
 	public void fireAndHandleEvent(EventTypeEnum eventType) {
-		eventBus.dispatch(new PlayerEvent(eventType, this));
+		cn.game.games.core.guard.RequestInvariantAuditor.enterEventDispatch();
+		try {
+			eventBus.dispatch(new PlayerEvent(eventType, this));
+		} finally {
+			cn.game.games.core.guard.RequestInvariantAuditor.exitEventDispatch();
+		}
 	}
 	@AiExport
 	public void fireAndHandleEvent(EventTypeEnum eventType, Object... params) {
-		eventBus.dispatch(new PlayerEvent(eventType, this, params));
+		cn.game.games.core.guard.RequestInvariantAuditor.enterEventDispatch();
+		try {
+			eventBus.dispatch(new PlayerEvent(eventType, this, params));
+		} finally {
+			cn.game.games.core.guard.RequestInvariantAuditor.exitEventDispatch();
+		}
 	}
 
 	@AiExport
@@ -367,6 +377,16 @@ public class Player {
 
 	@SuppressWarnings("unchecked")
 	public void initPlayerModule() {
+		if (cn.game.core.guard.MailboxExecutionScope.shouldBind()) {
+			cn.game.core.guard.MailboxExecutionScope.runWithExemption(cn.game.core.guard.ExemptionReason.INIT_AND_LOAD,
+					this::initPlayerModuleInternal);
+		} else {
+			initPlayerModuleInternal();
+		}
+	}
+
+	@SuppressWarnings("unchecked")
+	private void initPlayerModuleInternal() {
 		HashMap<String, BasePlayerModule> modules = null;
 		byte[] modules2 = getData().getModules();
 		if (modules2 != null && modules2.length > 0) {
@@ -376,11 +396,17 @@ public class Player {
 	}
 
 	public void initModule(HashMap<String, BasePlayerModule> modulesFromDb) {
+		if (cn.game.core.guard.MailboxExecutionScope.shouldBind()) {
+			cn.game.core.guard.MailboxExecutionScope.runWithExemption(cn.game.core.guard.ExemptionReason.INIT_AND_LOAD,
+					() -> initModuleInternal(modulesFromDb));
+		} else {
+			initModuleInternal(modulesFromDb);
+		}
+	}
+
+	private void initModuleInternal(HashMap<String, BasePlayerModule> modulesFromDb) {
 		for (Class<? extends BasePlayerModule> clazz : allModuleClass) {
 			try {
-//				if (Modifier.isAbstract(clazz.getModifiers())) {
-//					continue;
-//				}
 				BasePlayerModule instance = createBasePlayerModuleInstance(clazz, modulesFromDb);
 				if (!instance.isComplete()) {
 					continue;
@@ -393,12 +419,26 @@ public class Player {
 					goodsModules.put(goodsTypeEnum.getId(), goodsModule);
 				}
 			} catch (Exception e) {
-				e.printStackTrace();
+				cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(e);
+				if (invariant != null) {
+					log.error("初始化玩家模块触发架构不变量违背 module={} code={}", clazz.getName(), invariant.getInvariantCode(), invariant);
+					throw invariant;
+				}
+				log.error("初始化玩家模块失败 module={}", clazz.getName(), e);
 				throw new RuntimeException(e);
 			}
 		}
 	}
 	public void initModuleCheck(HashMap<String, BasePlayerModule> modulesFromDb) {
+		if (cn.game.core.guard.MailboxExecutionScope.shouldBind()) {
+			cn.game.core.guard.MailboxExecutionScope.runWithExemption(cn.game.core.guard.ExemptionReason.INIT_AND_LOAD,
+					() -> initModuleCheckInternal(modulesFromDb));
+		} else {
+			initModuleCheckInternal(modulesFromDb);
+		}
+	}
+
+	private void initModuleCheckInternal(HashMap<String, BasePlayerModule> modulesFromDb) {
 		for (Class<? extends BasePlayerModule> clazz : allModuleClass) {
 			try {
 				BasePlayerModule instance = createBasePlayerModuleInstance(clazz, modulesFromDb);
@@ -409,7 +449,12 @@ public class Player {
 					goodsModules.put(goodsTypeEnum.getId(), goodsModule);
 				}
 			} catch (Exception e) {
-				e.printStackTrace();
+				cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(e);
+				if (invariant != null) {
+					log.error("校验初始化玩家模块触发架构不变量违背 module={} code={}", clazz.getName(), invariant.getInvariantCode(), invariant);
+					throw invariant;
+				}
+				log.error("校验初始化玩家模块失败 module={}", clazz.getName(), e);
 				throw new RuntimeException(e);
 			}
 		}
@@ -491,6 +536,22 @@ public class Player {
 	}
 
 	public GmPlayerInfo toGmProto() {
+		if (!cn.game.core.guard.MailboxExecutionScope.shouldBind()) {
+			return toGmProtoInternal();
+		}
+		try {
+			return cn.game.core.guard.MailboxExecutionScope.callWithExemption(
+					cn.game.core.guard.ExemptionReason.GM_AND_INSPECT,
+					this::toGmProtoInternal);
+		} catch (RuntimeException | Error e) {
+			throw e;
+		} catch (Exception e) {
+			log.warn("构建 GM 玩家信息异常 playerId={}", getPlayerId(), e);
+			throw new RuntimeException("构建 GM 玩家信息异常", e);
+		}
+	}
+
+	private GmPlayerInfo toGmProtoInternal() {
 		GmPlayerInfo.Builder builder = GmPlayerInfo.newBuilder();
 		builder.setPlayerId(String.valueOf(getData().getPlayerId()));
 		builder.setChannel(getData().getChannelId());
@@ -707,6 +768,13 @@ public class Player {
 	 */
 	@AiExport
 	public void handleFail(Message response, Throwable t) {
+		cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
+		if (invariant != null) {
+			// 架构不变量违背属于致命契约缺陷，严禁降级为通用错误码回包掩盖根因
+			log.error("玩家请求失败处理捕获到架构不变量违背，原样重抛 playerId={} code={}",
+					getPlayerId(), invariant.getInvariantCode(), invariant);
+			throw invariant;
+		}
 		LogicException logicException = (t instanceof LogicException) ? (LogicException) t : ExceptionHelper.findCause(t, LogicException.class);
 		// 逻辑错误，非法逻辑
 		if (logicException != null) {

@@ -122,6 +122,11 @@ public class GuildService implements RemoteProxy, GuildServiceInterface {
 	 */
 	@Override
 	public GuildServiceInfo applyJoinGuild(long guildId, long playerId) {
+		boolean isSandboxPlayer = cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(playerId);
+		boolean isSandboxGuild = cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxGuildId(guildId);
+		if (isSandboxPlayer != isSandboxGuild) {
+			fail(ErrorMsgEnum.illegal_request);
+		}
 		Guild guildInfo = GuildManager.getInstance().getGuild(guildId);
 		if (guildInfo == null) {
 			fail(ErrorMsgEnum.zong_men_not_exist);
@@ -417,9 +422,14 @@ public class GuildService implements RemoteProxy, GuildServiceInterface {
 
 	@Override
 	public GuildServiceInfo randomJoin(long playerId) {
+		boolean isSandboxPlayer = cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(playerId);
 		String serverId = PlayerHelper.getServerId(playerId); 
 		Collection<Guild> allGuild = GuildManager.getInstance().getAllGuild(); 
 		for (Guild guild : allGuild) {
+            boolean isSandboxGuild = cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxGuildId(guild.getId());
+            if (isSandboxPlayer != isSandboxGuild) {
+                continue;
+            }
             if (guild.getData().getServerId().equals(serverId) && guild.canAutoJoin()) {
                 return ServerContext.getInstance().getProcessor().process(guild.getId(), () -> {
                 	if (guild.isFull()) {
@@ -516,15 +526,33 @@ public class GuildService implements RemoteProxy, GuildServiceInterface {
 
 	@Override
 	public void testGuildNewDay() {
+		testGuildNewDay(cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted());
+	}
 
+	@Override
+	public void testGuildNewDay(boolean sandboxOnly) {
+		if (ServerContext.getInstance().getRunMode() == null
+				|| ServerContext.getInstance().getRunMode().isProduction()) {
+			fail(ErrorMsgEnum.production_gm_not_allow);
+		}
 		Collection<Guild> allGuild = GuildManager.getInstance().getAllGuild();
 		for (Guild guild : allGuild) {
+			if (sandboxOnly != cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxGuildId(guild.getId())) {
+				continue;
+			}
 			guild.handleEvent(GuildConstants.GuildEvenType.CROSS_DAY);
 		}
 	}
 
 	@Override
 	public void prepareBargainForAcceptance(long guildId, int bargainItemId, int bargainTotalNum) {
+		if (ServerContext.getInstance().getRunMode() == null
+				|| ServerContext.getInstance().getRunMode().isProduction()) {
+			fail(ErrorMsgEnum.production_gm_not_allow);
+		}
+		if (!cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxGuildId(guildId)) {
+			fail(ErrorMsgEnum.illegal_request);
+		}
 		Guild guildInfo = GuildManager.getInstance().getGuild(guildId);
 		if (guildInfo == null) {
 			fail(ErrorMsgEnum.zong_men_not_exist);

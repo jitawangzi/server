@@ -8,6 +8,8 @@ import org.slf4j.LoggerFactory;
 
 import cn.game.core.execute.error.ErrorPolicy;
 import cn.game.core.execute.error.RetryContext;
+import cn.game.core.guard.ArchitectureInvariantError;
+import cn.game.core.guard.MailboxExecutionScope;
 import cn.game.util.log.LogContext;
 
 /**
@@ -70,12 +72,23 @@ public class MailboxProcessor implements Runnable {
 
 		try (LogContext.Scope logScope = LogContext.emptySnapshot().attachForEntity(entityId)) {
 			try {
-				// 处理循环现在在需要延迟重试时，会返回一个策略。
-				delayedRetryPolicy = processMailboxTasks();
+				// 生产/压测态且无残留绑定时跳过 ScopedValue 绑定与 Lambda 分配，保持零额外开销
+				if (MailboxExecutionScope.shouldBind()) {
+					delayedRetryPolicy = MailboxExecutionScope.callWithEntity(entityId, this::processMailboxTasks);
+				} else {
+					delayedRetryPolicy = processMailboxTasks();
+				}
 			} catch (Throwable e) {
-				// 在此级别捕获异常是一种安全措施，以防万一。
-				// 单个任务的异常应在 processTask 内部处理。
-				LOGGER.error("Uncaught exception occurred while processing mailbox for entity {}", entityId, e);
+				ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(e);
+				if (invariant != null) {
+					mailbox.setLastError(invariant);
+					LOGGER.error("Mailbox outer loop caught ArchitectureInvariantError entity={} code={}",
+							entityId, invariant.getInvariantCode(), invariant);
+				} else {
+					// 在此级别捕获异常是一种安全措施，以防万一。
+					// 单个任务的异常应在 processTask 内部处理。
+					LOGGER.error("Uncaught exception occurred while processing mailbox for entity {}", entityId, e);
+				}
 			}
 		} finally {
 			if (LOGGER.isDebugEnabled()) {
@@ -138,6 +151,14 @@ public class MailboxProcessor implements Runnable {
 				mailbox.getStats().completedTasks.incrementAndGet();
 			} catch (Throwable e) {
 				execution.end(TimingMetrics.Outcome.FAILURE);
+				ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(e);
+				if (invariant != null) {
+					// 架构不变量违背属于确定性缺陷，禁止进入重试队列以免掩盖根因或放大状态损坏
+					LOGGER.error("检测到架构不变量违背，跳过重试策略直接失败 entityId={} task={} code={}",
+							mailbox.getEntityId(), taskDescription, invariant.getInvariantCode(), invariant);
+					failTask(taskWrapper, invariant);
+					return null;
+				}
 				// 任务失败，应用错误处理策略。
 				LOGGER.warn("Task {} failed for mailbox {}", taskDescription, mailbox.getEntityId(), e);
 				return handleTaskFailure(taskWrapper, e);

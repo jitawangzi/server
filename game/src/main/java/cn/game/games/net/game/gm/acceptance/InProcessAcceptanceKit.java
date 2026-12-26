@@ -99,24 +99,42 @@ public class InProcessAcceptanceKit {
 
         @Override
         public void process(long objectId, NetClient gameClient, IProtocol<?> protocol) {
-            process(gameClient, protocol);
+            if (objectId > 0L) {
+                cn.game.core.guard.MailboxExecutionScope.runWithEntity(objectId, () -> process(gameClient, protocol));
+            } else {
+                process(gameClient, protocol);
+            }
         }
 
         @Override
         public void process(long objectId, Runnable task) {
-            process(task);
+            if (objectId > 0L) {
+                cn.game.core.guard.MailboxExecutionScope.runWithEntity(objectId, () -> process(task));
+            } else {
+                process(task);
+            }
         }
 
         @Override
         public void process(long objectId, Runnable task, boolean fast) {
-            process(task);
+            if (objectId > 0L) {
+                cn.game.core.guard.MailboxExecutionScope.runWithEntity(objectId, () -> process(task));
+            } else {
+                process(task);
+            }
         }
 
         @Override
         public <T> T process(long objectId, Callable<T> supplier) {
             try {
+                if (objectId > 0L) {
+                    return cn.game.core.guard.MailboxExecutionScope.callWithEntity(objectId, () -> supplier != null ? supplier.call() : null);
+                }
                 return supplier != null ? supplier.call() : null;
+            } catch (RuntimeException | Error e) {
+                throw e;
             } catch (Exception e) {
+                log.warn("内联沙盒处理器执行异常 objectId={}", objectId, e);
                 throw new RuntimeException(e);
             }
         }
@@ -124,9 +142,21 @@ public class InProcessAcceptanceKit {
         @Override
         public <T, R> Future<T> process(long objectId, Callable<R> supplier, Function<R, Future<T>> mapper) {
             try {
+                if (objectId > 0L) {
+                    return cn.game.core.guard.MailboxExecutionScope.callWithEntity(objectId, () -> {
+                        R result = supplier != null ? supplier.call() : null;
+                        return mapper != null ? mapper.apply(result) : Future.succeededFuture(null);
+                    });
+                }
                 R result = supplier != null ? supplier.call() : null;
                 return mapper != null ? mapper.apply(result) : Future.succeededFuture(null);
-            } catch (Exception e) {
+            } catch (Throwable e) {
+                cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(e);
+                if (invariant != null) {
+                    log.error("内联沙盒处理器触发架构不变量违背 objectId={} code={}",
+                            objectId, invariant.getInvariantCode(), invariant);
+                    throw invariant;
+                }
                 return Future.failedFuture(e);
             }
         }
@@ -394,8 +424,13 @@ public class InProcessAcceptanceKit {
         }
         if (!hasReward) {
             Object resp = invokeResult.get("response");
-            if (resp instanceof Map && ((Map<?, ?>) resp).containsKey("rewards")) {
-                hasReward = true;
+            if (resp instanceof Map<?, ?> respMap) {
+                Object rewardsObj = respMap.get("rewards");
+                if (rewardsObj instanceof java.util.Collection<?> col && !col.isEmpty()) {
+                    hasReward = true;
+                } else if (rewardsObj instanceof Map<?, ?> m && !m.isEmpty()) {
+                    hasReward = true;
+                }
             }
         }
         if (!hasReward) {

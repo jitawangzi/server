@@ -475,9 +475,8 @@ public class CrossWorldBossModuleAcceptanceSuite implements ModuleAcceptanceSuit
 				ServerHelper.getCrossActivityProxy(existingUid);
 				return existingUid;
 			} catch (CrossActivityRouteMissingException e) {
-				log.warn("沙盒跨服世界Boss路由已失效，清理旧目录并重建: activityId={}, oldUid={}", activityId, existingUid, e);
-				RedisCrossActivityDirectory.getInstance()
-						.removeIfMatch(activityId, DefaultActivityScopeResolver.SANDBOX_SCOPE_KEY, existingUid);
+				log.warn("沙盒跨服世界Boss路由已失效，清理旧目录与本地/Redis路由缓存并重建: activityId={}, oldUid={}", activityId, existingUid, e);
+				cleanupDeadSandboxRoute(activityId, existingUid);
 			}
 		}
 		CrossActivityCreateResult createRes = ServerHelper.getCrossActivityBalanceProxy()
@@ -488,6 +487,26 @@ public class CrossWorldBossModuleAcceptanceSuite implements ModuleAcceptanceSuit
 					+ ", msg=" + (createRes != null ? createRes.getErrorMsg() : "null"), false);
 		}
 		return createRes.getActivityUid();
+	}
+
+	/**
+	 * 清理失效沙盒目录与本地/Redis路由缓存（与跨服宗门争霸/跨服矿战保持一致，防止重复运行残留孤儿路由键）
+	 */
+	private void cleanupDeadSandboxRoute(int activityId, long uid) {
+		if (uid <= 0L) {
+			return;
+		}
+		RedisCrossActivityDirectory.getInstance()
+				.removeIfMatch(activityId, DefaultActivityScopeResolver.SANDBOX_SCOPE_KEY, uid);
+		var idManager = cn.game.core.cache.id.IdCache.getManager(cn.game.core.cache.id.DistributedObjectType.CROSS_ACTIVITY);
+		if (idManager != null) {
+			idManager.clearServerId(uid);
+			idManager.invalidateServerId(uid);
+		}
+		if (cn.game.util.RedisUtil.getRedis() != null) {
+			cn.game.util.RedisUtil.delete(cn.game.core.cache.id.IdCache.generateRedisKey(
+					cn.game.core.cache.id.DistributedObjectType.CROSS_ACTIVITY, uid));
+		}
 	}
 
 	/**
@@ -557,7 +576,8 @@ public class CrossWorldBossModuleAcceptanceSuite implements ModuleAcceptanceSuit
 	}
 
 	/**
-	 * 套件退出时清理沙盒 Boss 与沙盒玩家本地活动状态，并还原原逻辑服 ID 与活动全局状态
+	 * 套件退出时清理沙盒 Boss 与沙盒玩家本地活动状态，并还原原逻辑服 ID 与活动全局状态。
+	 * 注：{@code group_9999} 目录项刻意保留供后续验收快速复用，若底层路由失效会在下次执行前由 {@link #cleanupDeadSandboxRoute} 自动摘除并重建。
 	 */
 	private void cleanupSandboxAfterSuite(Player player, int activityId, String originServerId, boolean forcedStartState) {
 		try {

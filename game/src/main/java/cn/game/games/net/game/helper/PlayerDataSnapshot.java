@@ -31,6 +31,23 @@ final class PlayerDataSnapshot {
      * @return 与在线对象分离的 Mapper 参数，不表示数据库已提交
      */
     static PlayerData capture(Player player) {
+        if (!cn.game.core.guard.MailboxExecutionScope.shouldBind()) {
+            return captureInternal(player);
+        }
+        try {
+            return cn.game.core.guard.MailboxExecutionScope.callWithExemption(
+                    cn.game.core.guard.ExemptionReason.SAVE_SNAPSHOT,
+                    () -> captureInternal(player));
+        } catch (RuntimeException | Error e) {
+            throw e;
+        } catch (Exception e) {
+            org.slf4j.LoggerFactory.getLogger(PlayerDataSnapshot.class).warn("捕获玩家保存快照异常 playerId={}",
+                    player != null ? player.getPlayerId() : 0L, e);
+            throw new RuntimeException("捕获玩家保存快照异常", e);
+        }
+    }
+
+    private static PlayerData captureInternal(Player player) {
         PlayerData source = player.getData();
         source.beforeSave();
         TimingMetrics.Span serialization = TimingMetrics.start(TimingMetrics.Stage.SNAPSHOT);
@@ -95,6 +112,14 @@ final class PlayerDataSnapshot {
                         PaymentCapacityMonitor.bytes(modules));
             }
         } catch (Throwable failure) {
+            cn.game.core.guard.ArchitectureInvariantError invariant =
+                    cn.game.core.guard.ArchitectureInvariantError.findInChain(failure);
+            if (invariant != null) {
+                org.slf4j.LoggerFactory.getLogger(PlayerDataSnapshot.class)
+                        .error("保存快照容量采样触发架构不变量违背 playerId={} code={}",
+                                source.getPlayerId(), invariant.getInvariantCode(), invariant);
+                throw invariant;
+            }
             PaymentCapacityMonitor.reportFailure(failure);
         }
 

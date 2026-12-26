@@ -34,6 +34,7 @@ public class AcceptanceContext {
 
     private int processedMatrixRows = 0;
     private int consecutiveFixtureFailures = 0;
+    private int consecutiveInvariantFailures = 0;
     private boolean circuitBroken = false;
     private boolean matrixTruncated = false;
 
@@ -118,27 +119,51 @@ public class AcceptanceContext {
         String stackExcerpt = "";
 
         try {
-            caseBody.run();
+            if (sandboxPlayer != null && isOutsidePlayerMailbox(sandboxPlayer)) {
+                cn.game.core.guard.MailboxExecutionScope.runWithEntity(sandboxPlayer.getPlayerId(), caseBody);
+            } else {
+                caseBody.run();
+            }
         } catch (Throwable t) {
-            if (t instanceof AssertionError) {
+            cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
+            if (invariant != null) {
+                status = AcceptanceCaseStatus.ASSERTION_FAILED;
+                defectCategory = "[ARCHITECTURE_INVARIANT_VIOLATION]";
+                message = invariant.getMessage() != null ? invariant.getMessage() : invariant.getInvariantCode();
+                stackExcerpt = extractStackExcerpt(invariant);
+                log.error("功能契约用例触发架构不变量违背: caseId={}, code={}", caseId, invariant.getInvariantCode(), invariant);
+            } else if (t instanceof AssertionError) {
                 status = AcceptanceCaseStatus.ASSERTION_FAILED;
                 defectCategory = "[CODE_DEFECT]";
+                message = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
+                stackExcerpt = extractStackExcerpt(t);
+                log.warn("功能契约用例未通过: caseId={}, status={}", caseId, status, t);
             } else if (t instanceof AcceptanceFixtureException) {
                 AcceptanceFixtureException afe = (AcceptanceFixtureException) t;
                 status = afe.isProvisionFailed() ? AcceptanceCaseStatus.PROVISION_FAILED : AcceptanceCaseStatus.FIXTURE_DEFECT;
                 defectCategory = "[FIXTURE_DEFECT]";
+                message = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
+                stackExcerpt = extractStackExcerpt(t);
+                log.warn("功能契约用例未通过: caseId={}, status={}", caseId, status, t);
             } else {
                 status = AcceptanceCaseStatus.SUT_FAILURE;
                 defectCategory = "[CODE_DEFECT]";
+                message = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
+                stackExcerpt = extractStackExcerpt(t);
+                log.warn("功能契约用例未通过: caseId={}, status={}", caseId, status, t);
             }
-            message = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
-            stackExcerpt = extractStackExcerpt(t);
-            log.warn("功能契约用例未通过: caseId={}, status={}", caseId, status, t);
         } finally {
             try {
                 if (sandboxPlayer != null) {
-                    SandboxExecutionGuard.enableConditionBypass(sandboxPlayer.getPlayerId(), false);
-                    ConditionSatisfier.clearVirtualGuildContextIfSet(sandboxPlayer);
+                    Runnable cleanup = () -> {
+                        SandboxExecutionGuard.enableConditionBypass(sandboxPlayer.getPlayerId(), false);
+                        ConditionSatisfier.clearVirtualGuildContextIfSet(sandboxPlayer);
+                    };
+                    if (isOutsidePlayerMailbox(sandboxPlayer)) {
+                        cn.game.core.guard.MailboxExecutionScope.runWithEntity(sandboxPlayer.getPlayerId(), cleanup);
+                    } else {
+                        cleanup.run();
+                    }
                 }
                 Rnd.resetControlledRandom();
             } catch (Exception e) {
@@ -150,6 +175,11 @@ public class AcceptanceContext {
         AcceptanceCaseResult result = new AcceptanceCaseResult(caseId, title, AcceptanceRunMode.CONTRACT, status, defectCategory,
                 "", 0, "", errorCode, errorName, message, stackExcerpt, elapsedMs);
         results.add(result);
+    }
+
+    private static boolean isOutsidePlayerMailbox(Player player) {
+        Long currentEntityId = cn.game.core.guard.MailboxExecutionScope.currentEntityId();
+        return currentEntityId == null || currentEntityId.longValue() != player.getPlayerId();
     }
 
     /**
@@ -198,38 +228,57 @@ public class AcceptanceContext {
         String message = "";
         String stackExcerpt = "";
 
-        // 阶段 1 & 2: ARRANGE 与 PRE_CHECK
+        // 阶段 ARRANGE 与 PRE_CHECK
         boolean arrangeSuccess = false;
         try {
-            arrangeAndPreCheck.run();
+            if (sandboxPlayer != null && isOutsidePlayerMailbox(sandboxPlayer)) {
+                cn.game.core.guard.MailboxExecutionScope.runWithEntity(sandboxPlayer.getPlayerId(), arrangeAndPreCheck);
+            } else {
+                arrangeAndPreCheck.run();
+            }
             consecutiveFixtureFailures = 0;
             arrangeSuccess = true;
         } catch (Throwable t) {
-            consecutiveFixtureFailures++;
-            if (t instanceof AcceptanceFixtureException) {
-                AcceptanceFixtureException afe = (AcceptanceFixtureException) t;
-                status = afe.isProvisionFailed() ? AcceptanceCaseStatus.PROVISION_FAILED : AcceptanceCaseStatus.FIXTURE_DEFECT;
+            cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
+            if (invariant != null) {
+                status = AcceptanceCaseStatus.ASSERTION_FAILED;
+                defectCategory = "[ARCHITECTURE_INVARIANT_VIOLATION]";
+                message = invariant.getMessage() != null ? invariant.getMessage() : invariant.getInvariantCode();
+                stackExcerpt = extractStackExcerpt(invariant);
+                recordMatrixInvariantFailure("造数阶段", caseId, configTable, configId, invariant);
             } else {
-                status = AcceptanceCaseStatus.PROVISION_FAILED;
-            }
-            defectCategory = "[FIXTURE_DEFECT]";
-            message = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
-            stackExcerpt = extractStackExcerpt(t);
-            log.warn("矩阵扫描造数或夹具检查失败: caseId={}, table={}, id={}, consecutiveFailures={}",
-                    caseId, configTable, configId, consecutiveFixtureFailures, t);
+                consecutiveFixtureFailures++;
+                if (t instanceof AcceptanceFixtureException) {
+                    AcceptanceFixtureException afe = (AcceptanceFixtureException) t;
+                    status = afe.isProvisionFailed() ? AcceptanceCaseStatus.PROVISION_FAILED : AcceptanceCaseStatus.FIXTURE_DEFECT;
+                } else {
+                    status = AcceptanceCaseStatus.PROVISION_FAILED;
+                }
+                defectCategory = "[FIXTURE_DEFECT]";
+                message = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
+                stackExcerpt = extractStackExcerpt(t);
+                log.warn("矩阵扫描造数或夹具检查失败: caseId={}, table={}, id={}, consecutiveFailures={}",
+                        caseId, configTable, configId, consecutiveFixtureFailures, t);
 
-            if (consecutiveFixtureFailures >= 3) {
-                circuitBroken = true;
-                warnings.add("造数或夹具自检连续 3 次失败，已触发熔断器中止后续矩阵扫描");
-                log.warn("触发夹具连续失败熔断器: consecutiveFailures={}", consecutiveFixtureFailures);
+                if (consecutiveFixtureFailures >= 3) {
+                    circuitBroken = true;
+                    warnings.add("造数或夹具自检连续 3 次失败，已触发熔断器中止后续矩阵扫描");
+                    log.warn("触发夹具连续失败熔断器: consecutiveFailures={}", consecutiveFixtureFailures);
+                }
             }
         }
 
         Map<String, Object> invokeResult = null;
         if (arrangeSuccess) {
-            // 阶段 3: SUT_ACT
+            // 阶段 SUT_ACT：仅在真实 MailboxProcessor 邮箱线程直接执行；驱动线程即使外层绑定了 ScopedValue，也经 supplyUnbound 临时解绑以严格等待真实邮箱执行
             try {
-                invokeResult = sutAct.get();
+                Long realMailboxEntityId = cn.game.core.execute.MailboxProcessor.currentEntityId();
+                boolean isMailboxThread = sandboxPlayer != null
+                        && realMailboxEntityId != null
+                        && realMailboxEntityId.longValue() == sandboxPlayer.getPlayerId();
+                invokeResult = isMailboxThread
+                        ? sutAct.get()
+                        : cn.game.core.guard.MailboxExecutionScope.supplyUnbound(sutAct);
                 if (invokeResult != null) {
                     Object errObj = invokeResult.get("errorCode");
                     errorCode = (errObj instanceof Number) ? ((Number) errObj).intValue() : 0;
@@ -243,38 +292,81 @@ public class AcceptanceContext {
                     message = extractedMsg;
                 }
             } catch (Throwable t) {
-                status = AcceptanceCaseStatus.SUT_FAILURE;
-                defectCategory = detectDefectCategory(0, t.getMessage());
-                message = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
-                stackExcerpt = extractStackExcerpt(t);
-                log.warn("矩阵扫描协议执行异常: caseId={}, table={}, id={}", caseId, configTable, configId, t);
-            }
-
-            // 阶段 4: SUT_VERIFY
-            if (status == AcceptanceCaseStatus.PASSED) {
-                try {
-                    sutVerify.accept(invokeResult);
-                } catch (AssertionError ae) {
+                cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
+                if (invariant != null) {
                     status = AcceptanceCaseStatus.ASSERTION_FAILED;
-                    defectCategory = detectDefectCategory(0, ae.getMessage());
-                    message = ae.getMessage() != null ? ae.getMessage() : ae.getClass().getSimpleName();
-                    stackExcerpt = extractStackExcerpt(ae);
-                    log.warn("矩阵扫描阶段4业务断言失败: caseId={}, table={}, id={}, msg={}", caseId, configTable, configId, message, ae);
-                } catch (Throwable t) {
+                    defectCategory = "[ARCHITECTURE_INVARIANT_VIOLATION]";
+                    message = invariant.getMessage() != null ? invariant.getMessage() : invariant.getInvariantCode();
+                    stackExcerpt = extractStackExcerpt(invariant);
+                    recordMatrixInvariantFailure("协议执行阶段", caseId, configTable, configId, invariant);
+                } else {
                     status = AcceptanceCaseStatus.SUT_FAILURE;
                     defectCategory = detectDefectCategory(0, t.getMessage());
                     message = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
                     stackExcerpt = extractStackExcerpt(t);
-                    log.warn("矩阵扫描阶段4异常: caseId={}, table={}, id={}, msg={}", caseId, configTable, configId, message, t);
+                    log.warn("矩阵扫描协议执行异常: caseId={}, table={}, id={}", caseId, configTable, configId, t);
+                }
+            }
+
+            // 阶段 SUT_VERIFY
+            if (status == AcceptanceCaseStatus.PASSED) {
+                final Map<String, Object> finalInvokeResult = invokeResult;
+                try {
+                    if (sandboxPlayer != null && isOutsidePlayerMailbox(sandboxPlayer)) {
+                        cn.game.core.guard.MailboxExecutionScope.runWithEntity(
+                                sandboxPlayer.getPlayerId(), () -> sutVerify.accept(finalInvokeResult));
+                    } else {
+                        sutVerify.accept(finalInvokeResult);
+                    }
+                } catch (AssertionError ae) {
+                    cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(ae);
+                    status = AcceptanceCaseStatus.ASSERTION_FAILED;
+                    if (invariant != null) {
+                        defectCategory = "[ARCHITECTURE_INVARIANT_VIOLATION]";
+                        message = invariant.getMessage() != null ? invariant.getMessage() : invariant.getInvariantCode();
+                        stackExcerpt = extractStackExcerpt(invariant);
+                        recordMatrixInvariantFailure("断言验证阶段", caseId, configTable, configId, invariant);
+                    } else {
+                        defectCategory = detectDefectCategory(0, ae.getMessage());
+                        message = ae.getMessage() != null ? ae.getMessage() : ae.getClass().getSimpleName();
+                        stackExcerpt = extractStackExcerpt(ae);
+                        log.warn("矩阵扫描阶段4业务断言失败: caseId={}, table={}, id={}, msg={}", caseId, configTable, configId, message, ae);
+                    }
+                } catch (Throwable t) {
+                    cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
+                    if (invariant != null) {
+                        status = AcceptanceCaseStatus.ASSERTION_FAILED;
+                        defectCategory = "[ARCHITECTURE_INVARIANT_VIOLATION]";
+                        message = invariant.getMessage() != null ? invariant.getMessage() : invariant.getInvariantCode();
+                        stackExcerpt = extractStackExcerpt(invariant);
+                        recordMatrixInvariantFailure("断言验证阶段", caseId, configTable, configId, invariant);
+                    } else {
+                        status = AcceptanceCaseStatus.SUT_FAILURE;
+                        defectCategory = detectDefectCategory(0, t.getMessage());
+                        message = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
+                        stackExcerpt = extractStackExcerpt(t);
+                        log.warn("矩阵扫描阶段4异常: caseId={}, table={}, id={}, msg={}", caseId, configTable, configId, message, t);
+                    }
                 }
             }
         }
+        // 仅当整行未触发架构不变量违背时清零连续不变量计数，确保 ARRANGE/SUT_ACT/SUT_VERIFY 跨阶段连续 3 次均能触发熔断
+        if (!"[ARCHITECTURE_INVARIANT_VIOLATION]".equals(defectCategory)) {
+            consecutiveInvariantFailures = 0;
+        }
 
-        // 阶段 5: TEARDOWN
+        // 阶段 TEARDOWN
         try {
             if (sandboxPlayer != null) {
-                SandboxExecutionGuard.enableConditionBypass(sandboxPlayer.getPlayerId(), false);
-                ConditionSatisfier.clearVirtualGuildContextIfSet(sandboxPlayer);
+                Runnable cleanup = () -> {
+                    SandboxExecutionGuard.enableConditionBypass(sandboxPlayer.getPlayerId(), false);
+                    ConditionSatisfier.clearVirtualGuildContextIfSet(sandboxPlayer);
+                };
+                if (isOutsidePlayerMailbox(sandboxPlayer)) {
+                    cn.game.core.guard.MailboxExecutionScope.runWithEntity(sandboxPlayer.getPlayerId(), cleanup);
+                } else {
+                    cleanup.run();
+                }
             }
             Rnd.resetControlledRandom();
         } catch (Exception e) {
@@ -410,6 +502,23 @@ public class AcceptanceContext {
             }
         }
         return "[CODE_DEFECT]";
+    }
+
+    private void recordMatrixInvariantFailure(
+            String stageLabel,
+            String caseId,
+            String configTable,
+            Object configId,
+            cn.game.core.guard.ArchitectureInvariantError invariant) {
+        consecutiveInvariantFailures++;
+        log.error("矩阵扫描{}触发架构不变量违背: caseId={}, table={}, id={}, code={}, consecutiveInvariantFailures={}",
+                stageLabel, caseId, configTable, configId, invariant.getInvariantCode(), consecutiveInvariantFailures, invariant);
+        if (consecutiveInvariantFailures >= 3) {
+            circuitBroken = true;
+            warnings.add(stageLabel + "连续 3 次触发架构不变量违背，已触发熔断器中止后续矩阵扫描");
+            log.warn("触发矩阵扫描架构不变量连续失败熔断器: stage={}, consecutiveInvariantFailures={}",
+                    stageLabel, consecutiveInvariantFailures);
+        }
     }
 
     private static String extractStackExcerpt(Throwable t) {

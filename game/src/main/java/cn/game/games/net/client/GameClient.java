@@ -53,6 +53,31 @@ public class GameClient extends AbstractNetClient {
 		ACTIVE_CAPTURE.set(session);
 	}
 
+	/**
+	 * 压入新的协议捕获会话并返回外层原有会话（支持嵌套协议模拟安全还原）。
+	 *
+	 * @param session 新捕获会话
+	 * @return 原先绑定的外层捕获会话，可能为 null
+	 */
+	public static ProtocolCaptureSession pushThreadLocalCapture(ProtocolCaptureSession session) {
+		ProtocolCaptureSession previous = ACTIVE_CAPTURE.get();
+		ACTIVE_CAPTURE.set(session);
+		return previous;
+	}
+
+	/**
+	 * 恢复外层协议捕获会话；若无外层会话则移除 ThreadLocal 绑定。
+	 *
+	 * @param previous 由 {@link #pushThreadLocalCapture(ProtocolCaptureSession)} 返回的原会话
+	 */
+	public static void popThreadLocalCapture(ProtocolCaptureSession previous) {
+		if (previous == null) {
+			ACTIVE_CAPTURE.remove();
+		} else {
+			ACTIVE_CAPTURE.set(previous);
+		}
+	}
+
 	public static void endThreadLocalCapture() {
 		ACTIVE_CAPTURE.remove();
 	}
@@ -185,7 +210,10 @@ public class GameClient extends AbstractNetClient {
 	 * @return
 	 */
 	public boolean sendProtocol(int msgId, int seq, byte[] data, int errorCode, boolean recored) {
-		if (!ServerContext.getInstance().getRunMode().isProduction()) {
+		cn.game.core.base.RunMode runMode = ServerContext.getInstance().getRunMode();
+		if (!runMode.isProduction() && !runMode.isPressure()) {
+			// 必须在模拟捕获会话 !isMirrorToRealClient() 早退之前回调，确保错误码、推送抵扣与回包奖励不漏记
+			cn.game.games.core.guard.RequestInvariantAuditor.recordOutboundPacket(this.playerId, msgId, seq, data, errorCode);
 			ProtocolCaptureSession session = ACTIVE_CAPTURE.get();
 			if (session != null && session.matchesClient(this)) {
 				session.capture(msgId, seq, data, errorCode);
@@ -400,7 +428,8 @@ public class GameClient extends AbstractNetClient {
 
 	@Override
 	public boolean needProcess(IProtocol<?> protocol) {
-		if (!ServerContext.getInstance().getRunMode().isProduction()) {
+		cn.game.core.base.RunMode runMode = ServerContext.getInstance().getRunMode();
+		if (!runMode.isProduction() && !runMode.isPressure()) {
 			ProtocolCaptureSession session = ACTIVE_CAPTURE.get();
 			if (session != null && session.matchesClient(this)) {
 				return true;

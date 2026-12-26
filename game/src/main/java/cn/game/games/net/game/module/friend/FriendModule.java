@@ -135,7 +135,10 @@ public class FriendModule extends BasePlayerModule {
 			if (isFriend(id)) { 
 				return false; 
 			}
-			if (PlayerManager.getInstance().isOnline(id)) {
+			boolean sandboxBlocked = cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted()
+					|| cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(playerId)
+					|| cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(id);
+			if (!sandboxBlocked && PlayerManager.getInstance().isOnline(id)) {
 				String serverId = PlayerManager.getInstance().getServerId(id);
 				FriendAddPush_30000023 build = FriendAddPush_30000023
 						.newBuilder()

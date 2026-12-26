@@ -329,6 +329,11 @@ public class CodeHotUpdateManager {
 
 			// 单次原子调用 Instrumentation.redefineClasses
 			redefiner.redefineClasses(definitions.toArray(new ClassDefinition[0]));
+			List<String> guardFailedClasses = collectGuardRecoveryFailures(affectedClasses);
+			if (!guardFailedClasses.isEmpty()) {
+				log.error("节点代码热更新后检测到串行域守卫恢复失败类 serverId={}, txId={}, guardRecoveryFailedClasses={}",
+						serverId, cleanTxId, guardFailedClasses);
+			}
 			long newGen = HotUpdateRuntimeState.incrementRedefineGeneration();
 			BatchRecord batch = snapshotStore.recordAppliedBatch(
 					cleanTxId,
@@ -343,15 +348,21 @@ public class CodeHotUpdateManager {
 
 			Map<String, Object> result = new LinkedHashMap<>();
 			result.put("ok", true);
-			result.put("status", "APPLIED");
+			result.put("status", guardFailedClasses.isEmpty() ? "APPLIED" : "APPLIED_WITH_GUARD_RECOVERY_FAILURE");
 			result.put("serverId", serverId);
 			result.put("txId", cleanTxId);
 			result.put("revisionId", batch.getRevisionId());
 			result.put("artifactName", artifact.artifactName());
 			result.put("artifactSha256", artifact.artifactSha256());
 			result.put("affectedClasses", affectedClasses);
+			if (!guardFailedClasses.isEmpty()) {
+				result.put("guardRecoveryDegraded", true);
+				result.put("guardRecoveryFailedClasses", guardFailedClasses);
+			}
 			result.put("redefineGeneration", newGen);
-			result.put("summary", "代码热更新应用成功: txId=" + cleanTxId + ", classes=" + affectedClasses.size());
+			result.put("summary", guardFailedClasses.isEmpty()
+					? "代码热更新应用成功: txId=" + cleanTxId + ", classes=" + affectedClasses.size()
+					: "代码热更新已应用但串行域守卫恢复降级: txId=" + cleanTxId + ", failedGuardClasses=" + guardFailedClasses);
 			return result;
 		} catch (Throwable t) {
 			log.error("节点代码热更新应用失败 serverId={}, txId={}, artifact={}", serverId, txId, artifactName, t);
@@ -455,6 +466,11 @@ public class CodeHotUpdateManager {
 			}
 
 			redefiner.redefineClasses(definitions.toArray(new ClassDefinition[0]));
+			List<String> guardFailedClasses = collectGuardRecoveryFailures(restoredClasses);
+			if (!guardFailedClasses.isEmpty()) {
+				log.error("节点代码热更新回滚后检测到串行域守卫恢复失败类 serverId={}, mode={}, txId={}, guardRecoveryFailedClasses={}",
+						serverId, normalizedMode, cleanTxId, guardFailedClasses);
+			}
 			long newGen = HotUpdateRuntimeState.incrementRedefineGeneration();
 			snapshotStore.commitRollback(plan);
 			if ("TX".equals(normalizedMode) && !cleanTxId.isEmpty()) {
@@ -467,14 +483,20 @@ public class CodeHotUpdateManager {
 
 			Map<String, Object> result = new LinkedHashMap<>();
 			result.put("ok", true);
-			result.put("status", "ROLLED_BACK");
+			result.put("status", guardFailedClasses.isEmpty() ? "ROLLED_BACK" : "ROLLED_BACK_WITH_GUARD_RECOVERY_FAILURE");
 			result.put("serverId", serverId);
 			result.put("mode", normalizedMode);
 			result.put("txId", rolledTxId);
 			result.put("restoredClasses", restoredClasses);
+			if (!guardFailedClasses.isEmpty()) {
+				result.put("guardRecoveryDegraded", true);
+				result.put("guardRecoveryFailedClasses", guardFailedClasses);
+			}
 			result.put("restoredSha256Map", plan.getTargetSha256ByClass());
 			result.put("redefineGeneration", newGen);
-			result.put("summary", "代码热更新回滚成功 (mode=" + normalizedMode + ", classes=" + restoredClasses.size() + ")");
+			result.put("summary", guardFailedClasses.isEmpty()
+					? "代码热更新回滚成功 (mode=" + normalizedMode + ", classes=" + restoredClasses.size() + ")"
+					: "代码热更新已回滚但串行域守卫恢复降级 (mode=" + normalizedMode + ", failedGuardClasses=" + guardFailedClasses + ")");
 			return result;
 		} catch (Throwable t) {
 			log.error("节点代码热更新回滚失败 serverId={}, mode={}, txId={}", serverId, mode, txId, t);
@@ -487,6 +509,23 @@ public class CodeHotUpdateManager {
 		} finally {
 			stateLock.unlock();
 		}
+	}
+
+	private static List<String> collectGuardRecoveryFailures(List<String> targetClasses) {
+		if (targetClasses == null || targetClasses.isEmpty()) {
+			return Collections.emptyList();
+		}
+		Set<String> failedSet = HotUpdateInstrumentationBridge.getFailedRecoveryClasses();
+		if (failedSet.isEmpty()) {
+			return Collections.emptyList();
+		}
+		List<String> matched = new ArrayList<>();
+		for (String className : targetClasses) {
+			if (failedSet.contains(className)) {
+				matched.add(className);
+			}
+		}
+		return matched;
 	}
 
 	/**

@@ -46,6 +46,21 @@ public class ChatHandler extends GameBaseHandler {
 		putInvoker(PbProtocol.ServerChatMessagePush_31000010, this::chatPush);
 	}
 	
+	private static boolean isSandboxSimplePlayer(SimplePlayerInfo sendPlayer) {
+		if (sendPlayer == null) {
+			return false;
+		}
+		String idStr = sendPlayer.getId();
+		if (idStr == null || idStr.isBlank()) {
+			return false;
+		}
+		try {
+			return cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(Long.parseLong(idStr));
+		} catch (NumberFormatException e) {
+			return false;
+		}
+	}
+
 	protected void chatPush(NetClient client, Object message) {
 
 		ServerChatMessagePush_31000010 req = (ServerChatMessagePush_31000010) message;
@@ -55,6 +70,10 @@ public class ChatHandler extends GameBaseHandler {
 		String serverId = req.getServerId();
 		ProtocolStringList atPlayerIdsList = req.getAtPlayerIdsList();
 		SimplePlayerInfo sendPlayer = req.getSendPlayer();
+		if (cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted()
+				|| isSandboxSimplePlayer(sendPlayer)) {
+			return;
+		}
 //		String sendServerId = sendPlayer.getServerId();
 //		Set<Long> atPlayerIdsSet = atPlayerIdsList.stream().map(Long::valueOf).collect(Collectors.toSet());
 		
@@ -124,6 +143,11 @@ public class ChatHandler extends GameBaseHandler {
 		ProtocolStringList atPlayerIdsList = req.getAtPlayerIdsList();
 		String targetPlayerId = req.getTargetPlayerId();
 
+		// 进入异步内容审核回调前先捕获沙盒上下文，防止异步线程丢失 ThreadLocal 静音标记后向全服/真实玩家外泄消息
+		final boolean sandboxMuted = cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted();
+		final boolean sandboxSender = cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(sendPlayerId);
+		final boolean sandboxOrigin = sandboxMuted || sandboxSender;
+
 		Future<Boolean> checkFuture =  PlayerHelper.checkContextData(sendPlayer,content);
 		checkFuture.onSuccess( b -> {
 			if(!b) {
@@ -137,14 +161,19 @@ public class ChatHandler extends GameBaseHandler {
 						errorCode = ErrorMsgEnum.player_not_exist.getId();
 						break;
 					}
-					if (!PlayerManager.getInstance().isOnline(Long.valueOf(targetPlayerId))) {
+					long targetPid = Long.parseLong(targetPlayerId);
+					boolean sandboxTarget = cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(targetPid);
+					if (!PlayerManager.getInstance().isOnline(targetPid)) {
 						errorCode = ErrorMsgEnum.player_not_online.getId();
+						break;
 					}
-					ChatMessageInfo.Builder messageBuilder = ChatMessageInfo.newBuilder();
-					messageBuilder.setChatType(chatType);
-					messageBuilder.setContent(content);
-					messageBuilder.setSendPlayer(sendPlayer.buildSimplePlayerInfo());
-					PlayerHelper.sendOnlinePlayer(Long.valueOf(targetPlayerId), ChatMessagePush_31010001.newBuilder().addMessageInfo(messageBuilder.build()).build());
+					if (!sandboxMuted && sandboxSender == sandboxTarget) {
+						ChatMessageInfo.Builder messageBuilder = ChatMessageInfo.newBuilder();
+						messageBuilder.setChatType(chatType);
+						messageBuilder.setContent(content);
+						messageBuilder.setSendPlayer(sendPlayer.buildSimplePlayerInfo());
+						PlayerHelper.sendOnlinePlayer(targetPid, ChatMessagePush_31010001.newBuilder().addMessageInfo(messageBuilder.build()).build());
+					}
 					break;
 				}
 				case SYSTEM_CHAT: {
@@ -157,13 +186,15 @@ public class ChatHandler extends GameBaseHandler {
 						errorCode = ErrorMsgEnum.operation_too_fast.getId();
 						break;
 					}
-					ServerChatMessagePush_31000010.Builder messageBuilder = ServerChatMessagePush_31000010.newBuilder();
-					messageBuilder.setServerId(sendPlayer.getServerId()); 
-					messageBuilder.setChatType(chatType);
-					messageBuilder.setContent(content);
-					messageBuilder.setSendPlayer(sendPlayer.buildSimplePlayerInfo());
-					messageBuilder.addAllAtPlayerIds(atPlayerIdsList);
-					VxHolder.broadcastRemoteServer(ServerType.Game, messageBuilder.build());
+					if (!sandboxOrigin) {
+						ServerChatMessagePush_31000010.Builder messageBuilder = ServerChatMessagePush_31000010.newBuilder();
+						messageBuilder.setServerId(sendPlayer.getServerId()); 
+						messageBuilder.setChatType(chatType);
+						messageBuilder.setContent(content);
+						messageBuilder.setSendPlayer(sendPlayer.buildSimplePlayerInfo());
+						messageBuilder.addAllAtPlayerIds(atPlayerIdsList);
+						VxHolder.broadcastRemoteServer(ServerType.Game, messageBuilder.build());
+					}
 					sendPlayer.getPlayerModule().setLastChatTime(DateUtil.currentTimeSeconds());
 					break;
 				}
@@ -172,13 +203,15 @@ public class ChatHandler extends GameBaseHandler {
 						client.sendProtocol(resp, ErrorMsgEnum.zong_men_not_exist.getId());
 						return;
 					}
-					ChatMessageInfo.Builder messageBuilder = ChatMessageInfo.newBuilder();
-					messageBuilder.setChatType(chatType);
-					messageBuilder.setContent(content);
-					messageBuilder.setSendPlayer(sendPlayer.buildSimplePlayerInfo());
-					GuildServiceInterface guildProxy = ServerHelper.getGuildProxy(sendPlayer.getGuildId());
-					guildProxy.broadcastGuildMessage(sendPlayer.getGuildId(), PbProtocol.ChatMessagePush_31010001,
-							ChatMessagePush_31010001.newBuilder().addMessageInfo(messageBuilder.build()).build().toByteArray());
+					if (!sandboxMuted && (!sandboxSender || cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxGuildId(sendPlayer.getGuildId()))) {
+						ChatMessageInfo.Builder messageBuilder = ChatMessageInfo.newBuilder();
+						messageBuilder.setChatType(chatType);
+						messageBuilder.setContent(content);
+						messageBuilder.setSendPlayer(sendPlayer.buildSimplePlayerInfo());
+						GuildServiceInterface guildProxy = ServerHelper.getGuildProxy(sendPlayer.getGuildId());
+						guildProxy.broadcastGuildMessage(sendPlayer.getGuildId(), PbProtocol.ChatMessagePush_31010001,
+								ChatMessagePush_31010001.newBuilder().addMessageInfo(messageBuilder.build()).build().toByteArray());
+					}
 					break;
 				}
 				default:

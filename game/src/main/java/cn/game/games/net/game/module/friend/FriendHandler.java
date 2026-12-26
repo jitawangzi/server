@@ -208,14 +208,16 @@ public class FriendHandler extends GameBaseHandler {
 				continue;
 			}
 			if (PlayerManager.getInstance().isOnline(id)) {
-				String serverId = PlayerManager.getInstance().getServerId(id);
-				FriendApplyPush_30000022 build = FriendApplyPush_30000022
-						.newBuilder()
-						.setApplyPlayerId(playerId)
-						.setPlayerId(id)
-						.setApplyPlayerServer(ServerContext.getInstance().getServerId())
-						.build();
-				VxHolder.requestRemoteServer(serverId, build);
+				if (!isSandboxFriendRpcBlocked(playerId, id)) {
+					String serverId = PlayerManager.getInstance().getServerId(id);
+					FriendApplyPush_30000022 build = FriendApplyPush_30000022
+							.newBuilder()
+							.setApplyPlayerId(playerId)
+							.setPlayerId(id)
+							.setApplyPlayerServer(ServerContext.getInstance().getServerId())
+							.build();
+					VxHolder.requestRemoteServer(serverId, build);
+				}
 				continue;
 			}
 //			FriendHelper.receiveApplication(id, playerId, ServerContext.getInstance().getServerId());
@@ -223,8 +225,10 @@ public class FriendHandler extends GameBaseHandler {
 
 			myFriendModule.addMyApplication(id);
 
-			FriendApplication friendApplication = FriendApplication.valueOf(id, playerId, "");
-			DAO.insert(friendApplication);
+			if (!isSandboxFriendRpcBlocked(playerId, id)) {
+				FriendApplication friendApplication = FriendApplication.valueOf(id, playerId, "");
+				DAO.insert(friendApplication);
+			}
 		}
 		client.sendProtocol(resp);
 
@@ -234,6 +238,10 @@ public class FriendHandler extends GameBaseHandler {
 		long playerId = request.getPlayerId();
 		long applyPlayerId = request.getApplyPlayerId();
 		String applyPlayerServer = request.getApplyPlayerServer();
+		if (isCrossServerSandboxParticipant(playerId, applyPlayerId)) {
+			log.warn("拦截涉沙盒玩家的跨服好友申请推送 playerId={} applyPlayerId={}", playerId, applyPlayerId);
+			return;
+		}
 
         Player target = findPlayer(playerId);
         if (target != null) {
@@ -251,6 +259,10 @@ public class FriendHandler extends GameBaseHandler {
 		long playerId = request.getPlayerId();
 		long friendId = request.getFriendId();
 		String friendServer = request.getFriendServer();
+		if (isCrossServerSandboxParticipant(playerId, friendId)) {
+			log.warn("拦截涉沙盒玩家的跨服好友添加推送 playerId={} friendId={}", playerId, friendId);
+			return;
+		}
         Runnable apply = () -> {
 		boolean ret = FriendHelper.addFriend(playerId, friendId, friendServer, Friend.FRIEND);
 		if (ret) {
@@ -326,11 +338,13 @@ public class FriendHandler extends GameBaseHandler {
 //			FriendHelper.deleteFriend(friendId, playerId);
 //		}
 		if (PlayerManager.getInstance().isOnline(friendId)) {
-			String serverId = PlayerManager.getInstance().getServerId(friendId);
-			FriendDelPush_30000024 build = FriendDelPush_30000024.newBuilder().setPlayerId(friend.getFriendId()).setFriendId(playerId)
-					.build();
-			VxHolder.requestRemoteServer(serverId, build);
-		} else {
+			if (!isSandboxFriendRpcBlocked(playerId, friendId)) {
+				String serverId = PlayerManager.getInstance().getServerId(friendId);
+				FriendDelPush_30000024 build = FriendDelPush_30000024.newBuilder().setPlayerId(friend.getFriendId()).setFriendId(playerId)
+						.build();
+				VxHolder.requestRemoteServer(serverId, build);
+			}
+		} else if (!isSandboxFriendRpcBlocked(playerId, friendId)) {
 			FriendHelper.deleteFriend(friendId, playerId);
 		}
 
@@ -359,17 +373,15 @@ public class FriendHandler extends GameBaseHandler {
 				continue;
 			}
 			if (PlayerManager.getInstance().isOnline(friendId)) {
-				String serverId = PlayerManager.getInstance().getServerId(friendId);
-				FriendGiftPush_30000028 build = FriendGiftPush_30000028.newBuilder().setRecvPlayerId(friend.getFriendId()).setSendPlayerId(playerId).build();
-				VxHolder.requestRemoteServer(serverId, build);
-			} else {
-//				Map<String, Object> map = new HashMap<String, Object>();
-//				map.put("gifted", true);
-//				DAO.execute(FriendMapper.class, MapperConstant.updateColumnsByPrimaryKey, playerId, friendId, map);
-				DAO.execute(() -> {
-					FriendMapper friendMapper = SpringContextLoader.getContext().getBean(FriendMapper.class);
-					return friendMapper.updateFriendGifted(playerId, friendId, true);
-				}).onFailure(player::handleFail);
+				if (!isSandboxFriendRpcBlocked(playerId, friendId)) {
+					String serverId = PlayerManager.getInstance().getServerId(friendId);
+					FriendGiftPush_30000028 build = FriendGiftPush_30000028.newBuilder().setRecvPlayerId(friend.getFriendId()).setSendPlayerId(playerId).build();
+					VxHolder.requestRemoteServer(serverId, build);
+				}
+			} else if (!isSandboxFriendRpcBlocked(playerId, friendId)) {
+				// 统一经由 DAO.execute 派发，确保沙盒旁路与双域持久化审计均生效
+				DAO.execute(FriendMapper.class, "updateFriendGifted", playerId, friendId, true)
+						.onFailure(player::handleFail);
 			}
 
 			friend.setGift(true);
@@ -427,10 +439,12 @@ public class FriendHandler extends GameBaseHandler {
 			return;
 		}
 		if (PlayerManager.getInstance().isOnline(friendId)) {
-			String serverId = PlayerManager.getInstance().getServerId(friendId);
-			FriendDelPush_30000024 build = FriendDelPush_30000024.newBuilder().setPlayerId(friend.getFriendId()).setFriendId(playerId).build();
-			VxHolder.requestRemoteServer(serverId, build);
-		} else {
+			if (!isSandboxFriendRpcBlocked(playerId, friendId)) {
+				String serverId = PlayerManager.getInstance().getServerId(friendId);
+				FriendDelPush_30000024 build = FriendDelPush_30000024.newBuilder().setPlayerId(friend.getFriendId()).setFriendId(playerId).build();
+				VxHolder.requestRemoteServer(serverId, build);
+			}
+		} else if (!isSandboxFriendRpcBlocked(playerId, friendId)) {
 			FriendHelper.deleteFriend(friendId, playerId);
 		}
 		FriendHelper.deleteFriend(playerId, friendId);
@@ -442,6 +456,10 @@ public class FriendHandler extends GameBaseHandler {
 		FriendDelPush_30000024 request = (FriendDelPush_30000024) message;
 		long playerId = request.getPlayerId();
 		long friendId = request.getFriendId();
+		if (isCrossServerSandboxParticipant(playerId, friendId)) {
+			log.warn("拦截涉沙盒玩家的跨服删除好友推送 playerId={} friendId={}", playerId, friendId);
+			return;
+		}
 
 		FriendHelper.deleteFriend(playerId, friendId);
 
@@ -452,15 +470,34 @@ public class FriendHandler extends GameBaseHandler {
 		FriendGiftPush_30000028 request = (FriendGiftPush_30000028) message;
 		long sendPlayerId = request.getSendPlayerId();
 		long recvPlayerId = request.getRecvPlayerId();
-
-		Player player = PlayerManager.getInstance().getPlayer(recvPlayerId);
-
-		FriendModule friendModule = player.getModule(FriendModule.class);
-		Friend friend = friendModule.getFriend(sendPlayerId);
-		if (friend != null) {
-			friend.setGifted(true);
-			DAO.update(friend);
+		if (isCrossServerSandboxParticipant(recvPlayerId, sendPlayerId)) {
+			log.warn("拦截涉沙盒玩家的跨服好友赠礼推送 recvPlayerId={} sendPlayerId={}", recvPlayerId, sendPlayerId);
+			return;
 		}
+
+		Player target = findPlayer(recvPlayerId);
+		if (target == null) {
+			log.warn("跨服好友赠礼目标玩家已离线，跳过内存修改 recvPlayerId={} sendPlayerId={}", recvPlayerId, sendPlayerId);
+			return;
+		}
+		submitPlayerMutation(target, () -> {
+			FriendModule friendModule = target.getModule(FriendModule.class);
+			Friend friend = friendModule.getFriend(sendPlayerId);
+			if (friend != null) {
+				friend.setGifted(true);
+				DAO.update(friend);
+			}
+		}).onFailure(failure -> log.warn("跨服好友赠礼邮箱写入失败 recvPlayerId={} sendPlayerId={}", recvPlayerId, sendPlayerId, failure));
+	}
+
+	private static boolean isSandboxFriendRpcBlocked(long playerId, long targetPlayerId) {
+		return cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted()
+				|| isCrossServerSandboxParticipant(playerId, targetPlayerId);
+	}
+
+	private static boolean isCrossServerSandboxParticipant(long playerId, long otherPlayerId) {
+		return cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(playerId)
+				|| cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(otherPlayerId);
 	}
 
 }

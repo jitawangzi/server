@@ -377,6 +377,7 @@ public class PlayerHelper {
 	 */
 	@AiExport
 	public static List<RewardInfo> addResources(Player player, int id, int value, OpType opType, boolean notify) {
+		cn.game.games.core.guard.ModuleFieldAccessGuard.verifyExplicitMutationOwnership(player, "PlayerHelper#addResources");
 		if (value < 0) {
 			return Collections.EMPTY_LIST;
 		}
@@ -384,6 +385,7 @@ public class PlayerHelper {
 		try {
 			GoodsModule goodsModule = player.getGoodsModule(id);
 			rewards = goodsModule.addReward(id, value, opType);
+			cn.game.games.core.guard.RequestInvariantAuditor.recordCreditedRewards(player.getPlayerId(), rewards, opType, notify);
 			log.info("player[{}] addReward  id[{}]count[{}]opType[{}]", player.getPlayerId(), id, value, opType);
 			player.fireAndHandleEvent(EventTypeEnum.GetItem, id, value);
 			BIHelper.resourceUpdate(player, id, value, opType, true);
@@ -492,6 +494,7 @@ public class PlayerHelper {
 	 */
 	@AiExport
 	public static void delResources(Player player, int id, long value, OpType consumeType, boolean notify) {
+		cn.game.games.core.guard.ModuleFieldAccessGuard.verifyExplicitMutationOwnership(player, "PlayerHelper#delResources");
 
 		if (value < 0) {
 			player.fail(ErrorMsgEnum.resource_not_enough);
@@ -1921,7 +1924,17 @@ public class PlayerHelper {
 	}
 	private static void debugModuleSize(Player player, byte[] compressedBytes) {
 	    if (ServerContext.getInstance().getRunMode().isDev()) {
-	        Map<String, ModuleStat> stats = JolExclusiveSizeAnalyzer.analyzeExclusive(player.getModules(), null);
+	        Map<String, ModuleStat> stats;
+	        try {
+	            stats = cn.game.core.guard.MailboxExecutionScope.callWithExemption(
+	                    cn.game.core.guard.ExemptionReason.SAVE_SNAPSHOT,
+	                    () -> JolExclusiveSizeAnalyzer.analyzeExclusive(player.getModules(), null));
+	        } catch (RuntimeException | Error e) {
+	            throw e;
+	        } catch (Exception e) {
+	            log.warn("统计模块内存占用异常 playerId={}", player.getPlayerId(), e);
+	            throw new RuntimeException("统计模块内存占用异常", e);
+	        }
 	        log.info("=== Player[{}] Module Memory Report (exclusive only; shared not counted) ===", player.getPlayerId());
 
 	        long totalExclusiveBytes = 0;

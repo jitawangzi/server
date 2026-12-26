@@ -19,16 +19,19 @@ import cn.game.protocol.manual.ErrorMsgEnum;
 import cn.game.protocol.protobuf.PlayerMsg.PlayerErrorPush_01000099;
 
 public abstract class GameBaseHandler extends BaseHandler {
-    /** handler 为共享单例，作用域须随调用线程和嵌套dispatch隔离。 */
-    private final ThreadLocal<ArrayDeque<PlayerWriteGuard.Scope>> scopes = ThreadLocal.withInitial(ArrayDeque::new);
+    /** handler 为共享单例，作用域须随调用线程和嵌套dispatch隔离（懒分配，心跳/登出/未认证请求零额外分配）。 */
+    private final ThreadLocal<ArrayDeque<PlayerWriteGuard.Scope>> scopes = new ThreadLocal<>();
+    /** 记录每层 dispatch 进入时的 scopes 栈深（懒分配，生产模式与豁免协议零分配），供 beforeInvokerInvoke 精确判定是否开启了 PlayerWriteGuard */
+    private final ThreadLocal<ArrayDeque<Integer>> entryDepths = new ThreadLocal<>();
     @Override
     public void dispatch(NetClient client, IProtocol<?> protocol) {
         long playerId = client != null ? client.getPlayerId() : 0L;
         int msgId = protocol != null ? protocol.getMsgID() : 0;
         String accountId = null;
         String serverId = ServerContext.getInstance().getServerId();
+        Player existingPlayer = null;
         if (playerId > 0) {
-            Player existingPlayer = findPlayer(playerId);
+            existingPlayer = findPlayer(playerId);
             if (existingPlayer != null && existingPlayer.getData() != null) {
                 serverId = existingPlayer.getData().getServerId();
                 if (existingPlayer.getAccount() != null) {
@@ -57,9 +60,14 @@ public abstract class GameBaseHandler extends BaseHandler {
             int seq = protocol != null ? protocol.getSeq() : 0;
             trace = RequestTraceService.getInstance().beginTrace(playerId, msgId, msgName, seq);
         }
-        ArrayDeque<PlayerWriteGuard.Scope> stack = scopes.get();
-        int depth = stack.size();
+        ArrayDeque<PlayerWriteGuard.Scope> stack = null;
+        int depth = 0;
+        ArrayDeque<Integer> depthStack = null;
+        boolean depthPushed = false;
+        cn.game.games.core.guard.RequestInvariantAuditor.RequestAuditSession auditSession = null;
         int errCode = 0;
+        Throwable thrown = null;
+        Throwable activeFailure = null;
         try (LogContext.Scope logScope = LogContext.push(
                 playerId > 0 ? Long.toString(playerId) : null,
                 accountId,
@@ -67,28 +75,135 @@ public abstract class GameBaseHandler extends BaseHandler {
                 traceId,
                 pushMsgIdHex,
                 msgName)) {
+            stack = scopes.get();
+            depth = stack != null ? stack.size() : 0;
             try {
+                cn.game.games.core.guard.ModuleMailboxGuardInstaller.installIfEligible();
+                auditSession = cn.game.games.core.guard.RequestInvariantAuditor.beginRequest(this, existingPlayer, protocol);
+                // 仅在真正启用请求审计时懒分配 entryDepths，确保 PRODUCTION/PRESSURE 与豁免协议零额外分配
+                if (auditSession != null) {
+                    depthStack = entryDepths.get();
+                    if (depthStack == null) {
+                        depthStack = new ArrayDeque<>();
+                        entryDepths.set(depthStack);
+                    }
+                    depthStack.push(depth);
+                    depthPushed = true;
+                }
                 super.dispatch(client, protocol);
             } catch (Throwable t) {
+                thrown = t;
+                activeFailure = t;
                 if (trace != null) {
                     trace.recordException(t);
                 } else if (hasExistingTrace) {
                     RequestTraceService.recordException(t);
                 }
-                if (t instanceof cn.game.core.exception.LogicException le) {
+                cn.game.core.exception.LogicException le = cn.game.core.util.ExceptionHelper.findCause(t, cn.game.core.exception.LogicException.class);
+                if (le != null) {
                     errCode = le.getErrorCode();
                 } else {
                     errCode = cn.game.protocol.manual.ErrorMsgEnum.unknown.ID;
                 }
                 throw t;
             } finally {
-                while (stack.size() > depth) { stack.pop().close(); }
-                if (stack.isEmpty()) { scopes.remove(); }
-                if (trace != null) {
-                    RequestTraceService.getInstance().endTrace(trace, errCode);
+                try {
+                    try {
+                        // 在 PlayerWriteGuard.Scope 关闭前及 LogContext/Trace 作用域内完成审计，避免脏数据提前放行给保存协调器
+                        cn.game.games.core.guard.RequestInvariantAuditor.endRequestAndVerify(auditSession, thrown);
+                    } catch (Throwable verifyError) {
+                        if (trace != null) {
+                            trace.recordException(verifyError);
+                        } else if (hasExistingTrace) {
+                            RequestTraceService.recordException(verifyError);
+                        }
+                        if (thrown == null || thrown == verifyError) {
+                            cn.game.core.exception.LogicException verifyLe = cn.game.core.util.ExceptionHelper.findCause(verifyError, cn.game.core.exception.LogicException.class);
+                            if (verifyLe != null) {
+                                errCode = verifyLe.getErrorCode();
+                            } else {
+                                errCode = cn.game.protocol.manual.ErrorMsgEnum.unknown.ID;
+                            }
+                        }
+                        if (thrown != null && thrown != verifyError) {
+                            // 若审计检出架构不变量违背而原异常并非架构不变量违背，必须优先重抛不变量错误防被 BaseHandler 按业务异常吞没
+                            boolean verifyIsInvariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(verifyError) != null;
+                            boolean thrownIsInvariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(thrown) != null;
+                            if (verifyIsInvariant && !thrownIsInvariant) {
+                                verifyError.addSuppressed(thrown);
+                                activeFailure = verifyError;
+                                throw verifyError;
+                            }
+                            if (thrown instanceof RuntimeException re) {
+                                re.addSuppressed(verifyError);
+                                activeFailure = re;
+                                throw re;
+                            }
+                            if (thrown instanceof Error err) {
+                                err.addSuppressed(verifyError);
+                                activeFailure = err;
+                                throw err;
+                            }
+                            verifyError.addSuppressed(thrown);
+                        }
+                        activeFailure = verifyError;
+                        throw verifyError;
+                    }
+                } finally {
+                    try {
+                        stack = scopes.get();
+                        if (stack != null) {
+                            cn.game.core.guard.ArchitectureInvariantError firstInvariant = null;
+                            while (stack.size() > depth) {
+                                try {
+                                    stack.pop().close();
+                                } catch (Throwable closeErr) {
+                                    cn.game.core.guard.ArchitectureInvariantError invariant =
+                                            cn.game.core.guard.ArchitectureInvariantError.findInChain(closeErr);
+                                    if (invariant != null) {
+                                        log.error("关闭 PlayerWriteGuard.Scope 触发架构不变量违背 playerId={} cmd={}",
+                                                playerId, protocol != null ? protocol.getMsgID() : 0, invariant);
+                                        if (firstInvariant == null) {
+                                            firstInvariant = invariant;
+                                        } else if (firstInvariant != invariant) {
+                                            firstInvariant.addSuppressed(invariant);
+                                        }
+                                    } else {
+                                        log.error("关闭 PlayerWriteGuard.Scope 异常 playerId={} cmd={}",
+                                                playerId, protocol != null ? protocol.getMsgID() : 0, closeErr);
+                                    }
+                                }
+                            }
+                            if (firstInvariant != null) {
+                                if (activeFailure != null && activeFailure != firstInvariant) {
+                                    firstInvariant.addSuppressed(activeFailure);
+                                }
+                                throw firstInvariant;
+                            }
+                        }
+                    } finally {
+                        if (stack != null && stack.isEmpty()) { scopes.remove(); }
+                        if (depthPushed && depthStack != null && !depthStack.isEmpty()) { depthStack.pop(); }
+                        if (depthStack != null && depthStack.isEmpty()) { entryDepths.remove(); }
+                        if (trace != null) {
+                            RequestTraceService.getInstance().endTrace(trace, errCode);
+                        }
+                    }
                 }
             }
         }
+    }
+
+    @Override
+    protected void beforeInvokerInvoke(NetClient client, IProtocol<?> protocol) {
+        ArrayDeque<Integer> depthStack = entryDepths.get();
+        if (depthStack == null || depthStack.isEmpty()) {
+            return;
+        }
+        int depth = depthStack.peek();
+        ArrayDeque<PlayerWriteGuard.Scope> curScopes = scopes.get();
+        boolean writeGuardEntered = curScopes != null && curScopes.size() > depth;
+        cn.game.games.core.guard.RequestInvariantAuditor.markInvokerEntered(writeGuardEntered);
     }
     /** 测试可注入独立协调器，不替换进程共享实例。 */
     protected PlayerWriteGuard.Scope beginWrite(Player player) { return PlayerWriteGuard.begin(player); }
@@ -129,8 +244,15 @@ public abstract class GameBaseHandler extends BaseHandler {
             // 心跳无聚合业务变化；退出属于保存恢复通道，不被写保护拦住。
             if (protocol.getMsgID() != PbProtocol.PlayerHeartbeatRequest_01000005
                     && protocol.getMsgID() != PbProtocol.PlayerLogoutRequest_01000003) {
-                try { scopes.get().push(beginWrite(player)); }
-                catch (PlayerSaveCoordinator.SaveFailure failure) {
+                try {
+                    PlayerWriteGuard.Scope scope = beginWrite(player);
+                    ArrayDeque<PlayerWriteGuard.Scope> stack = scopes.get();
+                    if (stack == null) {
+                        stack = new ArrayDeque<>();
+                        scopes.set(stack);
+                    }
+                    stack.push(scope);
+                } catch (PlayerSaveCoordinator.SaveFailure failure) {
                     log.warn("玩家业务因保存风险被拒绝 playerId={}", playerId, failure);
                     if (client instanceof cn.game.games.net.client.GameClient gameClient) {
                         // 已通过needProcess，必须按队列内响应发送；队列外reject会抑制当前序号。
