@@ -115,6 +115,15 @@ public class RankService {
     }
 
     
+    private double calculateTimeFraction(long nowSeconds) {
+        long timeDelta = Math.max(0L, BASE_END_TIME_SECONDS - nowSeconds);
+        double fraction = timeDelta * TIME_PRECISION_FACTOR;
+        if (fraction < 0.0) {
+            return 0.0;
+        }
+        return Math.min(fraction, 0.999999999);
+    }
+
     /**
      * 同步设置玩家分数
      * 自动计算当前时间作为排序依据
@@ -128,9 +137,9 @@ public class RankService {
         if (cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(playerId) || cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted()) {
             return;
         }
-        // 计算时间差：2030年 - 当前秒
+        // 计算时间差：2030年 - 当前秒（下界钳位 >= 0 防止 2030 年后负小数位导致 floor 少 1 分）
         long nowSeconds = DateUtil.currentTimeSeconds();
-        long timeDelta = BASE_END_TIME_SECONDS - nowSeconds;
+        long timeDelta = Math.max(0L, BASE_END_TIME_SECONDS - nowSeconds);
 
         // 调用核心计算逻辑
         double combinedScore = calculateCombinedScore(primaryScore, timeDelta);
@@ -152,8 +161,8 @@ public class RankService {
     public CompletionStage<Boolean> setScoreAsync(String serverId, RankType type, long playerId, long score) {
         // 获取当前秒数
         long nowSeconds = DateUtil.currentTimeSeconds();
-        // 计算时间差作为次要权重
-        long timeDelta = BASE_END_TIME_SECONDS - nowSeconds;
+        // 计算时间差作为次要权重（下界钳位 >= 0）
+        long timeDelta = Math.max(0L, BASE_END_TIME_SECONDS - nowSeconds);
 
         return setScoreAsyncInternal(serverId, type, playerId, score, timeDelta);
     }
@@ -219,6 +228,7 @@ public class RankService {
 	 * @return 与入参顺序一致的更新后整数分数数组（被沙盒跳过或 Redis 未初始化时为 0）
 	 */
 	public long[] adjustScoresBatch(List<ScoreAdjustment> adjustments) {
+		cn.game.core.util.AsyncUtils.checkEventLoop();
 		if (adjustments == null || adjustments.isEmpty()) {
 			return new long[0];
 		}
@@ -227,7 +237,7 @@ public class RankService {
 			return results;
 		}
 		long nowSeconds = DateUtil.currentTimeSeconds();
-		double timeFraction = (BASE_END_TIME_SECONDS - nowSeconds) * TIME_PRECISION_FACTOR;
+		double timeFraction = calculateTimeFraction(nowSeconds);
 		String timeFractionStr = Double.toString(timeFraction);
 
 		List<Integer> activeIndices = new ArrayList<>(adjustments.size());
@@ -252,17 +262,28 @@ public class RankService {
 		if (activeIndices.isEmpty()) {
 			return results;
 		}
-		List<Object> rawResults = LuaScriptUtil.executeLuaScriptBatchAsync(
-				LuaScriptUtil.LuaScript.ZSET_ADJUST_SCORE,
-				org.redisson.client.codec.StringCodec.INSTANCE,
-				batchedKeys,
-				batchedValues).toCompletableFuture().join();
-		for (int i = 0; i < activeIndices.size() && i < rawResults.size(); i++) {
+		long timeoutSec = Math.max(5L, cn.game.util.Config.remoteCallTimeOut);
+		List<Object> rawResults = cn.game.core.util.AsyncUtils.await(
+				Future.fromCompletionStage(LuaScriptUtil.executeLuaScriptBatchAsync(
+						LuaScriptUtil.LuaScript.ZSET_ADJUST_SCORE,
+						org.redisson.client.codec.StringCodec.INSTANCE,
+						batchedKeys,
+						batchedValues)),
+				timeoutSec,
+				TimeUnit.SECONDS);
+		if (rawResults == null || rawResults.size() != activeIndices.size()) {
+			throw new IllegalStateException("adjustScoresBatch result size mismatch: expected="
+					+ activeIndices.size() + ", actual=" + (rawResults == null ? -1 : rawResults.size()));
+		}
+		for (int i = 0; i < activeIndices.size(); i++) {
 			Object raw = rawResults.get(i);
-			long scoreVal = 0L;
+			if (raw == null) {
+				throw new IllegalStateException("adjustScoresBatch received null element at index=" + i);
+			}
+			long scoreVal;
 			if (raw instanceof Number num) {
 				scoreVal = num.longValue();
-			} else if (raw != null) {
+			} else {
 				scoreVal = (long) Double.parseDouble(raw.toString());
 			}
 			results[activeIndices.get(i)] = scoreVal;
@@ -285,7 +306,7 @@ public class RankService {
 				|| cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted()) {
 			return;
 		}
-		long timeDelta = BASE_END_TIME_SECONDS - DateUtil.currentTimeSeconds();
+		long timeDelta = Math.max(0L, BASE_END_TIME_SECONDS - DateUtil.currentTimeSeconds());
 		double combinedScore = calculateCombinedScore(initScore, timeDelta);
 		RBatch batch = RedisUtil.getRedis().createBatch();
 		for (RankType type : types) {
@@ -446,10 +467,14 @@ public class RankService {
 	 * @return 指定区间的排行信息列表
 	 */
 	public List<RankEntry> getRange(String serverId, RankType type, int startRank, int endRank) {
+	    return getRange(getKey(serverId, type), startRank, endRank);
+	}
+
+	public List<RankEntry> getRange(String rankKey, int startRank, int endRank) {
 	    if (startRank < 1 || endRank < startRank) {
 	        return Collections.emptyList();
 	    }
-	    RScoredSortedSet<Long> rank = getRankSet(serverId, type);
+	    RScoredSortedSet<Long> rank = getRankSet(rankKey);
 
 	    int fromIndex = startRank - 1; // 0-based
 	    int toIndex = endRank - 1;     // 0-based
@@ -716,6 +741,10 @@ public class RankService {
 		for (String serverId : serverIds) {
 			RedisUtil.delete(getKey(serverId, type));
 		}
+	}
+
+	public void removeRank(RankType type, String serverId) {
+		RedisUtil.delete(getKey(serverId, type));
 	}
 
 	public boolean removeRank(RankType type, String serverId, long targetId) {
@@ -1202,23 +1231,118 @@ public class RankService {
 	}
 	public void serverOpenActivityReward(String[] serverIds, int... rankIds) {
 		log.info("start serverOpenActivity rank reward,rankIds[{}]serverIds[{}] server[{}]", rankIds, serverIds, ServerContext.getInstance().getServerId());
-		long start = System.currentTimeMillis(); 
+		final int maxConcurrentMails = 16;
 		for (int rankId : rankIds) {
 			List<RankRewardConfig> rewardList = RankRewardManager.instance().getTypeList(rankId);
 			RankConfig rankConfig = RankManager.instance().get(rankId);
 			RankType rankType = RankType.get(rankId);
-			for (String serverId : serverIds) {
-				for (RankRewardConfig rewardConfig : rewardList) {
-					List<RankEntry> range = getRange(serverId, rankType, rewardConfig.RewardStageMin, rewardConfig.RewardStage); 
-					for (RankEntry rankEntry : range) {
-						List<Goods> goods = PlayerHelper.randomReward(rewardConfig.Reward);
-						MailHelper.sendMail(rankEntry.getId(), rankConfig.RewardMailId, goods, true); 
-					}
-					List<Long> collect = range.stream().map(RankEntry::getId).collect(toList()); 
-					// 增加总榜积分
-					batchUpdateScore(serverId, RankType.TotalServerOpenActivity, collect, rewardConfig.SpecialReward);
+			if (rewardList == null || rewardList.isEmpty() || rankConfig == null || rankType == null) {
+				continue;
+			}
+			int maxRewardRank = 0;
+			for (RankRewardConfig rc : rewardList) {
+				if (rc != null && rc.RewardStage > maxRewardRank) {
+					maxRewardRank = rc.RewardStage;
 				}
-				log.info("serverOpenActivity serverId[{}]rankId[{}] reward completed, use time[{}] ms", serverId, rankId,(System.currentTimeMillis() - start));
+			}
+			for (String serverId : serverIds) {
+				long start = DateUtil.currentTimeMillis();
+				if (RedisUtil.getRedis() != null
+						&& !LockUtil.acquire(CacheType.RANK_REWARD_ACQUIRE.key("serverOpen:" + serverId + ":" + rankId), 30, TimeUnit.MINUTES)) {
+					log.info("serverOpenActivity reward already acquired by another node: serverId={}, rankId={}", serverId, rankId);
+					continue;
+				}
+				String liveKey = getKey(serverId, rankType);
+				String snapshotKey = liveKey + ":open_reward_snap:" + start;
+				boolean snapshotCreated = false;
+				String queryKey = liveKey;
+				List<Long> failedPlayerIds = Collections.synchronizedList(new ArrayList<>());
+				java.util.concurrent.Semaphore mailConcurrency = new java.util.concurrent.Semaphore(maxConcurrentMails);
+				try {
+					if (RedisUtil.getRedis() != null && maxRewardRank > 0) {
+						try {
+							LuaScriptUtil.copyZSetTopN(liveKey, snapshotKey, maxRewardRank, true, 3600);
+							snapshotCreated = true;
+							queryKey = snapshotKey;
+						} catch (Exception snapErr) {
+							log.warn("serverOpenActivity reward snapshot failed, falling back to live key: serverId={}, rankId={}",
+									serverId, rankId, snapErr);
+						}
+					}
+					boolean interrupted = false;
+					for (RankRewardConfig rewardConfig : rewardList) {
+						if (interrupted || rewardConfig == null) {
+							break;
+						}
+						List<RankEntry> range = getRange(queryKey, rewardConfig.RewardStageMin, rewardConfig.RewardStage);
+						if (range == null || range.isEmpty()) {
+							continue;
+						}
+						List<CompletableFuture<Void>> stageFutures = new ArrayList<>(range.size());
+						for (RankEntry rankEntry : range) {
+							try {
+								List<Goods> goods = PlayerHelper.randomReward(rewardConfig.Reward);
+								mailConcurrency.acquire();
+								CompletableFuture<Void> taskFuture = new CompletableFuture<>();
+								stageFutures.add(taskFuture);
+								try {
+									Thread.ofVirtual().name("open-rank-mail-" + rankEntry.getId()).start(() -> {
+										try {
+											if (!MailHelper.sendMail(rankEntry.getId(), rankConfig.RewardMailId, goods, true)) {
+												failedPlayerIds.add(rankEntry.getId());
+												log.error("serverOpenActivity sendMail returned false: serverId={}, rankId={}, playerId={}, rank={}",
+														serverId, rankId, rankEntry.getId(), rankEntry.getRank());
+											}
+										} catch (Exception itemErr) {
+											failedPlayerIds.add(rankEntry.getId());
+											log.error("serverOpenActivity sendMail error: serverId={}, rankId={}, playerId={}, rank={}",
+													serverId, rankId, rankEntry.getId(), rankEntry.getRank(), itemErr);
+										} finally {
+											mailConcurrency.release();
+											taskFuture.complete(null);
+										}
+									});
+								} catch (Throwable startErr) {
+									mailConcurrency.release();
+									taskFuture.complete(null);
+									failedPlayerIds.add(rankEntry.getId());
+									throw startErr;
+								}
+							} catch (InterruptedException ie) {
+								Thread.currentThread().interrupt();
+								interrupted = true;
+								log.error("serverOpenActivity reward interrupted: serverId={}, rankId={}", serverId, rankId, ie);
+								break;
+							} catch (Exception prepErr) {
+								failedPlayerIds.add(rankEntry.getId());
+								log.error("serverOpenActivity item prepare error: serverId={}, rankId={}, playerId={}",
+										serverId, rankId, rankEntry.getId(), prepErr);
+							}
+						}
+						if (!stageFutures.isEmpty()) {
+							CompletableFuture.allOf(stageFutures.toArray(CompletableFuture[]::new)).join();
+						}
+						List<Long> collect = range.stream().map(RankEntry::getId).collect(toList());
+						// 增加总榜积分
+						batchUpdateScore(serverId, RankType.TotalServerOpenActivity, collect, rewardConfig.SpecialReward);
+					}
+				} catch (Exception e) {
+					log.error("serverOpenActivity reward error: serverId={}, rankId={}", serverId, rankId, e);
+				} finally {
+					if (snapshotCreated) {
+						try {
+							RedisUtil.delete(snapshotKey);
+						} catch (Exception delErr) {
+							log.warn("serverOpenActivity snapshot cleanup failed: key={}", snapshotKey, delErr);
+						}
+					}
+					if (!failedPlayerIds.isEmpty()) {
+						log.error("serverOpenActivity failed playerIds summary: serverId={}, rankId={}, failedCount={}, failedPlayerIds={}",
+								serverId, rankId, failedPlayerIds.size(), failedPlayerIds);
+					}
+				}
+				log.info("serverOpenActivity serverId[{}]rankId[{}]failedCount[{}] reward completed, use time[{}] ms",
+						serverId, rankId, failedPlayerIds.size(), (DateUtil.currentTimeMillis() - start));
 			}
 		}
 	}

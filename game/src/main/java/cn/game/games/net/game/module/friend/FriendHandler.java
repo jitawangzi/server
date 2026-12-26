@@ -337,10 +337,10 @@ public class FriendHandler extends GameBaseHandler {
 //				Map<String, Object> map = new HashMap<String, Object>();
 //				map.put("gifted", true);
 //				DAO.execute(FriendMapper.class, MapperConstant.updateColumnsByPrimaryKey, playerId, friendId, map);
-				DAO.execute(playerId, () -> {
+				DAO.execute(friendId, () -> {
 					FriendMapper friendMapper = SpringContextLoader.getContext().getBean(FriendMapper.class);
-					return friendMapper.updateFriendGifted(playerId, friendId, true);
-				}).onFailure(err -> log.error("FriendHandler gift updateFriendGifted failed: playerId={}, friendId={}",
+					return friendMapper.updateFriendGifted(friendId, playerId, true);
+				}).onFailure(err -> log.error("FriendHandler gift updateFriendGifted failed: senderId={}, recvFriendId={}",
 						playerId, friendId, err));
 			}
 
@@ -410,28 +410,51 @@ public class FriendHandler extends GameBaseHandler {
 		client.sendProtocol(FriendDeleteResponse_3000000a.getDefaultInstance());
 	}
 	protected void remoteDelete(NetClient client, Object message) {
-
 		FriendDelPush_30000024 request = (FriendDelPush_30000024) message;
 		long playerId = request.getPlayerId();
 		long friendId = request.getFriendId();
 
-		FriendHelper.deleteFriend(playerId, friendId);
-
+		Player target = findPlayer(playerId);
+		if (target != null) {
+			submitPlayerMutation(target, () -> FriendHelper.deleteFriend(playerId, friendId))
+					.onFailure(failure -> log.warn("跨服删除好友写入失败 playerId={}, friendId={}", playerId, friendId, failure));
+		} else {
+			FriendHelper.deleteFriend(playerId, friendId);
+		}
 	}
 
 	protected void remoteGift(NetClient client, Object message) {
-
 		FriendGiftPush_30000028 request = (FriendGiftPush_30000028) message;
 		long sendPlayerId = request.getSendPlayerId();
 		long recvPlayerId = request.getRecvPlayerId();
 
-		Player player = PlayerManager.getInstance().getPlayer(recvPlayerId);
+		Runnable applyOffline = () -> DAO.execute(recvPlayerId, () -> {
+			FriendMapper friendMapper = SpringContextLoader.getContext().getBean(FriendMapper.class);
+			return friendMapper.updateFriendGifted(recvPlayerId, sendPlayerId, true);
+		}).onFailure(err -> log.error("跨服好友赠礼离线回退更新失败 recvPlayerId={}, sendPlayerId={}",
+				recvPlayerId, sendPlayerId, err));
 
-		FriendModule friendModule = player.getModule(FriendModule.class);
-		Friend friend = friendModule.getFriend(sendPlayerId);
-		if (friend != null) {
-			friend.setGifted(true);
-			DAO.update(friend);
+		Player target = findPlayer(recvPlayerId);
+		if (target != null) {
+			submitPlayerMutation(target, () -> {
+				Player current = PlayerManager.getInstance().getPlayer(recvPlayerId);
+				if (current == null || current != target || current.isIslogouting()) {
+					applyOffline.run();
+					return;
+				}
+				FriendModule friendModule = current.getModule(FriendModule.class);
+				Friend friend = friendModule.getFriend(sendPlayerId);
+				if (friend != null) {
+					friend.setGifted(true);
+					DAO.update(friend);
+				}
+			}).onFailure(failure -> {
+				log.warn("跨服好友赠礼入箱失败，回退按接收方有序写通道落库 recvPlayerId={}, sendPlayerId={}",
+						recvPlayerId, sendPlayerId, failure);
+				applyOffline.run();
+			});
+		} else {
+			applyOffline.run();
 		}
 	}
 

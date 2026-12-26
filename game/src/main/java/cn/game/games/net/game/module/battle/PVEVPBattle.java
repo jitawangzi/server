@@ -76,46 +76,44 @@ public class PVEVPBattle extends XiYouBattleHandler {
     }
     @Override
     public void onLogin() {
-       if(inBattleRankPlayerId>0)
-       {
-           String rediskeyTarget = CacheType.PVEVP_RECORD_ID.key( inBattleRankPlayerId);
-           String rediskeyMy = CacheType.PVEVP_RECORD_ID.key(player.getData().getPlayerId());
-           boolean isRobot = inBattleRankPlayerId<10000;
-           // 生成战报
-           var simplePlayer = PlayerHelper.getSimplePlayer(inBattleRankPlayerId);
-           if (isRobot) {
-               createBattleRecord_Robot(simplePlayer, 0, false,rediskeyMy,1);
-           } else {
-               createBattleRecord_Target(0,true,rediskeyTarget);
-               createBattleRecord_My(simplePlayer, 0, false,rediskeyMy);
-           }
-           PlayerHelper.addReward(player,1010001 , OpType.BattleEnd);
-           GameLogger.pvpfight(player,false,simplePlayer,false);
-           inBattleRankPlayerId = 0L;
-           mainShowRank.clear();
-       }
-    }
-    @Override
-    public void reLogin() {
-        if(inBattleRankPlayerId>0)
-        {
-            String rediskeyTarget = CacheType.PVEVP_RECORD_ID.key( inBattleRankPlayerId);
-            String rediskeyMy = CacheType.PVEVP_RECORD_ID.key(player.getData().getPlayerId());
-            boolean isRobot = inBattleRankPlayerId<10000;
-            // 生成战报
-            var simplePlayer = PlayerHelper.getSimplePlayer(inBattleRankPlayerId);
-
-            if (isRobot) {
-                createBattleRecord_Robot(simplePlayer, 0, false,rediskeyMy,1);
-            } else {
-                createBattleRecord_Target(0,true,rediskeyTarget);
-                createBattleRecord_My(simplePlayer, 0, false,rediskeyMy);
-            }
-            GameLogger.pvpfight(player,false,simplePlayer,false);
-           PlayerHelper.addReward(player,1010001 , OpType.BattleEnd);
-
+        if (inBattleRankPlayerId > 0) {
+            long targetPid = inBattleRankPlayerId;
             inBattleRankPlayerId = 0L;
             mainShowRank.clear();
+            String rediskeyTarget = CacheType.PVEVP_RECORD_ID.key(targetPid);
+            String rediskeyMy = CacheType.PVEVP_RECORD_ID.key(player.getData().getPlayerId());
+            boolean isRobot = PlayerHelper.isRobot(targetPid);
+            // 生成战报（缺失对手快照时安全降级，防止 NPE 阻断登录流程）
+            SimplePlayer simplePlayer = PlayerHelper.getSimplePlayer(targetPid);
+            if (isRobot) {
+                createBattleRecord_Robot(simplePlayer, targetPid, 0, false, rediskeyMy, 1);
+            } else {
+                createBattleRecord_Target(0, true, rediskeyTarget);
+                createBattleRecord_My(simplePlayer, targetPid, 0, false, rediskeyMy);
+            }
+            PlayerHelper.addReward(player, 1010001, OpType.BattleEnd);
+            GameLogger.pvpfight(player, false, simplePlayer, false);
+        }
+    }
+
+    @Override
+    public void reLogin() {
+        if (inBattleRankPlayerId > 0) {
+            long targetPid = inBattleRankPlayerId;
+            inBattleRankPlayerId = 0L;
+            mainShowRank.clear();
+            String rediskeyTarget = CacheType.PVEVP_RECORD_ID.key(targetPid);
+            String rediskeyMy = CacheType.PVEVP_RECORD_ID.key(player.getData().getPlayerId());
+            boolean isRobot = PlayerHelper.isRobot(targetPid);
+            SimplePlayer simplePlayer = PlayerHelper.getSimplePlayer(targetPid);
+            if (isRobot) {
+                createBattleRecord_Robot(simplePlayer, targetPid, 0, false, rediskeyMy, 1);
+            } else {
+                createBattleRecord_Target(0, true, rediskeyTarget);
+                createBattleRecord_My(simplePlayer, targetPid, 0, false, rediskeyMy);
+            }
+            GameLogger.pvpfight(player, false, simplePlayer, false);
+            PlayerHelper.addReward(player, 1010001, OpType.BattleEnd);
         }
     }
     void newWeek() {
@@ -193,29 +191,34 @@ public class PVEVPBattle extends XiYouBattleHandler {
                 updatedMyScore = updatedScores[0];
             }
             myRank = new RankEntry(-1, player.getPlayerId(), updatedMyScore);
-            // 生成战报
-            if (isRobot) {
-                createBattleRecord_Robot(simplePlayer, (int) myAddScore, true, rediskeyMy, 1);
-            } else {
-                createBattleRecord_Target(targetDelScore, false, rediskeyTarget);
-                createBattleRecord_My(simplePlayer, myAddScore, true, rediskeyMy);
+            try {
+                // 生成战报（缺失对手快照时安全降级，确保 resetCache 与回包不被 NPE 中断）
+                if (isRobot) {
+                    createBattleRecord_Robot(simplePlayer, targetPlayerId, (int) myAddScore, true, rediskeyMy, 1);
+                } else {
+                    createBattleRecord_Target(targetDelScore, false, rediskeyTarget);
+                    createBattleRecord_My(simplePlayer, targetPlayerId, myAddScore, true, rediskeyMy);
+                }
+                GameLogger.pvpfight(player, false, simplePlayer, true);
+            } finally {
+                resetCache();
             }
-            GameLogger.pvpfight(player, false, simplePlayer, true);
-            resetCache();
             response.addParams((int) updatedMyScore);
             response.addParams((int) myAddScore);
             player.fireAndHandleEvent(EventTypeEnum.DaShengPointsAdd, myScore, myAddScore);
         } else { // 失败了，最终结算
-            // 生成战报
-            if (isRobot) {
-                createBattleRecord_Robot(simplePlayer, 0, false, rediskeyMy, 1);
-            } else {
-                createBattleRecord_Target(0, true, rediskeyTarget);
-                createBattleRecord_My(simplePlayer, 0, false, rediskeyMy);
+            try {
+                if (isRobot) {
+                    createBattleRecord_Robot(simplePlayer, targetPlayerId, 0, false, rediskeyMy, 1);
+                } else {
+                    createBattleRecord_Target(0, true, rediskeyTarget);
+                    createBattleRecord_My(simplePlayer, targetPlayerId, 0, false, rediskeyMy);
+                }
+                GameLogger.pvpfight(player, false, simplePlayer, false);
+            } finally {
+                inBattleRank = null;
+                inBattleRankPlayerId = 0L;
             }
-            GameLogger.pvpfight(player, false, simplePlayer, false);
-            inBattleRank = null;
-            inBattleRankPlayerId = 0L;
         }
 
         return ResultObject.success();
@@ -237,42 +240,40 @@ public class PVEVPBattle extends XiYouBattleHandler {
         RedisUtil.getRedis().getList(rediskey).add(recordData);
         RedisUtil.getRedis().getList(rediskey).trim(0, GlobalConst.DaShengReport - 1);
     }
-    void createBattleRecord_My(SimplePlayer simplePlayer, long change, boolean iswin,String rediskey) {
+    void createBattleRecord_My(SimplePlayer simplePlayer, long targetPlayerId, long change, boolean iswin, String rediskey) {
         var recordData = new PVEVPRecordData(iswin ? 1 : 0,
-                simplePlayer.getName(),
-                simplePlayer.getLevel(),
-                simplePlayer.getCombatEffectiveness(),
-                (int)change,
-                simplePlayer.getHead(),
-                simplePlayer.getHeadFrame(),
+                simplePlayer != null && simplePlayer.getName() != null ? simplePlayer.getName() : "",
+                simplePlayer != null ? simplePlayer.getLevel() : 0,
+                simplePlayer != null ? simplePlayer.getCombatEffectiveness() : 0,
+                (int) change,
+                simplePlayer != null ? simplePlayer.getHead() : 0,
+                simplePlayer != null ? simplePlayer.getHeadFrame() : 0,
                 DateUtil.currentTimeSeconds(),
                 1,
-                simplePlayer.getId()
+                simplePlayer != null ? simplePlayer.getId() : targetPlayerId
         );
-        GameLogger.DaShengChallenge(player,rediskey, recordData);
+        GameLogger.DaShengChallenge(player, rediskey, recordData);
         // 使用 List 保持插入顺序
         RedisUtil.getRedis().getList(rediskey).add(recordData);
-        RedisUtil.getRedis().getList(rediskey).trim(0, GlobalConst.DaShengReport
- - 1);
+        RedisUtil.getRedis().getList(rediskey).trim(0, GlobalConst.DaShengReport - 1);
 
     }
-    void createBattleRecord_Robot(SimplePlayer simplePlayer, long change, boolean iswin,String rediskey,int type){
+    void createBattleRecord_Robot(SimplePlayer simplePlayer, long targetPlayerId, long change, boolean iswin, String rediskey, int type) {
         var recordData = new PVEVPRecordData(iswin ? 1 : 0,
-                 simplePlayer.getName(),
-                 simplePlayer.getLevel(),
-                 simplePlayer.getCombatEffectiveness(),
-                 (int)change,
-                 simplePlayer.getHead(),
-                 simplePlayer.getHeadFrame(),
-                 DateUtil.currentTimeSeconds(),
-                  type,
-                simplePlayer.getId()
+                simplePlayer != null && simplePlayer.getName() != null ? simplePlayer.getName() : "",
+                simplePlayer != null ? simplePlayer.getLevel() : 0,
+                simplePlayer != null ? simplePlayer.getCombatEffectiveness() : 0,
+                (int) change,
+                simplePlayer != null ? simplePlayer.getHead() : 0,
+                simplePlayer != null ? simplePlayer.getHeadFrame() : 0,
+                DateUtil.currentTimeSeconds(),
+                type,
+                simplePlayer != null ? simplePlayer.getId() : targetPlayerId
         );
-        GameLogger.DaShengChallenge(player,rediskey, recordData);
+        GameLogger.DaShengChallenge(player, rediskey, recordData);
         // 使用 List 保持插入顺序
         RedisUtil.getRedis().getList(rediskey).add(recordData);
-        RedisUtil.getRedis().getList(rediskey).trim(0, GlobalConst.DaShengReport
- - 1);;
+        RedisUtil.getRedis().getList(rediskey).trim(0, GlobalConst.DaShengReport - 1);
     }
 
     void getBattleRecordFromRedis() {

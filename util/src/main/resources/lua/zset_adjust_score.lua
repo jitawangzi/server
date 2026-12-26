@@ -19,8 +19,14 @@ local defaultInit = tonumber(ARGV[3] or "0")
 local minScore = tonumber(ARGV[4] or "0")
 local timeFraction = tonumber(ARGV[5] or "0")
 
-if delta == nil or defaultInit == nil or minScore == nil or timeFraction == nil then
-    return {err="zset_adjust_score numeric arguments required"}
+if member == nil or member == "" then
+    return {err="zset_adjust_score member must not be empty"}
+end
+if delta == nil or delta ~= delta or delta == math.huge or delta == -math.huge
+    or defaultInit == nil or defaultInit ~= defaultInit or defaultInit == math.huge or defaultInit == -math.huge
+    or minScore == nil or minScore ~= minScore or minScore == math.huge or minScore == -math.huge
+    or timeFraction == nil or timeFraction ~= timeFraction or timeFraction < 0 or timeFraction >= 1 then
+    return {err="zset_adjust_score invalid numeric arguments"}
 end
 
 local cur = redis.call('ZSCORE', key, member)

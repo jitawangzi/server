@@ -128,17 +128,31 @@ public class VxContextRegistry {
 	}
 
 	/** 
-	 * 关闭
+	 * 关闭（默认最长等待 30 秒）。
 	 */
 	public void shutdown() {
-		waitAllTaskFinish();
+		waitAllTaskFinish(30L);
+	}
+
+	/**
+	 * 在指定时间预算内关闭并等待 EventLoop 任务排空。
+	 *
+	 * @param maxWaitSeconds 最大等待秒数
+	 */
+	public void shutdown(long maxWaitSeconds) {
+		waitAllTaskFinish(maxWaitSeconds);
 	}
 
 	/** 
 	 * 等待eventloop线程中的所有任务完成
 	 */
 	public void waitAllTaskFinish() {
-		long start = System.currentTimeMillis();
+		waitAllTaskFinish(30L);
+	}
+
+	public void waitAllTaskFinish(long maxWaitSeconds) {
+		long start = cn.game.util.DateUtil.currentTimeMillis();
+		long timeoutSec = Math.max(1L, maxWaitSeconds);
 
 		CountDownLatch latch = new CountDownLatch(contextCount);
 
@@ -148,11 +162,12 @@ public class VxContextRegistry {
 			});
 		}
 		try {
-			latch.await(30, TimeUnit.SECONDS);
+			latch.await(timeoutSec, TimeUnit.SECONDS);
 		} catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
 			log.error("Interrupted while waiting for tasks to finish", e);
 		}
-		log.info("All tasks finished, remaining contexts: {} use time: {} ms", latch.getCount(), System.currentTimeMillis() - start);
+		log.info("All tasks finished, remaining contexts: {} use time: {} ms", latch.getCount(), cn.game.util.DateUtil.currentTimeMillis() - start);
 	}
 }
 

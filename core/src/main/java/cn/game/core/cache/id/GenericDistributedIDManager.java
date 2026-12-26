@@ -137,6 +137,21 @@ public abstract class GenericDistributedIDManager {
 	}
 
 	/**
+	 * 仅当本地缓存当前记录的节点与 {@code expectedServerId} 匹配时才失效该路由映射，
+	 * 防止切服后旧节点的延迟下线广播覆盖或污染已更新为新节点的路由缓存。
+	 *
+	 * @param objectId 对象 ID
+	 * @param expectedServerId 下线广播来源节点 ID
+	 */
+	public void clearServerIdIfMatches(long objectId, String expectedServerId) {
+		if (expectedServerId == null || expectedServerId.isEmpty()) {
+			serverCache.invalidate(objectId);
+			return;
+		}
+		serverCache.asMap().remove(objectId, expectedServerId);
+	}
+
+	/**
 	 * 重置缓存
 	 */
 	public void invalidateServerId(long objectId) {

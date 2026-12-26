@@ -590,12 +590,6 @@ public class GmHandler extends GmBaseHandler {
 				} else {
 					allSucceeded = false;
 				}
-				if (PlayerManager.getInstance().isForbidAccount(playerId)) {
-					Player optPlayer = PlayerManager.getInstance().getPlayer(playerId);
-					if (optPlayer != null) {
-						GameClientManager.getInstance().logout(playerId, LogoutType.GMKick);
-					}
-				}
 			}
 			// 通知其他game节点添加封号记录
 			if (!pids.isEmpty()) {

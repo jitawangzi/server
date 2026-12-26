@@ -520,7 +520,7 @@ public class GameServer implements GameServerMBean {
 			stopWatch.split();
 			LoggerType.Stdout.logger.info("TaskManager shutdown complete, use time {} ms", stopWatch.getSplitTime());
 
-			VxContextRegistry.getInstance().shutdown();
+			VxContextRegistry.getInstance().shutdown(Math.max(1L, Math.min(10L, remainingShutdownSeconds(shutdownDeadlineNs))));
 			stopWatch.split();
 			LoggerType.Stdout.logger.info("VxContextRegistry shutdown complete, use time {} ms", stopWatch.getSplitTime());
 

@@ -313,11 +313,11 @@ public class DataFixManager {
 							break;
 						}
 						for (RankEntry rankEntry : rankEntries) {
-							// 放到目标排行榜
-							RankService.getInstance().setScoreAsync(targetServer, rankType, rankEntry.getId(), rankEntry.getScore());
+							// 同步写入目标排行榜，确保迁入完成后再删除源服排行榜
+							RankService.getInstance().setScore(targetServer, rankType, rankEntry.getId(), rankEntry.getScore());
 						}
 					}
-					RankService.getInstance().removeRankAsync(rankType, srouceServerId);
+					RankService.getInstance().removeRank(rankType, srouceServerId);
 				}
 
 			}

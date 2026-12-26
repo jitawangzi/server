@@ -239,6 +239,14 @@ public interface RpcClient {
 			Object decoded = decodeResponse(message.body());
 			succeeded = true;
 			return decoded;
+		} catch (InterruptedException ie) {
+		    Thread.currentThread().interrupt();
+		    failedOutcome = TimingMetrics.failureOutcome(ie);
+		    String safeCmd = String.valueOf(command);
+		    String scene = MessageFormat.format("远程调用被中断: targetAddr[{0}] command[{1}] thread[{2}]",
+		            targetAddr, safeCmd, Thread.currentThread().getName());
+		    ExceptionHelper.rethrowWithPolicy(ie, log, scene);
+		    return null; // 不会到达
 		} catch (Exception e) {
 		    failedOutcome = TimingMetrics.failureOutcome(e);
 		    String safeCmd = String.valueOf(command);

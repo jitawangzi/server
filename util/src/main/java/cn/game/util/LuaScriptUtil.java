@@ -252,20 +252,25 @@ public class LuaScriptUtil {
 		return result;
 	}
 
-	/* 辅助方法：判断是否为 NOSCRIPT 错误 */
+	/* 辅助方法：沿完整 cause 链判断是否为 NOSCRIPT 错误（设深度上限防循环引用） */
 	private static boolean isNoScript(Throwable t) {
-		if (t == null)
-			return false;
-		String msg = t.getMessage();
-		if (msg == null && t.getCause() != null) {
-			msg = t.getCause().getMessage();
+		Throwable cur = t;
+		int depth = 0;
+		while (cur != null && depth++ < 12) {
+			String msg = cur.getMessage();
+			if (msg != null && msg.toUpperCase().contains("NOSCRIPT")) {
+				return true;
+			}
+			cur = cur.getCause();
 		}
-		return msg != null && msg.toUpperCase().contains("NOSCRIPT");
+		return false;
 	}
 
-	/* 辅助方法：直接更新 volatile sha1 字段，避免反射失败与 JMM 可见性隐患 */
+	/* 辅助方法：直接更新 volatile sha1 字段（空值不覆盖有效缓存），避免反射失败与 JMM 可见性隐患 */
 	private static void updateScriptSha(LuaScript script, String newSha) {
-		script.sha1 = newSha;
+		if (newSha != null && !newSha.isEmpty()) {
+			script.sha1 = newSha;
+		}
 	}
 
 	public static <T> T executeLuaScript(LuaScript script, Codec codec, List<Object> keys, Object... values) {
@@ -407,6 +412,7 @@ public class LuaScriptUtil {
 					List<List<Object>> retryKeys = new ArrayList<>();
 					List<Object[]> retryValues = new ArrayList<>();
 					boolean anySucceeded = false;
+					boolean anyUnknownIncomplete = false;
 					Throwable nonNoScriptErr = null;
 					for (int i = 0; i < futures.size(); i++) {
 						RFuture<Object> f = futures.get(i);
@@ -420,11 +426,19 @@ public class LuaScriptUtil {
 							retryIndices.add(i);
 							retryKeys.add(batchedKeys.get(i));
 							retryValues.add(batchedValues.get(i));
+						} else {
+							anyUnknownIncomplete = true;
 						}
 					}
 					if (nonNoScriptErr != null) {
 						logDuration("batch.executeAsync partial non-NOSCRIPT", script, null, null, elapsedMs, false, nonNoScriptErr);
 						result.completeExceptionally(nonNoScriptErr);
+						return;
+					}
+					if (anySucceeded && anyUnknownIncomplete) {
+						// 部分分片已成功但其余子 future 状态未知/未完成，直接失败避免合并结果留下 null 空洞或重放已执行脚本
+						logDuration("batch.executeAsync partial incomplete", script, null, null, elapsedMs, false, batchEx);
+						result.completeExceptionally(batchEx);
 						return;
 					}
 					// 若 Redisson 整批抛 NOSCRIPT 且未逐项标记单个 future（且无已成功项），则整批均未生效，安全全量重试
@@ -457,6 +471,11 @@ public class LuaScriptUtil {
 						logDuration("batch.scriptLoadAsync", script, null, null, loadElapsed, true, loadEx);
 						if (loadEx != null) {
 							result.completeExceptionally(loadEx);
+							return;
+						}
+						if (newSha == null || newSha.isEmpty()) {
+							result.completeExceptionally(new IllegalStateException(
+									"Lua script reload returned empty sha1: " + script.getFilename(), batchEx));
 							return;
 						}
 						updateScriptSha(script, newSha);

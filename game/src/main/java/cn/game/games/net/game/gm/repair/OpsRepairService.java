@@ -2392,12 +2392,9 @@ public class OpsRepairService {
 			if (currentServerId == null || currentServerId.isBlank()) {
 				return;
 			}
-			Object holder = RedisUtil.get(CacheType.PLAYER_SERVER_ID.key(playerId));
-			if (currentServerId.equals(holder)) {
-				RedisUtil.delete(CacheType.PLAYER_SERVER_ID.key(playerId));
-			}
+			cn.game.util.LuaScriptUtil.deleteIfMatchDefaultCodec(CacheType.PLAYER_SERVER_ID.key(playerId), currentServerId);
 		} catch (Throwable t) {
-			log.warn("按本服归属清理离线玩家 Redis 路由键异常 playerId={}", playerId, t);
+			log.warn("按本服归属原子清理离线玩家 Redis 路由键异常 playerId={}", playerId, t);
 		}
 	}
 

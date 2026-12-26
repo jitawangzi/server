@@ -63,6 +63,16 @@ public class PlayerManager {
 		IdCache.getManager(DistributedObjectType.PLAYER).setServerId(playerId, "");
 	}
 
+	/**
+	 * 仅当本地路由缓存指向 {@code expectedServerId} 时失效该玩家节点映射，防止切服后旧节点延迟下线广播覆盖新节点路由。
+	 *
+	 * @param playerId 玩家 ID
+	 * @param expectedServerId 发出下线广播的源节点 ID
+	 */
+	public void offline(long playerId, String expectedServerId) {
+		IdCache.getManager(DistributedObjectType.PLAYER).clearServerIdIfMatches(playerId, expectedServerId);
+	}
+
 	public void resetOnline(long playerId) {
 		IdCache.getManager(DistributedObjectType.PLAYER).invalidateServerId(playerId);
 	}
@@ -282,17 +292,17 @@ public class PlayerManager {
 		if (unblock.before(now)) {
 			return null;
 		}
-		if (isForbidAccount(playerId)) {
-			ForbidAccount account = forbidAccounts.get(playerId);
-			account.setReason(reason);
-			account.updateType(type);
-			account.setUnblockTime(unblock);
-			account.update();
-			if (ForbidAccount.isForbidLogin(type) && id_players.get(playerId) != null) {
+		ForbidAccount existing = forbidAccounts.get(playerId);
+		if (existing != null && existing.getUnblockTime() != null && existing.getUnblockTime().after(now)) {
+			existing.setReason(reason);
+			existing.updateType(type);
+			existing.setUnblockTime(unblock);
+			existing.update();
+			if (ForbidAccount.isForbidLogin(existing.getType()) && id_players.get(playerId) != null) {
 				PlayerHelper.submitRecovery(playerId, () -> GameClientManager.getInstance().logout(playerId, LogoutType.ForbidAccount))
 						.onFailure(failure -> log.warn("封号退出保存失败 playerId={}", playerId, failure));
 			}
-			return account;
+			return existing;
 		}
 		Player player = id_players.get(playerId);
 		if (player != null) {

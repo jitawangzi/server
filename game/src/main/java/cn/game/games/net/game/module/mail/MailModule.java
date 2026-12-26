@@ -50,17 +50,23 @@ public class MailModule extends BasePlayerModule  {
 	private volatile long globalMailId;
 
 	public Future<@Nullable Object> sendOnline(Mail mail, boolean notify) {
-
-		Future<@Nullable Object> mailFuture = addMail(mail);
-		if (mailFuture != null) {
-			mailFuture.onFailure(err -> {
-				if (!mail.getReceive()) {
-					mails.remove(mail.getId(), mail);
-				}
-				log.error("在线邮件异步落库失败（已回滚未领取内存邮件）: playerId={}, mailId={}", playerId, mail.getId(), err);
-			});
+		Future<@Nullable Object> mailFuture = mail.insert();
+		if (mailFuture == null || mailFuture.succeeded()) {
+			// 同步直通/沙盒静音路径已直接完成，立即挂载内存并按需推送
+			attachPersistedOnline(mail, notify);
+			return mailFuture;
 		}
-		pushOnlineMail(mail, notify);
+		// 仅在数据库落库确认成功后，回到目标玩家串行邮箱挂载内存并推送客户端，杜绝落库失败产生可领取幽灵邮件
+		mailFuture.onSuccess(v -> {
+			cn.game.games.net.game.helper.PlayerWriteGuard.runOrSubmitAsync(player, () -> {
+				if (cn.game.games.net.game.manager.PlayerManager.getInstance().getPlayer(playerId) == player
+						&& !player.isIslogouting()) {
+					attachPersistedOnline(mail, notify);
+				}
+			}).onFailure(dispatchErr -> log.warn("在线邮件落库后入箱推送失败（玩家重登可完整加载）: playerId={}, mailId={}",
+					playerId, mail.getId(), dispatchErr));
+		}).onFailure(err -> log.error("在线邮件异步落库失败（未挂载内存亦未推送客户端）: playerId={}, mailId={}",
+				playerId, mail.getId(), err));
 		return mailFuture;
 	}
 
@@ -96,11 +102,6 @@ public class MailModule extends BasePlayerModule  {
 			}
 		}
 		mails.put(mail.getId(), mail);
-	}
-
-	private Future<@Nullable Object> addMail(Mail mail) {
-		putMailInMemory(mail);
-		return mail.insert();
 	}
 
 	public Mail get(long id) {
@@ -350,14 +351,14 @@ public class MailModule extends BasePlayerModule  {
 //			MailConfig mailConfig = MailManager.instance().get(noticeMailId); 
 			if (notice == null) {
 				Mail mail = Mail.valueOfMailId(playerId, noticeMailId);
-				addMail(mail);
+				sendOnline(mail, false);
 			} else {
 				// 更新公告邮件
 				if (notice.getMailId() != 0 && notice.getMailId() != noticeMailId) {
 					Mail mail = Mail.valueOfMailId(playerId, noticeMailId);
 					this.mails.remove(notice.getId());
 					notice = null;
-					addMail(mail);
+					sendOnline(mail, false);
 				}
 			}
 		}

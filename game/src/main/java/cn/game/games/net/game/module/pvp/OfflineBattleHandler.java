@@ -124,8 +124,13 @@ public class OfflineBattleHandler {
 			return;
 		}
 		res.setSelfAttrs(player.getAttrModule().buildBattleAttrs());
-		module.setInBattleTargetId(targetPid);
+		boolean isNpc = OfflineBattleModule.findNpcConfig(targetPid) != null;
 		SimplePlayer targetPlayer = module.getTargetPlayer(targetPid);
+		if (!isNpc && targetPlayer == null) {
+			client.sendProtocol(res, ErrorMsgEnum.da_dao_not_found_target_Player.ID);
+			return;
+		}
+		module.setInBattleTargetId(targetPid);
 		if (targetPlayer != null) {
 			try {
 				res.setTargetAttrs(targetPlayer.getPlayerBattleAttrs());

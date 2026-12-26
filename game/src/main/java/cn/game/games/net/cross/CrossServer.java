@@ -155,19 +155,26 @@ public class CrossServer {
 		}
 	}
 
+	private final java.util.concurrent.atomic.AtomicBoolean shutdownStarted = new java.util.concurrent.atomic.AtomicBoolean(false);
+
 	private void shutdown() {
+		if (!shutdownStarted.compareAndSet(false, true)) {
+			LoggerType.Stdout.logger.info("CrossServer shutdown already in progress, skipping duplicate invocation.");
+			return;
+		}
+		final long shutdownDeadlineNs = System.nanoTime() + TimeUnit.SECONDS.toNanos(50); // 预留 10s 给 finally 刷盘
 		StopWatch stopWatch = new StopWatch();
 		stopWatch.start();
 		try {
 			LoggerType.Stdout.logger.info("CrossServer shutdown start");
 
 			try {
-				cn.game.core.net.vertx.VxContextRegistry.getInstance().shutdown();
+				long vxBudgetSec = Math.max(1L, Math.min(10L, remainingShutdownSeconds(shutdownDeadlineNs)));
+				cn.game.core.net.vertx.VxContextRegistry.getInstance().shutdown(vxBudgetSec);
 			} catch (Throwable e) {
 				LoggerType.Stdout.logger.error("Failed to shutdown VxContextRegistry on CrossServer shutdown", e);
 			}
 			// 先同步阻塞完成跨服活动与公会数据落库保存
-			final long shutdownDeadlineNs = System.nanoTime() + TimeUnit.SECONDS.toNanos(50); // 预留 10s 给 finally 刷盘
 			try {
 				cn.game.util.log.Log4j2ApolloLoader.prepareShutdown();
 			} catch (Throwable e) {

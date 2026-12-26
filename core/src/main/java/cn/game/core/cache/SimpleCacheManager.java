@@ -379,9 +379,14 @@ public class SimpleCacheManager {
 						type.getPrefix(), e.getMessage());
 				return result;
 			}
+			if (loaded == null) {
+				log.warn("Skip bulk negative cache due to null map from bulkLoader: type={}, missingCount={}",
+						type.getPrefix(), missingOrder.size());
+				return result;
+			}
 			for (int i = 0; i < missingOrder.size(); i++) {
 				String mk = missingOrder.get(i);
-				T mv = loaded != null ? loaded.get(mk) : null;
+				T mv = loaded.get(mk);
 				putBulkEntryIfUnchanged(cache, stripeFor(stripes, mk), seqBefore[i], mk, mv);
 				for (int idx : missingKeyIndices.get(mk)) {
 					result.set(idx, mv);
@@ -455,9 +460,14 @@ public class SimpleCacheManager {
 						type.getPrefix(), e.getMessage());
 				return result;
 			}
+			if (loaded == null) {
+				log.warn("Skip bulk negative cache due to null map from default bulkLoader: type={}, missingCount={}",
+						type.getPrefix(), missingOrder.size());
+				return result;
+			}
 			for (int i = 0; i < missingOrder.size(); i++) {
 				String mk = missingOrder.get(i);
-				Object mv = loaded != null ? loaded.get(mk) : null;
+				Object mv = loaded.get(mk);
 				putBulkEntryIfUnchanged(cache, stripeFor(stripes, mk), seqBefore[i], mk, mv);
 				for (int idx : missingKeyIndices.get(mk)) {
 					result.set(idx, (T) mv);

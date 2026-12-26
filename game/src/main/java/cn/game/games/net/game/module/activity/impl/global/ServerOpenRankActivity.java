@@ -18,6 +18,7 @@ import cn.game.protocol.generated.manager.ActivityServerOpenRankManager;
 
 @ActivityType(type = ActivityTypeEnum.ServerOpenRank)
 public class ServerOpenRankActivity extends GameActivityBase {
+	private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(ServerOpenRankActivity.class);
 	private static final ServerEventTypeEnum[] eventTypes = new ServerEventTypeEnum[] { ServerEventTypeEnum.NewDay };
 	private transient int lastRefreshedDay = -1;
 
@@ -62,16 +63,38 @@ public class ServerOpenRankActivity extends GameActivityBase {
 		ActivityServerOpenRankConfig yestodayConfig = ActivityServerOpenRankManager.instance().getNullable(serverOpenDay -1);
 		ActivityServerOpenRankConfig todayConfig = ActivityServerOpenRankManager.instance().getNullable(serverOpenDay);
 		if (todayConfig != null && todayConfig.RewardRankId == RankType.DaShengLeiTaiServerOpenActivity.ID) {
-			// 大圣擂台榜，复制日榜数据作为初始数据
-			RankHelper.copyRank(serverId, RankType.DaShengLeiTaiDay, RankType.DaShengLeiTaiServerOpenActivity,
-					todayConfig.PlayerCount*2, GameConstants.BOT_MAX_ID);
+			// 大圣擂台榜，等待日榜数据复制完成作为初始数据
+			try {
+				cn.game.util.LuaScriptUtil.CopyResult copyRes = RankHelper.copyRank(
+						serverId, RankType.DaShengLeiTaiDay, RankType.DaShengLeiTaiServerOpenActivity,
+						todayConfig.PlayerCount * 2, GameConstants.BOT_MAX_ID)
+						.toCompletableFuture().join();
+				if (copyRes == null) {
+					log.error("ServerOpenRankActivity copy DaShengLeiTaiDay returned null: serverId={}, day={}", serverId, serverOpenDay);
+				}
+			} catch (Exception e) {
+				log.error("ServerOpenRankActivity copy DaShengLeiTaiDay failed: serverId={}, day={}", serverId, serverOpenDay, e);
+			}
 		}
-		// 复制前一天的排行榜，作为历史数据显示
+		// 复制前一天的排行榜，作为历史数据显示；必须等待复制确切完成后再触发结算，杜绝 DEL dest 空窗期漏发奖励
 		if (yestodayConfig != null) {
 			RankType sourceRankType = RankType.get(yestodayConfig.RankID);
 			RankType targetRankType = RankType.get(yestodayConfig.RewardRankId);
 			if (targetRankType != RankType.DaShengLeiTaiServerOpenActivity) {
-				RankHelper.copyRank(serverId, sourceRankType, targetRankType, yestodayConfig.PlayerCount);
+				try {
+					cn.game.util.LuaScriptUtil.CopyResult copyRes = RankHelper.copyRank(
+							serverId, sourceRankType, targetRankType, yestodayConfig.PlayerCount)
+							.toCompletableFuture().join();
+					if (copyRes == null) {
+						log.error("ServerOpenRankActivity copyRank returned null, aborting reward: serverId={}, src={}, dest={}",
+								serverId, sourceRankType, targetRankType);
+						return;
+					}
+				} catch (Exception e) {
+					log.error("ServerOpenRankActivity copyRank failed, aborting reward: serverId={}, src={}, dest={}",
+							serverId, sourceRankType, targetRankType, e);
+					return;
+				}
 			}
 			// 结算前一天的排行榜奖励
 			RankService.getInstance().serverOpenActivityReward(new String[] { serverId }, yestodayConfig.RewardRankId);

@@ -142,23 +142,27 @@ public class MailHelper {
 						List<Goods> playerAttachments = attachmentList == null ? java.util.Collections.emptyList() : new ArrayList<>(attachmentList);
 						Mail mail = Mail.valueOf(pid, 0, null, "系统管理员", gmMail.getTitle(),
 								gmMail.getContext(), mailType, playerAttachments);
-						long prevGlobalMailId = player.getMailModule().getGlobalMailId();
 						io.vertx.core.Future<?> sendFuture = player.getMailModule().sendOnline(mail, true);
-						player.getMailModule().setGlobalMailId(gmMail.getId());
-						if (sendFuture != null) {
-							sendFuture.onFailure(dbErr -> {
-								log.error("addGlobalMail DB persist failed, reverting globalMailId if unchanged: playerId={}, mailId={}",
-										pid, gmMail.getId(), dbErr);
+						if (sendFuture == null || sendFuture.succeeded()) {
+							if (player.getMailModule().getGlobalMailId() < gmMail.getId()) {
+								player.getMailModule().setGlobalMailId(gmMail.getId());
+							}
+							log.info("addGlobalMail playerId = {}, mailId = {}", pid, gmMail.getId());
+						} else {
+							// 仅在邮件确切落库后再在目标玩家邮箱内单调递增推进 globalMailId，避免乱序或下线竞态永久丢全服邮件
+							sendFuture.onSuccess(v -> {
 								PlayerWriteGuard.runOrSubmitAsync(player, () -> {
 									if (PlayerManager.getInstance().getPlayer(pid) == player
-											&& player.getMailModule().getGlobalMailId() == gmMail.getId()) {
-										player.getMailModule().setGlobalMailId(prevGlobalMailId);
+											&& !player.isIslogouting()
+											&& player.getMailModule().getGlobalMailId() < gmMail.getId()) {
+										player.getMailModule().setGlobalMailId(gmMail.getId());
 									}
-								}).onFailure(revErr -> log.warn("addGlobalMail revert globalMailId dispatch failed: playerId={}, mailId={}",
-										pid, gmMail.getId(), revErr));
-							});
+								}).onFailure(advErr -> log.warn("addGlobalMail advance globalMailId dispatch failed: playerId={}, mailId={}",
+										pid, gmMail.getId(), advErr));
+								log.info("addGlobalMail playerId = {}, mailId = {}", pid, gmMail.getId());
+							}).onFailure(dbErr -> log.error("addGlobalMail DB persist failed (globalMailId unchanged): playerId={}, mailId={}",
+									pid, gmMail.getId(), dbErr));
 						}
-						log.info("addGlobalMail playerId = {}, mailId = {}", pid, gmMail.getId());
 					}
 				} catch (ParseException e) {
 					log.error("addGlobalMail parse time failed: playerId={}, mailId={}", pid, gmMail.getId(), e);

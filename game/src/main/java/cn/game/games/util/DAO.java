@@ -217,7 +217,7 @@ public class DAO {
 			return Future.succeededFuture(defaultReturnValueForBypassedMethod(mapper, MapperConstant.insertBatch));
 		}
 		for (DbEntity dbEntity : list) {
-			if (dbEntity != null && !PlayerSaveCoordinator.isSandboxPlayerId(resolveOwnerId(dbEntity))) {
+			if (dbEntity != null && !shouldSkipWriteBeforeSave(resolveOwnerId(dbEntity), MapperConstant.insertBatch, dbEntity)) {
 				dbEntity.beforeSave();
 			}
 		}

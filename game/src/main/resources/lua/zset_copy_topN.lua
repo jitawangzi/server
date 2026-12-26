@@ -26,13 +26,13 @@ end
 local minMemberVal = nil
 if ARGV[4] ~= nil and ARGV[4] ~= "" then
     minMemberVal = tonumber(ARGV[4])
-    if minMemberVal == nil then
-        return {err="minMemberValue must be numeric"}
+    if minMemberVal == nil or minMemberVal ~= minMemberVal or minMemberVal == math.huge or minMemberVal == -math.huge then
+        return {err="minMemberValue must be a finite number"}
     end
 end
 
-if topN == nil or topN <= 0 then
-  return {err="topN must be > 0"}
+if topN == nil or topN ~= topN or topN == math.huge or topN == -math.huge or topN <= 0 then
+  return {err="topN must be a finite number > 0"}
 end
 
 -- 1. 清空目标

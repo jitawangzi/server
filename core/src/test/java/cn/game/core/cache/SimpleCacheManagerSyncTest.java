@@ -466,4 +466,28 @@ class SimpleCacheManagerSyncTest {
 				List.of(List.of("k1")),
 				List.of()));
 	}
+
+	/**
+	 * 验证 Map 版 {@code multiGet} 在 {@code bulkLoader} 返回 {@code null} 时不得将缺失键写入负缓存。
+	 */
+	@Test
+	void multiGetMapDoesNotNegativeCacheWhenBulkLoaderReturnsNull() {
+		SimpleCacheManager manager = SimpleCacheManager.getInstance();
+		String k1 = "map-null-1-" + UUID.randomUUID();
+		String k2 = "map-null-2-" + UUID.randomUUID();
+		touchedKeys.addAll(List.of(k1, k2));
+
+		List<String> res = manager.multiGet(
+				CacheDataType.GUILD_SIMPLE_INFO,
+				List.of(k1, k2),
+				missing -> null,
+				null);
+		Assertions.assertEquals(2, res.size());
+		Assertions.assertNull(res.get(0));
+		Assertions.assertNull(res.get(1));
+		Assertions.assertNull(manager.getSyncCache(CacheDataType.GUILD_SIMPLE_INFO).getIfPresent(k1),
+				"Map 版 bulkLoader 返回 null 时不得写入 NullValue 负缓存");
+		Assertions.assertNull(manager.getSyncCache(CacheDataType.GUILD_SIMPLE_INFO).getIfPresent(k2),
+				"Map 版 bulkLoader 返回 null 时不得写入 NullValue 负缓存");
+	}
 }

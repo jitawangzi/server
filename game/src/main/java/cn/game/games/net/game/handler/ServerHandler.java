@@ -855,7 +855,7 @@ public class ServerHandler extends GameBaseHandler {
 				PlayerManager.getInstance().online(playerId, serverId);
 			}
 		} else {
-			PlayerManager.getInstance().offline(playerId);
+			PlayerManager.getInstance().offline(playerId, serverId);
 		}
 	}
 

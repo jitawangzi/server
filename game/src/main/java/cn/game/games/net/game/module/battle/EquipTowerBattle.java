@@ -119,17 +119,25 @@ public class EquipTowerBattle extends XiYouBattleHandler {
                 helpMap.put(helpId, 0);
             }
         });
-        if(cacheBattleId>0) {
-            BattleConfig battleConfig = BattleManager.instance().get(cacheBattleId);
-            PlayerHelper.addReward(player,battleConfig.FailRandom , OpType.BattleEnd);
+        if (cacheBattleId > 0) {
+            int settledBattleId = cacheBattleId;
+            cacheBattleId = 0;
+            BattleConfig battleConfig = BattleManager.instance().getNullable(settledBattleId);
+            if (battleConfig != null) {
+                PlayerHelper.addReward(player, battleConfig.FailRandom, OpType.BattleEnd);
+            }
         }
     }
 
     @Override
     public void reLogin() {
-        if(cacheBattleId>0) {
-            BattleConfig battleConfig = BattleManager.instance().get(cacheBattleId);
-            PlayerHelper.addReward(player,battleConfig.FailRandom , OpType.BattleEnd);
+        if (cacheBattleId > 0) {
+            int settledBattleId = cacheBattleId;
+            cacheBattleId = 0;
+            BattleConfig battleConfig = BattleManager.instance().getNullable(settledBattleId);
+            if (battleConfig != null) {
+                PlayerHelper.addReward(player, battleConfig.FailRandom, OpType.BattleEnd);
+            }
         }
     }
 

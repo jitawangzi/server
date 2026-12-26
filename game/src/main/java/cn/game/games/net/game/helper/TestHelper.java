@@ -202,12 +202,12 @@ public class TestHelper {
 			player.getData().setServerId(targetServer);
 			PlayerHelper.saveSimplePlayerToRedis(player);
 
-			// 换排行榜
+			// 换排行榜（先同步迁入目标服再删除源服条目）
 			for (RankType rankType : RankType.values()) {
 				RankEntry rankEntry = RankService.getInstance().getRankEntry(serverId, rankType, playerId);
-				if (rankEntry.getScore() > 0) {
-					RankService.getInstance().setScoreAsync(targetServer, rankType, rankEntry.getId(), rankEntry.getScore());
-					RankService.getInstance().removeRankAsync(rankType, serverId, playerId);
+				if (rankEntry != null && rankEntry.getScore() > 0) {
+					RankService.getInstance().setScore(targetServer, rankType, rankEntry.getId(), rankEntry.getScore());
+					RankService.getInstance().removeRank(rankType, serverId, playerId);
 				}
 			}
 			return true;

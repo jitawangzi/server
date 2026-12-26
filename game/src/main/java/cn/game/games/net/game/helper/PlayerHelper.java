@@ -1853,6 +1853,25 @@ public class PlayerHelper {
 		}
 	}
 
+	/**
+	 * 基于内存检查点增量累加本次登出期间的在线时长，避免登出落库失败重试时重复累加 {@code now - loginDate}。
+	 */
+	private static void accumulateLogoutGameTime(Player player, PlayerData data) {
+		long nowMs = DateUtil.currentTimeMillis();
+		data.setOfflineTime(nowMs);
+		long baselineMs = player.getLastGameTimeAccountedMs();
+		if (baselineMs <= 0L && StringUtils.isNotBlank(data.getLoginDate())) {
+			java.util.Date loginDate = DateUtil.parseDate(data.getLoginDate());
+			if (loginDate != null) {
+				baselineMs = loginDate.getTime();
+			}
+		}
+		if (baselineMs > 0L && nowMs > baselineMs) {
+			data.setGameTime(data.getGameTime() + (int) ((nowMs - baselineMs) / 1000L));
+			player.setLastGameTimeAccountedMs(nowMs);
+		}
+	}
+
 	private static void logoutSyncInternal(long playerId, long saveTimeout, TimeUnit timeoutUnit) {
 		Player player = PlayerManager.getInstance().getPlayer(playerId);
 		if (player == null) {
@@ -1860,13 +1879,7 @@ public class PlayerHelper {
 		}
 		player.setOnline(false);
 		PlayerData data = player.getData();
-		data.setOfflineTime(DateUtil.currentTimeMillis());
-		if (StringUtils.isNotBlank(data.getLoginDate())) {
-			java.util.Date loginDate = DateUtil.parseDate(data.getLoginDate());
-			if (loginDate != null) {
-				data.setGameTime(data.getGameTime() + (int) Math.max(0L, (data.getOfflineTime() - loginDate.getTime()) / 1000L));
-			}
-		}
+		accumulateLogoutGameTime(player, data);
 
 		try {
 			Future<List<Object>> mainSaveFuture = saveClientCache(playerId);
@@ -1972,13 +1985,7 @@ public class PlayerHelper {
 
 		player.setOnline(false);
 		PlayerData data = player.getData();
-		data.setOfflineTime(DateUtil.currentTimeMillis());
-		if (StringUtils.isNotBlank(data.getLoginDate())) {
-			java.util.Date loginDate = DateUtil.parseDate(data.getLoginDate());
-			if (loginDate != null) {
-				data.setGameTime(data.getGameTime() + (int) Math.max(0L, (data.getOfflineTime() - loginDate.getTime()) / 1000L));
-			}
-		}
+		accumulateLogoutGameTime(player, data);
 		tPrepareDataEnd = System.nanoTime();
 
 		try {

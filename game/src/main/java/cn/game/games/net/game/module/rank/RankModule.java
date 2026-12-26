@@ -79,7 +79,7 @@ public class RankModule extends BasePlayerModule {
 //		}
 		RankConfig rankConfig = RankManager.instance().get(RankType.CurrentHeroCombat.ID);
 		if (calcPower >= rankConfig.Request) {
-			RankService.getInstance().updateMaxValueAsync(player.getServerId(), RankType.CurrentHeroCombat, playerId, calcPower);
+			RankService.getInstance().updateMaxValueAsyncRScript(player.getServerId(), RankType.CurrentHeroCombat, playerId, calcPower);
 		}
 	}
 
