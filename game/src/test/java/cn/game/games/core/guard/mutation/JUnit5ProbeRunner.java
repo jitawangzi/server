@@ -116,7 +116,8 @@ public final class JUnit5ProbeRunner {
 				int totalExecuted = 0;
 				for (Class<?> testClass : copy) {
 					if (testClass.isAnnotationPresent(Disabled.class)) {
-						continue;
+						throw new UnsupportedOperationException(
+								"DISABLED_TEST_CLASS: 变异门禁探针禁止对标注类级 @Disabled 的测试类静默跳过 " + testClass.getName());
 					}
 					ProbeExecutionResult single = runSingleTestClass(testClass, methodFilter);
 					totalExecuted += single.executedCases();
@@ -293,9 +294,12 @@ public final class JUnit5ProbeRunner {
 				}
 			}
 		} catch (Throwable lifecycleErr) {
-			primaryFailure = unwrapInvocationException(lifecycleErr);
-			primaryFailLabel = testClass.getSimpleName() + "#<lifecycle>";
-			MutationExecutionWatchdog.disarmBeforeTeardownIfNotTimedOut();
+			Throwable unwrapped = unwrapInvocationException(lifecycleErr);
+			if (!isTestAbortedException(unwrapped)) {
+				primaryFailure = unwrapped;
+				primaryFailLabel = testClass.getSimpleName() + "#<lifecycle>";
+				MutationExecutionWatchdog.disarmBeforeTeardownIfNotTimedOut();
+			}
 		} finally {
 			if (beforeAllCompleted) {
 				for (Method aam : afterAllMethods) {
@@ -589,6 +593,8 @@ public final class JUnit5ProbeRunner {
 					key = c.getPackageName() + "#" + sig;
 				} else {
 					key = sig;
+					// T3-02: 同包父类 package-private 方法被子类提升为 public/protected 重写时，按 JLS §8.4.8.1 移除同包旧键防双跑
+					dedup.remove(c.getPackageName() + "#" + sig);
 				}
 				dedup.put(key, m);
 			}

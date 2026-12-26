@@ -198,7 +198,7 @@ public final class MutationGateReport {
 		StringBuilder sb = new StringBuilder();
 		sb.append(String.format(
 				Locale.ROOT,
-				"[MUTATION_GATE_%s] probe=%s score=%.2f%% (required>=%.2f%%) total=%d killed=%d(archGuard=%d) timedOut=%d(%.2f%%<=%.2f%%) survived=%d(critical=%d) restored=%s",
+				"[MUTATION_GATE_%s] probe=%s score=%.2f%% (required>=%.2f%%) total=%d killed=%d(archGuard=%d) timedOut=%d(%.2f%%%s%.2f%%) survived=%d(critical=%d) restored=%s",
 				gatePassed ? "PASS" : "FAIL",
 				probeName,
 				mutationScore * 100.0,
@@ -208,6 +208,7 @@ public final class MutationGateReport {
 				archGuardKilledCount,
 				timedOutCount,
 				timedOutRatio * 100.0,
+				timedOutRatioOk ? "<=" : ">",
 				maxTimedOutRatio * 100.0,
 				survivedCount,
 				criticalSurvivors.size(),

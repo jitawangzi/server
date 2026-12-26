@@ -5,6 +5,9 @@ import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 /**
  * 变异方法死循环自毁与阻塞强中断看门狗。
  * <p>
@@ -16,6 +19,8 @@ import java.util.concurrent.atomic.AtomicReference;
  * </p>
  */
 public final class MutationExecutionWatchdog {
+
+	private static final Logger log = LoggerFactory.getLogger(MutationExecutionWatchdog.class);
 
 	/** 超时后周期重发中断间隔（毫秒） */
 	private static final long REINTERRUPT_DELAY_MILLIS = 100L;
@@ -87,20 +92,18 @@ public final class MutationExecutionWatchdog {
 	}
 
 	/**
-	 * 仅在当前线程为 {@code ownerThread} 且尚未超时时提前撤防（供 {@link JUnit5ProbeRunner} 在 {@code @Test} 主体已因断言失败结束、
-	 * 即将进入 {@code @AfterEach}/{@code @AfterAll} 清理前调用，避免清理阶段的慢操作误将已 {@code KILLED} 变异翻转为 {@code TIMED_OUT}）。
+	 * 仅在当前线程为 {@code ownerThread} 且纪元仍处于 {@code STATE_ARMED} 时在 {@code synchronized (epoch)} 锁内原子撤防
+	 * （供 {@link JUnit5ProbeRunner} 在 {@code @Test} 主体已因断言失败结束、即将进入 {@code @AfterEach}/{@code @AfterAll} 清理前调用）。
+	 * 若临界瞬间定时器已将状态推进至 {@code STATE_TIMED_OUT}，严格保持锁存态与 {@code CURRENT_EPOCH} 原样，
+	 * 交由外层 {@link #disarm()} 准确返回 {@code true} 并清理中断标志（T3-01）。
 	 */
 	public static void disarmBeforeTeardownIfNotTimedOut() {
 		WatchdogEpoch epoch = CURRENT_EPOCH.get();
 		if (epoch == null || Thread.currentThread() != epoch.ownerThread) {
 			return;
 		}
-		if (!epoch.isTimedOut() && CURRENT_EPOCH.compareAndSet(epoch, null)) {
-			boolean triggered = epoch.disarmAndReturnTimedOut();
-			if (triggered) {
-				// 临界瞬间已触发超时，恢复快照交由外层 InJvmMutationEngine.disarm() 按真实超时处理
-				CURRENT_EPOCH.compareAndSet(null, epoch);
-			}
+		if (epoch.disarmOnlyIfArmed()) {
+			CURRENT_EPOCH.compareAndSet(epoch, null);
 		}
 	}
 
@@ -132,6 +135,19 @@ public final class MutationExecutionWatchdog {
 				throw new MutationTimeoutError("单变异点执行超出看门狗时间预算，疑似变异引发死循环");
 			}
 		}
+	}
+
+	private static String formatThreadStackSnapshot(Thread target) {
+		StackTraceElement[] frames = target.getStackTrace();
+		StringBuilder sb = new StringBuilder();
+		int limit = Math.min(frames.length, 16);
+		for (int i = 0; i < limit; i++) {
+			if (i > 0) {
+				sb.append(" <- ");
+			}
+			sb.append(frames[i]);
+		}
+		return sb.toString();
 	}
 
 	private static final class WatchdogEpoch {
@@ -171,8 +187,15 @@ public final class MutationExecutionWatchdog {
 			if (interruptAttempts < MAX_REINTERRUPT_ATTEMPTS) {
 				interruptAttempts++;
 				ownerThread.interrupt();
-			} else if (timerTask != null) {
-				timerTask.cancel(false);
+			} else {
+				log.error("变异看门狗连续 {} 次重发中断仍未能终止阻塞或吞中断自旋，停止定时器并输出线程栈快照 thread={} stack={}",
+						MAX_REINTERRUPT_ATTEMPTS,
+						ownerThread.getName(),
+						formatThreadStackSnapshot(ownerThread));
+				if (timerTask != null) {
+					timerTask.cancel(false);
+					timerTask = null;
+				}
 			}
 		}
 
@@ -181,6 +204,18 @@ public final class MutationExecutionWatchdog {
 				return false;
 			}
 			state = STATE_TIMED_OUT;
+			return true;
+		}
+
+		private synchronized boolean disarmOnlyIfArmed() {
+			if (state != STATE_ARMED) {
+				return false;
+			}
+			state = STATE_DISARMED;
+			if (timerTask != null) {
+				timerTask.cancel(false);
+				timerTask = null;
+			}
 			return true;
 		}
 

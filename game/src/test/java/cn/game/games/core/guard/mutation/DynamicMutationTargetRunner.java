@@ -156,8 +156,8 @@ public class DynamicMutationTargetRunner {
 		boolean requireCleanRoom = Boolean.parseBoolean(
 				readConfig("mutation.gate.requireCleanRoom", "AI_MUTATION_GATE_REQUIRE_CLEAN_ROOM", "false"));
 
-		// P1-1 & P2-9: 扫描 src/main/java 中禁用包下的全部真实生产类注入 forbiddenFqcn（requireCleanRoom=true 且源根不可达时 Fail-Closed）
-		collectProductionClassesInPackages(resolveMainSourceRoot(), forbiddenPackages, forbiddenFqcn, requireCleanRoom);
+		// P1-1 & P2-9 & T3-04: 扫描全仓多模块 src/main/java 中禁用包下的全部真实生产类注入 forbiddenFqcn（requireCleanRoom=true 且源根不可达时 Fail-Closed）
+		collectProductionClassesInPackages(resolveMainSourceRoots(), forbiddenPackages, forbiddenFqcn, requireCleanRoom);
 
 		List<Class<?>> testClasses = new ArrayList<>();
 		String rawTestClasses = readConfig("mutation.gate.testClasses", "AI_MUTATION_GATE_TEST_CLASSES", "");
@@ -389,7 +389,8 @@ public class DynamicMutationTargetRunner {
 				.setPreprocessUnicodeEscapes(true);
 		ParseResult<CompilationUnit> parsed = new JavaParser(cfg).parse(raw);
 		if (!parsed.isSuccessful() || parsed.getResult().isEmpty()) {
-			return;
+			Assertions.fail("CLEAN_ROOM_HELPER_PARSE_ERROR: 解析测试源码追踪跨文件辅助类失败 file="
+					+ javaFile + " problems=" + parsed.getProblems());
 		}
 		CompilationUnit cu = parsed.getResult().get();
 
@@ -543,14 +544,18 @@ public class DynamicMutationTargetRunner {
 	}
 
 	/**
-	 * 扫描 {@code src/main/java} 中禁用包下的全部真实生产类注入 {@code forbiddenFqcn}，
-	 * 彻底解决同包下非标准后缀生产类（如 {@code ItemUse}/{@code Backpack}/{@code Account}）的漏扫问题（P1-1 / P2-9）。
+	 * 扫描全仓多模块 {@code src/main/java} 中禁用包下的全部真实生产类注入 {@code forbiddenFqcn}，
+	 * 并强制拦截符号链接与源根真实路径越界，彻底解决非 {@code game} 子模块与同包非标准后缀生产类漏扫问题（P1-1 / P2-9 / T3-04）。
 	 */
 	static void collectProductionClassesInPackages(
 			Path mainSourceRoot,
 			Set<String> forbiddenPackages,
 			Set<String> forbiddenFqcn) throws IOException {
-		collectProductionClassesInPackages(mainSourceRoot, forbiddenPackages, forbiddenFqcn, false);
+		collectProductionClassesInPackages(
+				mainSourceRoot != null ? List.of(mainSourceRoot) : List.of(),
+				forbiddenPackages,
+				forbiddenFqcn,
+				false);
 	}
 
 	static void collectProductionClassesInPackages(
@@ -558,17 +563,29 @@ public class DynamicMutationTargetRunner {
 			Set<String> forbiddenPackages,
 			Set<String> forbiddenFqcn,
 			boolean failIfRootMissing) throws IOException {
+		collectProductionClassesInPackages(
+				mainSourceRoot != null ? List.of(mainSourceRoot) : List.of(),
+				forbiddenPackages,
+				forbiddenFqcn,
+				failIfRootMissing);
+	}
+
+	static void collectProductionClassesInPackages(
+			List<Path> mainSourceRoots,
+			Set<String> forbiddenPackages,
+			Set<String> forbiddenFqcn,
+			boolean failIfRootMissing) throws IOException {
 		if (forbiddenPackages == null || forbiddenPackages.isEmpty()) {
 			return;
 		}
-		if (mainSourceRoot == null || !Files.isDirectory(mainSourceRoot)) {
+		List<Path> normalizedRoots = normalizeExistingRoots(mainSourceRoots);
+		if (normalizedRoots.isEmpty()) {
 			if (failIfRootMissing) {
-				Assertions.fail("MISSING_MAIN_SOURCE_ROOT: requireCleanRoom=true 但无法定位生产源码根以枚举禁用包全量生产类 root=" + mainSourceRoot);
+				Assertions.fail("MISSING_MAIN_SOURCE_ROOT: requireCleanRoom=true 但无法定位生产源码根以枚举禁用包全量生产类 roots=" + mainSourceRoots);
 			}
-			log.warn("[CLEAN_ROOM_MAIN_SCAN_SKIPPED] 无法定位生产源码根 {}，跳过禁包全量生产类枚举", mainSourceRoot);
+			log.warn("[CLEAN_ROOM_MAIN_SCAN_SKIPPED] 无法定位生产源码根 {}，跳过禁包全量生产类枚举", mainSourceRoots);
 			return;
 		}
-		Path normalizedRoot = mainSourceRoot.toAbsolutePath().normalize();
 		for (String rawPkg : forbiddenPackages) {
 			String pkg = rawPkg.trim();
 			while (pkg.endsWith(".*") || pkg.endsWith(".")) {
@@ -577,16 +594,28 @@ public class DynamicMutationTargetRunner {
 			if (pkg.isEmpty()) {
 				continue;
 			}
-			Path pkgDir = normalizedRoot.resolve(pkg.replace('.', '/'));
-			if (!Files.isDirectory(pkgDir)) {
-				continue;
-			}
-			try (Stream<Path> walk = Files.walk(pkgDir)) {
-				for (Path p : walk.toList()) {
-					if (Files.isRegularFile(p) && p.getFileName().toString().endsWith(".java")) {
-						String fqcn = toFqcnUnderRoot(normalizedRoot, p.toAbsolutePath().normalize());
-						if (fqcn != null && !fqcn.isEmpty()) {
-							forbiddenFqcn.add(fqcn);
+			String relPkgPath = pkg.replace('.', '/');
+			for (Path normalizedRoot : normalizedRoots) {
+				Path pkgDir = normalizedRoot.resolve(relPkgPath);
+				if (Files.isSymbolicLink(pkgDir)) {
+					Assertions.fail("SYMLINK_ESCAPE_REJECTED: 生产源码禁包目录不允许为符号链接: " + pkgDir);
+				}
+				if (!Files.isDirectory(pkgDir)) {
+					continue;
+				}
+				assertWithinRealRoot(pkgDir, normalizedRoot);
+				try (Stream<Path> walk = Files.walk(pkgDir)) {
+					for (Path p : walk.toList()) {
+						if (Files.isSymbolicLink(p)) {
+							Assertions.fail("SYMLINK_ESCAPE_REJECTED: 生产源码禁包内不允许存在符号链接: " + p);
+						}
+						if (Files.isRegularFile(p) && p.getFileName().toString().endsWith(".java")) {
+							Path norm = p.toAbsolutePath().normalize();
+							assertWithinRealRoot(norm, normalizedRoot);
+							String fqcn = toFqcnUnderRoot(normalizedRoot, norm);
+							if (fqcn != null && !fqcn.isEmpty()) {
+								forbiddenFqcn.add(fqcn);
+							}
 						}
 					}
 				}
@@ -594,16 +623,25 @@ public class DynamicMutationTargetRunner {
 		}
 	}
 
-	private static Path resolveMainSourceRoot() {
+	private static List<Path> resolveMainSourceRoots() {
+		Set<Path> roots = new LinkedHashSet<>();
 		Path direct = Path.of("src/main/java");
 		if (Files.isDirectory(direct)) {
-			return direct.toAbsolutePath().normalize();
+			roots.add(direct.toAbsolutePath().normalize());
 		}
-		Path fromRepoRoot = Path.of("game/src/main/java");
-		if (Files.isDirectory(fromRepoRoot)) {
-			return fromRepoRoot.toAbsolutePath().normalize();
+		Path cwd = Path.of("").toAbsolutePath().normalize();
+		Path repoRoot = Files.isDirectory(cwd.resolve("game/src/main/java"))
+				? cwd
+				: (cwd.getParent() != null && Files.isDirectory(cwd.getParent().resolve("game/src/main/java"))
+						? cwd.getParent()
+						: cwd);
+		for (String mod : SIBLING_MODULES) {
+			Path modMain = repoRoot.resolve(mod).resolve("src/main/java");
+			if (Files.isDirectory(modMain)) {
+				roots.add(modMain.toAbsolutePath().normalize());
+			}
 		}
-		return direct.toAbsolutePath().normalize();
+		return List.copyOf(roots);
 	}
 
 	/**

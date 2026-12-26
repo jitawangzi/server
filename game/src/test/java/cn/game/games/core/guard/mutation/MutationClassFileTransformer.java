@@ -39,6 +39,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.WeakHashMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -65,6 +66,9 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 	private static final ClassFile PARSER_CF = ClassFile.of();
 	/** 按类加载器缓存带层次解析器的 ClassFile，用于自动重算 StackMapTable */
 	private static final Map<ClassLoader, ClassFile> WRITER_CF_BY_LOADER =
+			Collections.synchronizedMap(new WeakHashMap<>());
+	/** 按类加载器缓存内部类名是否为 BasePlayerModule 子类的纯字节码解析结果（零类加载风险，T2-03） */
+	private static final Map<ClassLoader, Map<String, Boolean>> MODULE_SUBCLASS_CACHE_BY_LOADER =
 			Collections.synchronizedMap(new WeakHashMap<>());
 	/** Bootstrap 类加载器缓存键哨兵 */
 	private static final ClassLoader BOOTSTRAP_KEY = new ClassLoader(null) {
@@ -242,7 +246,7 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 					return null;
 				}
 				if (discoveredInCurrentWindow.compareAndSet(false, true)) {
-					discoverInClass(className, classfileBuffer);
+					discoverInClass(loader, className, classfileBuffer);
 				}
 				return null;
 			}
@@ -258,7 +262,7 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 		}
 	}
 
-	private void discoverInClass(String internalName, byte[] classfileBuffer) {
+	private void discoverInClass(ClassLoader loader, String internalName, byte[] classfileBuffer) {
 		ClassModel model = PARSER_CF.parse(classfileBuffer);
 		boolean isRecord = model.superclass()
 				.map(sc -> "java/lang/Record".equals(sc.asInternalName()))
@@ -291,7 +295,7 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 					continue;
 				}
 				List<CandidateMutation> candidates = classifyCandidates(
-						internalName, methodName, methodDesc, elements, i, targetModuleOwnerInternals);
+						loader, internalName, methodName, methodDesc, elements, i, targetModuleOwnerInternals);
 				for (CandidateMutation cand : candidates) {
 					int thisOrdinal = candidateOrdinal++;
 					if (!enabledOperators.contains(cand.operator)) {
@@ -334,23 +338,34 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 				.orElse(false);
 		boolean isEnum = (model.flags().flagsMask() & ClassFile.ACC_ENUM) != 0;
 
-		ClassTransform transform = ClassTransform.transformingMethods(
-				method -> isEligibleMethod(method, isRecord, isEnum)
+		// T2-04: 目标方法织入单点变异与看门狗，同目标类内其他非构造/非抽象兄弟方法（即使不在 allowedMethodNames 中）同步织入轻量看门狗
+		ClassTransform transform = (classBuilder, classElement) -> {
+			if (classElement instanceof MethodModel method && isWatchdogEligibleMethod(method, isRecord, isEnum)) {
+				boolean isTargetMethod = isEligibleMethod(method, isRecord, isEnum)
 						&& method.methodName().stringValue().equals(mutant.methodName())
-						&& method.methodType().stringValue().equals(mutant.methodDescriptor()),
-				(methodBuilder, methodElement) -> {
+						&& method.methodType().stringValue().equals(mutant.methodDescriptor());
+				classBuilder.transformMethod(method, (methodBuilder, methodElement) -> {
 					if (methodElement instanceof CodeModel codeModel) {
 						List<CodeElement> elements = codeModel.elementList();
 						Set<Label> backwardLoopHeaders = findBackwardLoopHeaderLabels(elements);
-						methodBuilder.transformCode(codeModel, new SingleMutantCodeTransform(
-								mutant,
-								elements,
-								backwardLoopHeaders,
-								targetModuleOwnerInternals));
+						if (isTargetMethod) {
+							methodBuilder.transformCode(codeModel, new SingleMutantCodeTransform(
+									loader,
+									mutant,
+									elements,
+									backwardLoopHeaders,
+									targetModuleOwnerInternals));
+						} else {
+							methodBuilder.transformCode(codeModel, new WatchdogOnlyCodeTransform(backwardLoopHeaders));
+						}
 					} else {
 						methodBuilder.with(methodElement);
 					}
 				});
+			} else {
+				classBuilder.with(classElement);
+			}
+		};
 		byte[] mutatedBytes = writerClassFileFor(loader).transformClass(model, transform);
 		return activeMutantApplied.get() ? mutatedBytes : null;
 	}
@@ -395,14 +410,9 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 		return backwardHeaders;
 	}
 
-	private boolean isEligibleMethod(MethodModel method, boolean isRecord, boolean isEnum) {
+	private boolean isWatchdogEligibleMethod(MethodModel method, boolean isRecord, boolean isEnum) {
 		String name = method.methodName().stringValue();
 		if ("<clinit>".equals(name) || "<init>".equals(name)) {
-			return false;
-		}
-		if (!allowedMethodNames.isEmpty()
-				&& !allowedMethodNames.contains(name)
-				&& !matchesAllowedLambdaOwner(name, allowedMethodNames)) {
 			return false;
 		}
 		int flags = method.flags().flagsMask();
@@ -419,6 +429,19 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 			return false;
 		}
 		if (isEnum && ("values".equals(name) || "valueOf".equals(name) || "$values".equals(name))) {
+			return false;
+		}
+		return true;
+	}
+
+	private boolean isEligibleMethod(MethodModel method, boolean isRecord, boolean isEnum) {
+		if (!isWatchdogEligibleMethod(method, isRecord, isEnum)) {
+			return false;
+		}
+		String name = method.methodName().stringValue();
+		if (!allowedMethodNames.isEmpty()
+				&& !allowedMethodNames.contains(name)
+				&& !matchesAllowedLambdaOwner(name, allowedMethodNames)) {
 			return false;
 		}
 		return true;
@@ -498,6 +521,7 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 	 * 单条字节码元素候选变异分类器（发现阶段与织入阶段严格共用同一逻辑，保证序号 100% 对齐）。
 	 */
 	private static List<CandidateMutation> classifyCandidates(
+			ClassLoader loader,
 			String classInternalName,
 			String methodName,
 			String methodDesc,
@@ -618,7 +642,9 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 		if (elem instanceof FieldInstruction fi && fi.opcode() == Opcode.PUTFIELD) {
 			String fieldName = fi.name().stringValue();
 			String fieldOwner = fi.owner().asInternalName();
-			if (targetModuleOwnerInternals.contains(fieldOwner)
+			boolean isModuleOwner = targetModuleOwnerInternals.contains(fieldOwner)
+					|| isBasePlayerModuleSubclass(loader, fieldOwner);
+			if (isModuleOwner
 					&& !fieldName.contains("$")
 					&& !ModuleFieldAccessTransformer.BASE_MODULE_FRAMEWORK_FIELDS.contains(fieldName)
 					&& !ModuleFieldAccessTransformer.BASE_MODULE_INTERNAL.equals(fieldOwner)) {
@@ -681,10 +707,18 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 				return List.of(new CandidateMutation(
 						MutationOperator.RETURN_VALUES,
 						"FRETURN(float)",
-						"FADD_1_FRETURN(float+1.0f)",
+						"FLOAT_ZERO_TO_ONE_ELSE_NEGATE(x==0?1f:-x)",
 						builder -> {
+							Label negateLabel = builder.newLabel();
+							builder.dup();
+							builder.fconst_0();
+							builder.fcmpl();
+							builder.ifne(negateLabel);
+							builder.pop();
 							builder.fconst_1();
-							builder.fadd();
+							builder.freturn();
+							builder.labelBinding(negateLabel);
+							builder.fneg();
 							builder.freturn();
 						}));
 			}
@@ -692,10 +726,18 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 				return List.of(new CandidateMutation(
 						MutationOperator.RETURN_VALUES,
 						"DRETURN(double)",
-						"DADD_1_DRETURN(double+1.0d)",
+						"DOUBLE_ZERO_TO_ONE_ELSE_NEGATE(x==0?1d:-x)",
 						builder -> {
+							Label negateLabel = builder.newLabel();
+							builder.dup2();
+							builder.dconst_0();
+							builder.dcmpl();
+							builder.ifne(negateLabel);
+							builder.pop2();
 							builder.dconst_1();
-							builder.dadd();
+							builder.dreturn();
+							builder.labelBinding(negateLabel);
+							builder.dneg();
 							builder.dreturn();
 						}));
 			}
@@ -849,6 +891,10 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 		if ("cn/game/games/cache/entity/Player".equals(owner) && "pay".equals(name)) {
 			return true;
 		}
+		if ((owner.endsWith("GoodsModule") || owner.endsWith("CurrencyModule") || owner.endsWith("ItemModule"))
+				&& ("del".equals(name) || "delItem".equals(name))) {
+			return true;
+		}
 		return (owner.endsWith("Module") || owner.endsWith("Helper"))
 				&& ("deductCost".equals(name) || "consumeCost".equals(name) || "delResources".equals(name));
 	}
@@ -859,11 +905,14 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 			return true;
 		}
 		return (owner.endsWith("GoodsModule") || owner.endsWith("CurrencyModule") || owner.endsWith("ItemModule"))
-				&& "addReward".equals(name);
+				&& ("addReward".equals(name) || "add".equals(name));
 	}
 
 	private static boolean isGuardFailCall(String owner, String name, String desc) {
-		return ("cn/game/games/cache/entity/Player".equals(owner) || owner.endsWith("Handler") || owner.endsWith("Module"))
+		return ("cn/game/games/cache/entity/Player".equals(owner)
+				|| owner.endsWith("Handler")
+				|| owner.endsWith("Module")
+				|| owner.endsWith("Service"))
 				&& "fail".equals(name)
 				&& desc.endsWith(")V")
 				&& desc.contains("ErrorMsgEnum");
@@ -900,17 +949,30 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 	}
 
 	/**
-	 * 检查紧邻方法调用前的整型压栈指令是否为字面量 {@code 0}（{@code ICONST_0}/{@code BIPUSH 0}/{@code SIPUSH 0}/{@code LDC 0}），
-	 * 避免对本就传错误码 {@code 0} 的成功回包生成不可击杀的等价 {@code CRITICAL} 变异体。
+	 * 检查紧邻方法调用前的整型压栈指令是否为无控制流汇流的字面量 {@code 0}（{@code ICONST_0}/{@code BIPUSH 0}/{@code SIPUSH 0}/{@code LDC 0}），
+	 * 避免对本就传错误码 {@code 0} 的成功回包生成不可击杀的等价 {@code CRITICAL} 变异体；
+	 * 若调用与常量 {@code 0} 之间经过任何跳转/分支/异常汇流目标标签（如三目表达式 {@code cond ? errCode : 0}），
+	 * 立即返回 {@code false} 以防静默漏扫真实错误码回包（T2-01）。
 	 */
 	private static boolean isPrecedingIntConstantZero(List<CodeElement> elements, int invokeIdx) {
+		Set<Label> interveningLabels = null;
 		for (int k = invokeIdx - 1; k >= 0; k--) {
 			CodeElement prev = elements.get(k);
+			if (prev instanceof LabelTarget lt) {
+				if (interveningLabels == null) {
+					interveningLabels = new HashSet<>(4);
+				}
+				interveningLabels.add(lt.label());
+				continue;
+			}
 			if (!(prev instanceof java.lang.classfile.Instruction)) {
 				continue;
 			}
 			if (prev instanceof java.lang.classfile.instruction.ConstantInstruction ci) {
-				return Integer.valueOf(0).equals(ci.constantValue());
+				if (!Integer.valueOf(0).equals(ci.constantValue())) {
+					return false;
+				}
+				return interveningLabels == null || !isAnyControlFlowTarget(elements, interveningLabels);
 			}
 			return false;
 		}
@@ -933,7 +995,7 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 					|| "executeDbTaskList".equals(name)) {
 				return true;
 			}
-			if ("execute".equals(name) || "executeSync".equals(name)) {
+			if ("execute".equals(name) || "executeSync".equals(name) || "invoke".equals(name)) {
 				if (desc.startsWith("(Ljava/lang/Class;Ljava/lang/String;")) {
 					return !isDaoExecuteReadQuery(elements, invokeIdx);
 				}
@@ -1036,11 +1098,14 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 
 	private static boolean isReadOnlyDaoMethodName(String daoMethodName) {
 		String lower = daoMethodName.toLowerCase(Locale.ROOT);
+		if (lower.startsWith("get")) {
+			// T2-06: 排除 getAndUpdate*/getAndIncrement*/getAndSet*/getOrCreate* 等读写复合 Mapper 方法
+			return !lower.startsWith("getand") && !lower.startsWith("getor");
+		}
 		return lower.startsWith("select")
 				|| lower.startsWith("count")
 				|| lower.startsWith("find")
 				|| lower.startsWith("query")
-				|| lower.startsWith("get")
 				|| lower.startsWith("list")
 				|| lower.startsWith("load")
 				|| lower.startsWith("exist");
@@ -1206,6 +1271,57 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 		return slash >= 0 ? internalName.substring(slash + 1) : internalName;
 	}
 
+	/**
+	 * 基于纯类资源字节码解析 {@code PARSER_CF.parse}（零类加载与初始化风险）判断任意 {@code PUTFIELD} 目标类是否为 {@link BasePlayerModule} 子类，
+	 * 补齐非模块类（如 Handler/Helper）直接写入玩家模块业务字段时的 {@code CRITICAL} 变异点覆盖（T2-03）。
+	 */
+	private static boolean isBasePlayerModuleSubclass(ClassLoader loader, String internalName) {
+		if (loader == null
+				|| internalName == null
+				|| internalName.isEmpty()
+				|| !internalName.startsWith("cn/game/")
+				|| ModuleFieldAccessTransformer.BASE_MODULE_INTERNAL.equals(internalName)) {
+			return false;
+		}
+		Map<String, Boolean> cache;
+		synchronized (MODULE_SUBCLASS_CACHE_BY_LOADER) {
+			cache = MODULE_SUBCLASS_CACHE_BY_LOADER.computeIfAbsent(loader, ignored -> new ConcurrentHashMap<>());
+		}
+		Boolean cached = cache.get(internalName);
+		if (cached != null) {
+			return cached;
+		}
+		boolean result = resolveIsBasePlayerModuleSubclass(loader, internalName);
+		cache.put(internalName, result);
+		return result;
+	}
+
+	private static boolean resolveIsBasePlayerModuleSubclass(ClassLoader loader, String internalName) {
+		String cursor = internalName;
+		for (int depth = 0; depth < 16 && cursor != null; depth++) {
+			try (InputStream is = loader.getResourceAsStream(cursor + ".class")) {
+				if (is == null) {
+					return false;
+				}
+				ClassModel cm = PARSER_CF.parse(is.readAllBytes());
+				if ((cm.flags().flagsMask() & ClassFile.ACC_INTERFACE) != 0) {
+					return false;
+				}
+				String superInternal = cm.superclass().map(sc -> sc.asInternalName()).orElse(null);
+				if (superInternal == null || "java/lang/Object".equals(superInternal)) {
+					return false;
+				}
+				if (ModuleFieldAccessTransformer.BASE_MODULE_INTERNAL.equals(superInternal)) {
+					return true;
+				}
+				cursor = superInternal;
+			} catch (Exception ignored) {
+				return false;
+			}
+		}
+		return false;
+	}
+
 	private static ClassFile writerClassFileFor(ClassLoader loader) {
 		ClassLoader key = loader != null ? loader : BOOTSTRAP_KEY;
 		synchronized (WRITER_CF_BY_LOADER) {
@@ -1225,8 +1341,7 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 					if (!desc.startsWith("L") || !desc.endsWith(";")) {
 						return null;
 					}
-					InputStream is = cl.getResourceAsStream(desc.substring(1, desc.length() - 1) + ".class");
-					return is;
+					return cl.getResourceAsStream(desc.substring(1, desc.length() - 1) + ".class");
 				}).cached().orElse(ClassHierarchyResolver.defaultResolver());
 			} else {
 				resolver = ClassHierarchyResolver.defaultResolver();
@@ -1256,10 +1371,36 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 	}
 
 	/**
+	 * 同目标类内非被变异兄弟方法的轻量级看门狗织入器（仅在入口与后向循环头插入 {@code checkDeadline()}，不改变业务逻辑，T2-04）。
+	 */
+	private static final class WatchdogOnlyCodeTransform implements CodeTransform {
+
+		private final Set<Label> backwardLoopHeaders;
+
+		private WatchdogOnlyCodeTransform(Set<Label> backwardLoopHeaders) {
+			this.backwardLoopHeaders = backwardLoopHeaders;
+		}
+
+		@Override
+		public void atStart(CodeBuilder builder) {
+			builder.invokestatic(WATCHDOG_DESC, "checkDeadline", ConstantDescs.MTD_void);
+		}
+
+		@Override
+		public void accept(CodeBuilder builder, CodeElement element) {
+			builder.with(element);
+			if (element instanceof LabelTarget lt && backwardLoopHeaders.contains(lt.label())) {
+				builder.invokestatic(WATCHDOG_DESC, "checkDeadline", ConstantDescs.MTD_void);
+			}
+		}
+	}
+
+	/**
 	 * 仅替换目标序号单个变异点并织入死循环超时看门狗的方法体转换器。
 	 */
 	private final class SingleMutantCodeTransform implements CodeTransform {
 
+		private final ClassLoader loader;
 		private final MutationPoint targetMutant;
 		private final List<CodeElement> originalElements;
 		private final Set<Label> backwardLoopHeaders;
@@ -1268,10 +1409,12 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 		private int candidateOrdinal;
 
 		private SingleMutantCodeTransform(
+				ClassLoader loader,
 				MutationPoint targetMutant,
 				List<CodeElement> originalElements,
 				Set<Label> backwardLoopHeaders,
 				Set<String> targetModuleOwnerInternals) {
+			this.loader = loader;
 			this.targetMutant = targetMutant;
 			this.originalElements = originalElements;
 			this.backwardLoopHeaders = backwardLoopHeaders;
@@ -1298,6 +1441,7 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 				return;
 			}
 			List<CandidateMutation> candidates = classifyCandidates(
+					loader,
 					targetMutant.targetInternalName(),
 					targetMutant.methodName(),
 					targetMutant.methodDescriptor(),
