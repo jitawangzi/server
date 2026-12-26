@@ -31,24 +31,31 @@ import com.github.javaparser.ast.body.TypeDeclaration;
 import com.github.javaparser.ast.body.VariableDeclarator;
 import com.github.javaparser.ast.expr.AnnotationExpr;
 import com.github.javaparser.ast.expr.ArrayCreationExpr;
+import com.github.javaparser.ast.expr.ArrayInitializerExpr;
 import com.github.javaparser.ast.expr.AssignExpr;
 import com.github.javaparser.ast.expr.BinaryExpr;
 import com.github.javaparser.ast.expr.BooleanLiteralExpr;
 import com.github.javaparser.ast.expr.CastExpr;
 import com.github.javaparser.ast.expr.ClassExpr;
+import com.github.javaparser.ast.expr.ConditionalExpr;
 import com.github.javaparser.ast.expr.EnclosedExpr;
 import com.github.javaparser.ast.expr.Expression;
 import com.github.javaparser.ast.expr.FieldAccessExpr;
 import com.github.javaparser.ast.expr.InstanceOfExpr;
+import com.github.javaparser.ast.expr.IntegerLiteralExpr;
 import com.github.javaparser.ast.expr.LambdaExpr;
+import com.github.javaparser.ast.expr.LiteralStringValueExpr;
+import com.github.javaparser.ast.expr.LongLiteralExpr;
 import com.github.javaparser.ast.expr.MethodCallExpr;
 import com.github.javaparser.ast.expr.MethodReferenceExpr;
 import com.github.javaparser.ast.expr.NameExpr;
+import com.github.javaparser.ast.expr.NullLiteralExpr;
 import com.github.javaparser.ast.expr.ObjectCreationExpr;
 import com.github.javaparser.ast.expr.PatternExpr;
 import com.github.javaparser.ast.expr.StringLiteralExpr;
 import com.github.javaparser.ast.expr.TextBlockLiteralExpr;
 import com.github.javaparser.ast.expr.UnaryExpr;
+import com.github.javaparser.ast.expr.VariableDeclarationExpr;
 import com.github.javaparser.ast.stmt.BlockStmt;
 import com.github.javaparser.ast.stmt.BreakStmt;
 import com.github.javaparser.ast.stmt.CatchClause;
@@ -96,24 +103,16 @@ public final class CleanRoomIsolationVerifier {
 	/** AST 递归遍历最大深度上限（防超深嵌套源码引发 StackOverflowError） */
 	private static final int MAX_AST_DEPTH = 64;
 
-	/** 严禁在净室契约测试中出现的反射、类加载与 MethodHandles 后门方法名 */
+	/** 严禁在净室契约测试中出现的高置信度反射、类加载、Instrumentation 桥接与 MethodHandles 后门方法名（P0-1） */
 	private static final Set<String> FORBIDDEN_REFLECTION_METHODS = Set.of(
 			"forName",
 			"loadClass",
 			"findClass",
 			"defineClass",
-			"newInstance",
-			"getClasses",
 			"getDeclaredClasses",
 			"getRecordComponents",
 			"getEnumConstants",
 			"getNestMembers",
-			"getField",
-			"getFields",
-			"getMethod",
-			"getMethods",
-			"getConstructor",
-			"getConstructors",
 			"getDeclaredField",
 			"getDeclaredFields",
 			"getDeclaredMethod",
@@ -123,7 +122,6 @@ public final class CleanRoomIsolationVerifier {
 			"setAccessible",
 			"trySetAccessible",
 			"addOpens",
-			"lookup",
 			"publicLookup",
 			"privateLookupIn",
 			"findVirtual",
@@ -139,11 +137,40 @@ public final class CleanRoomIsolationVerifier {
 			"unreflect",
 			"unreflectGetter",
 			"unreflectSetter",
-			"unreflectVarHandle");
+			"unreflectVarHandle",
+			"getInstrumentation",
+			"probeAgent",
+			"getAllLoadedClasses",
+			"retransformClasses",
+			"addTransformer",
+			"tryToReadFieldValue",
+			"tryToLoadClass",
+			"invokeMethod",
+			"getPropertyValue",
+			"setPropertyValue");
 
-	/** 严禁调用的反射工具、FFM、脚本引擎、进程与底层内存操作类型简单名 */
+	/** 需结合接收者或参数上下文判定的反射方法名（避免误杀 Protobuf msg.getField(FieldDescriptor) 或业务 cache.lookup(key)，P2-4） */
+	private static final Set<String> CONTEXTUAL_REFLECTION_METHODS = Set.of(
+			"lookup",
+			"getField",
+			"getFields",
+			"getMethod",
+			"getMethods",
+			"getConstructor",
+			"getConstructors",
+			"getClasses",
+			"newInstance");
+
+	/** 严禁调用的反射工具、Instrumentation 桥接、JUnit/Spring 私有访问器、FFM、脚本引擎与进程类型简单名（P0-1） */
 	private static final Set<String> FORBIDDEN_REFLECTION_UTILITY_TYPES = Set.of(
 			"Unsafe",
+			"DynamicGuardAgentBridge",
+			"HotUpdateInstrumentationBridge",
+			"ReflectionSupport",
+			"DirectFieldAccessor",
+			"BeanWrapperImpl",
+			"PropertyAccessorFactory",
+			"AopUtils",
 			"ReflectionTestUtils",
 			"ReflectionUtils",
 			"AopTestUtils",
@@ -174,7 +201,7 @@ public final class CleanRoomIsolationVerifier {
 			"sun.misc.Unsafe",
 			"jdk.internal.misc.Unsafe");
 
-	/** 严禁导入的底层反射、方法句柄、脚本引擎、Attach 与外部内存访问包前缀 */
+	/** 严禁导入的底层反射、JUnit 反射支持、方法句柄、脚本引擎、Attach 与外部内存访问包前缀 */
 	private static final Set<String> FORBIDDEN_REFLECTION_IMPORT_PREFIXES = Set.of(
 			"java.lang.reflect",
 			"java.lang.invoke",
@@ -183,16 +210,20 @@ public final class CleanRoomIsolationVerifier {
 			"javax.script",
 			"sun.reflect",
 			"jdk.internal.reflect",
-			"com.sun.tools.attach");
+			"com.sun.tools.attach",
+			"org.junit.platform.commons.support");
 
-	/** Player 上严禁在净室测试中调用的批量模块表/替换模块表方法名 */
+	/** Player 上严禁在净室测试中调用的批量模块表/替换/动态初始化模块入口（P0-1 / P2-3） */
 	private static final Set<String> FORBIDDEN_PLAYER_BULK_MODULE_METHODS = Set.of(
 			"getModules",
 			"getModuleSorted",
 			"getAllModule",
 			"setModules",
 			"getGoodsModule",
-			"getAllGoodsModule");
+			"getAllGoodsModule",
+			"createBasePlayerModuleInstance",
+			"initModule",
+			"initModuleCheck");
 
 	/** 视为能够吞没 JUnit 断言或第一阶段架构不变量错误的异常类型名 */
 	private static final Set<String> ASSERTION_SWALLOWING_TYPES = Set.of(
@@ -698,11 +729,13 @@ public final class CleanRoomIsolationVerifier {
 			}
 		}
 
-		// 封堵方法引用绕过（如 Class::forName、Field::setAccessible、MethodHandles::privateLookupIn、Runtime::getRuntime）
+		// 封堵方法引用绕过（如 Class::forName、Class::getModule、Field::setAccessible、MethodHandles::lookup、Runtime::getRuntime）
 		for (MethodReferenceExpr mre : cu.findAll(MethodReferenceExpr.class)) {
 			String id = mre.getIdentifier();
 			String scopeText = mre.getScope().toString();
 			if (FORBIDDEN_REFLECTION_METHODS.contains(id)
+					|| CONTEXTUAL_REFLECTION_METHODS.contains(id)
+					|| "getModule".equals(id)
 					|| isUnsafeOrReflectionUtilityType(scopeText)) {
 				violations.add(new CleanRoomViolation(
 						CleanRoomViolationKind.REFLECTION_BACKDOOR,
@@ -718,8 +751,11 @@ public final class CleanRoomIsolationVerifier {
 			String methodName = call.getNameAsString();
 			String scopeText = call.getScope().map(Expression::toString).orElse("");
 			boolean zeroArgClassGetModule = "getModule".equals(methodName) && call.getArguments().isEmpty();
+			boolean contextualReflection = CONTEXTUAL_REFLECTION_METHODS.contains(methodName)
+					&& isContextualReflectionCall(call, methodName, scopeText);
 			if (FORBIDDEN_REFLECTION_METHODS.contains(methodName)
 					|| zeroArgClassGetModule
+					|| contextualReflection
 					|| isUnsafeOrReflectionUtilityType(scopeText)) {
 				violations.add(new CleanRoomViolation(
 						CleanRoomViolationKind.REFLECTION_BACKDOOR,
@@ -730,6 +766,45 @@ public final class CleanRoomIsolationVerifier {
 						"双盲净室测试禁止通过反射/MethodHandles/Unsafe/脚本/进程 API (" + methodName + ") 窥探或篡改私有实现，请改用正式协议与 InProcessAcceptanceKit.inspectModuleField"));
 			}
 		}
+	}
+
+	/**
+	 * 结合接收者与实参上下文判定通用命名反射调用，防止误伤 Protobuf {@code msg.getField(FieldDescriptor)} 或业务 {@code cache.lookup(id)}（P2-4）。
+	 */
+	private static boolean isContextualReflectionCall(MethodCallExpr call, String methodName, String scopeText) {
+		if (call.getScope().isEmpty()) {
+			return true;
+		}
+		if (scopeText.endsWith(".class")
+				|| scopeText.endsWith("getClass()")
+				|| scopeText.endsWith("getSuperclass()")
+				|| scopeText.endsWith("getComponentType()")
+				|| "Class".equals(extractSimpleName(scopeText))
+				|| "MethodHandles".equals(extractSimpleName(scopeText))
+				|| "Constructor".equals(extractSimpleName(scopeText))
+				|| "Field".equals(extractSimpleName(scopeText))
+				|| "Method".equals(extractSimpleName(scopeText))) {
+			return true;
+		}
+		if ("lookup".equals(methodName)) {
+			return call.getArguments().isEmpty();
+		}
+		if ("getField".equals(methodName) || "getMethod".equals(methodName)) {
+			if (call.getArguments().isEmpty()) {
+				return false;
+			}
+			Expression firstArg = unwrapEnclosed(call.getArgument(0));
+			return firstArg instanceof StringLiteralExpr || firstArg instanceof TextBlockLiteralExpr;
+		}
+		if ("getFields".equals(methodName) || "getMethods".equals(methodName)
+				|| "getConstructor".equals(methodName) || "getConstructors".equals(methodName)
+				|| "getClasses".equals(methodName)) {
+			return call.getArguments().isEmpty() || "getConstructor".equals(methodName);
+		}
+		if ("newInstance".equals(methodName)) {
+			return !extractSimpleName(scopeText).endsWith("Factory");
+		}
+		return true;
 	}
 
 	private static boolean isUnsafeOrReflectionUtilityType(String rawType) {
@@ -1001,9 +1076,31 @@ public final class CleanRoomIsolationVerifier {
 			}
 		}
 
-		// 7. 检查方法引用（仅豁免规范 InProcessAcceptanceKit.ensureHandlerRegistered(moduleId, XxxHandler::new)）
+		// 7. 检查方法引用（封堵 Player::getShopModule / Player::getModules / player::getGoodsModule，仅豁免规范 ensureHandlerRegistered(..., XxxHandler::new)）
 		for (MethodReferenceExpr mre : cu.findAll(MethodReferenceExpr.class)) {
 			String scopeText = mre.getScope().toString();
+			String id = mre.getIdentifier();
+			if (FORBIDDEN_PLAYER_BULK_MODULE_METHODS.contains(id)) {
+				violations.add(new CleanRoomViolation(
+						CleanRoomViolationKind.FORBIDDEN_IMPL_COUPLING,
+						sourceName,
+						enclosingMemberName(mre),
+						lineOf(mre),
+						mre.toString(),
+						"双盲净室测试禁止通过方法引用 (" + mre + ") 访问玩家批量/动态模块表入口"));
+				continue;
+			}
+			String refTypedModule = extractTypedModuleGetterTarget(id, 0);
+			if (refTypedModule != null && index.isForbiddenTypeName(refTypedModule)) {
+				violations.add(new CleanRoomViolation(
+						CleanRoomViolationKind.FORBIDDEN_IMPL_COUPLING,
+						sourceName,
+						enclosingMemberName(mre),
+						lineOf(mre),
+						mre.toString(),
+						"双盲净室测试禁止通过方法引用 (" + mre + ") 直接获取被隔离模块 " + refTypedModule));
+				continue;
+			}
 			if (index.isForbiddenTypeName(scopeText)) {
 				if (!isExemptHandlerConstructorRef(mre, index)) {
 					violations.add(new CleanRoomViolation(
@@ -1074,12 +1171,28 @@ public final class CleanRoomIsolationVerifier {
 			}
 		}
 
-		// 检查 ReturnStmt 中直接返回的禁止类常量 FQCN 字符串（P1-2）
+		// 检查 ReturnStmt、AssignExpr 右值、ArrayInitializerExpr 与 ConditionalExpr 分支中的禁止类常量 FQCN 字符串（P1-2 / P2-1）
 		for (ReturnStmt ret : cu.findAll(ReturnStmt.class)) {
 			if (ret.getExpression().isPresent()) {
 				checkForbiddenStringLiteralInExpression(
 						ret.getExpression().get(), sourceName, enclosingMemberName(ret), ret.toString(), index, stringConstants, violations);
 			}
+		}
+		for (AssignExpr assign : cu.findAll(AssignExpr.class)) {
+			checkForbiddenStringLiteralInExpression(
+					assign.getValue(), sourceName, enclosingMemberName(assign), assign.toString(), index, stringConstants, violations);
+		}
+		for (ArrayInitializerExpr arrInit : cu.findAll(ArrayInitializerExpr.class)) {
+			for (Expression elem : arrInit.getValues()) {
+				checkForbiddenStringLiteralInExpression(
+						elem, sourceName, enclosingMemberName(arrInit), elem.toString(), index, stringConstants, violations);
+			}
+		}
+		for (ConditionalExpr cond : cu.findAll(ConditionalExpr.class)) {
+			checkForbiddenStringLiteralInExpression(
+					cond.getThenExpr(), sourceName, enclosingMemberName(cond), cond.toString(), index, stringConstants, violations);
+			checkForbiddenStringLiteralInExpression(
+					cond.getElseExpr(), sourceName, enclosingMemberName(cond), cond.toString(), index, stringConstants, violations);
 		}
 
 		// 9. 检查直接字段访问（含括号与 this. 前缀包装后的被禁变量字段访问）
@@ -1115,19 +1228,27 @@ public final class CleanRoomIsolationVerifier {
 	private static Map<String, String> collectConstantStrings(CompilationUnit cu) {
 		Map<String, String> constants = new HashMap<>();
 		List<VariableDeclarator> allDecls = cu.findAll(VariableDeclarator.class);
-		// 多轮迭代折叠支持链式常量拼接（如 PKG + "." + CLS），同时记录是否存在重赋值以避免脏折叠
-		Set<String> reassigned = new HashSet<>();
+		// 按所在 Callable/Initializer 作用域记录非 final 变量重赋值，避免无关方法同名变量破坏全文件 final 常量折叠（P2-1）
+		Map<Node, Set<String>> reassignedByOwner = new HashMap<>();
 		for (AssignExpr assign : cu.findAll(AssignExpr.class)) {
 			if (unwrapEnclosed(assign.getTarget()) instanceof NameExpr ne) {
-				reassigned.add(ne.getNameAsString());
+				Node owner = enclosingScopeOwner(assign);
+				reassignedByOwner.computeIfAbsent(owner, ignored -> new HashSet<>()).add(ne.getNameAsString());
 			}
 		}
 		for (int pass = 0; pass < 3; pass++) {
 			boolean changed = false;
 			for (VariableDeclarator vd : allDecls) {
-				String varName = vd.getNameAsString();
-				if (reassigned.contains(varName) || vd.getInitializer().isEmpty()) {
+				if (vd.getInitializer().isEmpty()) {
 					continue;
+				}
+				String varName = vd.getNameAsString();
+				boolean isFinal = isDeclaredFinal(vd);
+				if (!isFinal) {
+					Set<String> ownerReassigned = reassignedByOwner.get(enclosingScopeOwner(vd));
+					if (ownerReassigned != null && ownerReassigned.contains(varName)) {
+						continue;
+					}
 				}
 				String folded = extractConstantString(vd.getInitializer().get(), constants, 0);
 				if (folded != null && !folded.equals(constants.get(varName))) {
@@ -1140,6 +1261,32 @@ public final class CleanRoomIsolationVerifier {
 			}
 		}
 		return constants;
+	}
+
+	private static boolean isDeclaredFinal(VariableDeclarator vd) {
+		Optional<Node> parent = vd.getParentNode();
+		if (parent.isEmpty()) {
+			return false;
+		}
+		if (parent.get() instanceof FieldDeclaration fd) {
+			return fd.isFinal();
+		}
+		if (parent.get() instanceof VariableDeclarationExpr vde) {
+			return vde.isFinal();
+		}
+		return false;
+	}
+
+	private static Node enclosingScopeOwner(Node node) {
+		Optional<CallableDeclaration> callable = node.findAncestor(CallableDeclaration.class);
+		if (callable.isPresent()) {
+			return callable.get();
+		}
+		Optional<InitializerDeclaration> init = node.findAncestor(InitializerDeclaration.class);
+		if (init.isPresent()) {
+			return init.get();
+		}
+		return node.findAncestor(TypeDeclaration.class).map(n -> (Node) n).orElse(node.findRootNode());
 	}
 
 	private static void checkForbiddenStringLiteralInExpression(
@@ -1227,6 +1374,19 @@ public final class CleanRoomIsolationVerifier {
 		}
 		if (unwrapped instanceof FieldAccessExpr fae && forbiddenVars.contains(normalizeScopeText(fae))) {
 			return true;
+		}
+		for (MethodReferenceExpr mre : unwrapped.findAll(MethodReferenceExpr.class)) {
+			String id = mre.getIdentifier();
+			if (FORBIDDEN_PLAYER_BULK_MODULE_METHODS.contains(id)) {
+				return true;
+			}
+			String typed = extractTypedModuleGetterTarget(id, 0);
+			if (typed != null && index.isForbiddenTypeName(typed)) {
+				return true;
+			}
+			if (index.isForbiddenTypeName(mre.getScope().toString())) {
+				return true;
+			}
 		}
 		for (MethodCallExpr mc : unwrapped.findAll(MethodCallExpr.class)) {
 			String name = mc.getNameAsString();
@@ -1450,7 +1610,11 @@ public final class CleanRoomIsolationVerifier {
 		if (node instanceof ReturnStmt) {
 			return true;
 		}
-		if ((node instanceof BreakStmt || node instanceof ContinueStmt) && !insideLoopOrSwitch) {
+		// P1-1: 带标签 break/continue 可能直接逃逸外层 catch/finally（即使位于内嵌循环内），保守按吞断言拦截
+		if (node instanceof BreakStmt bs && (!insideLoopOrSwitch || bs.getLabel().isPresent())) {
+			return true;
+		}
+		if (node instanceof ContinueStmt cs && (!insideLoopOrSwitch || cs.getLabel().isPresent())) {
 			return true;
 		}
 		boolean childLoopOrSwitch = insideLoopOrSwitch
@@ -1634,7 +1798,8 @@ public final class CleanRoomIsolationVerifier {
 
 	/**
 	 * 递归遍历语法树查找可达且真实会被执行的有效断言：
-	 * 忽略 {@code if (false)} / {@code if (!true)} 等常量不可达死分支，以及未被调用的局部 Lambda 赋值（P2-6）。
+	 * 忽略早退 {@code return}/{@code throw} 之后的不可达死代码、{@code if (false)}/{@code if (!true)}/{@code if (1 == 2)}/
+	 * {@code while (false)} 等常量不可达死分支，以及未被调用的局部 Lambda 赋值（P1-2 / P2-6）。
 	 */
 	private static boolean containsEffectiveAssertion(
 			Node node,
@@ -1650,6 +1815,26 @@ public final class CleanRoomIsolationVerifier {
 			if (!isExecutedLambda(lambda)) {
 				return false;
 			}
+		}
+		if (node instanceof BlockStmt block) {
+			for (Statement stmt : block.getStatements()) {
+				if (containsEffectiveAssertion(stmt, localMethodsByKey, assertionImports, visitedHelpers, false, depth + 1)) {
+					return true;
+				}
+				// 无条件 return / throw 之后的语句物理不可达，截断扫描防止死代码断言绕过（P1-2）
+				if (stmt instanceof ReturnStmt || stmt instanceof ThrowStmt) {
+					break;
+				}
+			}
+			return false;
+		}
+		if (node instanceof WhileStmt ws && Boolean.FALSE.equals(resolveConstantBoolean(ws.getCondition(), 0))) {
+			return false;
+		}
+		if (node instanceof ForStmt fs
+				&& fs.getCompare().isPresent()
+				&& Boolean.FALSE.equals(resolveConstantBoolean(fs.getCompare().get(), 0))) {
+			return false;
 		}
 		if (node instanceof IfStmt ifStmt) {
 			Boolean constCond = resolveConstantBoolean(ifStmt.getCondition(), 0);
@@ -1714,6 +1899,74 @@ public final class CleanRoomIsolationVerifier {
 			Boolean inner = resolveConstantBoolean(ue.getExpression(), depth + 1);
 			return inner != null ? !inner : null;
 		}
+		if (unwrapped instanceof BinaryExpr be) {
+			BinaryExpr.Operator op = be.getOperator();
+			if (op == BinaryExpr.Operator.AND) {
+				Boolean l = resolveConstantBoolean(be.getLeft(), depth + 1);
+				Boolean r = resolveConstantBoolean(be.getRight(), depth + 1);
+				if (Boolean.FALSE.equals(l) || Boolean.FALSE.equals(r)) {
+					return Boolean.FALSE;
+				}
+				return (l != null && r != null) ? (l && r) : null;
+			}
+			if (op == BinaryExpr.Operator.OR) {
+				Boolean l = resolveConstantBoolean(be.getLeft(), depth + 1);
+				Boolean r = resolveConstantBoolean(be.getRight(), depth + 1);
+				if (Boolean.TRUE.equals(l) || Boolean.TRUE.equals(r)) {
+					return Boolean.TRUE;
+				}
+				return (l != null && r != null) ? (l || r) : null;
+			}
+			Long leftNum = resolveConstantLong(be.getLeft(), depth + 1);
+			Long rightNum = resolveConstantLong(be.getRight(), depth + 1);
+			if (leftNum != null && rightNum != null) {
+				return switch (op) {
+					case EQUALS -> leftNum.longValue() == rightNum.longValue();
+					case NOT_EQUALS -> leftNum.longValue() != rightNum.longValue();
+					case LESS -> leftNum.longValue() < rightNum.longValue();
+					case LESS_EQUALS -> leftNum.longValue() <= rightNum.longValue();
+					case GREATER -> leftNum.longValue() > rightNum.longValue();
+					case GREATER_EQUALS -> leftNum.longValue() >= rightNum.longValue();
+					default -> null;
+				};
+			}
+			Boolean leftBool = resolveConstantBoolean(be.getLeft(), depth + 1);
+			Boolean rightBool = resolveConstantBoolean(be.getRight(), depth + 1);
+			if (leftBool != null && rightBool != null) {
+				if (op == BinaryExpr.Operator.EQUALS) {
+					return leftBool.booleanValue() == rightBool.booleanValue();
+				}
+				if (op == BinaryExpr.Operator.NOT_EQUALS) {
+					return leftBool.booleanValue() != rightBool.booleanValue();
+				}
+			}
+		}
+		return null;
+	}
+
+	private static Long resolveConstantLong(Expression expr, int depth) {
+		if (expr == null || depth > 16) {
+			return null;
+		}
+		Expression unwrapped = unwrapEnclosed(expr);
+		if (unwrapped instanceof IntegerLiteralExpr ile) {
+			try {
+				return ile.asNumber().longValue();
+			} catch (RuntimeException ignored) {
+				return null;
+			}
+		}
+		if (unwrapped instanceof LongLiteralExpr lle) {
+			try {
+				return lle.asNumber().longValue();
+			} catch (RuntimeException ignored) {
+				return null;
+			}
+		}
+		if (unwrapped instanceof UnaryExpr ue && ue.getOperator() == UnaryExpr.Operator.MINUS) {
+			Long inner = resolveConstantLong(ue.getExpression(), depth + 1);
+			return inner != null ? -inner : null;
+		}
 		return null;
 	}
 
@@ -1758,10 +2011,92 @@ public final class CleanRoomIsolationVerifier {
 		if (!assertionNamed) {
 			return false;
 		}
-		if (call.getScope().isPresent()) {
-			return assertionImports.isTrustedAssertionReceiver(call.getScope().get().toString());
+		boolean trustedReceiver = call.getScope().isPresent()
+				? assertionImports.isTrustedAssertionReceiver(call.getScope().get().toString())
+				: (assertionImports.wildcardTrustedStatic || assertionImports.importedStaticMethods.contains(name));
+		if (!trustedReceiver) {
+			return false;
 		}
-		return assertionImports.wildcardTrustedStatic || assertionImports.importedStaticMethods.contains(name);
+		return !isTautologicalOrEmptyAssertion(call, name);
+	}
+
+	/**
+	 * 拦截恒真字面量断言与空体执行器断言（如 {@code assertTrue(true)}、{@code assertFalse(false)}、
+	 * {@code assertEquals(1, 1)}、{@code assertNotNull(new Object())}、{@code assertDoesNotThrow(() -> {})}、
+	 * {@code assertAll(() -> {})}），封堵空壳假绿测试（P1-2）。
+	 */
+	private static boolean isTautologicalOrEmptyAssertion(MethodCallExpr call, String name) {
+		List<Expression> args = call.getArguments();
+		if ("assertTrue".equals(name) && !args.isEmpty()) {
+			return Boolean.TRUE.equals(resolveConstantBoolean(args.get(0), 0));
+		}
+		if ("assertFalse".equals(name) && !args.isEmpty()) {
+			return Boolean.FALSE.equals(resolveConstantBoolean(args.get(0), 0));
+		}
+		if ("assertEquals".equals(name) && args.size() >= 2) {
+			Object a = extractLiteralConstantValue(args.get(0));
+			Object b = extractLiteralConstantValue(args.get(1));
+			return a != null && a.equals(b);
+		}
+		if ("assertNotNull".equals(name) && !args.isEmpty()) {
+			Expression target = unwrapEnclosed(args.get(0));
+			return target instanceof ObjectCreationExpr
+					|| target instanceof StringLiteralExpr
+					|| target instanceof TextBlockLiteralExpr
+					|| target instanceof LiteralStringValueExpr
+					|| target instanceof BooleanLiteralExpr;
+		}
+		if ("assertDoesNotThrow".equals(name) && !args.isEmpty()) {
+			return isEmptyLambda(args.get(0));
+		}
+		if ("assertAll".equals(name)) {
+			if (args.isEmpty()) {
+				return true;
+			}
+			boolean sawExecutable = false;
+			for (Expression arg : args) {
+				Expression u = unwrapEnclosed(arg);
+				if (u instanceof StringLiteralExpr || u instanceof TextBlockLiteralExpr) {
+					continue;
+				}
+				sawExecutable = true;
+				if (!isEmptyLambda(u)) {
+					return false;
+				}
+			}
+			return !sawExecutable || true;
+		}
+		return false;
+	}
+
+	private static boolean isEmptyLambda(Expression expr) {
+		Expression u = unwrapEnclosed(expr);
+		if (u instanceof LambdaExpr le) {
+			Statement body = le.getBody();
+			return body instanceof BlockStmt bs && bs.getStatements().isEmpty();
+		}
+		return false;
+	}
+
+	private static Object extractLiteralConstantValue(Expression expr) {
+		Expression u = unwrapEnclosed(expr);
+		if (u instanceof BooleanLiteralExpr ble) {
+			return ble.getValue();
+		}
+		if (u instanceof StringLiteralExpr sle) {
+			return sle.asString();
+		}
+		if (u instanceof TextBlockLiteralExpr tble) {
+			return tble.stripIndent();
+		}
+		if (u instanceof NullLiteralExpr) {
+			return "<null>";
+		}
+		Long num = resolveConstantLong(u, 0);
+		if (num != null) {
+			return num;
+		}
+		return null;
 	}
 
 	private static boolean catchesAssertionOrError(Type type) {

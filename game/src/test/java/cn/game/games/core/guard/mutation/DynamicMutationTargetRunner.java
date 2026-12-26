@@ -60,6 +60,10 @@ public class DynamicMutationTargetRunner {
 
 	private static final Logger log = LoggerFactory.getLogger(DynamicMutationTargetRunner.class);
 
+	/** 多模块仓库内可能存放测试辅助类的兄弟模块目录名 */
+	private static final List<String> SIBLING_MODULES = List.of(
+			"game", "core", "util", "protocol", "login", "simulationclient");
+
 	/** 第二阶段门禁平台自身精确类白名单（不再按宽泛包前缀跳过，防止有人将白盒辅助类藏进 guard.mutation/cleanroom 包绕过） */
 	private static final Set<String> PLATFORM_INFRA_FQCNS = Set.of(
 			"cn.game.games.core.guard.cleanroom.CleanRoomIsolationPolicy",
@@ -149,8 +153,11 @@ public class DynamicMutationTargetRunner {
 			}
 		}
 
-		// P1-1: 扫描 src/main/java 中禁用包下的全部真实生产类注入 forbiddenFqcn（封堵 ItemUse/Backpack 等非标准后缀漏扫）
-		collectProductionClassesInPackages(resolveMainSourceRoot(), forbiddenPackages, forbiddenFqcn);
+		boolean requireCleanRoom = Boolean.parseBoolean(
+				readConfig("mutation.gate.requireCleanRoom", "AI_MUTATION_GATE_REQUIRE_CLEAN_ROOM", "false"));
+
+		// P1-1 & P2-9: 扫描 src/main/java 中禁用包下的全部真实生产类注入 forbiddenFqcn（requireCleanRoom=true 且源根不可达时 Fail-Closed）
+		collectProductionClassesInPackages(resolveMainSourceRoot(), forbiddenPackages, forbiddenFqcn, requireCleanRoom);
 
 		List<Class<?>> testClasses = new ArrayList<>();
 		String rawTestClasses = readConfig("mutation.gate.testClasses", "AI_MUTATION_GATE_TEST_CLASSES", "");
@@ -163,10 +170,8 @@ public class DynamicMutationTargetRunner {
 			}
 		}
 
-		// 净室 AST 协议黑盒与非空断言强校验（requireCleanRoom=true 时反查绑定全部 testClasses 源码并基于 AST 递归扫跨文件辅助类）
+		// 净室 AST 协议黑盒与非空断言强校验（基于 AST 递归追踪跨文件、多级嵌套类与兄弟模块测试辅助类，并拒绝符号链接逃逸）
 		String rawCleanRoomFiles = readConfig("mutation.gate.cleanRoomTestFiles", "AI_MUTATION_GATE_CLEAN_ROOM_FILES", "");
-		boolean requireCleanRoom = Boolean.parseBoolean(
-				readConfig("mutation.gate.requireCleanRoom", "AI_MUTATION_GATE_REQUIRE_CLEAN_ROOM", "false"));
 		verifyCleanRoomSources(rawCleanRoomFiles, requireCleanRoom, testClasses, forbiddenFqcn, forbiddenPackages);
 
 		List<VerificationProbe> probes = new ArrayList<>();
@@ -179,6 +184,9 @@ public class DynamicMutationTargetRunner {
 				readConfig("mutation.gate.acceptanceMode", "AI_MUTATION_GATE_ACCEPTANCE_MODE", "CONTRACT"));
 		int maxMatrixRows = Integer.parseInt(
 				readConfig("mutation.gate.maxMatrixRows", "AI_MUTATION_GATE_MAX_MATRIX_ROWS", "200"));
+		if (maxMatrixRows <= 0) {
+			throw new IllegalArgumentException("maxMatrixRows 必须为正整数: " + maxMatrixRows);
+		}
 		if (!rawModuleIds.isEmpty()) {
 			for (String token : rawModuleIds.split(",")) {
 				String midStr = token.trim();
@@ -250,7 +258,7 @@ public class DynamicMutationTargetRunner {
 
 	/**
 	 * 校验显式声明的净室测试文件、所有实际执行的 {@code testClasses} 对应源码（当 {@code requireCleanRoom=true} 时），
-	 * 并通过 JavaParser AST（开启 Unicode 预解码）递归追踪同包兄弟类、通配导入、非 {@code cn.game} 导入与无 import 全限定名辅助类。
+	 * 并通过 JavaParser AST（开启 Unicode 预解码）递归追踪同包兄弟类、通配导入、多级嵌套类与兄弟模块测试辅助类。
 	 */
 	static void verifyCleanRoomSources(
 			String rawCleanRoomFiles,
@@ -258,13 +266,13 @@ public class DynamicMutationTargetRunner {
 			List<Class<?>> testClasses,
 			Set<String> forbiddenFqcn,
 			Set<String> forbiddenPackages) throws IOException {
-		verifyCleanRoomSourcesWithRoot(
+		verifyCleanRoomSourcesWithRoots(
 				rawCleanRoomFiles,
 				requireCleanRoom,
 				testClasses,
 				forbiddenFqcn,
 				forbiddenPackages,
-				resolveTestSourceRoot());
+				resolveTestSourceRoots());
 	}
 
 	static void verifyCleanRoomSourcesWithRoot(
@@ -274,6 +282,23 @@ public class DynamicMutationTargetRunner {
 			Set<String> forbiddenFqcn,
 			Set<String> forbiddenPackages,
 			Path testSourceRoot) throws IOException {
+		verifyCleanRoomSourcesWithRoots(
+				rawCleanRoomFiles,
+				requireCleanRoom,
+				testClasses,
+				forbiddenFqcn,
+				forbiddenPackages,
+				testSourceRoot != null ? List.of(testSourceRoot) : List.of());
+	}
+
+	static void verifyCleanRoomSourcesWithRoots(
+			String rawCleanRoomFiles,
+			boolean requireCleanRoom,
+			List<Class<?>> testClasses,
+			Set<String> forbiddenFqcn,
+			Set<String> forbiddenPackages,
+			List<Path> testSourceRoots) throws IOException {
+		List<Path> normalizedRoots = normalizeExistingRoots(testSourceRoots);
 		Set<Path> primaryFiles = new LinkedHashSet<>();
 
 		if (rawCleanRoomFiles != null && !rawCleanRoomFiles.isEmpty()) {
@@ -283,18 +308,19 @@ public class DynamicMutationTargetRunner {
 					continue;
 				}
 				Path testPath = Path.of(trimmed).toAbsolutePath().normalize();
-				Assertions.assertTrue(Files.isRegularFile(testPath), "指定的净室测试源码文件不存在: " + testPath);
+				assertSafeNonSymlinkFile(testPath, null);
 				primaryFiles.add(testPath);
 			}
 		}
 
 		if (requireCleanRoom) {
 			for (Class<?> testClass : testClasses) {
-				Path resolved = resolveSourceFileForClass(testSourceRoot, testClass.getName());
+				Path resolved = resolveSourceFileAcrossRoots(normalizedRoots, testClass.getName());
 				if (resolved == null || !Files.isRegularFile(resolved)) {
 					Assertions.fail("MISSING_TEST_CLASS_SOURCE: requireCleanRoom=true 无法定位待执行测试类源码 "
-							+ testClass.getName() + " (testSourceRoot=" + testSourceRoot + ")");
+							+ testClass.getName() + " (testSourceRoots=" + normalizedRoots + ")");
 				}
+				assertSafeNonSymlinkFile(resolved, findOwningRoot(normalizedRoots, resolved));
 				primaryFiles.add(resolved.toAbsolutePath().normalize());
 			}
 			if (primaryFiles.isEmpty()) {
@@ -306,7 +332,6 @@ public class DynamicMutationTargetRunner {
 		}
 
 		CleanRoomIsolationPolicy strictPolicy = CleanRoomIsolationPolicy.strictBlackbox(forbiddenFqcn, forbiddenPackages);
-		// 跨文件测试辅助类不含 @Test 方法，但同样必须满足协议黑盒、零反射后门与禁止吞断言约束
 		CleanRoomIsolationPolicy helperPolicy = new CleanRoomIsolationPolicy(forbiddenFqcn, forbiddenPackages, true, false);
 
 		Set<Path> audited = new LinkedHashSet<>();
@@ -318,7 +343,7 @@ public class DynamicMutationTargetRunner {
 				if (!violations.isEmpty()) {
 					throw new AssertionError(CleanRoomIsolationVerifier.formatViolations(violations));
 				}
-				enqueueReferencedTestHelpers(primary, testSourceRoot, audited, helperQueue);
+				enqueueReferencedTestHelpers(primary, normalizedRoots, audited, helperQueue);
 			}
 		}
 
@@ -331,28 +356,28 @@ public class DynamicMutationTargetRunner {
 			if (!violations.isEmpty()) {
 				throw new AssertionError(CleanRoomIsolationVerifier.formatViolations(violations));
 			}
-			enqueueReferencedTestHelpers(helperFile, testSourceRoot, audited, helperQueue);
+			enqueueReferencedTestHelpers(helperFile, normalizedRoots, audited, helperQueue);
 		}
 	}
 
 	/**
-	 * 基于 JavaParser AST（开启 JLS §3.3 Unicode 预解码）发现全部跨文件测试辅助类（P0-2）：
-	 * 涵盖同包兄弟源码、显式导入（不限 cn.game）、通配导入与无 import 的全限定名引用，且仅豁免精确平台框架类。
+	 * 基于 JavaParser AST（开启 JLS §3.3 Unicode 预解码）发现全部跨文件测试辅助类（P0-2 / P1-3）：
+	 * 涵盖同包兄弟源码、显式导入（不限 cn.game）、通配导入、多级嵌套类（{@code Outer.Mid.Helper}）与多模块源根引用。
 	 */
 	private static void enqueueReferencedTestHelpers(
 			Path javaFile,
-			Path testSourceRoot,
+			List<Path> normalizedRoots,
 			Set<Path> audited,
 			Queue<Path> helperQueue) throws IOException {
-		if (testSourceRoot == null || !Files.isDirectory(testSourceRoot)) {
+		if (normalizedRoots.isEmpty()) {
 			return;
 		}
-		Path normalizedRoot = testSourceRoot.toAbsolutePath().normalize();
 
 		// 1. 同包兄弟 *.java 文件（无需 import 即可互调，封堵同包 Helper 绕过）
 		Path parentDir = javaFile.getParent();
-		if (parentDir != null && parentDir.toAbsolutePath().normalize().startsWith(normalizedRoot)) {
-			enqueueDirectoryJavaFiles(parentDir, normalizedRoot, audited, helperQueue);
+		Path owningRoot = findOwningRoot(normalizedRoots, javaFile);
+		if (parentDir != null && owningRoot != null) {
+			enqueueDirectoryJavaFiles(parentDir, owningRoot, audited, helperQueue);
 		}
 
 		String raw = Files.readString(javaFile, StandardCharsets.UTF_8);
@@ -368,62 +393,72 @@ public class DynamicMutationTargetRunner {
 		}
 		CompilationUnit cu = parsed.getResult().get();
 
-		// 2. 全部 import（含非 cn.game 包、通配导入与 static 导入）
+		// 2. 全部 import（含非 cn.game 包、通配导入、static 导入与多级嵌套类 Outer.Mid.Helper）
 		for (ImportDeclaration imp : cu.getImports()) {
 			String name = imp.getNameAsString();
 			if (imp.isAsterisk()) {
 				if (imp.isStatic()) {
-					enqueueIfTestHelper(name, normalizedRoot, audited, helperQueue);
+					enqueueIfTestHelper(name, normalizedRoots, audited, helperQueue);
 				} else {
-					Path pkgDir = normalizedRoot.resolve(name.replace('.', '/'));
-					if (Files.isDirectory(pkgDir)) {
-						enqueueDirectoryJavaFiles(pkgDir, normalizedRoot, audited, helperQueue);
+					for (Path root : normalizedRoots) {
+						Path pkgDir = root.resolve(name.replace('.', '/'));
+						if (Files.isDirectory(pkgDir) && !Files.isSymbolicLink(pkgDir)) {
+							enqueueDirectoryJavaFiles(pkgDir, root, audited, helperQueue);
+						}
 					}
+					// 也兼容 import pkg.Outer.*; 导入嵌套类
+					enqueueIfTestHelper(name, normalizedRoots, audited, helperQueue);
 				}
 			} else {
-				enqueueIfTestHelper(name, normalizedRoot, audited, helperQueue);
-				int lastDot = name.lastIndexOf('.');
-				if (lastDot > 0) {
-					enqueueIfTestHelper(name.substring(0, lastDot), normalizedRoot, audited, helperQueue);
-				}
+				enqueueIfTestHelper(name, normalizedRoots, audited, helperQueue);
 			}
 		}
 
-		// 3. 无 import 直接书写的全限定名类型与静态调用（如 com.evil.WhiteboxHelper.peek(player)）
+		// 3. 无 import 直接书写的全限定名类型与静态调用（含多级嵌套类 com.evil.Outer.Mid.Helper.hack()）
 		for (ClassOrInterfaceType cit : cu.findAll(ClassOrInterfaceType.class)) {
 			String qn = cit.getNameWithScope();
 			if (qn.contains(".")) {
-				enqueueIfTestHelper(qn, normalizedRoot, audited, helperQueue);
+				enqueueIfTestHelper(qn, normalizedRoots, audited, helperQueue);
 			}
 		}
 		for (MethodCallExpr call : cu.findAll(MethodCallExpr.class)) {
 			if (call.getScope().isPresent()) {
 				String scopeText = call.getScope().get().toString();
 				if (scopeText.contains(".")) {
-					enqueueIfTestHelper(scopeText, normalizedRoot, audited, helperQueue);
+					enqueueIfTestHelper(scopeText, normalizedRoots, audited, helperQueue);
 				}
 			}
 		}
 		for (FieldAccessExpr fae : cu.findAll(FieldAccessExpr.class)) {
 			String scopeText = fae.getScope().toString();
 			if (scopeText.contains(".")) {
-				enqueueIfTestHelper(scopeText, normalizedRoot, audited, helperQueue);
+				enqueueIfTestHelper(scopeText, normalizedRoots, audited, helperQueue);
 			}
 		}
 	}
 
 	private static void enqueueDirectoryJavaFiles(
 			Path dir,
-			Path normalizedRoot,
+			Path owningRoot,
 			Set<Path> audited,
 			Queue<Path> helperQueue) throws IOException {
+		if (Files.isSymbolicLink(dir)) {
+			Assertions.fail("SYMLINK_ESCAPE_REJECTED: 净室测试目录不允许为符号链接: " + dir);
+		}
 		try (Stream<Path> entries = Files.list(dir)) {
 			for (Path p : entries.toList()) {
-				if (!Files.isRegularFile(p) || !p.getFileName().toString().endsWith(".java")) {
+				if (!p.getFileName().toString().endsWith(".java")) {
+					continue;
+				}
+				if (Files.isSymbolicLink(p)) {
+					Assertions.fail("SYMLINK_ESCAPE_REJECTED: 净室测试源码不允许为符号链接: " + p);
+				}
+				if (!Files.isRegularFile(p)) {
 					continue;
 				}
 				Path norm = p.toAbsolutePath().normalize();
-				String fqcn = toFqcnUnderRoot(normalizedRoot, norm);
+				assertWithinRealRoot(norm, owningRoot);
+				String fqcn = toFqcnUnderRoot(owningRoot, norm);
 				if (fqcn != null && isExemptPlatformInfraClass(fqcn)) {
 					continue;
 				}
@@ -434,23 +469,56 @@ public class DynamicMutationTargetRunner {
 		}
 	}
 
+	/**
+	 * 循环剥离尾部 {@code .Segment} 直至在任意测试源根下命中真实顶层 {@code .java} 文件（支持任意深度嵌套类 {@code Outer.Mid.Helper} 与静态成员导入）。
+	 */
 	private static void enqueueIfTestHelper(
 			String candidateFqcn,
-			Path normalizedRoot,
+			List<Path> normalizedRoots,
 			Set<Path> audited,
-			Queue<Path> helperQueue) {
+			Queue<Path> helperQueue) throws IOException {
 		if (candidateFqcn == null || candidateFqcn.isBlank() || !candidateFqcn.contains(".")) {
 			return;
 		}
-		if (isExemptPlatformInfraClass(candidateFqcn)) {
-			return;
-		}
-		Path candidate = resolveSourceFileForClass(normalizedRoot, candidateFqcn);
-		if (candidate != null && Files.isRegularFile(candidate)) {
-			Path norm = candidate.toAbsolutePath().normalize();
-			if (!audited.contains(norm) && !helperQueue.contains(norm)) {
-				helperQueue.add(norm);
+		String cursor = candidateFqcn.trim();
+		while (cursor.contains(".")) {
+			if (isExemptPlatformInfraClass(cursor)) {
+				return;
 			}
+			for (Path root : normalizedRoots) {
+				Path candidate = resolveSourceFileForClass(root, cursor);
+				if (candidate != null) {
+					assertSafeNonSymlinkFile(candidate, root);
+					Path norm = candidate.toAbsolutePath().normalize();
+					if (!audited.contains(norm) && !helperQueue.contains(norm)) {
+						helperQueue.add(norm);
+					}
+					return;
+				}
+			}
+			int lastDot = cursor.lastIndexOf('.');
+			if (lastDot <= 0) {
+				break;
+			}
+			cursor = cursor.substring(0, lastDot);
+		}
+	}
+
+	private static void assertSafeNonSymlinkFile(Path file, Path owningRoot) throws IOException {
+		if (Files.isSymbolicLink(file)) {
+			Assertions.fail("SYMLINK_ESCAPE_REJECTED: 净室测试源码不允许为符号链接: " + file);
+		}
+		Assertions.assertTrue(Files.isRegularFile(file), "指定的净室测试源码文件不存在: " + file);
+		if (owningRoot != null) {
+			assertWithinRealRoot(file, owningRoot);
+		}
+	}
+
+	private static void assertWithinRealRoot(Path file, Path root) throws IOException {
+		Path realFile = file.toRealPath();
+		Path realRoot = root.toRealPath();
+		if (!realFile.startsWith(realRoot)) {
+			Assertions.fail("SOURCE_ROOT_ESCAPE_REJECTED: 净室测试文件真实路径逃逸出允许的测试源根 file=" + realFile + " root=" + realRoot);
 		}
 	}
 
@@ -476,13 +544,28 @@ public class DynamicMutationTargetRunner {
 
 	/**
 	 * 扫描 {@code src/main/java} 中禁用包下的全部真实生产类注入 {@code forbiddenFqcn}，
-	 * 彻底解决同包下非标准后缀生产类（如 {@code ItemUse}/{@code Backpack}/{@code Account}）的漏扫问题（P1-1）。
+	 * 彻底解决同包下非标准后缀生产类（如 {@code ItemUse}/{@code Backpack}/{@code Account}）的漏扫问题（P1-1 / P2-9）。
 	 */
 	static void collectProductionClassesInPackages(
 			Path mainSourceRoot,
 			Set<String> forbiddenPackages,
 			Set<String> forbiddenFqcn) throws IOException {
-		if (mainSourceRoot == null || !Files.isDirectory(mainSourceRoot) || forbiddenPackages == null || forbiddenPackages.isEmpty()) {
+		collectProductionClassesInPackages(mainSourceRoot, forbiddenPackages, forbiddenFqcn, false);
+	}
+
+	static void collectProductionClassesInPackages(
+			Path mainSourceRoot,
+			Set<String> forbiddenPackages,
+			Set<String> forbiddenFqcn,
+			boolean failIfRootMissing) throws IOException {
+		if (forbiddenPackages == null || forbiddenPackages.isEmpty()) {
+			return;
+		}
+		if (mainSourceRoot == null || !Files.isDirectory(mainSourceRoot)) {
+			if (failIfRootMissing) {
+				Assertions.fail("MISSING_MAIN_SOURCE_ROOT: requireCleanRoom=true 但无法定位生产源码根以枚举禁用包全量生产类 root=" + mainSourceRoot);
+			}
+			log.warn("[CLEAN_ROOM_MAIN_SCAN_SKIPPED] 无法定位生产源码根 {}，跳过禁包全量生产类枚举", mainSourceRoot);
 			return;
 		}
 		Path normalizedRoot = mainSourceRoot.toAbsolutePath().normalize();
@@ -523,16 +606,60 @@ public class DynamicMutationTargetRunner {
 		return direct.toAbsolutePath().normalize();
 	}
 
-	private static Path resolveTestSourceRoot() {
+	/**
+	 * 发现当前模块及同仓所有兄弟模块的测试源码根（覆盖 {@code game/src/test/java}、{@code core/src/test/java} 等，P1-3）。
+	 */
+	private static List<Path> resolveTestSourceRoots() {
+		Set<Path> roots = new LinkedHashSet<>();
 		Path direct = Path.of("src/test/java");
 		if (Files.isDirectory(direct)) {
-			return direct.toAbsolutePath().normalize();
+			roots.add(direct.toAbsolutePath().normalize());
 		}
-		Path fromRepoRoot = Path.of("game/src/test/java");
-		if (Files.isDirectory(fromRepoRoot)) {
-			return fromRepoRoot.toAbsolutePath().normalize();
+		Path cwd = Path.of("").toAbsolutePath().normalize();
+		Path repoRoot = Files.isDirectory(cwd.resolve("game/src/test/java"))
+				? cwd
+				: (cwd.getParent() != null && Files.isDirectory(cwd.getParent().resolve("game/src/test/java"))
+						? cwd.getParent()
+						: cwd);
+		for (String mod : SIBLING_MODULES) {
+			Path modTest = repoRoot.resolve(mod).resolve("src/test/java");
+			if (Files.isDirectory(modTest)) {
+				roots.add(modTest.toAbsolutePath().normalize());
+			}
 		}
-		return direct.toAbsolutePath().normalize();
+		return List.copyOf(roots);
+	}
+
+	private static List<Path> normalizeExistingRoots(List<Path> rawRoots) {
+		Set<Path> out = new LinkedHashSet<>();
+		if (rawRoots != null) {
+			for (Path r : rawRoots) {
+				if (r != null && Files.isDirectory(r)) {
+					out.add(r.toAbsolutePath().normalize());
+				}
+			}
+		}
+		return List.copyOf(out);
+	}
+
+	private static Path findOwningRoot(List<Path> normalizedRoots, Path file) {
+		Path norm = file.toAbsolutePath().normalize();
+		for (Path root : normalizedRoots) {
+			if (norm.startsWith(root)) {
+				return root;
+			}
+		}
+		return null;
+	}
+
+	private static Path resolveSourceFileAcrossRoots(List<Path> normalizedRoots, String fqcn) {
+		for (Path root : normalizedRoots) {
+			Path found = resolveSourceFileForClass(root, fqcn);
+			if (found != null) {
+				return found;
+			}
+		}
+		return null;
 	}
 
 	private static Path resolveSourceFileForClass(Path testSourceRoot, String fqcn) {
@@ -545,7 +672,7 @@ public class DynamicMutationTargetRunner {
 			topLevel = topLevel.substring(0, dollar);
 		}
 		Path candidate = testSourceRoot.resolve(topLevel.replace('.', '/') + ".java");
-		return Files.isRegularFile(candidate) ? candidate : null;
+		return (Files.isRegularFile(candidate) || Files.isSymbolicLink(candidate)) ? candidate : null;
 	}
 
 	private static String readConfig(String sysProp, String envName, String defaultValue) {

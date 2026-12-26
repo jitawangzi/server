@@ -327,38 +327,23 @@ public final class InJvmMutationEngine {
 	}
 
 	/**
-	 * 检查主异常 {@code cause} 链是否因看门狗超时或看门狗中断失败；
-	 * 同时处理被测代码捕获 {@link InterruptedException}/{@link MutationTimeoutError} 后重新包装并丢失 {@code cause} 的场景
-	 * （包含测试层 {@code catch (Throwable t) { Assertions.fail("...: " + t.getMessage()); }} 未传 cause 但消息含超时特征的场景）：
-	 * 当看门狗已真实超时且主异常并非独立业务断言/架构守卫失败时，统一归类为 {@code TIMED_OUT}（防止逃逸 {@code maxTimedOutRatio} 门禁）；
-	 * 若主异常链中明确存在与超时无关的 {@link AssertionError} 或 {@link ArchitectureInvariantError}，则保留为 {@code KILLED}（避免 teardown 超时误降级）。
+	 * 基于看门狗状态机与主异常 {@code cause} 链判定是否超时（彻底消除脆弱的异常消息子串匹配）：
+	 * 当 {@code JUnit5ProbeRunner} 在 {@code @Test} 主体先因断言失败结束时会在清理前主动调用
+	 * {@link MutationExecutionWatchdog#disarmBeforeTeardownIfNotTimedOut()}，因此 {@code watchdogTimedOut == true}
+	 * 必然意味着超时发生于测试主体阶段，即使业务或测试层捕获后丢弃 {@code cause} 重抛普通异常/断言失败，也一律准确归类为 {@code TIMED_OUT}；
+	 * 当 {@code watchdogTimedOut == false} 时，仅检查主异常 {@code cause} 链（不含 {@code suppressed}）是否直接包含 {@link MutationTimeoutError}。
 	 */
 	private static boolean isPrimaryCauseTimeout(Throwable root, boolean watchdogTimedOut) {
+		if (watchdogTimedOut) {
+			return true;
+		}
 		Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
-		boolean hasAssertionOrArchFailure = false;
-		boolean assertionMessageMentionsTimeout = false;
 		for (Throwable cur = root; cur != null && visited.add(cur); cur = cur.getCause()) {
 			if (cur instanceof MutationTimeoutError) {
 				return true;
 			}
-			if (watchdogTimedOut && cur instanceof InterruptedException) {
-				return true;
-			}
-			if (cur instanceof AssertionError || cur instanceof ArchitectureInvariantError) {
-				hasAssertionOrArchFailure = true;
-				String msg = cur.getMessage();
-				if (watchdogTimedOut && msg != null
-						&& (msg.contains("MutationTimeoutError")
-								|| msg.contains("看门狗")
-								|| msg.contains("sleep interrupted"))) {
-					assertionMessageMentionsTimeout = true;
-				}
-			}
 		}
-		if (watchdogTimedOut && assertionMessageMentionsTimeout) {
-			return true;
-		}
-		return watchdogTimedOut && !hasAssertionOrArchFailure;
+		return false;
 	}
 
 	private static String summarizeThrowable(Throwable t) {

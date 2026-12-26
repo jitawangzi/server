@@ -2,6 +2,7 @@ package cn.game.games.core.guard.cleanroom;
 
 import java.util.LinkedHashSet;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * 双盲净室测试源码 AST 隔离校验策略。
@@ -17,8 +18,12 @@ public record CleanRoomIsolationPolicy(
 		boolean enforceProtocolBlackbox,
 		boolean enforceNonEmptyAssertions) {
 
+	/** 合法 Java 包前缀校验正则（拒绝裸 "*"、中间通配符或非法字符导致静默失配，P3-1） */
+	private static final Pattern VALID_PACKAGE_PREFIX =
+			Pattern.compile("^[A-Za-z_$][A-Za-z0-9_$]*(\\.[A-Za-z_$][A-Za-z0-9_$]*)*$");
+
 	/**
-	 * 归一化防御性拷贝（自动裁剪空白并剥离包前缀尾部多余的 {@code .*} 或 {@code .}，防止静默失配）。
+	 * 归一化防御性拷贝（自动裁剪空白并剥离包前缀尾部多余的 {@code .*} 或 {@code .}，拒绝裸 {@code "*"} 等非法包前缀）。
 	 */
 	public CleanRoomIsolationPolicy {
 		forbiddenClasses = normalizeClasses(forbiddenClasses);
@@ -52,6 +57,9 @@ public record CleanRoomIsolationPolicy(
 				continue;
 			}
 			String s = entry.trim();
+			if (s.isEmpty()) {
+				continue;
+			}
 			while (s.endsWith(".*") || s.endsWith(".")) {
 				if (s.endsWith(".*")) {
 					s = s.substring(0, s.length() - 2).trim();
@@ -59,9 +67,10 @@ public record CleanRoomIsolationPolicy(
 					s = s.substring(0, s.length() - 1).trim();
 				}
 			}
-			if (!s.isEmpty()) {
-				cleaned.add(s);
+			if (s.isEmpty() || !VALID_PACKAGE_PREFIX.matcher(s).matches()) {
+				throw new IllegalArgumentException("非法的净室禁读包前缀配置（不得为裸通配符或含非法字符）: '" + entry + "'");
 			}
+			cleaned.add(s);
 		}
 		return Set.copyOf(cleaned);
 	}

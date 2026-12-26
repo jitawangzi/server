@@ -1,42 +1,48 @@
 package cn.game.games.core.guard.mutation;
 
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * 变异方法死循环自毁与阻塞强中断看门狗。
  * <p>
- * 采用单不可变 {@code volatile WatchdogEpoch} 原子引用 + {@code synchronized (epoch)} 三态状态机
- * （{@code ARMED -> DISARMED / TIMED_OUT}），彻底消除定时器与 {@link #disarm()} 之间的 TOCTOU 中断泄漏与发布竞态；
- * 超时后在 {@code STATE_TIMED_OUT} 期间按 100ms 间隔有界重发中断（最多 20 次直至 {@link #disarm()}），
- * 压制被测代码捕获并吞掉单次 {@link InterruptedException} 后的自旋阻塞；
+ * 采用 {@link AtomicReference} 单不可变 {@code WatchdogEpoch} 原子交接 + {@code synchronized (epoch)} 三态状态机
+ * （{@code ARMED -> DISARMED / TIMED_OUT}），彻底消除定时器与 {@link #disarm()} 之间的 TOCTOU 中断泄漏与并发发布竞态；
+ * 超时后采用 {@code scheduleWithFixedDelay} 按真实 {@code 100ms} 间隔有界重发中断（最多 20 次直至 {@link #disarm()}，
+ * 避免 GC STW 后突发耗尽预算），并开启 {@code setRemoveOnCancelPolicy(true)} 及时回收取消任务；
  * 同时在 {@link #checkDeadline()} 中严格校验当前线程为 {@code ownerThread}，避免污染同进程 Vert.x/Netty 后台线程。
  * </p>
  */
 public final class MutationExecutionWatchdog {
 
 	/** 超时后周期重发中断间隔（毫秒） */
-	private static final long REINTERRUPT_PERIOD_MILLIS = 100L;
+	private static final long REINTERRUPT_DELAY_MILLIS = 100L;
 	/** 单纪元最大周期重发中断次数上限（防止极端场景无限刷中断） */
 	private static final int MAX_REINTERRUPT_ATTEMPTS = 20;
 
-	/** 后台单守护定时器，用于在探针阻塞（sleep/wait/lock/IO）或吞掉 Error/InterruptedException 时触发线程中断 */
-	private static final ScheduledExecutorService WATCHDOG_TIMER = Executors.newSingleThreadScheduledExecutor(r -> {
-		Thread t = new Thread(r, "mutation-watchdog-timer");
-		t.setDaemon(true);
-		return t;
-	});
+	/** 后台单守护定时器（开启取消即移除策略防止长跑积压取消任务） */
+	private static final ScheduledThreadPoolExecutor WATCHDOG_TIMER = createWatchdogTimer();
 
 	/** 当前活跃的单变异超时纪元快照（null 表示撤防） */
-	private static volatile WatchdogEpoch currentEpoch;
+	private static final AtomicReference<WatchdogEpoch> CURRENT_EPOCH = new AtomicReference<>();
 
 	private MutationExecutionWatchdog() {
 	}
 
+	private static ScheduledThreadPoolExecutor createWatchdogTimer() {
+		ScheduledThreadPoolExecutor executor = new ScheduledThreadPoolExecutor(1, r -> {
+			Thread t = new Thread(r, "mutation-watchdog-timer");
+			t.setDaemon(true);
+			return t;
+		});
+		executor.setRemoveOnCancelPolicy(true);
+		return executor;
+	}
+
 	/**
-	 * 开启单变异执行超时保护窗口（包含协作式截止时间与后台有界周期定时中断保护）。
+	 * 开启单变异执行超时保护窗口（包含协作式截止时间与后台有界定时间隔中断保护）。
 	 *
 	 * @param timeoutMillis 最大允许执行时长（毫秒，最小保底 50ms）
 	 */
@@ -46,13 +52,16 @@ public final class MutationExecutionWatchdog {
 		long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(effectiveMs);
 		Thread owner = Thread.currentThread();
 		WatchdogEpoch epoch = new WatchdogEpoch(deadline, owner);
-		// 在 epoch 监视器内完成定时任务调度与绑定，避免外部并发 disarm() 漏取消未赋值的 timerTask
+		// 在 epoch 监视器内完成发布与 scheduleWithFixedDelay 绑定，消除外部并发 disarm() 漏取消窗口与 GC STW 突发补发
 		synchronized (epoch) {
-			currentEpoch = epoch;
-			ScheduledFuture<?> task = WATCHDOG_TIMER.scheduleAtFixedRate(
+			WatchdogEpoch previous = CURRENT_EPOCH.getAndSet(epoch);
+			if (previous != null) {
+				previous.disarmAndReturnTimedOut();
+			}
+			ScheduledFuture<?> task = WATCHDOG_TIMER.scheduleWithFixedDelay(
 					epoch::triggerTimerInterruptIfActive,
 					effectiveMs,
-					REINTERRUPT_PERIOD_MILLIS,
+					REINTERRUPT_DELAY_MILLIS,
 					TimeUnit.MILLISECONDS);
 			epoch.attachTimerTask(task);
 		}
@@ -65,8 +74,7 @@ public final class MutationExecutionWatchdog {
 	 * @return true 表示本窗口内曾真实触发过超时（无论由协作检查还是定时器中断触发）
 	 */
 	public static boolean disarm() {
-		WatchdogEpoch epoch = currentEpoch;
-		currentEpoch = null;
+		WatchdogEpoch epoch = CURRENT_EPOCH.getAndSet(null);
 		if (epoch == null) {
 			return false;
 		}
@@ -79,12 +87,30 @@ public final class MutationExecutionWatchdog {
 	}
 
 	/**
+	 * 仅在当前线程为 {@code ownerThread} 且尚未超时时提前撤防（供 {@link JUnit5ProbeRunner} 在 {@code @Test} 主体已因断言失败结束、
+	 * 即将进入 {@code @AfterEach}/{@code @AfterAll} 清理前调用，避免清理阶段的慢操作误将已 {@code KILLED} 变异翻转为 {@code TIMED_OUT}）。
+	 */
+	public static void disarmBeforeTeardownIfNotTimedOut() {
+		WatchdogEpoch epoch = CURRENT_EPOCH.get();
+		if (epoch == null || Thread.currentThread() != epoch.ownerThread) {
+			return;
+		}
+		if (!epoch.isTimedOut() && CURRENT_EPOCH.compareAndSet(epoch, null)) {
+			boolean triggered = epoch.disarmAndReturnTimedOut();
+			if (triggered) {
+				// 临界瞬间已触发超时，恢复快照交由外层 InJvmMutationEngine.disarm() 按真实超时处理
+				CURRENT_EPOCH.compareAndSet(null, epoch);
+			}
+		}
+	}
+
+	/**
 	 * 查询当前活跃窗口是否已触发超时（供引擎或测试观测）。
 	 *
 	 * @return true 表示已超时
 	 */
 	public static boolean isTimedOut() {
-		WatchdogEpoch epoch = currentEpoch;
+		WatchdogEpoch epoch = CURRENT_EPOCH.get();
 		return epoch != null && epoch.isTimedOut();
 	}
 
@@ -93,7 +119,7 @@ public final class MutationExecutionWatchdog {
 	 * 仅对发起当前变异会话的 {@code ownerThread} 生效，避免无关后台线程（Vert.x/Netty/Apollo）误触超时或污染状态。
 	 */
 	public static void checkDeadline() {
-		WatchdogEpoch epoch = currentEpoch;
+		WatchdogEpoch epoch = CURRENT_EPOCH.get();
 		if (epoch == null || Thread.currentThread() != epoch.ownerThread) {
 			return;
 		}

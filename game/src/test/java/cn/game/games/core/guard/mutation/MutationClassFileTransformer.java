@@ -276,11 +276,11 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 				continue;
 			}
 			List<CodeElement> elements = codeOpt.get().elementList();
-			if (isTrivialFieldAccessor(elements)) {
-				continue;
-			}
 			String methodName = method.methodName().stringValue();
 			String methodDesc = method.methodType().stringValue();
+			if (isTrivialFieldAccessor(methodDesc, elements)) {
+				continue;
+			}
 			int currentLine = -1;
 			int candidateOrdinal = 0;
 
@@ -400,7 +400,9 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 		if ("<clinit>".equals(name) || "<init>".equals(name)) {
 			return false;
 		}
-		if (!allowedMethodNames.isEmpty() && !allowedMethodNames.contains(name)) {
+		if (!allowedMethodNames.isEmpty()
+				&& !allowedMethodNames.contains(name)
+				&& !matchesAllowedLambdaOwner(name, allowedMethodNames)) {
 			return false;
 		}
 		int flags = method.flags().flagsMask();
@@ -423,11 +425,30 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 	}
 
 	/**
-	 * 严格过滤纯单字段读取 Getter（仅允许 {@code [ALOAD_0,] GETFIELD/GETSTATIC, *RETURN} 及第一阶段守卫织入的
-	 * {@code dup; ldc ownerDisplay; ldc fieldName; invokestatic beforeRead} 序列），
-	 * 绝不基于指令总数宽泛跳过无分支的短纯业务方法（如 {@code add(a, b)} 或常量返回方法）。
+	 * 匹配由白名单方法生成的合成 Lambda 体（例如 {@code sell} 内的异步回调 {@code lambda$sell$0}），
+	 * 避免启用 {@code allowedTargetMethods} 时静默漏掉 Vert.x {@code onSuccess}/{@code onFailure} 回调内的核心发奖与写库变异点（P2-5）。
 	 */
-	private static boolean isTrivialFieldAccessor(List<CodeElement> elements) {
+	private static boolean matchesAllowedLambdaOwner(String methodName, Set<String> allowedNames) {
+		if (!methodName.startsWith("lambda$")) {
+			return false;
+		}
+		int secondDollar = methodName.indexOf('$', "lambda$".length());
+		if (secondDollar <= "lambda$".length()) {
+			return false;
+		}
+		String ownerMethod = methodName.substring("lambda$".length(), secondDollar);
+		return allowedNames.contains(ownerMethod);
+	}
+
+	/**
+	 * 严格过滤无参纯单字段读取 Getter（仅允许 {@code ()*} 无参签名且指令为 {@code [ALOAD_0,] GETFIELD/GETSTATIC, *RETURN}
+	 * 及第一阶段守卫织入的 {@code dup; ldc ownerDisplay; ldc fieldName; invokestatic beforeRead} 序列），
+	 * 绝不误跳带参方法（如 {@code isAllowed(int id)}）或短纯业务方法（如 {@code add(a, b)} / {@code feeRate()}）。
+	 */
+	private static boolean isTrivialFieldAccessor(String methodDesc, List<CodeElement> elements) {
+		if (methodDesc == null || !methodDesc.startsWith("()")) {
+			return false;
+		}
 		List<java.lang.classfile.Instruction> insts = new ArrayList<>();
 		for (CodeElement elem : elements) {
 			if (elem instanceof java.lang.classfile.Instruction inst) {
@@ -947,8 +968,39 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 	 * </p>
 	 */
 	private static boolean isDaoExecuteReadQuery(List<CodeElement> elements, int invokeIdx) {
-		for (int k = invokeIdx - 1; k >= 0; k--) {
+		int lastArgIdx = previousRealInstructionIndex(elements, invokeIdx - 1);
+		if (lastArgIdx < 0) {
+			return false;
+		}
+		CodeElement lastArgInst = elements.get(lastArgIdx);
+		// 若第 3 参 Object[] 来自既有局部变量/字段/方法返回值（而非当前调用内联构造的 ANEWARRAY + AASTORE），
+		// 仅检查紧邻该实参之前的 [ClassDesc(*Mapper), methodName]，绝不越界回扫到同方法内前一条 DAO.execute 的 ANEWARRAY（P1-4）
+		boolean inlineVarargsTail = lastArgInst instanceof java.lang.classfile.instruction.ArrayStoreInstruction
+				|| (lastArgInst instanceof java.lang.classfile.instruction.NewReferenceArrayInstruction nra
+						&& "java/lang/Object".equals(nra.componentType().asInternalName()));
+		if (!inlineVarargsTail) {
+			int methodNameIdx = previousRealInstructionIndex(elements, lastArgIdx - 1);
+			if (methodNameIdx < 0) {
+				return false;
+			}
+			String daoMethodName = extractDaoMethodName(elements.get(methodNameIdx));
+			if (daoMethodName == null || daoMethodName.isEmpty()) {
+				return false;
+			}
+			int mapperIdx = previousRealInstructionIndex(elements, methodNameIdx - 1);
+			if (mapperIdx < 0 || !isMapperClassConstant(elements.get(mapperIdx))) {
+				return false;
+			}
+			return isReadOnlyDaoMethodName(daoMethodName);
+		}
+
+		for (int k = lastArgIdx; k >= 0; k--) {
 			CodeElement elem = elements.get(k);
+			// 遇到前一条 DAO 调用立即止步，彻底杜绝跨语句回扫误匹配前一条 select 查询（P1-4）
+			if (elem instanceof InvokeInstruction prevInv
+					&& prevInv.owner().asInternalName().endsWith("/DAO")) {
+				return false;
+			}
 			if (!(elem instanceof java.lang.classfile.instruction.NewReferenceArrayInstruction nra)
 					|| !"java/lang/Object".equals(nra.componentType().asInternalName())) {
 				continue;
@@ -963,33 +1015,35 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 			if (prev2Idx < 0) {
 				continue;
 			}
-			CodeElement prev2 = elements.get(prev2Idx);
-			String daoMethodName = extractDaoMethodName(prev2);
+			String daoMethodName = extractDaoMethodName(elements.get(prev2Idx));
 			if (daoMethodName == null || daoMethodName.isEmpty()) {
 				continue;
 			}
 			int prev3Idx = previousRealInstructionIndex(elements, prev2Idx - 1);
-			if (prev3Idx < 0) {
+			if (prev3Idx < 0 || !isMapperClassConstant(elements.get(prev3Idx))) {
 				continue;
 			}
-			CodeElement prev3 = elements.get(prev3Idx);
-			// 必须命中 Mapper.class 常量（排除 String.format("%d_%d", a, b) 等内嵌变长数组）
-			if (!(prev3 instanceof java.lang.classfile.instruction.ConstantInstruction ci3)
-					|| !(ci3.constantValue() instanceof ClassDesc cd)
-					|| !cd.descriptorString().endsWith("Mapper;")) {
-				continue;
-			}
-			String lower = daoMethodName.toLowerCase(Locale.ROOT);
-			return lower.startsWith("select")
-					|| lower.startsWith("count")
-					|| lower.startsWith("find")
-					|| lower.startsWith("query")
-					|| lower.startsWith("get")
-					|| lower.startsWith("list")
-					|| lower.startsWith("load")
-					|| lower.startsWith("exist");
+			return isReadOnlyDaoMethodName(daoMethodName);
 		}
 		return false;
+	}
+
+	private static boolean isMapperClassConstant(CodeElement elem) {
+		return elem instanceof java.lang.classfile.instruction.ConstantInstruction ci
+				&& ci.constantValue() instanceof ClassDesc cd
+				&& cd.descriptorString().endsWith("Mapper;");
+	}
+
+	private static boolean isReadOnlyDaoMethodName(String daoMethodName) {
+		String lower = daoMethodName.toLowerCase(Locale.ROOT);
+		return lower.startsWith("select")
+				|| lower.startsWith("count")
+				|| lower.startsWith("find")
+				|| lower.startsWith("query")
+				|| lower.startsWith("get")
+				|| lower.startsWith("list")
+				|| lower.startsWith("load")
+				|| lower.startsWith("exist");
 	}
 
 	private static int previousRealInstructionIndex(List<CodeElement> elements, int startIdx) {
@@ -1062,7 +1116,9 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 			case "Ljava/util/Set;" ->
 					builder.invokestatic(COLLECTIONS_DESC, "emptySet", MTD_EMPTY_SET);
 			case "Lio/vertx/core/Future;" -> {
-				if (preferTrueForPay && inv.name().stringValue().startsWith("pay")) {
+				String invName = inv.name().stringValue();
+				if (preferTrueForPay
+						&& (invName.startsWith("pay") || invName.startsWith("deduct") || invName.startsWith("consume"))) {
 					builder.getstatic(BOOLEAN_BOX_DESC, "TRUE", BOOLEAN_BOX_DESC);
 				} else {
 					builder.aconst_null();

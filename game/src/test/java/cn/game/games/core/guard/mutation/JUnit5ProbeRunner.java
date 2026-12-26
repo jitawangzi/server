@@ -3,6 +3,7 @@ package cn.game.games.core.guard.mutation;
 import java.lang.annotation.Annotation;
 import java.lang.reflect.AnnotatedElement;
 import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
@@ -35,25 +36,31 @@ import cn.game.games.net.game.gm.acceptance.ModuleAcceptanceReport;
  * <p>
  * 行为契约：
  * <ul>
- *   <li>支持标准非 private 无参 {@code @Test} 及完整生命周期（{@code @BeforeAll}/{@code @BeforeEach}/{@code @AfterEach}/{@code @AfterAll}）；</li>
- *   <li>按方法签名去重实例重写方法（保留最派生实现），同时按所属类保留父类与子类各自的 {@code static @BeforeAll/@AfterAll}（符合 JUnit 5 规范）；</li>
- *   <li>递归检查元注解与继承链，遇到组合注解、{@code @ParameterizedTest}/{@code @RepeatedTest}/{@code @TestFactory}/{@code @Nested}、
- *       接口默认 {@code @Test}/生命周期、带参或 {@code private} 方法、{@code static @Test/@BeforeEach/@AfterEach} 以及
- *       {@code PER_METHOD} 下非 {@code static @BeforeAll/@AfterAll} 时立即 Fail-Fast 报错；</li>
- *   <li>在多类、方法过滤或 {@link #composite(List)} 场景下，任一非禁用测试类无匹配方法或任一子探针执行 0 用例时立即报错；</li>
- *   <li>仅将顶层直接抛出的 {@code TestAbortedException} 记为跳过（不误判业务异常链内嵌套）；{@code @AfterAll} 抛出异常时在无主失败场景下显式返回失败。</li>
+ *   <li>支持标准非 private 无参 {@code void @Test} 及完整生命周期（{@code @BeforeAll}/{@code @BeforeEach}/{@code @AfterEach}/{@code @AfterAll}）；</li>
+ *   <li>遵循 JLS §8.4.8.1：实例重写方法按签名去重保留最派生实现；{@code private}、{@code static} 与跨包 package-private 方法各自保留不互相覆盖；</li>
+ *   <li>递归检查元注解、类注解、字段与继承链，遇到 {@code @ExtendWith}/{@code @RegisterExtension}/{@code @TempDir}/组合注解/
+ *       {@code @ParameterizedTest}/{@code @RepeatedTest}/{@code @TestFactory}/{@code @Nested}/接口默认测试/非 {@code void @Test}/
+ *       带参或非法修饰符方法时立即 Fail-Fast 报错；</li>
+ *   <li>{@code @Test} 主体先因断言失败结束时，在进入 {@code @AfterEach}/{@code @AfterAll} 前撤防未超时看门狗，彻底隔离清理阶段慢操作与真实主体超时；</li>
+ *   <li>在多类、方法过滤或 {@link #composite(List)} 场景下，任一非禁用测试类无匹配方法或任一子探针执行 0 用例时立即报错。</li>
  * </ul>
  * </p>
  */
 public final class JUnit5ProbeRunner {
 
-	/** 当前轻量执行器不支持的高级 JUnit 5 注解类名集合（含元注解递归检查，遇到即快速失败，防止静默漏跑） */
+	/** 当前轻量执行器不支持的高级 JUnit 5 类/方法注解类名集合（含元注解递归检查，遇到即快速失败） */
 	private static final Set<String> UNSUPPORTED_JUNIT_ANNOTATIONS = Set.of(
 			"org.junit.jupiter.params.ParameterizedTest",
 			"org.junit.jupiter.api.RepeatedTest",
 			"org.junit.jupiter.api.TestFactory",
 			"org.junit.jupiter.api.TestTemplate",
-			"org.junit.jupiter.api.Nested");
+			"org.junit.jupiter.api.Nested",
+			"org.junit.jupiter.api.extension.ExtendWith");
+
+	/** 当前轻量执行器不支持的字段注入/扩展注解类名集合（P2-7） */
+	private static final Set<String> UNSUPPORTED_FIELD_ANNOTATIONS = Set.of(
+			"org.junit.jupiter.api.extension.RegisterExtension",
+			"org.junit.jupiter.api.io.TempDir");
 
 	/** JUnit / OpenTest4J 假设跳过异常类名（不得计为变异被杀死） */
 	private static final Set<String> ABORTED_EXCEPTION_NAMES = Set.of(
@@ -127,17 +134,20 @@ public final class JUnit5ProbeRunner {
 
 	/**
 	 * 基于本服进程内双轨验收引擎（{@link ModuleAcceptanceEngine}）创建模块契约探针。
-	 * 直接透传真实执行用例数 {@code report.getTotalCases()}，防止 0 用例套件绕过 {@code ZERO_TESTS_EXECUTED} 门禁。
+	 * 直接透传真实执行用例数 {@code report.getTotalCases()}，并对非法 {@code maxMatrixRows <= 0} 立即 Fail-Fast（P3-5）。
 	 *
 	 * @param moduleId 模块十六进制协议号（如 {@code 0x15} 商店、{@code 0x0b} 道具）
 	 * @param runMode 验收轨道模式（默认推荐 {@link AcceptanceRunMode#CONTRACT} 或 {@link AcceptanceRunMode#ALL}）
-	 * @param maxMatrixRows 配表矩阵扫描最大行数预算
+	 * @param maxMatrixRows 配表矩阵扫描最大行数预算（必须为正整数）
 	 * @return 模块验收验证探针
 	 */
 	public static VerificationProbe forModuleAcceptanceSuite(
 			int moduleId,
 			AcceptanceRunMode runMode,
 			int maxMatrixRows) {
+		if (maxMatrixRows <= 0) {
+			throw new IllegalArgumentException("maxMatrixRows 必须为正整数: " + maxMatrixRows);
+		}
 		AcceptanceRunMode effectiveMode = runMode != null ? runMode : AcceptanceRunMode.CONTRACT;
 		String probeName = "ModuleAcceptance[0x" + Integer.toHexString(moduleId) + ":" + effectiveMode.name() + "]";
 		return new VerificationProbe() {
@@ -150,7 +160,7 @@ public final class JUnit5ProbeRunner {
 			public ProbeExecutionResult execute() {
 				try {
 					ModuleAcceptanceReport report = ModuleAcceptanceEngine.getInstance()
-							.runSuite(moduleId, effectiveMode, "", Math.max(1, maxMatrixRows), false);
+							.runSuite(moduleId, effectiveMode, "", maxMatrixRows, false);
 					int ran = report.getTotalCases();
 					if (!report.isSuccess() || report.getFailedCases() > 0) {
 						String failDetail = probeName + " failedCases=" + report.getFailedCases();
@@ -259,6 +269,8 @@ public final class JUnit5ProbeRunner {
 						}
 					} else {
 						testFailure = unwrapped;
+						// P1-5: 测试主体在看门狗到期前已捕获真实失败时，先撤防再执行清理，避免 teardown 慢操作误将 KILLED 翻转为 TIMED_OUT
+						MutationExecutionWatchdog.disarmBeforeTeardownIfNotTimedOut();
 					}
 				} finally {
 					for (Method am : afterEachMethods) {
@@ -283,6 +295,7 @@ public final class JUnit5ProbeRunner {
 		} catch (Throwable lifecycleErr) {
 			primaryFailure = unwrapInvocationException(lifecycleErr);
 			primaryFailLabel = testClass.getSimpleName() + "#<lifecycle>";
+			MutationExecutionWatchdog.disarmBeforeTeardownIfNotTimedOut();
 		} finally {
 			if (beforeAllCompleted) {
 				for (Method aam : afterAllMethods) {
@@ -308,8 +321,8 @@ public final class JUnit5ProbeRunner {
 	}
 
 	/**
-	 * 递归检查整个继承链（含父类、深层嵌套类与全部实现接口）上不支持的 JUnit 5 语法、组合元注解、
-	 * 带参/private/非法 static 修饰符的测试与生命周期方法，遇不支持特性立即 Fail-Fast 报错。
+	 * 递归检查整个继承链（含类注解、字段注解、父类、深层嵌套类与全部实现接口）上不支持的 JUnit 5 语法、扩展机制、
+	 * 组合元注解、非 {@code void @Test} 以及带参/private/非法 static 修饰符方法。
 	 */
 	private static void rejectUnsupportedJUnitConstructs(Class<?> testClass, boolean perClassLifecycle) {
 		Set<Class<?>> visitedNested = new HashSet<>();
@@ -317,6 +330,20 @@ public final class JUnit5ProbeRunner {
 		Queue<Class<?>> interfaceQueue = new ArrayDeque<>();
 
 		for (Class<?> c = testClass; c != null && c != Object.class; c = c.getSuperclass()) {
+			String classUnsupported = findUnsupportedAnnotationRecursive(c, UNSUPPORTED_JUNIT_ANNOTATIONS);
+			if (classUnsupported != null) {
+				throw new UnsupportedOperationException(
+						"UNSUPPORTED_JUNIT5_CONSTRUCT: JUnit5ProbeRunner 暂不支持类级 @" + classUnsupported
+								+ " 扩展机制 " + c.getName());
+			}
+			for (Field f : c.getDeclaredFields()) {
+				String fieldUnsupported = findUnsupportedAnnotationRecursive(f, UNSUPPORTED_FIELD_ANNOTATIONS);
+				if (fieldUnsupported != null) {
+					throw new UnsupportedOperationException(
+							"UNSUPPORTED_JUNIT5_CONSTRUCT: JUnit5ProbeRunner 暂不支持字段级 @" + fieldUnsupported
+									+ " 扩展注入 " + c.getSimpleName() + "#" + f.getName());
+				}
+			}
 			rejectNestedClassesRecursively(c, visitedNested);
 			for (Class<?> iface : c.getInterfaces()) {
 				if (visitedInterfaces.add(iface)) {
@@ -333,6 +360,12 @@ public final class JUnit5ProbeRunner {
 
 		while (!interfaceQueue.isEmpty()) {
 			Class<?> iface = interfaceQueue.poll();
+			String ifaceUnsupported = findUnsupportedAnnotationRecursive(iface, UNSUPPORTED_JUNIT_ANNOTATIONS);
+			if (ifaceUnsupported != null) {
+				throw new UnsupportedOperationException(
+						"UNSUPPORTED_JUNIT5_CONSTRUCT: JUnit5ProbeRunner 暂不支持接口级 @" + ifaceUnsupported
+								+ " 扩展机制 " + iface.getName());
+			}
 			for (Class<?> superIface : iface.getInterfaces()) {
 				if (visitedInterfaces.add(superIface)) {
 					interfaceQueue.add(superIface);
@@ -352,7 +385,7 @@ public final class JUnit5ProbeRunner {
 			if (!visited.add(nested)) {
 				continue;
 			}
-			String unsupported = findUnsupportedAnnotationRecursive(nested);
+			String unsupported = findUnsupportedAnnotationRecursive(nested, UNSUPPORTED_JUNIT_ANNOTATIONS);
 			if (unsupported != null) {
 				throw new UnsupportedOperationException(
 						"UNSUPPORTED_JUNIT5_CONSTRUCT: JUnit5ProbeRunner 暂不支持 @" + unsupported
@@ -367,13 +400,12 @@ public final class JUnit5ProbeRunner {
 			Method m,
 			boolean fromInterface,
 			boolean perClassLifecycle) {
-		String unsupported = findUnsupportedAnnotationRecursive(m);
+		String unsupported = findUnsupportedAnnotationRecursive(m, UNSUPPORTED_JUNIT_ANNOTATIONS);
 		if (unsupported != null) {
 			throw new UnsupportedOperationException(
 					"UNSUPPORTED_JUNIT5_CONSTRUCT: JUnit5ProbeRunner 暂不支持 @" + unsupported
 							+ " 方法 " + owner.getSimpleName() + "#" + m.getName() + "，请改写为无参 @Test 方法");
 		}
-		// 拦截组合元注解（例如自定义 @FastTest 内部元标注了 @Test/@BeforeEach 等，轻量执行器不会执行它，必须 Fail-Fast）
 		boolean directTest = m.isAnnotationPresent(Test.class);
 		boolean directBeforeAll = m.isAnnotationPresent(BeforeAll.class);
 		boolean directBeforeEach = m.isAnnotationPresent(BeforeEach.class);
@@ -399,6 +431,11 @@ public final class JUnit5ProbeRunner {
 					"UNSUPPORTED_JUNIT5_CONSTRUCT: 标准 JUnit 5 会忽略 private 测试或生命周期方法 "
 							+ owner.getSimpleName() + "#" + m.getName() + "，请改为 package-private 或 public");
 		}
+		if (directTest && m.getReturnType() != void.class) {
+			throw new UnsupportedOperationException(
+					"UNSUPPORTED_JUNIT5_CONSTRUCT: 标准 JUnit 5 要求 @Test 方法返回类型必须为 void: "
+							+ owner.getSimpleName() + "#" + m.getName() + " -> " + m.getReturnType().getSimpleName());
+		}
 		if ((directTest || directBeforeEach || directAfterEach) && Modifier.isStatic(mod)) {
 			throw new UnsupportedOperationException(
 					"UNSUPPORTED_JUNIT5_CONSTRUCT: @Test/@BeforeEach/@AfterEach 不允许声明为 static 方法 "
@@ -416,7 +453,7 @@ public final class JUnit5ProbeRunner {
 		}
 	}
 
-	private static String findUnsupportedAnnotationRecursive(AnnotatedElement element) {
+	private static String findUnsupportedAnnotationRecursive(AnnotatedElement element, Set<String> forbiddenNames) {
 		Set<Class<? extends Annotation>> visited = new HashSet<>();
 		Queue<Annotation> queue = new ArrayDeque<>(List.of(element.getAnnotations()));
 		while (!queue.isEmpty()) {
@@ -425,7 +462,7 @@ public final class JUnit5ProbeRunner {
 			if (!visited.add(type) || type.getName().startsWith("java.lang.annotation.")) {
 				continue;
 			}
-			if (UNSUPPORTED_JUNIT_ANNOTATIONS.contains(type.getName())) {
+			if (forbiddenNames.contains(type.getName())) {
 				return type.getSimpleName();
 			}
 			queue.addAll(List.of(type.getAnnotations()));
@@ -520,9 +557,12 @@ public final class JUnit5ProbeRunner {
 	}
 
 	/**
-	 * 自顶向下收集类继承链声明方法：
-	 * 实例重写方法按签名 {@code (name, parameterTypes)} 去重保留最派生实现；
-	 * {@code private} 与 {@code static} 方法按声明类保留（避免子类同名 {@code static @BeforeAll/@AfterAll} 覆盖丢弃父类钩子）。
+	 * 严格遵循 JLS §8.4.8.1 自顶向下收集类继承链声明方法：
+	 * <ul>
+	 *   <li>{@code public}/{@code protected} 实例重写方法按签名去重保留最派生实现；</li>
+	 *   <li>{@code private} 与 {@code static} 方法按声明类保留（避免子类同名 {@code static @BeforeAll/@AfterAll} 覆盖父类）；</li>
+	 *   <li>package-private 方法按 {@code packageName + "#" + sig} 去重（同包重写去重，跨包不构成重写各自保留，P2-6）。</li>
+	 * </ul>
 	 */
 	private static List<Method> collectDeduplicatedDeclaredMethodsTopDown(Class<?> leaf) {
 		List<Class<?>> classes = new ArrayList<>();
@@ -542,9 +582,14 @@ public final class JUnit5ProbeRunner {
 				}
 				String sig = m.getName() + Arrays.toString(m.getParameterTypes());
 				int mod = m.getModifiers();
-				String key = (Modifier.isPrivate(mod) || Modifier.isStatic(mod))
-						? (c.getName() + "#" + sig)
-						: sig;
+				String key;
+				if (Modifier.isPrivate(mod) || Modifier.isStatic(mod)) {
+					key = c.getName() + "#" + sig;
+				} else if (!Modifier.isPublic(mod) && !Modifier.isProtected(mod)) {
+					key = c.getPackageName() + "#" + sig;
+				} else {
+					key = sig;
+				}
 				dedup.put(key, m);
 			}
 		}

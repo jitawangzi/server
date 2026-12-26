@@ -74,15 +74,14 @@ public record MutationGateConfig(
 		if (!Double.isFinite(maxTimedOutRatio) || maxTimedOutRatio <= 0.0 || maxTimedOutRatio > 1.0) {
 			throw new IllegalArgumentException("maxTimedOutRatio 必须为位于 (0.0, 1.0] 区间的有限数值: " + maxTimedOutRatio);
 		}
-		if (perMutantTimeoutMillis <= 0L) {
-			throw new IllegalArgumentException("perMutantTimeoutMillis 必须为正整数（毫秒）: " + perMutantTimeoutMillis);
+		if (perMutantTimeoutMillis < 50L) {
+			throw new IllegalArgumentException("perMutantTimeoutMillis 不能小于 50ms: " + perMutantTimeoutMillis);
 		}
 		targetClasses = List.copyOf(targetClasses);
 		allowedTargetMethods = allowedTargetMethods == null ? Set.of() : Set.copyOf(allowedTargetMethods);
 		enabledOperators = (enabledOperators == null || enabledOperators.isEmpty())
 				? Set.of(MutationOperator.values())
 				: Set.copyOf(enabledOperators);
-		perMutantTimeoutMillis = Math.max(50L, perMutantTimeoutMillis);
 	}
 
 	/**
