@@ -740,7 +740,7 @@ public final class PersistenceAuditSnapshotter {
 				Object element = Array.get(array, i);
 				if (i < limit) {
 					Object snap = toDeterministicSnapshot(element, depth + 1, activeAncestors);
-					digest = mixDigest(digest, String.valueOf(snap));
+					digest = mixCanonicalDigest(digest, snap);
 					result.add(snap);
 				} else {
 					digest = mixObjectDigest(digest, element, depth + 1, activeAncestors);
@@ -1001,12 +1001,13 @@ public final class PersistenceAuditSnapshotter {
 		return h;
 	}
 
-	/** FNV-1a 64 位增量摘要，确保超过 MAX_ELEMENTS 截断位之后的元素变更仍可确定性检出 */
+	/** FNV-1a 64 位长度前缀增量摘要，确保超过 MAX_ELEMENTS 截断位之后的元素变更仍可确定性检出且杜绝分隔符边界碰撞 */
 	private static long mixDigest(long hash, String value) {
 		long h = hash;
 		if (value == null) {
 			return (h ^ 0xFFL) * 1099511628211L;
 		}
+		h = mixLong(h, value.length());
 		for (int i = 0; i < value.length(); i++) {
 			h ^= value.charAt(i);
 			h *= 1099511628211L;

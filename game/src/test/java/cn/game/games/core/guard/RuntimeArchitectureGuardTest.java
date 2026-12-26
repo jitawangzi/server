@@ -4050,6 +4050,105 @@ public class RuntimeArchitectureGuardTest {
 					cn.game.core.hotupdate.HotUpdateRuntimeState.resetStatusForTest();
 				}
 			}
+
+			// Round 24: FriendApplication / Friend 沙盒识别、混合 List<Long> fail-fast、Map.keySet() 识别、MyBatis 参数 Map 防误报
+			cn.game.games.cache.entity.FriendApplication sandboxFa =
+					cn.game.games.cache.entity.FriendApplication.valueOf(10001L, GUARD_TEST_PLAYER_ID, "s1");
+			cn.game.games.cache.entity.FriendApplication realFa =
+					cn.game.games.cache.entity.FriendApplication.valueOf(10001L, 10002L, "s1");
+			Assertions.assertTrue(SandboxExecutionGuard.shouldBypassDaoMethod(
+							cn.game.games.net.data.mapper.FriendApplicationMapper.class, "insert", sandboxFa),
+					"沙盒玩家发起的 FriendApplication 实体必须被 DAO 旁路");
+			Assertions.assertFalse(SandboxExecutionGuard.shouldBypassDaoMethod(
+							cn.game.games.net.data.mapper.FriendApplicationMapper.class, "insert", realFa),
+					"双方均为真实玩家的 FriendApplication 不得被误拦截");
+			cn.game.games.cache.entity.Friend sandboxFr = new cn.game.games.cache.entity.Friend();
+			sandboxFr.setPlayerId(10001L);
+			sandboxFr.setFriendId(GUARD_TEST_PLAYER_ID);
+			Assertions.assertTrue(SandboxExecutionGuard.shouldBypassDaoMethod(
+							cn.game.games.net.data.mapper.FriendMapper.class, "updateByPrimaryKey", sandboxFr),
+					"任一侧为沙盒玩家的 Friend 实体必须被 DAO 旁路");
+			Assertions.assertThrows(IllegalStateException.class,
+					() -> SandboxExecutionGuard.shouldBypassDaoMethod(
+							cn.game.games.net.data.mapper.PlayerDataMapper.class,
+							"deleteBatch",
+							java.util.List.of(GUARD_TEST_PLAYER_ID, 10001L)),
+					"混合沙盒与真实玩家 ID 的 List<Long> 批量写必须 fail-fast 抛异常而非静默丢弃真实 ID");
+			Assertions.assertTrue(SandboxExecutionGuard.shouldBypassDaoMethod(
+							cn.game.games.net.data.mapper.PlayerDataMapper.class,
+							"updateByMap",
+							java.util.Map.of(GUARD_TEST_PLAYER_ID, "v")),
+					"Map.keySet() 包含沙盒玩家 ID 时必须被识别并旁路");
+			Assertions.assertTrue(SandboxExecutionGuard.shouldBypassDaoMethod(
+							cn.game.games.net.data.mapper.PlayerDataMapper.class,
+							"updateByMap",
+							java.util.Map.of("playerId", GUARD_TEST_PLAYER_ID, "count", 5)),
+					"MyBatis 参数 Map（含沙盒 playerId 与普通整数 count）必须正常旁路，不得误报混合批");
+
+			// Round 24 P2-#4 & P3: 真实 ModuleFieldAccessTransformer.transform 损坏字节码主 catch 与 getRunMode 异常 catch 均须上报
+			ModuleFieldAccessTransformer realTransformer = new ModuleFieldAccessTransformer();
+			Field activeTransformFailuresField = cn.game.core.hotupdate.HotUpdateInstrumentationBridge.class
+					.getDeclaredField("ACTIVE_TRANSFORM_FAILURES");
+			activeTransformFailuresField.setAccessible(true);
+			@SuppressWarnings("unchecked")
+			ThreadLocal<java.util.Set<String>> activeFailuresTl =
+					(ThreadLocal<java.util.Set<String>>) activeTransformFailuresField.get(null);
+			java.util.Set<String> capturedTransformFailures = new java.util.HashSet<>();
+			activeFailuresTl.set(capturedTransformFailures);
+			try {
+				String probeInternal = GuardProbeModule.class.getName().replace('.', '/');
+				Assertions.assertNull(realTransformer.transform(
+						GuardProbeModule.class.getClassLoader(),
+						probeInternal,
+						GuardProbeModule.class,
+						null,
+						new byte[] { 1, 2, 3, 4 }));
+				Assertions.assertTrue(capturedTransformFailures.contains(GuardProbeModule.class.getName()),
+						"真实 ModuleFieldAccessTransformer 解析损坏字节码进入 catch 后必须上报 reportGuardTransformFailure");
+			} finally {
+				activeFailuresTl.remove();
+			}
+
+			// Round 24 P2-#11 & P3: mixDigest 长度前缀防 ("a","b") vs "a|b" 碰撞，Object[] 头部 >200 截断区分 Long(1) 与 "1"
+			java.lang.reflect.Method mixDigestMethod = PersistenceAuditSnapshotter.class
+					.getDeclaredMethod("mixDigest", long.class, String.class);
+			mixDigestMethod.setAccessible(true);
+			long initHash = 1469598103934665603L;
+			long hTwo = (long) mixDigestMethod.invoke(null,
+					(long) mixDigestMethod.invoke(null, initHash, "a"), "b");
+			long hOne = (long) mixDigestMethod.invoke(null, initHash, "a|b");
+			Assertions.assertNotEquals(hTwo, hOne,
+					"mixDigest 长度前缀编码后 (\"a\",\"b\") 与 \"a|b\" 严禁产生相同哈希碰撞");
+			Object[] arrLongHead = new Object[205];
+			Object[] arrStrHead = new Object[205];
+			for (int i = 0; i < 205; i++) {
+				arrLongHead[i] = (i == 0) ? Long.valueOf(1L) : ("x" + i);
+				arrStrHead[i] = (i == 0) ? "1" : ("x" + i);
+			}
+			Object arrLongSnap = PersistenceAuditSnapshotter.toDeterministicSnapshot(arrLongHead, 1, new java.util.IdentityHashMap<>());
+			Object arrStrSnap = PersistenceAuditSnapshotter.toDeterministicSnapshot(arrStrHead, 1, new java.util.IdentityHashMap<>());
+			@SuppressWarnings("unchecked")
+			Map<?, ?> arrLongMeta = (Map<?, ?>) ((List<?>) arrLongSnap).get(((List<?>) arrLongSnap).size() - 1);
+			@SuppressWarnings("unchecked")
+			Map<?, ?> arrStrMeta = (Map<?, ?>) ((List<?>) arrStrSnap).get(((List<?>) arrStrSnap).size() - 1);
+			Assertions.assertNotEquals(arrLongMeta.get("_digest"), arrStrMeta.get("_digest"),
+					"Object[] 截断头部 Long(1) 与 \"1\" 必须产出不同 _digest");
+
+			// Round 24 P2-#12: RewardLedgerNormalizer 拦截 ASSET / ITEM 负 ID
+			List<String> negIdRecords = new ArrayList<>();
+			RewardInfo negAssetInfo = RewardInfo.newBuilder()
+					.setAsset(cn.game.protocol.protobuf.BaseMsg.AssetInfo.newBuilder().setId(-1).setCount(10))
+					.build();
+			RewardInfo negItemInfo = RewardInfo.newBuilder()
+					.setItem(cn.game.protocol.protobuf.BaseMsg.ItemInfo.newBuilder().setId(-2).setCount(5))
+					.build();
+			RewardLedgerNormalizer.accumulateWithExact(
+					java.util.List.of(negAssetInfo, negItemInfo),
+					new java.util.LinkedHashMap<String, Long>(),
+					new java.util.LinkedHashMap<String, java.math.BigInteger>(),
+					(k, v) -> negIdRecords.add(k + "=" + v));
+			Assertions.assertTrue(negIdRecords.contains("ASSET:-1=-1") && negIdRecords.contains("ITEM:-2=-2"),
+					"ASSET/ITEM 负 ID 必须触发 negativeHandler 违规回调，实际=" + negIdRecords);
 		}
 	}
 }

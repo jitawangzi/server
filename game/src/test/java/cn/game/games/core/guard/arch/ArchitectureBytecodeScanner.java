@@ -1312,7 +1312,8 @@ public final class ArchitectureBytecodeScanner {
 							&& "java/util/stream/Stream".equals(owner)
 							&& "collect".equals(name)) {
 						if ("(Ljava/util/stream/Collector;)Ljava/lang/Object;".equals(desc)
-								&& isUnsafeCollectorProducerAt(instructions, cfg, j, isStaticMethod, new HashSet<>())) {
+								&& isUnsafeCollectorProducerAt(model, internalName, instructions, cfg, j,
+										isStaticMethod, new HashSet<>(), new HashSet<>(), new HashSet<>())) {
 							return true;
 						}
 						// 3 参 Stream.collect(Supplier, BiConsumer, BiConsumer)：连续回退 combiner 与 accumulator 后校验第 1 参数 Supplier
@@ -1323,7 +1324,7 @@ public final class ArchitectureBytecodeScanner {
 									: -1;
 							if (supplierConsumer > 0
 									&& isUnsafeSupplierProducerAt(model, internalName, instructions, cfg, supplierConsumer,
-											isStaticMethod, index, visitedMethods, new HashSet<>())) {
+											isStaticMethod, index, visitedMethods, new HashSet<>(), new HashSet<>(), new HashSet<>())) {
 								return true;
 							}
 						}
@@ -1347,10 +1348,10 @@ public final class ArchitectureBytecodeScanner {
 											isStaticMethod, index, visitedSlots, visitedMethods, visitedFields, visitedConsumers)) {
 								return true;
 							}
-							// requireNonNullElseGet(obj, supplier)：检查第 2 参数 Supplier（支持局部槽回溯与方法引用/lambda）是否返回不安全可变容器
+							// requireNonNullElseGet(obj, supplier)：检查第 2 参数 Supplier（支持三元汇合、字段常量、局部槽回溯与方法引用/lambda）是否返回不安全可变容器
 							if ("requireNonNullElseGet".equals(name)
 									&& isUnsafeSupplierProducerAt(model, internalName, instructions, cfg, j,
-											isStaticMethod, index, visitedMethods, new HashSet<>())) {
+											isStaticMethod, index, visitedMethods, new HashSet<>(), new HashSet<>(), new HashSet<>())) {
 								return true;
 							}
 							// 反向平衡消费第 2 参数完整表达式（支持 lambda 捕获、方法调用、字符串拼接与多参三元条件表达式）
@@ -1390,61 +1391,39 @@ public final class ArchitectureBytecodeScanner {
 		}
 	}
 
-	/**
-	 * 检查 {@code Stream.collect(Collector)} 实参是否为非线程安全可变容器收集器（支持局部槽中转与 {@code Collectors.collectingAndThen} 透传）。
-	 */
-	private static boolean isUnsafeCollectorProducerAt(
-			List<Instruction> instructions,
-			ControlFlowInfo cfg,
-			int consumerIndex,
-			boolean isStaticMethod,
-			Set<Integer> visitedSlots) {
-		int idx = consumerIndex - 1;
+	/** {@code Collectors.collectingAndThen} 常见不可变结果包装 finisher（命中时不误报为可变容器） */
+	private static final Set<String> IMMUTABLE_WRAPPER_FINISHERS = Set.of(
+			"java/util/Collections.unmodifiableList",
+			"java/util/Collections.unmodifiableSet",
+			"java/util/Collections.unmodifiableMap",
+			"java/util/Collections.unmodifiableSortedMap",
+			"java/util/Collections.unmodifiableNavigableMap",
+			"java/util/Collections.unmodifiableSortedSet",
+			"java/util/Collections.unmodifiableNavigableSet",
+			"java/util/Collections.unmodifiableCollection",
+			"java/util/List.copyOf",
+			"java/util/Set.copyOf",
+			"java/util/Map.copyOf");
+
+	private static boolean isImmutableWrapperFinisher(List<Instruction> instructions, int collectingAndThenIndex) {
+		int idx = collectingAndThenIndex - 1;
 		while (idx >= 0
 				&& instructions.get(idx) instanceof java.lang.classfile.instruction.TypeCheckInstruction tci
 				&& tci.opcode() == Opcode.CHECKCAST) {
 			idx--;
 		}
-		if (idx < 0) {
+		if (idx < 0 || !(instructions.get(idx) instanceof InvokeDynamicInstruction idi)) {
 			return false;
 		}
-		Instruction prev = instructions.get(idx);
-		if (prev instanceof LoadInstruction ld && isReferenceLoad(ld)) {
-			int slot = ld.slot();
-			if ((!isStaticMethod && slot == 0) || !visitedSlots.add(slot)) {
-				return false;
-			}
-			try {
-				int dominatingStore = findSameBlockDominatingStore(instructions, cfg.branchTargets(), idx, slot, true);
-				if (dominatingStore >= 0) {
-					return isUnsafeCollectorProducerAt(instructions, cfg, dominatingStore, isStaticMethod, visitedSlots);
-				}
-				for (int k = 0; k < instructions.size(); k++) {
-					if (k >= idx && !hasBackEdgeReaching(cfg.backEdges(), k, idx)) {
-						continue;
-					}
-					if (instructions.get(k) instanceof StoreInstruction st
-							&& isReferenceStore(st) && st.slot() == slot
-							&& isUnsafeCollectorProducerAt(instructions, cfg, k, isStaticMethod, visitedSlots)) {
+		for (Object bsmArg : idi.bootstrapArgs()) {
+			if (bsmArg instanceof DirectMethodHandleDesc handle
+					&& handle.kind() == DirectMethodHandleDesc.Kind.STATIC) {
+				String ownerDesc = handle.owner().descriptorString();
+				if (ownerDesc.startsWith("L") && ownerDesc.endsWith(";")) {
+					String targetOwner = ownerDesc.substring(1, ownerDesc.length() - 1);
+					if (IMMUTABLE_WRAPPER_FINISHERS.contains(targetOwner + "." + handle.methodName())) {
 						return true;
 					}
-				}
-				return false;
-			} finally {
-				visitedSlots.remove(slot);
-			}
-		}
-		if (prev instanceof InvokeInstruction collectorCall
-				&& collectorCall.opcode() == Opcode.INVOKESTATIC
-				&& "java/util/stream/Collectors".equals(collectorCall.owner().asInternalName())) {
-			String cName = collectorCall.name().stringValue();
-			if (UNSAFE_STREAM_COLLECTORS.contains(cName)) {
-				return true;
-			}
-			if ("collectingAndThen".equals(cName)) {
-				int downstreamConsumer = rewindSingleStackValueProducer(instructions, cfg, idx);
-				if (downstreamConsumer > 0) {
-					return isUnsafeCollectorProducerAt(instructions, cfg, downstreamConsumer, isStaticMethod, visitedSlots);
 				}
 			}
 		}
@@ -1452,8 +1431,145 @@ public final class ArchitectureBytecodeScanner {
 	}
 
 	/**
+	 * 检查 {@code Stream.collect(Collector)} 实参是否为非线程安全可变容器收集器
+	 * （支持三元汇合、局部槽中转、本类字段常量以及 {@code Collectors.collectingAndThen} 透传与不可变包装白名单）。
+	 */
+	private static boolean isUnsafeCollectorProducerAt(
+			ClassModel model,
+			String internalName,
+			List<Instruction> instructions,
+			ControlFlowInfo cfg,
+			int consumerIndex,
+			boolean isStaticMethod,
+			Set<Integer> visitedSlots,
+			Set<String> visitedFields,
+			Set<Integer> visitedConsumers) {
+		if (!visitedConsumers.add(consumerIndex)) {
+			return false;
+		}
+		try {
+			List<Integer> gotoSources = cfg.incomingGotoSources().get(consumerIndex);
+			if (gotoSources != null) {
+				for (int gotoIdx : gotoSources) {
+					if (isUnsafeCollectorProducerAt(model, internalName, instructions, cfg, gotoIdx,
+							isStaticMethod, visitedSlots, visitedFields, visitedConsumers)) {
+						return true;
+					}
+				}
+			}
+			int idx = consumerIndex - 1;
+			while (idx >= 0
+					&& instructions.get(idx) instanceof java.lang.classfile.instruction.TypeCheckInstruction tci
+					&& tci.opcode() == Opcode.CHECKCAST) {
+				idx--;
+			}
+			if (idx < 0) {
+				return false;
+			}
+			List<Integer> midGotoSources = cfg.incomingGotoSources().get(idx + 1);
+			if (midGotoSources != null && (idx + 1) != consumerIndex) {
+				for (int gotoIdx : midGotoSources) {
+					if (isUnsafeCollectorProducerAt(model, internalName, instructions, cfg, gotoIdx,
+							isStaticMethod, visitedSlots, visitedFields, visitedConsumers)) {
+						return true;
+					}
+				}
+			}
+			Instruction prev = instructions.get(idx);
+			if (prev instanceof FieldInstruction fi
+					&& (fi.opcode() == Opcode.GETSTATIC || fi.opcode() == Opcode.GETFIELD)
+					&& internalName.equals(fi.owner().asInternalName())) {
+				String fieldKey = fi.name().stringValue() + ":" + fi.type().stringValue();
+				if (visitedFields.add(fieldKey)) {
+					try {
+						Opcode storeOp = fi.opcode() == Opcode.GETSTATIC ? Opcode.PUTSTATIC : Opcode.PUTFIELD;
+						String initMethod = fi.opcode() == Opcode.GETSTATIC ? "<clinit>" : "<init>";
+						for (MethodModel mm : model.methods()) {
+							if (!initMethod.equals(mm.methodName().stringValue()) || mm.code().isEmpty()) {
+								continue;
+							}
+							CodeModel initCode = mm.code().get();
+							List<Instruction> initInsts = new ArrayList<>();
+							for (CodeElement elem : initCode) {
+								if (elem instanceof Instruction inst) {
+									initInsts.add(inst);
+								}
+							}
+							ControlFlowInfo initCfg = collectControlFlowInfo(initCode);
+							boolean initStatic = "<clinit>".equals(initMethod);
+							for (int k = 0; k < initInsts.size(); k++) {
+								if (initInsts.get(k) instanceof FieldInstruction st
+										&& st.opcode() == storeOp
+										&& internalName.equals(st.owner().asInternalName())
+										&& fi.name().stringValue().equals(st.name().stringValue())
+										&& fi.type().stringValue().equals(st.type().stringValue())
+										&& isUnsafeCollectorProducerAt(model, internalName, initInsts, initCfg, k,
+												initStatic, new HashSet<>(), visitedFields, new HashSet<>())) {
+									return true;
+								}
+							}
+						}
+					} finally {
+						visitedFields.remove(fieldKey);
+					}
+				}
+				return false;
+			}
+			if (prev instanceof LoadInstruction ld && isReferenceLoad(ld)) {
+				int slot = ld.slot();
+				if ((!isStaticMethod && slot == 0) || !visitedSlots.add(slot)) {
+					return false;
+				}
+				try {
+					int dominatingStore = findSameBlockDominatingStore(instructions, cfg.branchTargets(), idx, slot, true);
+					if (dominatingStore >= 0) {
+						return isUnsafeCollectorProducerAt(model, internalName, instructions, cfg, dominatingStore,
+								isStaticMethod, visitedSlots, visitedFields, visitedConsumers);
+					}
+					for (int k = 0; k < instructions.size(); k++) {
+						if (k >= idx && !hasBackEdgeReaching(cfg.backEdges(), k, idx)) {
+							continue;
+						}
+						if (instructions.get(k) instanceof StoreInstruction st
+								&& isReferenceStore(st) && st.slot() == slot
+								&& isUnsafeCollectorProducerAt(model, internalName, instructions, cfg, k,
+										isStaticMethod, visitedSlots, visitedFields, visitedConsumers)) {
+							return true;
+						}
+					}
+					return false;
+				} finally {
+					visitedSlots.remove(slot);
+				}
+			}
+			if (prev instanceof InvokeInstruction collectorCall
+					&& collectorCall.opcode() == Opcode.INVOKESTATIC
+					&& "java/util/stream/Collectors".equals(collectorCall.owner().asInternalName())) {
+				String cName = collectorCall.name().stringValue();
+				if (UNSAFE_STREAM_COLLECTORS.contains(cName)) {
+					return true;
+				}
+				if ("collectingAndThen".equals(cName)) {
+					// 若 finisher 为 Collections::unmodifiable* 或 List/Set/Map::copyOf 等不可变包装，最终产物线程安全不误报
+					if (isImmutableWrapperFinisher(instructions, idx)) {
+						return false;
+					}
+					int downstreamConsumer = rewindSingleStackValueProducer(instructions, cfg, idx);
+					if (downstreamConsumer > 0) {
+						return isUnsafeCollectorProducerAt(model, internalName, instructions, cfg, downstreamConsumer,
+								isStaticMethod, visitedSlots, visitedFields, visitedConsumers);
+					}
+				}
+			}
+			return false;
+		} finally {
+			visitedConsumers.remove(consumerIndex);
+		}
+	}
+
+	/**
 	 * 检查 {@code Objects.requireNonNullElseGet(obj, supplier)} 或 3 参 {@code Stream.collect(supplier, ...)} 的 {@code Supplier}
-	 * 参数（支持局部槽中转、方法引用如 {@code HashMap::new} / {@code Maps::newHashMap} 或全项目 {@code cn/game/} lambda/静态方法）
+	 * 参数（支持三元汇合、本类字段常量、局部槽中转、方法引用如 {@code HashMap::new} / {@code Maps::newHashMap} 或全项目 {@code cn/game/} lambda/静态方法）
 	 * 是否返回非线程安全可变容器。
 	 */
 	private static boolean isUnsafeSupplierProducerAt(
@@ -1465,87 +1581,153 @@ public final class ArchitectureBytecodeScanner {
 			boolean isStaticMethod,
 			Map<String, ClassModel> index,
 			Set<String> visitedMethods,
-			Set<Integer> visitedSlots) {
-		int idx = consumerIndex - 1;
-		while (idx >= 0
-				&& instructions.get(idx) instanceof java.lang.classfile.instruction.TypeCheckInstruction tci
-				&& tci.opcode() == Opcode.CHECKCAST) {
-			idx--;
-		}
-		if (idx < 0) {
+			Set<Integer> visitedSlots,
+			Set<String> visitedFields,
+			Set<Integer> visitedConsumers) {
+		if (!visitedConsumers.add(consumerIndex)) {
 			return false;
 		}
-		Instruction prev = instructions.get(idx);
-		if (prev instanceof LoadInstruction ld && isReferenceLoad(ld)) {
-			int slot = ld.slot();
-			if ((!isStaticMethod && slot == 0) || !visitedSlots.add(slot)) {
-				return false;
-			}
-			try {
-				int dominatingStore = findSameBlockDominatingStore(instructions, cfg.branchTargets(), idx, slot, true);
-				if (dominatingStore >= 0) {
-					return isUnsafeSupplierProducerAt(model, internalName, instructions, cfg, dominatingStore,
-							isStaticMethod, index, visitedMethods, visitedSlots);
-				}
-				for (int k = 0; k < instructions.size(); k++) {
-					if (k >= idx && !hasBackEdgeReaching(cfg.backEdges(), k, idx)) {
-						continue;
-					}
-					if (instructions.get(k) instanceof StoreInstruction st
-							&& isReferenceStore(st) && st.slot() == slot
-							&& isUnsafeSupplierProducerAt(model, internalName, instructions, cfg, k,
-									isStaticMethod, index, visitedMethods, visitedSlots)) {
+		try {
+			List<Integer> gotoSources = cfg.incomingGotoSources().get(consumerIndex);
+			if (gotoSources != null) {
+				for (int gotoIdx : gotoSources) {
+					if (isUnsafeSupplierProducerAt(model, internalName, instructions, cfg, gotoIdx,
+							isStaticMethod, index, visitedMethods, visitedSlots, visitedFields, visitedConsumers)) {
 						return true;
 					}
 				}
-				return false;
-			} finally {
-				visitedSlots.remove(slot);
 			}
-		}
-		if (prev instanceof InvokeDynamicInstruction idi) {
-			for (Object bsmArg : idi.bootstrapArgs()) {
-				if (bsmArg instanceof DirectMethodHandleDesc handle) {
-					String ownerDesc = handle.owner().descriptorString();
-					if (!ownerDesc.startsWith("L") || !ownerDesc.endsWith(";")) {
-						continue;
-					}
-					String targetOwner = ownerDesc.substring(1, ownerDesc.length() - 1);
-					String targetMethod = handle.methodName();
-					String targetDesc = handle.lookupDescriptor();
-					if (handle.kind() == DirectMethodHandleDesc.Kind.CONSTRUCTOR
-							&& isUnsafeContainerType(targetOwner, index)) {
+			int idx = consumerIndex - 1;
+			while (idx >= 0
+					&& instructions.get(idx) instanceof java.lang.classfile.instruction.TypeCheckInstruction tci
+					&& tci.opcode() == Opcode.CHECKCAST) {
+				idx--;
+			}
+			if (idx < 0) {
+				return false;
+			}
+			List<Integer> midGotoSources = cfg.incomingGotoSources().get(idx + 1);
+			if (midGotoSources != null && (idx + 1) != consumerIndex) {
+				for (int gotoIdx : midGotoSources) {
+					if (isUnsafeSupplierProducerAt(model, internalName, instructions, cfg, gotoIdx,
+							isStaticMethod, index, visitedMethods, visitedSlots, visitedFields, visitedConsumers)) {
 						return true;
 					}
-					if (handle.kind() == DirectMethodHandleDesc.Kind.STATIC
-							&& UNSAFE_CONTAINER_STATIC_FACTORIES.contains(targetOwner + "." + targetMethod)) {
-						return true;
-					}
-					ClassModel targetModel = internalName.equals(targetOwner)
-							? model
-							: (targetOwner.startsWith("cn/game/") ? index.get(targetOwner) : null);
-					if (targetModel != null) {
-						String methodKey = targetOwner + "#" + targetMethod + targetDesc;
-						if (visitedMethods.add(methodKey)) {
-							try {
-								if (helperReturnsUnsafeContainer(targetModel, targetOwner, targetMethod, targetDesc, index, visitedMethods)) {
+				}
+			}
+			Instruction prev = instructions.get(idx);
+			if (prev instanceof FieldInstruction fi
+					&& (fi.opcode() == Opcode.GETSTATIC || fi.opcode() == Opcode.GETFIELD)
+					&& internalName.equals(fi.owner().asInternalName())) {
+				String fieldKey = fi.name().stringValue() + ":" + fi.type().stringValue();
+				if (visitedFields.add(fieldKey)) {
+					try {
+						Opcode storeOp = fi.opcode() == Opcode.GETSTATIC ? Opcode.PUTSTATIC : Opcode.PUTFIELD;
+						String initMethod = fi.opcode() == Opcode.GETSTATIC ? "<clinit>" : "<init>";
+						for (MethodModel mm : model.methods()) {
+							if (!initMethod.equals(mm.methodName().stringValue()) || mm.code().isEmpty()) {
+								continue;
+							}
+							CodeModel initCode = mm.code().get();
+							List<Instruction> initInsts = new ArrayList<>();
+							for (CodeElement elem : initCode) {
+								if (elem instanceof Instruction inst) {
+									initInsts.add(inst);
+								}
+							}
+							ControlFlowInfo initCfg = collectControlFlowInfo(initCode);
+							boolean initStatic = "<clinit>".equals(initMethod);
+							for (int k = 0; k < initInsts.size(); k++) {
+								if (initInsts.get(k) instanceof FieldInstruction st
+										&& st.opcode() == storeOp
+										&& internalName.equals(st.owner().asInternalName())
+										&& fi.name().stringValue().equals(st.name().stringValue())
+										&& fi.type().stringValue().equals(st.type().stringValue())
+										&& isUnsafeSupplierProducerAt(model, internalName, initInsts, initCfg, k,
+												initStatic, index, visitedMethods, new HashSet<>(), visitedFields, new HashSet<>())) {
 									return true;
 								}
-							} finally {
-								visitedMethods.remove(methodKey);
+							}
+						}
+					} finally {
+						visitedFields.remove(fieldKey);
+					}
+				}
+				return false;
+			}
+			if (prev instanceof LoadInstruction ld && isReferenceLoad(ld)) {
+				int slot = ld.slot();
+				if ((!isStaticMethod && slot == 0) || !visitedSlots.add(slot)) {
+					return false;
+				}
+				try {
+					int dominatingStore = findSameBlockDominatingStore(instructions, cfg.branchTargets(), idx, slot, true);
+					if (dominatingStore >= 0) {
+						return isUnsafeSupplierProducerAt(model, internalName, instructions, cfg, dominatingStore,
+								isStaticMethod, index, visitedMethods, visitedSlots, visitedFields, visitedConsumers);
+					}
+					for (int k = 0; k < instructions.size(); k++) {
+						if (k >= idx && !hasBackEdgeReaching(cfg.backEdges(), k, idx)) {
+							continue;
+						}
+						if (instructions.get(k) instanceof StoreInstruction st
+								&& isReferenceStore(st) && st.slot() == slot
+								&& isUnsafeSupplierProducerAt(model, internalName, instructions, cfg, k,
+										isStaticMethod, index, visitedMethods, visitedSlots, visitedFields, visitedConsumers)) {
+							return true;
+						}
+					}
+					return false;
+				} finally {
+					visitedSlots.remove(slot);
+				}
+			}
+			if (prev instanceof InvokeDynamicInstruction idi) {
+				for (Object bsmArg : idi.bootstrapArgs()) {
+					if (bsmArg instanceof DirectMethodHandleDesc handle) {
+						String ownerDesc = handle.owner().descriptorString();
+						if (!ownerDesc.startsWith("L") || !ownerDesc.endsWith(";")) {
+							continue;
+						}
+						String targetOwner = ownerDesc.substring(1, ownerDesc.length() - 1);
+						String targetMethod = handle.methodName();
+						String targetDesc = handle.lookupDescriptor();
+						if (handle.kind() == DirectMethodHandleDesc.Kind.CONSTRUCTOR
+								&& isUnsafeContainerType(targetOwner, index)) {
+							return true;
+						}
+						if (handle.kind() == DirectMethodHandleDesc.Kind.STATIC
+								&& UNSAFE_CONTAINER_STATIC_FACTORIES.contains(targetOwner + "." + targetMethod)) {
+							return true;
+						}
+						ClassModel targetModel = internalName.equals(targetOwner)
+								? model
+								: (targetOwner.startsWith("cn/game/") ? index.get(targetOwner) : null);
+						if (targetModel != null) {
+							String methodKey = targetOwner + "#" + targetMethod + targetDesc;
+							if (visitedMethods.add(methodKey)) {
+								try {
+									if (helperReturnsUnsafeContainer(targetModel, targetOwner, targetMethod, targetDesc, index, visitedMethods)) {
+										return true;
+									}
+								} finally {
+									visitedMethods.remove(methodKey);
+								}
 							}
 						}
 					}
 				}
 			}
+			return false;
+		} finally {
+			visitedConsumers.remove(consumerIndex);
 		}
-		return false;
 	}
 
 	/**
 	 * 从 {@code consumerIndex - 1} 反向按操作数栈净效应平衡消费 1 个位于栈顶的值表达式，
 	 * 返回该表达式起始指令下标（调用方随后以其作为 consumerIndex 继续向前追踪前一参数）。
-	 * 支持常见栈重排指令以及单/嵌套/多参内嵌三元条件表达式回溯；遇到无法安全判定的复杂控制流返回 {@code -1}。
+	 * 支持常见栈重排指令以及单/共享汇合标签嵌套/多参内嵌三元条件表达式回溯；遇到无法安全判定的复杂控制流返回 {@code -1}。
 	 */
 	private static int rewindSingleStackValueProducer(
 			List<Instruction> instructions,
@@ -1564,13 +1746,36 @@ public final class ArchitectureBytecodeScanner {
 		for (int i = consumerIndex - 1; i >= 0; i--) {
 			if (cfg.branchTargets().contains(i + 1)) {
 				List<Integer> gotoSources = cfg.incomingGotoSources().get(i + 1);
-				if (needed >= 1 && branchDepth < 4 && gotoSources != null && gotoSources.size() == 1) {
-					int gotoIdx = gotoSources.get(0);
-					int branchStart = rewindStackValues(instructions, cfg, gotoIdx, 1, branchDepth + 1);
+				if (needed >= 1 && branchDepth < 6 && gotoSources != null && !gotoSources.isEmpty()) {
+					// 共享汇合标签的多路嵌套三元：取最早的 GOTO 源（最外层/首个真分支尾部）并逐层剥离其前置条件跳转
+					int earliestGoto = Integer.MAX_VALUE;
+					for (int src : gotoSources) {
+						if (src < earliestGoto) {
+							earliestGoto = src;
+						}
+					}
+					int branchStart = rewindStackValues(instructions, cfg, earliestGoto, 1, branchDepth + 1);
 					if (branchStart > 0 && instructions.get(branchStart - 1) instanceof BranchInstruction condBranch) {
 						int condPop = countConditionalBranchOperands(condBranch.opcode());
 						if (condPop > 0) {
-							return rewindStackValues(instructions, cfg, branchStart - 1, condPop + (needed - 1), branchDepth + 1);
+							int pos = rewindStackValues(instructions, cfg, branchStart - 1, condPop, branchDepth + 1);
+							// 若处于真分支内嵌三元（flag1 ? (flag2 ? a : b) : c），继续剥离紧邻的外层条件跳转
+							int extraDepth = branchDepth + 1;
+							while (gotoSources.size() > 1 && pos > 0 && extraDepth < 6
+									&& instructions.get(pos - 1) instanceof BranchInstruction outerCond) {
+								int outerPop = countConditionalBranchOperands(outerCond.opcode());
+								if (outerPop <= 0) {
+									break;
+								}
+								pos = rewindStackValues(instructions, cfg, pos - 1, outerPop, ++extraDepth);
+							}
+							if (pos < 0) {
+								return -1;
+							}
+							if (needed == 1) {
+								return pos;
+							}
+							return rewindStackValues(instructions, cfg, pos, needed - 1, branchDepth + 1);
 						}
 					}
 				}

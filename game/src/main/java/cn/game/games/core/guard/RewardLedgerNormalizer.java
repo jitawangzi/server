@@ -421,10 +421,20 @@ public final class RewardLedgerNormalizer {
 			return;
 		}
 		if (info.hasAsset()) {
-			addExact(targetLedger, overflowExact, "ASSET:" + info.getAsset().getId(), info.getAsset().getCount(), negativeHandler);
+			int assetId = info.getAsset().getId();
+			if (assetId < 0) {
+				reportNegative(negativeHandler, "ASSET:" + assetId, assetId);
+			} else {
+				addExact(targetLedger, overflowExact, "ASSET:" + assetId, info.getAsset().getCount(), negativeHandler);
+			}
 		}
 		if (info.hasItem()) {
-			addExact(targetLedger, overflowExact, "ITEM:" + info.getItem().getId(), info.getItem().getCount(), negativeHandler);
+			int itemId = info.getItem().getId();
+			if (itemId < 0) {
+				reportNegative(negativeHandler, "ITEM:" + itemId, itemId);
+			} else {
+				addExact(targetLedger, overflowExact, "ITEM:" + itemId, info.getItem().getCount(), negativeHandler);
+			}
 		}
 		if (info.hasRole()) {
 			addExact(targetLedger, overflowExact, "ROLE:" + info.getRole().getConfigId(), 1L, negativeHandler);

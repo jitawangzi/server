@@ -87,6 +87,10 @@ public class GuildManager {
 		List<Future<Void>> saveFutures = new ArrayList<>();
 		int saveNum = 0;
 		for (Guild info : guildMap.values()) {
+			// 定时全量落库与 Redis 刷新跳过验收沙盒公会，避免异常中断残留的沙盒公会污染集群 Redis 与 DB
+			if (cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxGuildId(info.getId())) {
+				continue;
+			}
 			if (isForce || now - info.getSaveDataTimer() >= GuildConstants.SAVE_ZONG_MEN_DATA_TIMER) {
 				saveNum++;
 				// 为每个info创建一个Future

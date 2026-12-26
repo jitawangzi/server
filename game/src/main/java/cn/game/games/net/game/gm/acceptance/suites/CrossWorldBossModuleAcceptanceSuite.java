@@ -576,7 +576,8 @@ public class CrossWorldBossModuleAcceptanceSuite implements ModuleAcceptanceSuit
 	}
 
 	/**
-	 * 套件退出时清理沙盒 Boss 与沙盒玩家本地活动状态，并还原原逻辑服 ID 与活动全局状态
+	 * 套件退出时清理沙盒 Boss 与沙盒玩家本地活动状态，并还原原逻辑服 ID 与活动全局状态。
+	 * 注：{@code group_9999} 目录项刻意保留供后续验收快速复用，若底层路由失效会在下次执行前由 {@link #cleanupDeadSandboxRoute} 自动摘除并重建。
 	 */
 	private void cleanupSandboxAfterSuite(Player player, int activityId, String originServerId, boolean forcedStartState) {
 		try {

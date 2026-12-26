@@ -2592,6 +2592,126 @@ public class ArchitectureGuardSuiteTest {
 		Assertions.assertTrue(hasRuleMemberTarget(r23Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
 				"cn.game.games.net.game.manager.sample.R23ScannerRegressionManager", "localSupplierMap:", "FINAL_MUTABLE_UNSAFE_CONTAINER"),
 				"局部变量中转的 HashMap::new Supplier 传入 requireNonNullElseGet 必须命中 ARCH_STATELESS_SINGLETON");
+
+		// Round 24: 共享汇合标签嵌套三元(else/true 两种嵌套)、三元 Collector、静态字段常量 Supplier、collectingAndThen(unmodifiableList) 零误报
+		Map<String, byte[]> r24 = new LinkedHashMap<>();
+		ClassDesc r24Mgr = ClassDesc.of("cn.game.games.net.game.manager.sample.R24ScannerRegressionManager");
+		ClassDesc collectionsDesc = ClassDesc.of("java.util.Collections");
+		r24.put("cn/game/games/net/game/manager/sample/R24ScannerRegressionManager", CF.build(r24Mgr, cb -> {
+			cb.withFlags(ClassFile.ACC_PUBLIC);
+			cb.withSuperclass(objectDesc);
+			cb.withField("MAP_SUP", supplierDesc, ClassFile.ACC_PRIVATE | ClassFile.ACC_STATIC | ClassFile.ACC_FINAL);
+			cb.withField("nestedElseTernary", mapDesc, ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+			cb.withField("nestedTrueTernary", mapDesc, ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+			cb.withField("ternaryCollectorList", listDesc, ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+			cb.withField("fieldSupplierMap", mapDesc, ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+			cb.withField("safeCollectingAndThen", listDesc, ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+			cb.withMethodBody("getInstance", MethodTypeDesc.of(r24Mgr),
+					ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC, code -> code.aconst_null().areturn());
+			java.lang.constant.DirectMethodHandleDesc metafactory = java.lang.constant.MethodHandleDesc.ofMethod(
+					java.lang.constant.DirectMethodHandleDesc.Kind.STATIC,
+					ClassDesc.of("java.lang.invoke.LambdaMetafactory"),
+					"metafactory",
+					MethodTypeDesc.of(
+							ClassDesc.of("java.lang.invoke.CallSite"),
+							ClassDesc.of("java.lang.invoke.MethodHandles$Lookup"),
+							stringDesc,
+							ClassDesc.of("java.lang.invoke.MethodType"),
+							ClassDesc.of("java.lang.invoke.MethodType"),
+							ClassDesc.of("java.lang.invoke.MethodHandle"),
+							ClassDesc.of("java.lang.invoke.MethodType")));
+			java.lang.constant.DirectMethodHandleDesc hashMapCtor = java.lang.constant.MethodHandleDesc.ofConstructor(hashMapDesc);
+			java.lang.constant.DynamicCallSiteDesc supplierCallSite = java.lang.constant.DynamicCallSiteDesc.of(
+					metafactory, "get", MethodTypeDesc.of(supplierDesc),
+					MethodTypeDesc.of(objectDesc), hashMapCtor, MethodTypeDesc.of(hashMapDesc));
+			java.lang.constant.DirectMethodHandleDesc unmodListHandle = java.lang.constant.MethodHandleDesc.ofMethod(
+					java.lang.constant.DirectMethodHandleDesc.Kind.STATIC,
+					collectionsDesc, "unmodifiableList", MethodTypeDesc.of(listDesc, listDesc));
+			java.lang.constant.DynamicCallSiteDesc unmodFnCallSite = java.lang.constant.DynamicCallSiteDesc.of(
+					metafactory, "apply", MethodTypeDesc.of(functionDesc),
+					MethodTypeDesc.of(objectDesc, objectDesc), unmodListHandle, MethodTypeDesc.of(listDesc, listDesc));
+			cb.withMethodBody("<clinit>", MethodTypeDesc.of(ConstantDescs.CD_void), ClassFile.ACC_STATIC, code -> {
+				code.invokedynamic(supplierCallSite).putstatic(r24Mgr, "MAP_SUP", supplierDesc).return_();
+			});
+			cb.withMethodBody("<init>", MethodTypeDesc.of(ConstantDescs.CD_void, ConstantDescs.CD_boolean, ConstantDescs.CD_boolean),
+					ClassFile.ACC_PUBLIC, code -> {
+						code.aload(0).invokespecial(objectDesc, "<init>", MethodTypeDesc.of(ConstantDescs.CD_void));
+						// 1. 共享汇合标签 else 嵌套三元: flag1 ? "a" : (flag2 ? "b" : "c")
+						java.lang.classfile.Label e1L1 = code.newLabel();
+						java.lang.classfile.Label e1L2 = code.newLabel();
+						java.lang.classfile.Label e1End = code.newLabel();
+						code.aload(0)
+								.new_(hashMapDesc).dup().invokespecial(hashMapDesc, "<init>", MethodTypeDesc.of(ConstantDescs.CD_void))
+								.iload(1).ifeq(e1L1).ldc("a").goto_(e1End)
+								.labelBinding(e1L1).iload(2).ifeq(e1L2).ldc("b").goto_(e1End)
+								.labelBinding(e1L2).ldc("c")
+								.labelBinding(e1End)
+								.invokestatic(objectsDesc, "requireNonNull", MethodTypeDesc.of(objectDesc, objectDesc, stringDesc))
+								.checkcast(mapDesc)
+								.putfield(r24Mgr, "nestedElseTernary", mapDesc);
+						// 2. 共享汇合标签 true 嵌套三元: flag1 ? (flag2 ? "a" : "b") : "c"
+						java.lang.classfile.Label t1L1 = code.newLabel();
+						java.lang.classfile.Label t1L2 = code.newLabel();
+						java.lang.classfile.Label t1End = code.newLabel();
+						code.aload(0)
+								.new_(hashMapDesc).dup().invokespecial(hashMapDesc, "<init>", MethodTypeDesc.of(ConstantDescs.CD_void))
+								.iload(1).ifeq(t1L2)
+								.iload(2).ifeq(t1L1).ldc("a").goto_(t1End)
+								.labelBinding(t1L1).ldc("b").goto_(t1End)
+								.labelBinding(t1L2).ldc("c")
+								.labelBinding(t1End)
+								.invokestatic(objectsDesc, "requireNonNull", MethodTypeDesc.of(objectDesc, objectDesc, stringDesc))
+								.checkcast(mapDesc)
+								.putfield(r24Mgr, "nestedTrueTernary", mapDesc);
+						// 3. 三元 Collector: flag1 ? Collectors.toList() : Collectors.toUnmodifiableList()
+						java.lang.classfile.Label cL1 = code.newLabel();
+						java.lang.classfile.Label cEnd = code.newLabel();
+						code.aload(0)
+								.invokestatic(streamDesc, "empty", MethodTypeDesc.of(streamDesc))
+								.iload(1).ifeq(cL1)
+								.invokestatic(collectorsDesc, "toList", MethodTypeDesc.of(collectorDesc)).goto_(cEnd)
+								.labelBinding(cL1)
+								.invokestatic(collectorsDesc, "toUnmodifiableList", MethodTypeDesc.of(collectorDesc))
+								.labelBinding(cEnd)
+								.invokeinterface(streamDesc, "collect", MethodTypeDesc.of(objectDesc, collectorDesc))
+								.checkcast(listDesc)
+								.putfield(r24Mgr, "ternaryCollectorList", listDesc);
+						// 4. 静态字段常量 Supplier: Objects.requireNonNullElseGet(null, MAP_SUP)
+						code.aload(0)
+								.aconst_null()
+								.getstatic(r24Mgr, "MAP_SUP", supplierDesc)
+								.invokestatic(objectsDesc, "requireNonNullElseGet", MethodTypeDesc.of(objectDesc, objectDesc, supplierDesc))
+								.checkcast(mapDesc)
+								.putfield(r24Mgr, "fieldSupplierMap", mapDesc);
+						// 5. 安全 collectingAndThen(Collectors.toList(), Collections::unmodifiableList) — 零误报
+						code.aload(0)
+								.invokestatic(streamDesc, "empty", MethodTypeDesc.of(streamDesc))
+								.invokestatic(collectorsDesc, "toList", MethodTypeDesc.of(collectorDesc))
+								.invokedynamic(unmodFnCallSite)
+								.invokestatic(collectorsDesc, "collectingAndThen",
+										MethodTypeDesc.of(collectorDesc, collectorDesc, functionDesc))
+								.invokeinterface(streamDesc, "collect", MethodTypeDesc.of(objectDesc, collectorDesc))
+								.checkcast(listDesc)
+								.putfield(r24Mgr, "safeCollectingAndThen", listDesc);
+						code.return_();
+					});
+		}));
+		List<ArchViolation> r24Violations = ArchitectureBytecodeScanner.scanInMemory(r24, Map.of());
+		Assertions.assertTrue(hasRuleMemberTarget(r24Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+				"cn.game.games.net.game.manager.sample.R24ScannerRegressionManager", "nestedElseTernary:", "FINAL_MUTABLE_UNSAFE_CONTAINER"),
+				"共享汇合标签 else 嵌套三元必须穿透回溯命中 ARCH_STATELESS_SINGLETON");
+		Assertions.assertTrue(hasRuleMemberTarget(r24Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+				"cn.game.games.net.game.manager.sample.R24ScannerRegressionManager", "nestedTrueTernary:", "FINAL_MUTABLE_UNSAFE_CONTAINER"),
+				"共享汇合标签 true 嵌套三元必须穿透回溯命中 ARCH_STATELESS_SINGLETON");
+		Assertions.assertTrue(hasRuleMemberTarget(r24Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+				"cn.game.games.net.game.manager.sample.R24ScannerRegressionManager", "ternaryCollectorList:", "FINAL_MUTABLE_UNSAFE_CONTAINER"),
+				"三元分支中的 Collectors.toList() 必须命中 ARCH_STATELESS_SINGLETON");
+		Assertions.assertTrue(hasRuleMemberTarget(r24Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+				"cn.game.games.net.game.manager.sample.R24ScannerRegressionManager", "fieldSupplierMap:", "FINAL_MUTABLE_UNSAFE_CONTAINER"),
+				"静态字段常量 MAP_SUP=HashMap::new 传入 requireNonNullElseGet 必须命中 ARCH_STATELESS_SINGLETON");
+		Assertions.assertFalse(hasRuleMemberTarget(r24Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+				"cn.game.games.net.game.manager.sample.R24ScannerRegressionManager", "safeCollectingAndThen:", ""),
+				"Collectors.collectingAndThen(Collectors.toList(), Collections::unmodifiableList) 不可变包装不得误报");
 	}
 
 	private static boolean hasRuleMemberTarget(

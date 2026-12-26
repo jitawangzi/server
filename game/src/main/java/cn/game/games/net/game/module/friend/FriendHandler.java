@@ -225,8 +225,10 @@ public class FriendHandler extends GameBaseHandler {
 
 			myFriendModule.addMyApplication(id);
 
-			FriendApplication friendApplication = FriendApplication.valueOf(id, playerId, "");
-			DAO.insert(friendApplication);
+			if (!isSandboxFriendRpcBlocked(playerId, id)) {
+				FriendApplication friendApplication = FriendApplication.valueOf(id, playerId, "");
+				DAO.insert(friendApplication);
+			}
 		}
 		client.sendProtocol(resp);
 

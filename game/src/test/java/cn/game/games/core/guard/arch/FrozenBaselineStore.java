@@ -304,9 +304,15 @@ public final class FrozenBaselineStore {
 			if (actual < baseline.maxAllowedCount()) {
 				ShrinkableEntry item = new ShrinkableEntry(baseline, actual);
 				shrinkable.add(item);
-				log.info("[ARCH_BASELINE_SHRINKABLE] ruleId={} ownerClass={} member={} target={} allowed={} actual={}",
-						baseline.ruleId(), baseline.ownerClass(), baseline.memberSignature(),
-						baseline.targetSymbol(), baseline.maxAllowedCount(), actual);
+				if (actual == 0) {
+					log.warn("[ARCH_BASELINE_ZERO] 冻结基线条目已完全清零，建议尽快从基线移除 ruleId={} ownerClass={} member={} target={} allowed={}",
+							baseline.ruleId(), baseline.ownerClass(), baseline.memberSignature(),
+							baseline.targetSymbol(), baseline.maxAllowedCount());
+				} else {
+					log.info("[ARCH_BASELINE_SHRINKABLE] ruleId={} ownerClass={} member={} target={} allowed={} actual={}",
+							baseline.ruleId(), baseline.ownerClass(), baseline.memberSignature(),
+							baseline.targetSymbol(), baseline.maxAllowedCount(), actual);
+				}
 			}
 		}
 		return new ComparisonResult(newViolations, shrinkable);

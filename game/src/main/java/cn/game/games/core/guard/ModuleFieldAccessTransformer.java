@@ -163,6 +163,9 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 				return null;
 			}
 		} catch (Throwable t) {
+			if (className != null) {
+				cn.game.core.hotupdate.HotUpdateInstrumentationBridge.reportGuardTransformFailure(className);
+			}
 			log.warn("字节码守卫读取运行模式失败，已跳过 class={}", className, t);
 			return null;
 		}

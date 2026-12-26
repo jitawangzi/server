@@ -285,6 +285,14 @@ public class SandboxExecutionGuard {
         if (arg instanceof PlayerData pd) {
             return PlayerSaveCoordinator.isSandboxPlayerId(pd.getPlayerId());
         }
+        if (arg instanceof cn.game.games.cache.entity.FriendApplication fa) {
+            return PlayerSaveCoordinator.isSandboxPlayerId(fa.getPlayerId())
+                    || PlayerSaveCoordinator.isSandboxPlayerId(fa.getApplyPlayerId());
+        }
+        if (arg instanceof cn.game.games.cache.entity.Friend fr) {
+            return PlayerSaveCoordinator.isSandboxPlayerId(fr.getPlayerId())
+                    || PlayerSaveCoordinator.isSandboxPlayerId(fr.getFriendId());
+        }
         if (arg instanceof cn.game.games.cache.entity.GameActivity ga) {
             if (isSandboxActivityScope(ga.getServerId())) {
                 recordSandboxActivityUid(ga.getId());
@@ -312,13 +320,11 @@ public class SandboxExecutionGuard {
             if (gd.getId() > 0 && SANDBOX_GUILD_IDS.contains(gd.getId())) {
                 return true;
             }
-            // 仅在当前线程确属沙盒玩家作用域或沙盒静音态时才允许按"沙盒"前缀兜底登记，杜绝真实公会同名误杀与 ownerPid=0 泄漏
+            // 仅在当前线程确属沙盒玩家邮箱作用域（ownerPid > 0）时才允许按"沙盒"前缀兜底登记，杜绝真实公会误杀与 ownerPid=0 无法回收泄漏
             Long currentPid = cn.game.core.guard.MailboxExecutionScope.currentEntityId();
-            boolean inSandboxPlayerContext = currentPid != null && PlayerSaveCoordinator.isSandboxPlayerId(currentPid);
             if (gd.getName() != null && gd.getName().startsWith("沙盒")
-                    && (inSandboxPlayerContext || isSandboxThreadMuted())) {
-                long ownerPid = inSandboxPlayerContext ? currentPid : 0L;
-                recordSandboxGuild(ownerPid, gd.getId());
+                    && currentPid != null && PlayerSaveCoordinator.isSandboxPlayerId(currentPid)) {
+                recordSandboxGuild(currentPid, gd.getId());
                 return true;
             }
             return false;
@@ -332,17 +338,32 @@ public class SandboxExecutionGuard {
                 boolean hasSandbox = false;
                 boolean hasRealDbEntity = false;
                 if (arg instanceof Iterable<?> iterable) {
+                    boolean allNonNullAreLong = true;
+                    boolean hasSandboxLong = false;
+                    boolean hasRealPositiveLong = false;
                     for (Object item : iterable) {
+                        if (item != null && !(item instanceof Long)) {
+                            allNonNullAreLong = false;
+                        }
                         boolean itemSandbox = isSandboxEntity(mapperClass, item, depth + 1, seen);
                         if (itemSandbox) {
                             hasSandbox = true;
+                            if (item instanceof Long) {
+                                hasSandboxLong = true;
+                            }
                         } else if (item instanceof cn.game.games.cache.base.DbEntity) {
                             hasRealDbEntity = true;
+                        } else if (item instanceof Long l && l > 0L) {
+                            hasRealPositiveLong = true;
                         }
                         if (hasSandbox && hasRealDbEntity) {
                             throw new IllegalStateException("禁止在单次批量 DAO 写入中混入沙盒实体与真实玩家实体 mapper="
                                     + (mapperClass != null ? mapperClass.getSimpleName() : "unknown"));
                         }
+                    }
+                    if (allNonNullAreLong && hasSandboxLong && hasRealPositiveLong) {
+                        throw new IllegalStateException("禁止在单次批量主键集合中混入沙盒 ID 与真实主键 ID mapper="
+                                + (mapperClass != null ? mapperClass.getSimpleName() : "unknown"));
                     }
                     return hasSandbox;
                 }
@@ -362,11 +383,16 @@ public class SandboxExecutionGuard {
                     return hasSandbox;
                 }
                 java.util.Map<?, ?> map = (java.util.Map<?, ?>) arg;
-                for (Object val : map.values()) {
-                    boolean itemSandbox = isSandboxEntity(mapperClass, val, depth + 1, seen);
-                    if (itemSandbox) {
+                for (java.util.Map.Entry<?, ?> entry : map.entrySet()) {
+                    Object key = entry.getKey();
+                    Object val = entry.getValue();
+                    boolean keySandbox = isSandboxEntity(mapperClass, key, depth + 1, seen);
+                    boolean valSandbox = isSandboxEntity(mapperClass, val, depth + 1, seen);
+                    if (keySandbox || valSandbox) {
                         hasSandbox = true;
-                    } else if (val instanceof cn.game.games.cache.base.DbEntity) {
+                    }
+                    if ((!keySandbox && key instanceof cn.game.games.cache.base.DbEntity)
+                            || (!valSandbox && val instanceof cn.game.games.cache.base.DbEntity)) {
                         hasRealDbEntity = true;
                     }
                     if (hasSandbox && hasRealDbEntity) {
