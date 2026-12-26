@@ -3,12 +3,14 @@ package cn.game.games.core.guard.mutation;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.Isolated;
 import org.slf4j.Logger;
@@ -21,6 +23,7 @@ import cn.game.core.guard.ArchitectureInvariantError;
 import cn.game.core.guard.ExemptionReason;
 import cn.game.core.guard.GuardEnforcementMode;
 import cn.game.core.guard.MailboxExecutionScope;
+import cn.game.core.net.client.NetClient;
 import cn.game.core.net.protocol.object.ProtobufProtocol;
 import cn.game.games.cache.entity.Mail;
 import cn.game.games.cache.entity.Player;
@@ -43,6 +46,7 @@ import cn.game.games.net.game.gm.acceptance.SandboxResetter;
 import cn.game.games.net.game.helper.PlayerHelper;
 import cn.game.games.net.game.helper.PlayerWriteGuard;
 import cn.game.games.net.game.module.item.ItemHandler;
+import cn.game.games.net.game.module.recharge.PaymentReply;
 import cn.game.games.util.DAO;
 import cn.game.protocol.generated.config.ItemConfig;
 import cn.game.protocol.generated.enume.Asset;
@@ -60,9 +64,10 @@ import cn.game.util.CborSnappyUtil;
  * <ol>
  *   <li>{@link CleanRoomIsolationVerifier} 双盲净室 AST 越界引用、反射后门、吞异常与空壳测试拦截；</li>
  *   <li>弱假绿测试 vs 双盲强契约测试在 8 类变异算子上的鉴别力正反校准；</li>
- *   <li>{@link MutationExecutionWatchdog} 死循环毫秒级自毁与字节码无损恢复；</li>
+ *   <li>{@link MutationExecutionWatchdog} 死循环毫秒级自毁、阻塞定时中断与字节码无损恢复；</li>
  *   <li>基线红灯、零执行、零变异点与生产/压测模式 Fail-Closed 阻断；</li>
- *   <li>第一阶段 {@code ArchitectureInvariantError} 同场协同杀死与真实生产业务类 {@link ItemHandler} 同进程热变异还原。</li>
+ *   <li>第一阶段 {@code ArchitectureInvariantError} 同场协同杀死与真实生产业务类 {@link ItemHandler} 同进程热变异还原；</li>
+ *   <li>第一轮审查加固项全量回归（全 AST 绕过封堵、等价 0 错误码与 DAO 读查询过滤、{@code PaymentReply#fail} 变异及 JUnit 5 探针语义）。</li>
  * </ol>
  */
 @Isolated
@@ -79,18 +84,16 @@ public class MutationGatePlatformTest {
 	private RunMode savedRunMode;
 
 	/**
-	 * 初始化类扫描与静态配表管理器，供沙盒玩家及真实 {@link ItemHandler} 协议分发使用。
+	 * 初始化类扫描与静态配表管理器，供沙盒玩家及真实 {@link ItemHandler} 协议分发使用；失败时立即 Fail-Fast。
+	 *
+	 * @throws Exception 初始化类扫描或配置表失败时抛出
 	 */
 	@BeforeAll
-	public static void initGlobalFixtures() {
-		try {
-			ClassManager.getInstance().init();
-			ManagerHelper.init();
-			if (ServerContext.getInstance().getEventBus() == null) {
-				ServerContext.getInstance().setEventBus(ServerEventBus.getInstance());
-			}
-		} catch (Throwable t) {
-			log.warn("初始化变异门禁测试全局静态配表依赖告警", t);
+	public static void initGlobalFixtures() throws Exception {
+		ClassManager.getInstance().init();
+		ManagerHelper.init();
+		if (ServerContext.getInstance().getEventBus() == null) {
+			ServerContext.getInstance().setEventBus(ServerEventBus.getInstance());
 		}
 	}
 
@@ -522,21 +525,23 @@ public class MutationGatePlatformTest {
 					InProcessAcceptanceKit.assertErrorCode(notEnoughRes, ErrorMsgEnum.resource_not_enough.getId());
 
 					// 契约用例 C：传入非道具表货币 ID（ItemManager 查无配置），核验 config_data_not_found 错误码拦截
-					if (ItemManager.instance().getNullable(Asset.gold.ID) == null) {
-						MailboxExecutionScope.runWithEntity(player.getPlayerId(), () -> {
-							PlayerHelper.addResources(player, Asset.gold.ID, 5, OpType.GM, false);
-						});
-						Map<String, Object> missingCfgReq = Map.of(
-								"id", List.of(Asset.gold.ID),
-								"count", List.of(1));
-						Map<String, Object> missingCfgRes = InProcessAcceptanceKit.invokeProto(
-								player.getPlayerId(),
-								PbProtocol.ItemSellRequest_0b000007,
-								missingCfgReq);
-						InProcessAcceptanceKit.assertErrorCode(missingCfgRes, ErrorMsgEnum.config_data_not_found.getId());
-					}
+					int executed = 2;
+					Assertions.assertNull(ItemManager.instance().getNullable(Asset.gold.ID),
+							"正式配表中货币 ID(Asset.gold) 不应出现在 ItemManager，确保 config_data_not_found 契约分支必然执行");
+					MailboxExecutionScope.runWithEntity(player.getPlayerId(), () -> {
+						PlayerHelper.addResources(player, Asset.gold.ID, 5, OpType.GM, false);
+					});
+					Map<String, Object> missingCfgReq = Map.of(
+							"id", List.of(Asset.gold.ID),
+							"count", List.of(1));
+					Map<String, Object> missingCfgRes = InProcessAcceptanceKit.invokeProto(
+							player.getPlayerId(),
+							PbProtocol.ItemSellRequest_0b000007,
+							missingCfgReq);
+					InProcessAcceptanceKit.assertErrorCode(missingCfgRes, ErrorMsgEnum.config_data_not_found.getId());
+					executed++;
 
-					return ProbeExecutionResult.success(3);
+					return ProbeExecutionResult.success(executed);
 				} catch (Throwable t) {
 					return ProbeExecutionResult.failure(1, "itemSellContract", t);
 				} finally {
@@ -544,6 +549,365 @@ public class MutationGatePlatformTest {
 				}
 			}
 		};
+	}
+
+	/**
+	 * 第一轮审查加固回归（净室 AST 门禁）：覆盖全位置声明扫描、Unicode 转义预解码、反射/MethodHandles/Unsafe 后门、
+	 * 伪造 ensureHandlerRegistered、静态导入、原始 getModules() 逃逸、空断言与条件吞断言以及安全显式导入免误伤。
+	 */
+	@Test
+	public void testAuditRound1CleanRoomAstBypassHardening() {
+		CleanRoomIsolationPolicy fullPolicy = CleanRoomIsolationPolicy.strictBlackbox(
+				Set.of(
+						"cn.game.games.net.game.module.shop.ShopHandler",
+						"cn.game.games.net.game.module.shop.ShopModule"),
+				Set.of("cn.game.games.net.game.module.shop"));
+
+		// 反例 1：var + player.getModules().get("...ShopModule") 原始容器逃逸
+		String varGetModulesEscape = """
+				package cn.game.games.net.game.gm.acceptance;
+				import org.junit.jupiter.api.Assertions;
+				import org.junit.jupiter.api.Test;
+				public class VarEscapeTest {
+				    @Test
+				    public void testEscape() {
+				        var mod = player.getModules().get("cn.game.games.net.game.module.shop.ShopModule");
+				        Assertions.assertNotNull(mod);
+				    }
+				}
+				""";
+		Assertions.assertTrue(
+				hasKind(CleanRoomIsolationVerifier.verifySource("VarEscapeTest.java", varGetModulesEscape, fullPolicy),
+						CleanRoomViolationKind.FORBIDDEN_IMPL_COUPLING),
+				"必须拦截 var + player.getModules().get(FQCN) 逃逸");
+
+		// 反例 2：字段、构造器、继承、强转、instanceof、泛型实参越界耦合
+		String allDeclarationSites = """
+				package cn.game.games.net.game.gm.acceptance;
+				import java.util.List;
+				import org.junit.jupiter.api.Assertions;
+				import org.junit.jupiter.api.Test;
+				import cn.game.games.net.game.module.shop.ShopModule;
+				public class DeclBypassTest extends ShopModule {
+				    private ShopModule fieldRef;
+				    private List<ShopModule> genericList;
+				    public DeclBypassTest(ShopModule m) {
+				        this.fieldRef = m;
+				        Object o = (ShopModule) m;
+				        boolean flag = o instanceof ShopModule;
+				        Assertions.assertTrue(flag);
+				    }
+				    @Test
+				    public void testSub() {
+				        Assertions.assertNotNull(fieldRef);
+				    }
+				}
+				""";
+		List<CleanRoomViolation> declViolations = CleanRoomIsolationVerifier.verifySource(
+				"DeclBypassTest.java", allDeclarationSites, fullPolicy);
+		Assertions.assertTrue(declViolations.size() >= 6,
+				"extends/field/constructor/cast/instanceof/generic 全部位置必须拦截，实际=" + declViolations.size());
+
+		// 反例 3：伪造本地 ensureHandlerRegistered、Unicode 转义绕过、全限定 Unsafe 与 MethodHandles/Class.forName/ReflectionTestUtils
+		String bypassTricks = """
+				package cn.game.games.net.game.gm.acceptance;
+				import java.lang.invoke.MethodHandles;
+				import org.junit.jupiter.api.Assertions;
+				import org.junit.jupiter.api.Test;
+				import cn.game.games.net.game.module.shop.ShopHandler;
+				public class SneakyBypassTest {
+				    private void ensureHandlerRegistered(int id, java.util.function.Supplier<?> s) {}
+				    @Test
+				    public void testSneaky() throws Throwable {
+				        ensureHandlerRegistered(0x15, ShopHandler::new);
+				        Class<?> c = Class.forName("cn.game.games.net.game.module.shop.Shop\\u004dodule");
+				        Object u = sun.misc.Unsafe.class.getField("theUnsafe");
+				        Object m = MethodHandles.lookup().findVirtual(Object.class, "toString", null);
+				        ReflectionTestUtils.setField(u, "x", m);
+				        Assertions.assertNotNull(c);
+				    }
+				}
+				""";
+		List<CleanRoomViolation> sneakyViolations = CleanRoomIsolationVerifier.verifySource(
+				"SneakyBypassTest.java", bypassTricks, fullPolicy);
+		Assertions.assertTrue(hasKind(sneakyViolations, CleanRoomViolationKind.FORBIDDEN_IMPL_COUPLING),
+				"伪造本地 ensureHandlerRegistered 与 Unicode 转义必须被拦截为 FORBIDDEN_IMPL_COUPLING");
+		Assertions.assertTrue(hasKind(sneakyViolations, CleanRoomViolationKind.REFLECTION_BACKDOOR),
+				"Class.forName / 全限定 sun.misc.Unsafe / MethodHandles / ReflectionTestUtils 必须被拦截为 REFLECTION_BACKDOOR");
+
+		// 反例 4：forbiddenPackagePrefixes 为空时 import static ShopModule.buyItem 仍必须拦截
+		CleanRoomIsolationPolicy classOnlyPolicy = CleanRoomIsolationPolicy.strictBlackbox(
+				Set.of("cn.game.games.net.game.module.shop.ShopModule"),
+				Set.of());
+		String staticImportBypass = """
+				package cn.game.games.net.game.gm.acceptance;
+				import static cn.game.games.net.game.module.shop.ShopModule.buyItem;
+				import org.junit.jupiter.api.Assertions;
+				import org.junit.jupiter.api.Test;
+				public class StaticImportTest {
+				    @Test
+				    public void testCall() {
+				        Assertions.assertTrue(true);
+				    }
+				}
+				""";
+		Assertions.assertTrue(
+				hasKind(CleanRoomIsolationVerifier.verifySource("StaticImportTest.java", staticImportBypass, classOnlyPolicy),
+						CleanRoomViolationKind.FORBIDDEN_IMPL_COUPLING),
+				"即使 forbiddenPackagePrefixes 为空，import static 禁用类成员也必须拦截");
+
+		// 反例 5：本地空壳 assertNothing()、条件吞断言 if (false) throw e 与方法引用空回调
+		String vacuousAndConditionalSwallow = """
+				package cn.game.games.net.game.gm.acceptance;
+				import org.junit.jupiter.api.Test;
+				public class VacuousTrickTest {
+				    private void assertNothing() {}
+				    private void emptyCallback() {}
+				    @Test
+				    public void testFakeAssertHelper() {
+				        assertNothing();
+				    }
+				    @Test
+				    public void testConditionalSwallow() {
+				        try {
+				            org.junit.jupiter.api.Assertions.fail("boom");
+				        } catch (AssertionError e) {
+				            if (false) {
+				                throw e;
+				            }
+				        }
+				    }
+				    @Test
+				    public void testEmptyMethodRefCallback() {
+				        ctx.executeContractCase("C1", "title", this::emptyCallback);
+				    }
+				}
+				""";
+		List<CleanRoomViolation> trickViolations = CleanRoomIsolationVerifier.verifySource(
+				"VacuousTrickTest.java", vacuousAndConditionalSwallow, fullPolicy);
+		Assertions.assertTrue(hasKind(trickViolations, CleanRoomViolationKind.VACUOUS_TEST_NO_ASSERTION),
+				"本地空方法 assertNothing() 与空方法引用 executeContractCase 必须拦截为 VACUOUS_TEST_NO_ASSERTION");
+		Assertions.assertTrue(hasKind(trickViolations, CleanRoomViolationKind.SWALLOWED_ASSERTION_ERROR),
+				"catch (AssertionError) 中仅在条件分支 throw 必须拦截为 SWALLOWED_ASSERTION_ERROR");
+
+		// 正例 6：同包测试显式从安全包导入 AssertHelper/ProtobufHelper 时绝不误报
+		String safeExplicitImport = """
+				package cn.game.games.net.game.module.shop;
+				import cn.game.games.net.game.gm.acceptance.AssertHelper;
+				import org.junit.jupiter.api.Assertions;
+				import org.junit.jupiter.api.Test;
+				public class SafeHelperImportTest {
+				    @Test
+				    public void testSafe() {
+				        AssertHelper helper = new AssertHelper();
+				        Assertions.assertNotNull(helper);
+				    }
+				}
+				""";
+		List<CleanRoomViolation> safeViolations = CleanRoomIsolationVerifier.verifySource(
+				"SafeHelperImportTest.java", safeExplicitImport, fullPolicy);
+		Assertions.assertTrue(safeViolations.isEmpty(),
+				"显式从安全包导入的 AssertHelper 不应被同包后缀启发式误杀，实际=" + safeViolations);
+	}
+
+	/**
+	 * 第一轮审查加固回归（引擎、算子过滤、看门狗定时中断与 JUnit 5 探针语义）：
+	 * 验证 NaN 配置拦截、failOnZeroMutants=false 可达、SampleQuotaGiftService#checkResetDaily 变异恢复、
+	 * sendProtocol(msg, 0) 与 DAO.execute SELECT 读查询跳过、PaymentReply#fail 变异、阻塞看门狗中断、
+	 * 重写方法去重、TestAbortedException 跳过、@AfterAll 失败透传、主断言+suppressed 超时不误判 TIMED_OUT 及 LinkageError 硬阻断。
+	 */
+	@Test
+	public void testAuditRound1MutationEngineWatchdogOperatorsAndProbeHardening() {
+		VerificationProbe okProbe = new VerificationProbe() {
+			@Override
+			public String getProbeName() {
+				return "OkProbe";
+			}
+
+			@Override
+			public ProbeExecutionResult execute() {
+				return ProbeExecutionResult.success(1);
+			}
+		};
+
+		// 1. MutationGateConfig 拒绝 NaN / Infinity
+		Assertions.assertThrows(IllegalArgumentException.class, () -> new MutationGateConfig(
+				List.of(SampleLoopCalculator.class), okProbe, Set.of(), Set.of(), Double.NaN, true, 500L, 0, true));
+		Assertions.assertThrows(IllegalArgumentException.class, () -> new MutationGateConfig(
+				List.of(SampleLoopCalculator.class), okProbe, Set.of(), Set.of(), Double.POSITIVE_INFINITY, true, 500L, 0, true));
+
+		// 2. failOnZeroMutants = false 时空目标类门禁可达通过
+		MutationGateConfig allowZeroCfg = new MutationGateConfig(
+				List.of(SampleLoopCalculator.EmptyNoOpTarget.class),
+				okProbe, Set.of(), Set.of(), 0.80, true, 500L, 0, false);
+		MutationGateReport zeroAllowedReport = InJvmMutationEngine.execute(allowZeroCfg);
+		Assertions.assertEquals(0, zeroAllowedReport.getTotalMutants());
+		Assertions.assertTrue(zeroAllowedReport.isGatePassed(), "failOnZeroMutants=false 且字节码无损恢复时应允许通过");
+
+		// 3. 修复 isFrameworkGuardOrLoggerOwner 前缀误伤后，SampleQuotaGiftService#buyGift 必须真实生成 checkResetDaily 的 CRITICAL 变异点
+		MutationGateConfig resetCheckCfg = new MutationGateConfig(
+				List.of(SampleQuotaGiftService.class),
+				JUnit5ProbeRunner.forTestClasses(List.of(StrongCleanRoomGiftFixture.class)),
+				Set.of("buyGift"),
+				Set.of(MutationOperator.GAME_PERSISTENCE_AND_RESET_REMOVAL),
+				1.00,
+				true,
+				2500L,
+				0,
+				true);
+		MutationGateReport resetReport = InJvmMutationEngine.execute(resetCheckCfg);
+		resetReport.assertGatePassed();
+		Assertions.assertEquals(1, resetReport.getTotalMutants(),
+				"SampleQuotaGiftService#buyGift 中的 module.checkResetDaily 必须生成 1 个 GAME_PERSISTENCE_AND_RESET_REMOVAL 变异点");
+
+		// 4. sendProtocol(msg, 0) 等价 0 码与 DAO.execute SELECT 读查询跳过；PaymentReply#fail 必须生成 CRITICAL 变异点
+		MutationGateConfig zeroErrCfg = new MutationGateConfig(
+				List.of(AuditRound1OperatorFixture.class),
+				okProbe,
+				Set.of("sendSuccessWithZero", "readDaoQuery"),
+				Set.of(MutationOperator.GAME_GUARD_FAIL_REMOVAL, MutationOperator.GAME_PERSISTENCE_AND_RESET_REMOVAL),
+				0.80,
+				true,
+				500L,
+				0,
+				false);
+		MutationGateReport zeroErrReport = InJvmMutationEngine.execute(zeroErrCfg);
+		Assertions.assertEquals(0, zeroErrReport.getTotalMutants(),
+				"sendProtocol(msg, 0) 与 DAO.execute(SELECT) 不得产生高危等价/只读误判变异点");
+
+		MutationGateConfig paymentFailCfg = new MutationGateConfig(
+				List.of(AuditRound1OperatorFixture.class),
+				okProbe,
+				Set.of("failAsyncPayment"),
+				Set.of(MutationOperator.GAME_GUARD_FAIL_REMOVAL),
+				0.80,
+				false,
+				500L,
+				0,
+				true);
+		MutationGateReport paymentFailReport = InJvmMutationEngine.execute(paymentFailCfg);
+		Assertions.assertEquals(1, paymentFailReport.getTotalMutants(),
+				"PaymentReply#fail 必须被 GAME_GUARD_FAIL_REMOVAL 识别并生成 1 个高危变异点");
+
+		// 5. 守护定时看门狗必须在阻塞 sleep 变异场景毫秒级中断并记为 TIMED_OUT，且不泄漏线程中断位
+		VerificationProbe blockingProbe = new VerificationProbe() {
+			@Override
+			public String getProbeName() {
+				return "BlockingWatchdogProbe";
+			}
+
+			@Override
+			public ProbeExecutionResult execute() {
+				try {
+					int v = AuditRound1BlockingFixture.returnOrBlock(false);
+					Assertions.assertEquals(1, v);
+					return ProbeExecutionResult.success(1);
+				} catch (Throwable t) {
+					return ProbeExecutionResult.failure(1, "returnOrBlock", t);
+				}
+			}
+		};
+		MutationGateConfig blockingCfg = new MutationGateConfig(
+				List.of(AuditRound1BlockingFixture.class),
+				blockingProbe,
+				Set.of("returnOrBlock"),
+				Set.of(MutationOperator.NEGATE_CONDITIONALS),
+				1.00,
+				true,
+				150L,
+				0,
+				true);
+		MutationGateReport blockingReport = InJvmMutationEngine.execute(blockingCfg);
+		blockingReport.assertGatePassed();
+		Assertions.assertEquals(1, blockingReport.getTimedOutCount(),
+				"变异导致进入 Thread.sleep(5000) 时必须被守护定时看门狗中断并记为 TIMED_OUT");
+		Assertions.assertFalse(Thread.currentThread().isInterrupted(), "disarm 后不得残留当前线程中断标志");
+
+		// 6. JUnit5ProbeRunner 继承重写方法去重、TestAbortedException 跳过与 @AfterAll 失败透传
+		OverrideChildFixture.INVOCATIONS.set(0);
+		VerificationProbe.ProbeExecutionResult overrideRes = JUnit5ProbeRunner
+				.forTestClasses(List.of(OverrideChildFixture.class)).execute();
+		Assertions.assertTrue(overrideRes.passed());
+		Assertions.assertEquals(1, OverrideChildFixture.INVOCATIONS.get(), "子类重写 @Test 方法只能执行 1 次，不得父子双跑");
+
+		VerificationProbe.ProbeExecutionResult abortedRes = JUnit5ProbeRunner
+				.forTestClasses(List.of(AbortedAssumptionFixture.class)).execute();
+		Assertions.assertTrue(abortedRes.passed(), "Assumptions.assumeTrue(false) 不得误判为失败杀死变异");
+		Assertions.assertEquals(0, abortedRes.executedCases(), "被中止的假设用例不得计入 executedCases");
+
+		VerificationProbe.ProbeExecutionResult afterAllFailRes = JUnit5ProbeRunner
+				.forTestClasses(List.of(FailingAfterAllFixture.class)).execute();
+		Assertions.assertFalse(afterAllFailRes.passed(), "@AfterAll 抛错在无主失败时不得被静默吞没");
+
+		// 7. 主异常为 AssertionError 且 suppressed 附着 MutationTimeoutError 时必须判 KILLED（而非 TIMED_OUT）
+		VerificationProbe suppressedTimeoutProbe = new VerificationProbe() {
+			private boolean firstRun = true;
+
+			@Override
+			public String getProbeName() {
+				return "SuppressedTimeoutProbe";
+			}
+
+			@Override
+			public ProbeExecutionResult execute() {
+				if (firstRun) {
+					firstRun = false;
+					return ProbeExecutionResult.success(1);
+				}
+				AssertionError primary = new AssertionError("real business assertion failure");
+				primary.addSuppressed(new MutationTimeoutError("teardown timeout"));
+				return ProbeExecutionResult.failure(1, "case1", primary);
+			}
+		};
+		MutationGateConfig suppressedCfg = new MutationGateConfig(
+				List.of(AuditRound1BlockingFixture.class),
+				suppressedTimeoutProbe,
+				Set.of("returnOrBlock"),
+				Set.of(MutationOperator.NEGATE_CONDITIONALS),
+				1.00,
+				true,
+				500L,
+				0,
+				true);
+		MutationGateReport suppressedReport = InJvmMutationEngine.execute(suppressedCfg);
+		Assertions.assertEquals(1, suppressedReport.getKilledCount(), "主异常为 AssertionError 时必须判为 KILLED");
+		Assertions.assertEquals(0, suppressedReport.getTimedOutCount(), "suppressed 中的 MutationTimeoutError 不得把 KILLED 降级为 TIMED_OUT");
+
+		// 8. LinkageError（如嵌套 suppressed 中的 NoSuchMethodError）必须触发 INVALID_MUTANT_BYTECODE 硬阻断
+		VerificationProbe linkageDefectProbe = new VerificationProbe() {
+			private boolean firstRun = true;
+
+			@Override
+			public String getProbeName() {
+				return "LinkageDefectProbe";
+			}
+
+			@Override
+			public ProbeExecutionResult execute() {
+				if (firstRun) {
+					firstRun = false;
+					return ProbeExecutionResult.success(1);
+				}
+				RuntimeException wrapper = new RuntimeException("outer");
+				RuntimeException inner = new RuntimeException("suppressed");
+				inner.initCause(new NoSuchMethodError("broken bytecode descriptor"));
+				wrapper.addSuppressed(inner);
+				return ProbeExecutionResult.failure(1, "caseLinkage", wrapper);
+			}
+		};
+		MutationGateConfig linkageCfg = new MutationGateConfig(
+				List.of(AuditRound1BlockingFixture.class),
+				linkageDefectProbe,
+				Set.of("returnOrBlock"),
+				Set.of(MutationOperator.NEGATE_CONDITIONALS),
+				1.00,
+				true,
+				500L,
+				0,
+				true);
+		IllegalStateException linkageEx = Assertions.assertThrows(IllegalStateException.class,
+				() -> InJvmMutationEngine.execute(linkageCfg));
+		Assertions.assertTrue(linkageEx.getMessage().contains("INVALID_MUTANT_BYTECODE"));
 	}
 
 	@SuppressWarnings("unchecked")
@@ -569,6 +933,93 @@ public class MutationGatePlatformTest {
 			}
 		}
 		return false;
+	}
+
+	/**
+	 * 第一轮审查算子过滤回归夹具（覆盖 0 错误码回包、DAO 只读 SELECT 与 PaymentReply#fail）。
+	 */
+	public static class AuditRound1OperatorFixture {
+
+		public static void sendSuccessWithZero(NetClient client, Object msg) {
+			client.sendProtocol(msg, 0);
+		}
+
+		public static void readDaoQuery(long id) {
+			DAO.execute(MailMapper.class, "selectByPrimaryKey", id);
+		}
+
+		public static void failAsyncPayment(PaymentReply reply, ItemSellRequest_0b000007 msg, Throwable err) {
+			reply.fail(msg, err, ErrorMsgEnum.unknown.getId());
+		}
+	}
+
+	/**
+	 * 阻塞看门狗定时中断回归夹具（故意在捕获 {@code InterruptedException} 后仍返回 {@code 1}，
+	 * 同时验证守护定时器 150ms 级打断 {@code Thread.sleep(5000)} 与引擎识别吞中断后的 {@code TIMED_OUT}）。
+	 */
+	public static class AuditRound1BlockingFixture {
+
+		public static int returnOrBlock(boolean shouldBlock) {
+			if (!shouldBlock) {
+				return 1;
+			}
+			try {
+				Thread.sleep(5000L);
+			} catch (InterruptedException e) {
+				Thread.currentThread().interrupt();
+			}
+			return 1;
+		}
+	}
+
+	/**
+	 * 继承方法重写去重父类夹具。
+	 */
+	public static class OverrideParentFixture {
+		static final AtomicInteger INVOCATIONS = new AtomicInteger();
+
+		@Test
+		public void testSingleOverride() {
+			INVOCATIONS.incrementAndGet();
+			Assertions.assertTrue(true);
+		}
+	}
+
+	/**
+	 * 继承方法重写去重子类夹具。
+	 */
+	public static class OverrideChildFixture extends OverrideParentFixture {
+		@Override
+		@Test
+		public void testSingleOverride() {
+			INVOCATIONS.incrementAndGet();
+			Assertions.assertTrue(true);
+		}
+	}
+
+	/**
+	 * TestAbortedException 跳过回归夹具。
+	 */
+	public static class AbortedAssumptionFixture {
+		@Test
+		public void testAborted() {
+			Assumptions.assumeTrue(false, "precondition not met");
+		}
+	}
+
+	/**
+	 * @AfterAll 失败透传回归夹具。
+	 */
+	public static class FailingAfterAllFixture {
+		@Test
+		public void testOk() {
+			Assertions.assertTrue(true);
+		}
+
+		@AfterAll
+		public static void badCleanup() {
+			throw new IllegalStateException("afterAll failure must not be swallowed");
+		}
 	}
 
 	/**
@@ -630,8 +1081,7 @@ public class MutationGatePlatformTest {
 	}
 
 	/**
-	 * 模拟典型的“弱假绿测试”内部夹具（加 {@code @Disabled} 避免外部 Surefire 独立将其当顶层套件误跑，专供 {@link JUnit5ProbeRunner} 调用验证？
-	 * 注意 {@link JUnit5ProbeRunner} 同样遵循 {@code @Disabled}，因此命名不以 {@code Test} 结尾即可免被 Surefire 顶层自动匹配）。
+	 * 模拟典型的“弱假绿测试”内部夹具（命名不以 {@code Test} 结尾，免被 Surefire 顶层自动匹配，专供 {@link JUnit5ProbeRunner} 校准）。
 	 */
 	public static class WeakFalseGreenGiftFixture {
 
@@ -671,10 +1121,13 @@ public class MutationGatePlatformTest {
 					mod.checkResetDaily(20261224);
 					SampleQuotaGiftService svc = new SampleQuotaGiftService();
 
-					// STM 反例 1：非法购买数量 0 与负数均必须返回 request_parameter_error
+					// STM 反例 1：非法购买数量 0 与负数 -1 均必须返回 request_parameter_error
 					LogicException zeroEx = Assertions.assertThrows(LogicException.class,
 							() -> svc.buyGift(player, mod, 20261225, 0, 50, 3, Asset.diamond.ID, Asset.gold.ID, 200));
 					Assertions.assertEquals(ErrorMsgEnum.request_parameter_error.getId(), zeroEx.getErrorCode());
+					LogicException negEx = Assertions.assertThrows(LogicException.class,
+							() -> svc.buyGift(player, mod, 20261225, -1, 50, 3, Asset.diamond.ID, Asset.gold.ID, 200));
+					Assertions.assertEquals(ErrorMsgEnum.request_parameter_error.getId(), negEx.getErrorCode());
 
 					// STM 正例 + INV 资产守恒（一次买 2 份区分乘法 50*2=100 与加法 50+2=52）
 					long diamondBefore = player.getCurrencyModule().getCount(Asset.diamond.ID);

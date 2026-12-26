@@ -2,6 +2,8 @@ package cn.game.games.core.guard.mutation;
 
 import java.lang.instrument.Instrumentation;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -24,9 +26,11 @@ import cn.game.games.core.guard.ModuleMailboxGuardInstaller;
  * <ul>
  *   <li>生产与压测模式（{@code PRODUCTION}/{@code PRESSURE}）首行物理硬阻断（{@code EX-01}）；</li>
  *   <li>先在未变异原版字节码上运行验证探针，基线未绿或零测试执行时立即 Fail-Closed 终止（{@code EX-02}）；</li>
+ *   <li>对变异算子产出的任何 {@link LinkageError} 或 {@link OutOfMemoryError} 执行 Fail-Closed 硬报错，绝不误记为假杀死；</li>
  *   <li>复用第一阶段 {@link ModuleMailboxGuardInstaller} 与 {@link DynamicGuardAgentBridge} 的共享 {@link Instrumentation} 句柄，
  *       实现与第一阶段运行时架构守卫（{@code ModuleFieldAccessTransformer} + {@code RequestInvariantAuditor}）同场协同反证；</li>
- *   <li>在最外层 {@code finally} 无条件卸载变异转换器并重转换全部目标类，100% 恢复原始生产字节码（{@code INV-05}）。</li>
+ *   <li>在最外层 {@code finally} 无条件卸载变异转换器并重转换全部目标类，100% 恢复原始生产字节码（{@code INV-05}）；
+ *       若异常路径下还原失败，将其作为 suppressed 异常附着透出。</li>
  * </ul>
  * </p>
  */
@@ -50,7 +54,8 @@ public final class InJvmMutationEngine {
 		if (config == null) {
 			throw new IllegalArgumentException("MutationGateConfig 不能为空");
 		}
-		RunMode runMode = ServerContext.getInstance().getRunMode();
+		ServerContext ctx = ServerContext.getInstance();
+		RunMode runMode = ctx != null ? ctx.getRunMode() : null;
 		if (runMode == RunMode.PRODUCTION || runMode == RunMode.PRESSURE) {
 			throw new IllegalStateException("严禁在生产或压测模式下运行内存字节码热变异引擎 runMode=" + runMode);
 		}
@@ -86,6 +91,7 @@ public final class InJvmMutationEngine {
 			MutationClassFileTransformer transformer = new MutationClassFileTransformer();
 			boolean transformerAdded = false;
 			boolean restoredCleanly = false;
+			Throwable primaryFailure = null;
 			List<MutantOutcome> outcomes = new ArrayList<>();
 
 			try {
@@ -105,7 +111,7 @@ public final class InJvmMutationEngine {
 								"枚举目标类字节码变异点失败: " + targetClass.getName(),
 								transformer.getLastTransformError());
 					}
-					List<MutationPoint> classPoints = selectMutantswithinBudget(
+					List<MutationPoint> classPoints = selectMutantsWithinBudget(
 							transformer.getDiscoveredPoints(),
 							config.maxMutantsPerClass());
 					for (MutationPoint mp : classPoints) {
@@ -141,30 +147,42 @@ public final class InJvmMutationEngine {
 					long mutantStart = System.nanoTime();
 					MutationExecutionWatchdog.arm(config.perMutantTimeoutMillis());
 					VerificationProbe.ProbeExecutionResult probeRes;
+					boolean watchdogTimedOut;
 					try {
 						probeRes = config.probe().execute();
 					} finally {
-						MutationExecutionWatchdog.disarm();
+						watchdogTimedOut = MutationExecutionWatchdog.disarm();
 					}
 					long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - mutantStart);
 
 					if (probeRes.passed()) {
-						outcomes.add(new MutantOutcome(
-								mp,
-								MutationStatus.SURVIVED,
-								"",
-								"全部 " + probeRes.executedCases() + " 个断言单元均未捕获该变异",
-								false,
-								elapsedMs));
+						if (watchdogTimedOut) {
+							outcomes.add(new MutantOutcome(
+									mp,
+									MutationStatus.TIMED_OUT,
+									config.probe().getProbeName(),
+									"MutationTimeoutError: 看门狗定时器在探针阻塞或吞异常返回前已触发超时中断",
+									false,
+									elapsedMs));
+						} else {
+							outcomes.add(new MutantOutcome(
+									mp,
+									MutationStatus.SURVIVED,
+									"",
+									"全部 " + probeRes.executedCases() + " 个断言单元均未捕获该变异",
+									false,
+									elapsedMs));
+						}
 					} else {
 						Throwable err = probeRes.failureThrowable();
-						LinkageError linkageDefect = findBytecodeLinkageDefect(err);
-						if (linkageDefect != null) {
+						Throwable infraDefect = findInvalidBytecodeOrJvmDefect(err);
+						if (infraDefect != null) {
 							throw new IllegalStateException(
-									"INVALID_MUTANT_BYTECODE: 变异算子产出了非法字节码或链接冲突（严禁计为假杀死） mutantId=" + mp.mutantId(),
-									linkageDefect);
+									"INVALID_MUTANT_BYTECODE: 变异算子产出了非法字节码、链接冲突或 JVM 内存耗尽（严禁计为假杀死） mutantId=" + mp.mutantId(),
+									infraDefect);
 						}
-						if (containsTimeoutInChain(err)) {
+						// 仅按主异常 cause 链判定 TIMED_OUT，避免 @Test 正常断言失败后 @AfterEach 超时附着 suppressed 将 KILLED 误降级为 TIMED_OUT
+						if (isPrimaryCauseTimeout(err, watchdogTimedOut)) {
 							outcomes.add(new MutantOutcome(
 									mp,
 									MutationStatus.TIMED_OUT,
@@ -185,9 +203,15 @@ public final class InJvmMutationEngine {
 					}
 				}
 			} catch (RuntimeException e) {
+				primaryFailure = e;
+				throw e;
+			} catch (Error e) {
+				primaryFailure = e;
 				throw e;
 			} catch (Exception e) {
-				throw new IllegalStateException("执行内存热变异过程发生异常", e);
+				RuntimeException wrapped = new IllegalStateException("执行内存热变异过程发生异常", e);
+				primaryFailure = wrapped;
+				throw wrapped;
 			} finally {
 				MutationExecutionWatchdog.disarm();
 				transformer.clearToIdle();
@@ -196,6 +220,9 @@ public final class InJvmMutationEngine {
 						inst.removeTransformer(transformer);
 					} catch (Throwable removeErr) {
 						log.error("移除变异字节码转换器失败", removeErr);
+						if (primaryFailure != null) {
+							primaryFailure.addSuppressed(removeErr);
+						}
 					}
 				}
 				boolean allRestored = true;
@@ -205,6 +232,9 @@ public final class InJvmMutationEngine {
 					} catch (Throwable restoreErr) {
 						allRestored = false;
 						log.error("变异测试收尾还原目标类原始字节码失败 class={}", targetClass.getName(), restoreErr);
+						if (primaryFailure != null) {
+							primaryFailure.addSuppressed(restoreErr);
+						}
 					}
 				}
 				restoredCleanly = allRestored;
@@ -224,7 +254,7 @@ public final class InJvmMutationEngine {
 	/**
 	 * 当设置单类采样预算上限时，优先 100% 保留全部高危游戏领域变异点（{@code CRITICAL}），再均匀选取标准变异点。
 	 */
-	private static List<MutationPoint> selectMutantswithinBudget(List<MutationPoint> all, int maxPerClass) {
+	private static List<MutationPoint> selectMutantsWithinBudget(List<MutationPoint> all, int maxPerClass) {
 		if (maxPerClass <= 0 || all.size() <= maxPerClass) {
 			return all;
 		}
@@ -237,7 +267,7 @@ public final class InJvmMutationEngine {
 				standard.add(p);
 			}
 		}
-		List<MutationPoint> selected = new ArrayList<>( critical );
+		List<MutationPoint> selected = new ArrayList<>(critical);
 		int remaining = maxPerClass - selected.size();
 		if (remaining > 0 && !standard.isEmpty()) {
 			if (standard.size() <= remaining) {
@@ -268,31 +298,45 @@ public final class InJvmMutationEngine {
 				"未能获取支持 retransformClasses 的 JVM Instrumentation，请确认测试启动参数包含 -XX:+EnableDynamicAgentLoading -Djdk.attach.allowAttachSelf=true");
 	}
 
-	private static LinkageError findBytecodeLinkageDefect(Throwable t) {
-		Set<Throwable> visited = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
-		for (Throwable cur = t; cur != null && visited.add(cur); cur = cur.getCause()) {
-			if (cur instanceof VerifyError || cur instanceof ClassFormatError || cur instanceof IncompatibleClassChangeError) {
-				return (LinkageError) cur;
-			}
-			for (Throwable sup : cur.getSuppressed()) {
-				if (sup instanceof VerifyError || sup instanceof ClassFormatError || sup instanceof IncompatibleClassChangeError) {
-					return (LinkageError) sup;
-				}
+	/**
+	 * 全图 DFS 递归扫描 {@code cause} 与嵌套 {@code suppressed} 异常链，捕获任意 {@link LinkageError} 或 {@link OutOfMemoryError}。
+	 * 注意 {@link StackOverflowError} 可能是无限递归变异的合法触发结果，不归类为非法字节码错误。
+	 */
+	private static Throwable findInvalidBytecodeOrJvmDefect(Throwable root) {
+		return dfsFind(root, Collections.newSetFromMap(new IdentityHashMap<>()));
+	}
+
+	private static Throwable dfsFind(Throwable cur, Set<Throwable> visited) {
+		if (cur == null || !visited.add(cur)) {
+			return null;
+		}
+		if (cur instanceof LinkageError || cur instanceof OutOfMemoryError) {
+			return cur;
+		}
+		Throwable fromCause = dfsFind(cur.getCause(), visited);
+		if (fromCause != null) {
+			return fromCause;
+		}
+		for (Throwable sup : cur.getSuppressed()) {
+			Throwable fromSup = dfsFind(sup, visited);
+			if (fromSup != null) {
+				return fromSup;
 			}
 		}
 		return null;
 	}
 
-	private static boolean containsTimeoutInChain(Throwable t) {
-		Set<Throwable> visited = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
-		for (Throwable cur = t; cur != null && visited.add(cur); cur = cur.getCause()) {
+	/**
+	 * 仅检查主异常 {@code cause} 链是否因看门狗超时或看门狗中断失败，避免将主断言失败后 teardown 超时误判为 {@code TIMED_OUT}。
+	 */
+	private static boolean isPrimaryCauseTimeout(Throwable root, boolean watchdogTimedOut) {
+		Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+		for (Throwable cur = root; cur != null && visited.add(cur); cur = cur.getCause()) {
 			if (cur instanceof MutationTimeoutError) {
 				return true;
 			}
-			for (Throwable sup : cur.getSuppressed()) {
-				if (sup instanceof MutationTimeoutError) {
-					return true;
-				}
+			if (watchdogTimedOut && cur instanceof InterruptedException) {
+				return true;
 			}
 		}
 		return false;

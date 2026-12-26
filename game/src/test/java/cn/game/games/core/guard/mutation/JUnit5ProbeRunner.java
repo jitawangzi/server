@@ -1,12 +1,18 @@
 package cn.game.games.core.guard.mutation;
 
+import java.lang.annotation.Annotation;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.Comparator;
+import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import org.junit.jupiter.api.AfterAll;
@@ -23,10 +29,31 @@ import cn.game.games.net.game.gm.acceptance.ModuleAcceptanceReport;
 
 /**
  * 零外部 Launcher 依赖的轻量级 JUnit 5 与模块双轨验收探针构建器。
- * 支持标准 JUnit 5 生命周期（{@code @BeforeAll}/{@code @BeforeEach}/{@code @Test}/{@code @AfterEach}/{@code @AfterAll}）、
- * 首败快速短路（一旦某条测试杀死变异立即停止后续测试，极大缩短全类变异总耗时）以及 {@link ModuleAcceptanceEngine} 契约模式桥接。
+ * <p>
+ * 行为契约：
+ * <ul>
+ *   <li>支持标准无参 {@code @Test} 及完整生命周期（{@code @BeforeAll}/{@code @BeforeEach}/{@code @AfterEach}/{@code @AfterAll}）；</li>
+ *   <li>按方法签名去重继承重写方法（保留最派生实现），避免父子类同名方法双跑；</li>
+ *   <li>遇到 {@code @ParameterizedTest}/{@code @RepeatedTest}/{@code @TestFactory}/{@code @Nested} 或带参 {@code @Test} 时快速失败报错，绝不静默丢弃用例；</li>
+ *   <li>识别 {@code org.opentest4j.TestAbortedException} 记为跳过而非杀死变异；{@code @AfterAll} 抛出异常时在无主失败场景下显式返回失败，不静默吞没。</li>
+ * </ul>
+ * </p>
  */
 public final class JUnit5ProbeRunner {
+
+	/** 当前轻量执行器不支持的高级 JUnit 5 注解类名集合（遇到即快速失败，防止静默漏跑） */
+	private static final Set<String> UNSUPPORTED_JUNIT_ANNOTATIONS = Set.of(
+			"org.junit.jupiter.params.ParameterizedTest",
+			"org.junit.jupiter.api.RepeatedTest",
+			"org.junit.jupiter.api.TestFactory",
+			"org.junit.jupiter.api.TestTemplate",
+			"org.junit.jupiter.api.Nested");
+
+	/** JUnit / OpenTest4J 假设跳过异常类名（不得计为变异被杀死） */
+	private static final Set<String> ABORTED_EXCEPTION_NAMES = Set.of(
+			"org.opentest4j.TestAbortedException",
+			"org.opentest4j.TestSkippedException",
+			"org.junit.AssumptionViolatedException");
 
 	private JUnit5ProbeRunner() {
 	}
@@ -94,6 +121,7 @@ public final class JUnit5ProbeRunner {
 
 	/**
 	 * 基于本服进程内双轨验收引擎（{@link ModuleAcceptanceEngine}）创建模块契约探针。
+	 * 直接透传真实执行用例数 {@code report.getTotalCases()}，防止 0 用例套件绕过 {@code ZERO_TESTS_EXECUTED} 门禁。
 	 *
 	 * @param moduleId 模块十六进制协议号（如 {@code 0x15} 商店、{@code 0x0b} 道具）
 	 * @param runMode 验收轨道模式（默认推荐 {@link AcceptanceRunMode#CONTRACT} 或 {@link AcceptanceRunMode#ALL}）
@@ -117,7 +145,7 @@ public final class JUnit5ProbeRunner {
 				try {
 					ModuleAcceptanceReport report = ModuleAcceptanceEngine.getInstance()
 							.runSuite(moduleId, effectiveMode, "", Math.max(1, maxMatrixRows), false);
-					int ran = Math.max(1, report.getTotalCases());
+					int ran = report.getTotalCases();
 					if (!report.isSuccess() || report.getFailedCases() > 0) {
 						String failDetail = probeName + " failedCases=" + report.getFailedCases();
 						return ProbeExecutionResult.failure(
@@ -127,7 +155,7 @@ public final class JUnit5ProbeRunner {
 					}
 					return ProbeExecutionResult.success(ran);
 				} catch (Throwable t) {
-					return ProbeExecutionResult.failure(1, probeName, unwrapInvocationException(t));
+					return ProbeExecutionResult.failure(0, probeName, unwrapInvocationException(t));
 				}
 			}
 		};
@@ -170,6 +198,8 @@ public final class JUnit5ProbeRunner {
 	}
 
 	private static VerificationProbe.ProbeExecutionResult runSingleTestClass(Class<?> testClass, Set<String> methodFilter) {
+		rejectUnsupportedJUnitConstructs(testClass);
+
 		boolean perClassLifecycle = isPerClassLifecycle(testClass);
 		List<Method> beforeAllMethods = collectAnnotatedMethods(testClass, BeforeAll.class, true);
 		List<Method> beforeEachMethods = collectAnnotatedMethods(testClass, BeforeEach.class, true);
@@ -183,6 +213,10 @@ public final class JUnit5ProbeRunner {
 
 		Object sharedInstance = null;
 		int executed = 0;
+		Throwable primaryFailure = null;
+		String primaryFailLabel = null;
+		boolean beforeAllCompleted = false;
+
 		try {
 			if (perClassLifecycle) {
 				sharedInstance = instantiateTestClass(testClass);
@@ -190,19 +224,30 @@ public final class JUnit5ProbeRunner {
 			for (Method m : beforeAllMethods) {
 				invokeLifecycleOrTestMethod(m, Modifier.isStatic(m.getModifiers()) ? null : sharedInstance);
 			}
+			beforeAllCompleted = true;
 
 			for (Method testMethod : testMethods) {
 				String caseLabel = testClass.getSimpleName() + "#" + testMethod.getName();
 				Object instance = perClassLifecycle ? sharedInstance : instantiateTestClass(testClass);
-				executed++;
 				Throwable testFailure = null;
+				boolean testInvoked = false;
 				try {
 					for (Method bm : beforeEachMethods) {
 						invokeLifecycleOrTestMethod(bm, instance);
 					}
+					testInvoked = true;
+					executed++;
 					invokeLifecycleOrTestMethod(testMethod, instance);
 				} catch (Throwable t) {
-					testFailure = unwrapInvocationException(t);
+					Throwable unwrapped = unwrapInvocationException(t);
+					if (isTestAbortedException(unwrapped)) {
+						// Assumptions.assumeTrue(false) 触发的中止属于跳过，既不计入已执行用例数也不得算作杀死变异
+						if (testInvoked) {
+							executed--;
+						}
+					} else {
+						testFailure = unwrapped;
+					}
 				} finally {
 					for (Method am : afterEachMethods) {
 						try {
@@ -218,25 +263,82 @@ public final class JUnit5ProbeRunner {
 					}
 				}
 				if (testFailure != null) {
-					return VerificationProbe.ProbeExecutionResult.failure(executed, caseLabel, testFailure);
+					primaryFailure = testFailure;
+					primaryFailLabel = caseLabel;
+					break;
 				}
 			}
-			return VerificationProbe.ProbeExecutionResult.success(executed);
 		} catch (Throwable lifecycleErr) {
-			Throwable unwrapped = unwrapInvocationException(lifecycleErr);
-			return VerificationProbe.ProbeExecutionResult.failure(
-					Math.max(1, executed),
-					testClass.getSimpleName() + "#<lifecycle>",
-					unwrapped);
+			primaryFailure = unwrapInvocationException(lifecycleErr);
+			primaryFailLabel = testClass.getSimpleName() + "#<lifecycle>";
 		} finally {
-			for (Method aam : afterAllMethods) {
-				try {
-					invokeLifecycleOrTestMethod(aam, Modifier.isStatic(aam.getModifiers()) ? null : sharedInstance);
-				} catch (Throwable ignoredAfterAll) {
-					// AfterAll 清理异常在首败短路返回时不再覆盖主断言结论
+			if (beforeAllCompleted) {
+				for (Method aam : afterAllMethods) {
+					try {
+						invokeLifecycleOrTestMethod(aam, Modifier.isStatic(aam.getModifiers()) ? null : sharedInstance);
+					} catch (Throwable afterAllErr) {
+						Throwable unwrapped = unwrapInvocationException(afterAllErr);
+						if (primaryFailure == null) {
+							primaryFailure = unwrapped;
+							primaryFailLabel = testClass.getSimpleName() + "#@AfterAll";
+						} else {
+							primaryFailure.addSuppressed(unwrapped);
+						}
+					}
 				}
 			}
 		}
+
+		if (primaryFailure != null) {
+			return VerificationProbe.ProbeExecutionResult.failure(executed, primaryFailLabel, primaryFailure);
+		}
+		return VerificationProbe.ProbeExecutionResult.success(executed);
+	}
+
+	/**
+	 * 对当前轻量执行器未覆盖的高级 JUnit 5 语法（参数化、重复测试、动态工厂、嵌套类与带参 @Test）快速报错，防止静默丢弃用例。
+	 */
+	private static void rejectUnsupportedJUnitConstructs(Class<?> testClass) {
+		for (Class<?> nested : testClass.getDeclaredClasses()) {
+			for (Annotation ann : nested.getAnnotations()) {
+				if (UNSUPPORTED_JUNIT_ANNOTATIONS.contains(ann.annotationType().getName())) {
+					throw new UnsupportedOperationException(
+							"UNSUPPORTED_JUNIT5_CONSTRUCT: JUnit5ProbeRunner 暂不支持 @Nested 嵌套测试类 "
+									+ nested.getName() + "，请拆分为独立顶层无参 @Test 测试类");
+				}
+			}
+		}
+		for (Class<?> c = testClass; c != null && c != Object.class; c = c.getSuperclass()) {
+			for (Method m : c.getDeclaredMethods()) {
+				if (m.isAnnotationPresent(Disabled.class)) {
+					continue;
+				}
+				for (Annotation ann : m.getAnnotations()) {
+					String annName = ann.annotationType().getName();
+					if (UNSUPPORTED_JUNIT_ANNOTATIONS.contains(annName)) {
+						throw new UnsupportedOperationException(
+								"UNSUPPORTED_JUNIT5_CONSTRUCT: JUnit5ProbeRunner 暂不支持 @"
+										+ ann.annotationType().getSimpleName() + " 方法 "
+										+ c.getSimpleName() + "#" + m.getName() + "，请改写为无参 @Test 方法");
+					}
+				}
+				if (m.isAnnotationPresent(Test.class) && m.getParameterCount() > 0) {
+					throw new UnsupportedOperationException(
+							"UNSUPPORTED_JUNIT5_CONSTRUCT: JUnit5ProbeRunner 暂不支持带参数注入的 @Test 方法 "
+									+ c.getSimpleName() + "#" + m.getName());
+				}
+			}
+		}
+	}
+
+	private static boolean isTestAbortedException(Throwable t) {
+		Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+		for (Throwable cur = t; cur != null && visited.add(cur); cur = cur.getCause()) {
+			if (ABORTED_EXCEPTION_NAMES.contains(cur.getClass().getName())) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	private static boolean isPerClassLifecycle(Class<?> testClass) {
@@ -256,7 +358,7 @@ public final class JUnit5ProbeRunner {
 	}
 
 	private static List<Method> collectTestMethods(Class<?> testClass, Set<String> methodFilter) {
-		List<Method> hierarchy = collectAllDeclaredMethodsTopDown(testClass);
+		List<Method> hierarchy = collectDeduplicatedDeclaredMethodsTopDown(testClass);
 		List<Method> result = new ArrayList<>();
 		for (Method m : hierarchy) {
 			if (!m.isAnnotationPresent(Test.class) || m.isAnnotationPresent(Disabled.class)) {
@@ -276,11 +378,11 @@ public final class JUnit5ProbeRunner {
 
 	private static List<Method> collectAnnotatedMethods(
 			Class<?> testClass,
-			Class<? extends java.lang.annotation.Annotation> annotationType,
+			Class<? extends Annotation> annotationType,
 			boolean parentFirst) {
-		List<Method> hierarchy = collectAllDeclaredMethodsTopDown(testClass);
+		List<Method> hierarchy = collectDeduplicatedDeclaredMethodsTopDown(testClass);
 		if (!parentFirst) {
-			java.util.Collections.reverse(hierarchy);
+			Collections.reverse(hierarchy);
 		}
 		List<Method> result = new ArrayList<>();
 		for (Method m : hierarchy) {
@@ -291,20 +393,34 @@ public final class JUnit5ProbeRunner {
 		return result;
 	}
 
-	private static List<Method> collectAllDeclaredMethodsTopDown(Class<?> leaf) {
+	/**
+	 * 自顶向下收集类继承链声明方法，并按非 private 方法签名 {@code (name, parameterTypes)} 去重保留最派生重写实现，
+	 * 彻底避免子类重写 {@code @Test}/{@code @BeforeEach}/{@code @AfterEach} 后父子重复执行。
+	 */
+	private static List<Method> collectDeduplicatedDeclaredMethodsTopDown(Class<?> leaf) {
 		List<Class<?>> classes = new ArrayList<>();
 		for (Class<?> c = leaf; c != null && c != Object.class; c = c.getSuperclass()) {
 			classes.add(c);
 		}
-		java.util.Collections.reverse(classes);
-		List<Method> all = new ArrayList<>();
+		Collections.reverse(classes);
+
+		Map<String, Method> dedup = new LinkedHashMap<>();
 		for (Class<?> c : classes) {
 			Method[] declared = c.getDeclaredMethods();
 			List<Method> sorted = new ArrayList<>(List.of(declared));
 			sorted.sort(Comparator.comparing(Method::getName));
-			all.addAll(sorted);
+			for (Method m : sorted) {
+				if (m.isBridge() || m.isSynthetic()) {
+					continue;
+				}
+				String sig = m.getName() + Arrays.toString(m.getParameterTypes());
+				String key = Modifier.isPrivate(m.getModifiers())
+						? (c.getName() + "#" + sig)
+						: sig;
+				dedup.put(key, m);
+			}
 		}
-		return all;
+		return new ArrayList<>(dedup.values());
 	}
 
 	private static Throwable unwrapInvocationException(Throwable t) {

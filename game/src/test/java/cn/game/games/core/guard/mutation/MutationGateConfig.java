@@ -37,8 +37,8 @@ public record MutationGateConfig(
 		if (probe == null) {
 			throw new IllegalArgumentException("VerificationProbe 不能为空");
 		}
-		if (minMutationScore <= 0.0 || minMutationScore > 1.0) {
-			throw new IllegalArgumentException("minMutationScore 必须位于 (0.0, 1.0] 区间: " + minMutationScore);
+		if (!Double.isFinite(minMutationScore) || minMutationScore <= 0.0 || minMutationScore > 1.0) {
+			throw new IllegalArgumentException("minMutationScore 必须为位于 (0.0, 1.0] 区间的有限数值: " + minMutationScore);
 		}
 		targetClasses = List.copyOf(targetClasses);
 		allowedTargetMethods = allowedTargetMethods == null ? Set.of() : Set.copyOf(allowedTargetMethods);

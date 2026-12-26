@@ -75,6 +75,9 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 	private static final ClassDesc BOOLEAN_BOX_DESC = ClassDesc.of("java.lang.Boolean");
 	/** Vert.x Future 描述符 */
 	private static final ClassDesc VERTX_FUTURE_DESC = ClassDesc.of("io.vertx.core.Future");
+	/** PaymentReply 异步支付应答类描述符 */
+	private static final ClassDesc PAYMENT_REPLY_DESC =
+			ClassDesc.of("cn.game.games.net.game.module.recharge.PaymentReply");
 	/** Collections.emptyList/emptyMap/emptySet 描述符 */
 	private static final MethodTypeDesc MTD_EMPTY_LIST = MethodTypeDesc.ofDescriptor("()Ljava/util/List;");
 	private static final MethodTypeDesc MTD_EMPTY_MAP = MethodTypeDesc.ofDescriptor("()Ljava/util/Map;");
@@ -82,6 +85,9 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 	/** Future.succeededFuture(Object) 描述符 */
 	private static final MethodTypeDesc MTD_SUCCEEDED_FUTURE =
 			MethodTypeDesc.ofDescriptor("(Ljava/lang/Object;)Lio/vertx/core/Future;");
+	/** PaymentReply.send(Message) 描述符 */
+	private static final MethodTypeDesc MTD_PAYMENT_REPLY_SEND =
+			MethodTypeDesc.ofDescriptor("(Lcom/google/protobuf/Message;)V");
 
 	/** 转换器运行模式 */
 	private enum Mode {
@@ -94,6 +100,8 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 	private volatile Mode mode = Mode.IDLE;
 	/** 当前发现阶段锁定的目标类内部名 */
 	private volatile String discoverInternalName;
+	/** 防止同一次发现窗口因重转换回调重复枚举同一类变异点 */
+	private final AtomicBoolean discoveredInCurrentWindow = new AtomicBoolean(false);
 	/** 当前目标类所属类加载器 */
 	private volatile ClassLoader targetClassLoader;
 	/** 当前目标类是否为 BasePlayerModule 子类 */
@@ -123,6 +131,7 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 			Set<String> methodFilter,
 			Set<MutationOperator> operators) {
 		this.discoveredPoints.clear();
+		this.discoveredInCurrentWindow.set(false);
 		this.activeMutant = null;
 		this.activeMutantApplied.set(false);
 		this.lastTransformError = null;
@@ -173,6 +182,7 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 		this.mode = Mode.IDLE;
 		this.activeMutant = null;
 		this.discoverInternalName = null;
+		this.discoveredInCurrentWindow.set(false);
 		this.activeMutantApplied.set(false);
 	}
 
@@ -213,7 +223,9 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 				if (!className.equals(this.discoverInternalName)) {
 					return null;
 				}
-				discoverInClass(className, classfileBuffer);
+				if (discoveredInCurrentWindow.compareAndSet(false, true)) {
+					discoverInClass(className, classfileBuffer);
+				}
 				return null;
 			}
 			MutationPoint mutant = this.activeMutant;
@@ -340,6 +352,24 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 			} else if (elem instanceof BranchInstruction bi) {
 				if (seenLabels.contains(bi.target())) {
 					backwardHeaders.add(bi.target());
+				}
+			} else if (elem instanceof java.lang.classfile.instruction.TableSwitchInstruction tsi) {
+				if (seenLabels.contains(tsi.defaultTarget())) {
+					backwardHeaders.add(tsi.defaultTarget());
+				}
+				for (java.lang.classfile.instruction.SwitchCase sc : tsi.cases()) {
+					if (seenLabels.contains(sc.target())) {
+						backwardHeaders.add(sc.target());
+					}
+				}
+			} else if (elem instanceof java.lang.classfile.instruction.LookupSwitchInstruction lsi) {
+				if (seenLabels.contains(lsi.defaultTarget())) {
+					backwardHeaders.add(lsi.defaultTarget());
+				}
+				for (java.lang.classfile.instruction.SwitchCase sc : lsi.cases()) {
+					if (seenLabels.contains(sc.target())) {
+						backwardHeaders.add(sc.target());
+					}
 				}
 			} else if (elem instanceof DiscontinuedInstruction.JsrInstruction) {
 				// 现代 JDK 25 类文件不使用 JSR，忽略即可
@@ -497,10 +527,22 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 						"ELIDE_PLAYER_FAIL_GUARD",
 						builder -> emitElidedInvocation(builder, inv, false)));
 			}
-			if (isClientErrorProtocolSend(classInternalName, owner, name, desc)) {
+			if (isPaymentReplyFailCall(classInternalName, owner, name, desc)) {
 				return List.of(new CandidateMutation(
 						MutationOperator.GAME_GUARD_FAIL_REMOVAL,
-						"INVOKE " + extractSimpleName(owner) + ".sendProtocol(msg,errorCode)",
+						"INVOKE PaymentReply.fail(response,failure,fallback)",
+						"NEUTRALIZE_PAYMENT_REPLY_FAIL_TO_SUCCESS_SEND",
+						builder -> {
+							builder.pop();
+							builder.pop();
+							builder.invokevirtual(PAYMENT_REPLY_DESC, "send", MTD_PAYMENT_REPLY_SEND);
+						}));
+			}
+			if (isClientErrorProtocolSend(classInternalName, owner, name, desc)
+					&& !isPrecedingIntConstantZero(elements, index)) {
+				return List.of(new CandidateMutation(
+						MutationOperator.GAME_GUARD_FAIL_REMOVAL,
+						"INVOKE " + extractSimpleName(owner) + "." + name + "(msg,errorCode)",
 						"NEUTRALIZE_SEND_PROTOCOL_ERROR_CODE_TO_ZERO",
 						builder -> {
 							builder.pop();
@@ -508,7 +550,7 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 							builder.with(inv);
 						}));
 			}
-			if (isPersistenceOrCycleResetCall(owner, name, desc)) {
+			if (isPersistenceOrCycleResetCall(elements, index, owner, name, desc)) {
 				return List.of(new CandidateMutation(
 						MutationOperator.GAME_PERSISTENCE_AND_RESET_REMOVAL,
 						"INVOKE " + extractSimpleName(owner) + "." + name + desc,
@@ -613,6 +655,11 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 	}
 
 	private static boolean isFrameworkGuardOrLoggerOwner(String owner) {
+		// 显式排除测试域 mutation/cleanroom 自身样本夹具（如 SampleQuotaGiftModule），避免前缀误伤周期重置变异点
+		if (owner.startsWith("cn/game/games/core/guard/mutation/")
+				|| owner.startsWith("cn/game/games/core/guard/cleanroom/")) {
+			return false;
+		}
 		return owner.startsWith("cn/game/core/guard/")
 				|| owner.startsWith("cn/game/games/core/guard/")
 				|| owner.startsWith("org/slf4j/")
@@ -708,27 +755,77 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 				&& desc.contains("ErrorMsgEnum");
 	}
 
+	private static boolean isPaymentReplyFailCall(String callerClass, String owner, String name, String desc) {
+		return !"cn/game/games/net/game/module/recharge/PaymentReply".equals(callerClass)
+				&& "cn/game/games/net/game/module/recharge/PaymentReply".equals(owner)
+				&& "fail".equals(name)
+				&& "(Lcom/google/protobuf/Message;Ljava/lang/Throwable;I)V".equals(desc);
+	}
+
 	private static boolean isClientErrorProtocolSend(String callerClass, String owner, String name, String desc) {
 		if ("cn/game/core/net/client/NetClient".equals(callerClass)
-				|| "cn/game/games/net/client/GameClient".equals(callerClass)) {
+				|| "cn/game/core/net/client/AbstractNetClient".equals(callerClass)
+				|| "cn/game/games/net/client/GameClient".equals(callerClass)
+				|| "cn/game/games/net/client/GameGateClient".equals(callerClass)
+				|| "cn/game/games/net/client/GateClient".equals(callerClass)
+				|| "cn/game/games/net/game/module/recharge/PaymentReply".equals(callerClass)) {
 			return false;
 		}
-		return ("cn/game/core/net/client/NetClient".equals(owner) || "cn/game/games/net/client/GameClient".equals(owner))
+		if ("cn/game/games/net/game/module/recharge/PaymentReply".equals(owner)
+				&& "send".equals(name)
+				&& "(Lcom/google/protobuf/Message;I)V".equals(desc)) {
+			return true;
+		}
+		return ("cn/game/core/net/client/NetClient".equals(owner)
+				|| "cn/game/core/net/client/AbstractNetClient".equals(owner)
+				|| "cn/game/games/net/client/GameClient".equals(owner)
+				|| "cn/game/games/net/client/GameGateClient".equals(owner)
+				|| "cn/game/games/net/client/GateClient".equals(owner))
 				&& "sendProtocol".equals(name)
 				&& "(Ljava/lang/Object;I)V".equals(desc);
 	}
 
-	private static boolean isPersistenceOrCycleResetCall(String owner, String name, String desc) {
+	/**
+	 * 检查紧邻方法调用前的整型压栈指令是否为字面量 {@code 0}（{@code ICONST_0}/{@code BIPUSH 0}/{@code SIPUSH 0}/{@code LDC 0}），
+	 * 避免对本就传错误码 {@code 0} 的成功回包生成不可击杀的等价 {@code CRITICAL} 变异体。
+	 */
+	private static boolean isPrecedingIntConstantZero(List<CodeElement> elements, int invokeIdx) {
+		for (int k = invokeIdx - 1; k >= 0; k--) {
+			CodeElement prev = elements.get(k);
+			if (!(prev instanceof java.lang.classfile.Instruction)) {
+				continue;
+			}
+			if (prev instanceof java.lang.classfile.instruction.ConstantInstruction ci) {
+				return Integer.valueOf(0).equals(ci.constantValue());
+			}
+			return false;
+		}
+		return false;
+	}
+
+	private static boolean isPersistenceOrCycleResetCall(
+			List<CodeElement> elements,
+			int invokeIdx,
+			String owner,
+			String name,
+			String desc) {
 		if ("cn/game/games/util/DAO".equals(owner)) {
-			return "insert".equals(name)
+			if ("insert".equals(name)
 					|| "insertOrUpdate".equals(name)
 					|| "update".equals(name)
 					|| "delete".equals(name)
 					|| "insertBatch".equals(name)
 					|| "deleteBatch".equals(name)
-					|| "execute".equals(name)
-					|| "executeSync".equals(name)
-					|| "executeDbTaskList".equals(name);
+					|| "executeDbTaskList".equals(name)) {
+				return true;
+			}
+			if ("execute".equals(name) || "executeSync".equals(name)) {
+				if (desc.startsWith("(Ljava/lang/Class;Ljava/lang/String;")) {
+					return !isDaoExecuteReadQuery(elements, invokeIdx);
+				}
+				return true;
+			}
+			return false;
 		}
 		String lower = name.toLowerCase(Locale.ROOT);
 		boolean isCycleResetName = lower.startsWith("resetday")
@@ -745,6 +842,71 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 		}
 		String retDesc = MethodTypeDesc.ofDescriptor(desc).returnType().descriptorString();
 		return "V".equals(retDesc) || "Z".equals(retDesc);
+	}
+
+	/**
+	 * 识别 {@code DAO.execute(Class, String, Object...)} / {@code DAO.executeSync(Class, String, Object...)}
+	 * 中的只读查询（{@code select*}/{@code count*}/{@code find*}/{@code query*}/{@code get*}/{@code list*}/{@code load*}/{@code exist*}），
+	 * 避免把读库误标为 {@code CRITICAL} 写持久化变异点。
+	 */
+	private static boolean isDaoExecuteReadQuery(List<CodeElement> elements, int invokeIdx) {
+		// 先定位变长参数数组构造指令 ANEWARRAY java/lang/Object，再向前越过数组长度整型压栈指令读取第 2 参方法名
+		int varargsArrayIdx = -1;
+		int inspected = 0;
+		for (int k = invokeIdx - 1; k >= 0 && inspected < 40; k--) {
+			CodeElement elem = elements.get(k);
+			if (!(elem instanceof java.lang.classfile.Instruction)) {
+				continue;
+			}
+			inspected++;
+			if (elem instanceof BranchInstruction) {
+				break;
+			}
+			if (elem instanceof java.lang.classfile.instruction.NewReferenceArrayInstruction nra
+					&& "java/lang/Object".equals(nra.componentType().asInternalName())) {
+				varargsArrayIdx = k;
+				break;
+			}
+		}
+		if (varargsArrayIdx < 0) {
+			return false;
+		}
+		boolean skippedArrayLen = false;
+		for (int k = varargsArrayIdx - 1; k >= 0; k--) {
+			CodeElement elem = elements.get(k);
+			if (!(elem instanceof java.lang.classfile.Instruction)) {
+				continue;
+			}
+			if (!skippedArrayLen) {
+				if (elem instanceof java.lang.classfile.instruction.ConstantInstruction) {
+					skippedArrayLen = true;
+					continue;
+				}
+				return false;
+			}
+			String daoMethodName = null;
+			if (elem instanceof java.lang.classfile.instruction.ConstantInstruction ci
+					&& ci.constantValue() instanceof String s) {
+				daoMethodName = s;
+			} else if (elem instanceof FieldInstruction fi
+					&& fi.opcode() == Opcode.GETSTATIC
+					&& fi.owner().asInternalName().endsWith("MapperConstant")) {
+				daoMethodName = fi.name().stringValue();
+			}
+			if (daoMethodName == null || daoMethodName.isEmpty()) {
+				return false;
+			}
+			String lower = daoMethodName.toLowerCase(Locale.ROOT);
+			return lower.startsWith("select")
+					|| lower.startsWith("count")
+					|| lower.startsWith("find")
+					|| lower.startsWith("query")
+					|| lower.startsWith("get")
+					|| lower.startsWith("list")
+					|| lower.startsWith("load")
+					|| lower.startsWith("exist");
+		}
+		return false;
 	}
 
 	/**

@@ -94,7 +94,8 @@ public final class MutationGateReport {
 		this.bytecodeRestoredCleanly = bytecodeRestoredCleanly;
 
 		boolean nonZeroCheck = !config.failOnZeroMutants() || this.totalMutants > 0;
-		boolean scoreOk = this.mutationScore + 1e-9 >= this.minMutationScore;
+		boolean scoreOk = (this.totalMutants == 0 && !config.failOnZeroMutants())
+				|| (this.mutationScore + 1e-9 >= this.minMutationScore);
 		boolean criticalOk = !this.enforceZeroCriticalSurvivors || this.criticalSurvivors.isEmpty();
 		this.gatePassed = bytecodeRestoredCleanly && nonZeroCheck && scoreOk && criticalOk;
 	}

@@ -31,30 +31,31 @@ import cn.game.protocol.generated.helper.ManagerHelper;
 
 /**
  * 动态参数驱动的靶向业务模块变异门禁与净室 AST 联合检验入口。
+ * <p>
+ * 刻意不以 {@code *Test} 结尾，避免常规 {@code mvn test -DskipTests=false} 无参全量扫描时因缺少目标参数而误报失败；
  * 由 {@code .ai-workspace/scripts/run-mutation-gate.ps1 -Feature <Feature>} 或 {@code -TargetClasses ...}
- * 通过系统属性注入被测业务类、测试类与双轨模块号，支持任意新开发业务模块零样板接入变异反证门禁。
+ * 显式以 {@code -Dtest=DynamicMutationTargetRunner#runConfiguredMutationGate} 精确拉起执行。
+ * </p>
  */
 @Isolated
-public class DynamicMutationTargetTest {
+public class DynamicMutationTargetRunner {
 
-	private static final Logger log = LoggerFactory.getLogger(DynamicMutationTargetTest.class);
+	private static final Logger log = LoggerFactory.getLogger(DynamicMutationTargetRunner.class);
 
 	/**
-	 * 独立 Surefire JVM 启动时自动初始化测试运行模式、类扫描注册表、正式配表与事件总线，
-	 * 使任意 {@code testClasses} 或 {@code acceptanceModuleIds} 无需重复样板即可直接执行进程内沙盒反证。
+	 * 独立 Surefire JVM 启动时初始化测试运行模式、类扫描注册表、正式配表与事件总线；
+	 * 初始化失败时立即 Fail-Fast 抛错，杜绝半残环境继续执行产生假结论。
+	 *
+	 * @throws Exception 初始化类扫描或配置表失败时抛出
 	 */
 	@BeforeAll
-	public static void initRuntimeEnvironment() {
-		try {
-			System.setProperty(ServerContext.SERVER_RUN_MODE, RunMode.TEST.name());
-			ServerContext.getInstance().setRunMode();
-			ClassManager.getInstance().init();
-			ManagerHelper.init();
-			if (ServerContext.getInstance().getEventBus() == null) {
-				ServerContext.getInstance().setEventBus(ServerEventBus.getInstance());
-			}
-		} catch (Throwable t) {
-			log.warn("初始化动态靶向变异门禁运行环境告警", t);
+	public static void initRuntimeEnvironment() throws Exception {
+		System.setProperty(ServerContext.SERVER_RUN_MODE, RunMode.TEST.name());
+		ServerContext.getInstance().setRunMode();
+		ClassManager.getInstance().init();
+		ManagerHelper.init();
+		if (ServerContext.getInstance().getEventBus() == null) {
+			ServerContext.getInstance().setEventBus(ServerEventBus.getInstance());
 		}
 	}
 
@@ -65,7 +66,7 @@ public class DynamicMutationTargetTest {
 
 	/**
 	 * 按系统属性或环境变量配置对目标业务模块执行净室 AST 核验与内存字节码热变异门禁。
-	 * 同时兼容 IDE 直接传 {@code -Dmutation.gate.*} 与 Maven Surefire 子进程继承 {@code AI_MUTATION_GATE_*} 环境变量（避免覆盖根 POM 的 {@code argLine}）。
+	 * 同时兼容 IDE 直接传 {@code -Dmutation.gate.*} 与 Maven Surefire 子进程继承 {@code AI_MUTATION_GATE_*} 环境变量。
 	 *
 	 * @throws Exception 类加载或报告写入异常
 	 */
@@ -73,7 +74,7 @@ public class DynamicMutationTargetTest {
 	public void runConfiguredMutationGate() throws Exception {
 		String rawTargets = readConfig("mutation.gate.targetClasses", "AI_MUTATION_GATE_TARGET_CLASSES", "");
 		if (rawTargets.isEmpty()) {
-			Assertions.fail("MISSING_MUTATION_TARGETS: 调用 DynamicMutationTargetTest 必须通过 -Dmutation.gate.targetClasses 或 AI_MUTATION_GATE_TARGET_CLASSES 指定至少一个被测业务类");
+			Assertions.fail("MISSING_MUTATION_TARGETS: 调用 DynamicMutationTargetRunner 必须通过 -Dmutation.gate.targetClasses 或 AI_MUTATION_GATE_TARGET_CLASSES 指定至少一个被测业务类");
 		}
 
 		List<Class<?>> targetClasses = new ArrayList<>();
@@ -97,9 +98,16 @@ public class DynamicMutationTargetTest {
 		}
 		Assertions.assertFalse(targetClasses.isEmpty(), "解析后的 targetClasses 不能为空");
 
-		// 可选：先对指定的净室测试源码文件执行 JavaParser AST 协议黑盒与非空断言强校验
+		// 净室 AST 协议黑盒与非空断言强校验（支持 requireCleanRoom 开关强制 Fail-Closed）
 		String rawCleanRoomFiles = readConfig("mutation.gate.cleanRoomTestFiles", "AI_MUTATION_GATE_CLEAN_ROOM_FILES", "");
-		if (!rawCleanRoomFiles.isEmpty()) {
+		boolean requireCleanRoom = Boolean.parseBoolean(
+				readConfig("mutation.gate.requireCleanRoom", "AI_MUTATION_GATE_REQUIRE_CLEAN_ROOM", "false"));
+		if (rawCleanRoomFiles.isEmpty()) {
+			if (requireCleanRoom) {
+				Assertions.fail("MISSING_CLEAN_ROOM_TEST_FILES: 已开启 requireCleanRoom=true 但未传入 cleanRoomTestFiles");
+			}
+			log.warn("[CLEAN_ROOM_CHECK_SKIPPED] 未提供 cleanRoomTestFiles，本次仅执行字节码热变异反证");
+		} else {
 			CleanRoomIsolationPolicy policy = CleanRoomIsolationPolicy.strictBlackbox(forbiddenFqcn, forbiddenPackages);
 			for (String fileToken : rawCleanRoomFiles.split(",")) {
 				String trimmed = fileToken.trim();
@@ -110,10 +118,7 @@ public class DynamicMutationTargetTest {
 				Assertions.assertTrue(Files.isRegularFile(testPath), "指定的净室测试源码文件不存在: " + testPath);
 				List<CleanRoomViolation> violations = CleanRoomIsolationVerifier.verifyFile(testPath, policy);
 				if (!violations.isEmpty()) {
-					CleanRoomIsolationVerifier.assertCleanRoomCompliant(
-							testPath.toString(),
-							Files.readString(testPath),
-							policy);
+					throw new AssertionError(CleanRoomIsolationVerifier.formatViolations(violations));
 				}
 			}
 		}
