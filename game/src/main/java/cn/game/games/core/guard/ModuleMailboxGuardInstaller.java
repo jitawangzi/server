@@ -124,6 +124,7 @@ public final class ModuleMailboxGuardInstaller {
 				installingOrInstrumented = true;
 				HotUpdateInstrumentationBridge.setPostCaptureRetransformPredicate(
 						clazz -> installingOrInstrumented && clazz != null && isRetransformTargetClass(clazz));
+				HotUpdateInstrumentationBridge.setPostRedefineCommitHook(transformer::refreshMetaAfterRedefine);
 				RetransformResult result;
 				int wovenCount;
 				int moduleWovenCount;
@@ -152,15 +153,19 @@ public final class ModuleMailboxGuardInstaller {
 				attempted = true;
 				waitingBackoff = false;
 				boolean allFailedByException = result.candidateCount > 0 && result.succeededCount == 0;
-				// 当 BasePlayerModule 子类发生转换异常且无任何模块子类完成实质织入时判定熔断，避免空模块合法跳过掩盖有状态模块全量失败
-				boolean allRelevantFailedInTransform = moduleFailureCount > 0 && moduleWovenCount == 0;
-				if (allFailedByException || allRelevantFailedInTransform) {
+				// TEST/CHECK（FAIL_FAST）下任意 BasePlayerModule 子类织入失败即熔断，避免部分静默丢守卫；DEV（WARN_ONLY）保持全失败熔断
+				boolean failFastMode = GuardEnforcementMode.resolveWriteMode(runMode) == GuardEnforcementMode.FAIL_FAST;
+				boolean moduleGuardBroken = failFastMode
+						? moduleFailureCount > 0
+						: (moduleFailureCount > 0 && moduleWovenCount == 0);
+				if (allFailedByException || moduleGuardBroken) {
 					installingOrInstrumented = false;
 					inst.removeTransformer(transformer);
 					registeredTransformer = null;
 					HotUpdateInstrumentationBridge.setPostCaptureRetransformPredicate(null);
-					log.warn("模块串行域字节码守卫重转换全部失败，已移除转换器 candidates={} succeeded={} failed={} woven={} moduleWoven={} moduleSucceeded={} moduleFailures={} moduleFailureClasses={} otherFailures={}",
-							result.candidateCount, result.succeededCount, result.failedCount, wovenCount, moduleWovenCount, moduleSucceededCount, moduleFailureCount, lastModuleFailureClasses, otherFailureCount);
+					HotUpdateInstrumentationBridge.setPostRedefineCommitHook(null);
+					log.warn("模块串行域字节码守卫重转换失败已熔断并移除转换器 failFast={} candidates={} succeeded={} failed={} woven={} moduleWoven={} moduleSucceeded={} moduleFailures={} moduleFailureClasses={} otherFailures={}",
+							failFastMode, result.candidateCount, result.succeededCount, result.failedCount, wovenCount, moduleWovenCount, moduleSucceededCount, moduleFailureCount, lastModuleFailureClasses, otherFailureCount);
 					return false;
 				}
 				instrumented = true;
@@ -178,6 +183,7 @@ public final class ModuleMailboxGuardInstaller {
 					ModuleFieldAccessTransformer leaked = registeredTransformer;
 					registeredTransformer = null;
 					HotUpdateInstrumentationBridge.setPostCaptureRetransformPredicate(null);
+					HotUpdateInstrumentationBridge.setPostRedefineCommitHook(null);
 					try {
 						// best-effort 清理已挂载但尚未激活成功的转换器，防止状态不一致与对象残留
 						if (probeResultRefForCleanup != null) {

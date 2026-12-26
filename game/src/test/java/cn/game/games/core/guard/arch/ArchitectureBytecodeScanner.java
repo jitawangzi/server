@@ -1416,16 +1416,27 @@ public final class ArchitectureBytecodeScanner {
 							}
 						}
 					}
-					if (ii.opcode() == Opcode.INVOKEINTERFACE
-							&& "java/util/stream/Stream".equals(owner)
-							&& "collect".equals(name)) {
-						if ("(Ljava/util/stream/Collector;)Ljava/lang/Object;".equals(desc)
-								&& isUnsafeCollectorProducerAt(model, internalName, instructions, cfg, j,
-										isStaticMethod, index, visitedMethods, new HashSet<>(), new HashSet<>(), new HashSet<>(), true)) {
-							return true;
-						}
-						// 3 参 Stream.collect(Supplier, BiConsumer, BiConsumer)：按前向 CFG 操作数栈直接定位第 1 参数 Supplier 生产者
-						if ("(Ljava/util/function/Supplier;Ljava/util/function/BiConsumer;Ljava/util/function/BiConsumer;)Ljava/lang/Object;".equals(desc)) {
+					if (ii.opcode() == Opcode.INVOKEINTERFACE && "collect".equals(name)) {
+						if ("java/util/stream/Stream".equals(owner)) {
+							if ("(Ljava/util/stream/Collector;)Ljava/lang/Object;".equals(desc)
+									&& isUnsafeCollectorProducerAt(model, internalName, instructions, cfg, j,
+											isStaticMethod, index, visitedMethods, new HashSet<>(), new HashSet<>(), new HashSet<>(), true)) {
+								return true;
+							}
+							// 3 参 Stream.collect(Supplier, BiConsumer, BiConsumer)：按前向 CFG 操作数栈直接定位第 1 参数 Supplier 生产者
+							if ("(Ljava/util/function/Supplier;Ljava/util/function/BiConsumer;Ljava/util/function/BiConsumer;)Ljava/lang/Object;".equals(desc)) {
+								for (int supplierNext : findArgProducerNextIndices(instructions, cfg, j, 2)) {
+									if (isUnsafeSupplierProducerAt(model, internalName, instructions, cfg, supplierNext,
+											isStaticMethod, index, visitedMethods, new HashSet<>(), new HashSet<>(), new HashSet<>(), false)) {
+										return true;
+									}
+								}
+							}
+						} else if (("java/util/stream/IntStream".equals(owner)
+								|| "java/util/stream/LongStream".equals(owner)
+								|| "java/util/stream/DoubleStream".equals(owner))
+								&& desc.startsWith("(Ljava/util/function/Supplier;")) {
+							// 原始流 3 参 collect(Supplier, Obj{Int,Long,Double}Consumer, BiConsumer)：第 1 参数 Supplier 同样位于栈顶起第 3 槽位
 							for (int supplierNext : findArgProducerNextIndices(instructions, cfg, j, 2)) {
 								if (isUnsafeSupplierProducerAt(model, internalName, instructions, cfg, supplierNext,
 										isStaticMethod, index, visitedMethods, new HashSet<>(), new HashSet<>(), new HashSet<>(), false)) {
@@ -1654,6 +1665,19 @@ public final class ArchitectureBytecodeScanner {
 				String cOwner = collectorCall.owner().asInternalName();
 				String cName = collectorCall.name().stringValue();
 				String cDesc = collectorCall.type().stringValue();
+				if (collectorCall.opcode() == Opcode.INVOKESTATIC && "java/util/stream/Collector".equals(cOwner)
+						&& "of".equals(cName) && cDesc.startsWith("(Ljava/util/function/Supplier;")) {
+					int paramCount = countMethodDescriptorParams(cDesc);
+					if (paramCount >= 4) {
+						for (int supNext : findArgProducerNextIndices(instructions, cfg, idx, paramCount - 1)) {
+							if (isUnsafeSupplierProducerAt(model, internalName, instructions, cfg, supNext,
+									isStaticMethod, index, visitedMethods, new HashSet<>(), new HashSet<>(), new HashSet<>(), false)) {
+								return true;
+							}
+						}
+					}
+					return false;
+				}
 				if (collectorCall.opcode() == Opcode.INVOKESTATIC && "java/util/stream/Collectors".equals(cOwner)) {
 					if (UNSAFE_STREAM_COLLECTORS.contains(cName)) {
 						return true;
@@ -1662,6 +1686,36 @@ public final class ArchitectureBytecodeScanner {
 					if ("mapping".equals(cName) || "filtering".equals(cName) || "flatMapping".equals(cName)) {
 						return isUnsafeCollectorProducerAt(model, internalName, instructions, cfg, idx,
 								isStaticMethod, index, visitedMethods, visitedSlots, visitedFields, visitedConsumers, true);
+					}
+					// Collectors.groupingByConcurrent(fn, [mapFactory,] downstream)：检查下游 Collector 与可选 mapFactory Supplier
+					if ("groupingByConcurrent".equals(cName)) {
+						if (cDesc.contains("Ljava/util/stream/Collector;)")) {
+							if (isUnsafeCollectorProducerAt(model, internalName, instructions, cfg, idx,
+									isStaticMethod, index, visitedMethods, visitedSlots, visitedFields, visitedConsumers, true)) {
+								return true;
+							}
+						}
+						if (cDesc.contains("Ljava/util/function/Supplier;Ljava/util/stream/Collector;)")) {
+							for (int mapSupNext : findArgProducerNextIndices(instructions, cfg, idx, 1)) {
+								if (isUnsafeSupplierProducerAt(model, internalName, instructions, cfg, mapSupNext,
+										isStaticMethod, index, visitedMethods, new HashSet<>(), new HashSet<>(), new HashSet<>(), false)) {
+									return true;
+								}
+							}
+						}
+						return false;
+					}
+					// Collectors.teeing(downstream1, downstream2, merger)：任一下游 Collector 产出非线程安全容器即拦截
+					if ("teeing".equals(cName)) {
+						for (int offset = 1; offset <= 2; offset++) {
+							for (int downstreamNext : findArgProducerNextIndices(instructions, cfg, idx, offset)) {
+								if (isUnsafeCollectorProducerAt(model, internalName, instructions, cfg, downstreamNext,
+										isStaticMethod, index, visitedMethods, visitedSlots, visitedFields, visitedConsumers, false)) {
+									return true;
+								}
+							}
+						}
+						return false;
 					}
 					if ("collectingAndThen".equals(cName)) {
 						// 若 finisher 为 Collections::unmodifiable* 或 List/Set/Map::copyOf 等不可变包装，最终产物线程安全不误报
@@ -1922,10 +1976,11 @@ public final class ArchitectureBytecodeScanner {
 			}
 		}
 
-		int maxSteps = size * 16 + 256;
+		int maxSteps = Math.max(size * 64 + 1024, 8192);
 		int steps = 0;
 		while (!worklist.isEmpty()) {
 			if (++steps > maxSteps) {
+				log.warn("[ARCH_SCANNER_STACK_ABORT] 前向 CFG 操作数栈分析步数超限 size={} maxSteps={}", size, maxSteps);
 				return null;
 			}
 			int i = worklist.poll();
@@ -2115,6 +2170,7 @@ public final class ArchitectureBytecodeScanner {
 					|| inst instanceof java.lang.classfile.instruction.NopInstruction) {
 				// 栈帧不变
 			} else {
+				log.warn("[ARCH_SCANNER_STACK_ABORT] 前向 CFG 操作数栈分析遇到未支持指令 index={} opcode={}", i, inst.opcode());
 				return null;
 			}
 
@@ -2138,6 +2194,8 @@ public final class ArchitectureBytecodeScanner {
 		return entryStacks;
 	}
 
+	private static final int MAX_STACK_SLOT_PRODUCERS = 256;
+
 	private static boolean mergeStackInto(List<StackSlot>[] entryStacks, int targetIdx, List<StackSlot> incoming) {
 		List<StackSlot> existing = entryStacks[targetIdx];
 		if (existing == null) {
@@ -2154,13 +2212,15 @@ public final class ArchitectureBytecodeScanner {
 		boolean changed = false;
 		for (int k = 0; k < existing.size(); k++) {
 			Set<Integer> dst = existing.get(k).producerIndices();
-			if (dst.size() >= 64) {
+			if (dst.size() >= MAX_STACK_SLOT_PRODUCERS) {
 				continue;
 			}
 			for (int p : incoming.get(k).producerIndices()) {
 				if (dst.add(p)) {
 					changed = true;
-					if (dst.size() >= 64) {
+					if (dst.size() >= MAX_STACK_SLOT_PRODUCERS) {
+						log.warn("[ARCH_SCANNER_STACK_TRUNCATED] 操作数栈槽生产者集合达到上限 targetIdx={} slot={} cap={}",
+								targetIdx, k, MAX_STACK_SLOT_PRODUCERS);
 						break;
 					}
 				}

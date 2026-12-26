@@ -2864,6 +2864,92 @@ public class ArchitectureGuardSuiteTest {
 		Assertions.assertTrue(hasRuleTarget(r25Violations, GuardRuleId.ARCH_FORBIDDEN_API,
 				r25Owner, "IsoChronology.dateNow", ""),
 				"java.time.chrono.IsoChronology.dateNow() 必须命中 ARCH_FORBIDDEN_API");
+
+		// Round 26 P2-8 回归：IntStream 3 参 collect、Collector.of(HashMap::new, ...)、Collectors.teeing 与 Collectors.groupingByConcurrent
+		Map<String, byte[]> r26 = new LinkedHashMap<>();
+		ClassDesc r26Mgr = ClassDesc.of("cn.game.games.net.game.manager.sample.R26ScannerRegressionManager");
+		ClassDesc intStreamDesc = ClassDesc.of("java.util.stream.IntStream");
+		ClassDesc objIntConsumerDesc = ClassDesc.of("java.util.function.ObjIntConsumer");
+		ClassDesc binaryOperatorDesc = ClassDesc.of("java.util.function.BinaryOperator");
+		ClassDesc biFunctionDesc = ClassDesc.of("java.util.function.BiFunction");
+		ClassDesc charArrayDesc = ClassDesc.of("java.util.stream.Collector$Characteristics").arrayType();
+		r26.put("cn/game/games/net/game/manager/sample/R26ScannerRegressionManager", CF.build(r26Mgr, cb -> {
+			cb.withFlags(ClassFile.ACC_PUBLIC);
+			cb.withSuperclass(objectDesc);
+			cb.withField("intStreamMap", mapDesc, ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+			cb.withField("collectorOfMap", mapDesc, ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+			cb.withField("teeingList", listDesc, ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+			cb.withField("groupingConcurrentMap", mapDesc, ClassFile.ACC_PRIVATE | ClassFile.ACC_FINAL);
+			cb.withMethodBody("getInstance", MethodTypeDesc.of(r26Mgr),
+					ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC, code -> code.aconst_null().areturn());
+			java.lang.constant.DirectMethodHandleDesc r26Meta = java.lang.constant.MethodHandleDesc.ofMethod(
+					java.lang.constant.DirectMethodHandleDesc.Kind.STATIC,
+					ClassDesc.of("java.lang.invoke.LambdaMetafactory"),
+					"metafactory",
+					MethodTypeDesc.of(
+							ClassDesc.of("java.lang.invoke.CallSite"),
+							ClassDesc.of("java.lang.invoke.MethodHandles$Lookup"),
+							stringDesc,
+							ClassDesc.of("java.lang.invoke.MethodType"),
+							ClassDesc.of("java.lang.invoke.MethodType"),
+							ClassDesc.of("java.lang.invoke.MethodHandle"),
+							ClassDesc.of("java.lang.invoke.MethodType")));
+			java.lang.constant.DynamicCallSiteDesc r26HashMapSup = java.lang.constant.DynamicCallSiteDesc.of(
+					r26Meta, "get", MethodTypeDesc.of(supplierDesc),
+					MethodTypeDesc.of(objectDesc),
+					java.lang.constant.MethodHandleDesc.ofConstructor(hashMapDesc),
+					MethodTypeDesc.of(hashMapDesc));
+			cb.withMethodBody("<init>", MethodTypeDesc.of(ConstantDescs.CD_void), ClassFile.ACC_PUBLIC, code -> {
+				code.aload(0).invokespecial(objectDesc, "<init>", MethodTypeDesc.of(ConstantDescs.CD_void));
+				// 1. IntStream.empty().collect(HashMap::new, acc, comb)
+				code.aload(0)
+						.invokestatic(intStreamDesc, "empty", MethodTypeDesc.of(intStreamDesc))
+						.invokedynamic(r26HashMapSup)
+						.aconst_null()
+						.aconst_null()
+						.invokeinterface(intStreamDesc, "collect",
+								MethodTypeDesc.of(objectDesc, supplierDesc, objIntConsumerDesc, biConsumerDesc))
+						.checkcast(mapDesc).putfield(r26Mgr, "intStreamMap", mapDesc);
+				// 2. Stream.empty().collect(Collector.of(HashMap::new, acc, comb, new Characteristics[0]))
+				code.aload(0)
+						.invokestatic(streamDesc, "empty", MethodTypeDesc.of(streamDesc))
+						.invokedynamic(r26HashMapSup)
+						.aconst_null()
+						.aconst_null()
+						.aconst_null()
+						.invokestatic(collectorDesc, "of",
+								MethodTypeDesc.of(collectorDesc, supplierDesc, biConsumerDesc, binaryOperatorDesc, charArrayDesc))
+						.invokeinterface(streamDesc, "collect", MethodTypeDesc.of(objectDesc, collectorDesc))
+						.checkcast(mapDesc).putfield(r26Mgr, "collectorOfMap", mapDesc);
+				// 3. Stream.empty().collect(Collectors.teeing(Collectors.toList(), Collectors.toUnmodifiableList(), merger))
+				code.aload(0)
+						.invokestatic(streamDesc, "empty", MethodTypeDesc.of(streamDesc))
+						.invokestatic(collectorsDesc, "toList", MethodTypeDesc.of(collectorDesc))
+						.invokestatic(collectorsDesc, "toUnmodifiableList", MethodTypeDesc.of(collectorDesc))
+						.aconst_null()
+						.invokestatic(collectorsDesc, "teeing",
+								MethodTypeDesc.of(collectorDesc, collectorDesc, collectorDesc, biFunctionDesc))
+						.invokeinterface(streamDesc, "collect", MethodTypeDesc.of(objectDesc, collectorDesc))
+						.checkcast(listDesc).putfield(r26Mgr, "teeingList", listDesc);
+				// 4. Stream.empty().collect(Collectors.groupingByConcurrent(fn, Collectors.toList()))
+				code.aload(0)
+						.invokestatic(streamDesc, "empty", MethodTypeDesc.of(streamDesc))
+						.aconst_null()
+						.invokestatic(collectorsDesc, "toList", MethodTypeDesc.of(collectorDesc))
+						.invokestatic(collectorsDesc, "groupingByConcurrent",
+								MethodTypeDesc.of(collectorDesc, functionDesc, collectorDesc))
+						.invokeinterface(streamDesc, "collect", MethodTypeDesc.of(objectDesc, collectorDesc))
+						.checkcast(mapDesc).putfield(r26Mgr, "groupingConcurrentMap", mapDesc);
+				code.return_();
+			});
+		}));
+		List<ArchViolation> r26Violations = ArchitectureBytecodeScanner.scanInMemory(r26, Map.of());
+		String r26Owner = "cn.game.games.net.game.manager.sample.R26ScannerRegressionManager";
+		for (String expectedField : List.of("intStreamMap:", "collectorOfMap:", "teeingList:", "groupingConcurrentMap:")) {
+			Assertions.assertTrue(hasRuleMemberTarget(r26Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
+					r26Owner, expectedField, "FINAL_MUTABLE_UNSAFE_CONTAINER"),
+					"Round 26 静态扫描必须检出字段 " + expectedField + "，实际=" + r26Violations);
+		}
 	}
 
 	private static boolean hasRuleMemberTarget(

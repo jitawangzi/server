@@ -436,7 +436,12 @@ public final class PersistenceAuditSnapshotter {
 			return value.getClass().getSimpleName() + ":" + value;
 		}
 		if (value instanceof Optional<?> optional) {
-			return optional.isPresent() ? toDeterministicSnapshot(optional.get(), depth + 1, activeAncestors) : null;
+			return optional.isPresent()
+					? toDeterministicSnapshot(optional.get(), depth + 1, activeAncestors)
+					: "<optional:empty>";
+		}
+		if (value instanceof java.nio.ByteBuffer byteBuffer) {
+			return formatByteBufferSnapshot(byteBuffer);
 		}
 		if (value instanceof Message protoMessage) {
 			return "Proto:" + protoMessage.getClass().getName() + ":" + Base64.getEncoder().encodeToString(toDeterministicProtoBytes(protoMessage));
@@ -601,7 +606,7 @@ public final class PersistenceAuditSnapshotter {
 		}
 		if (snap instanceof Number n) {
 			String cls = n.getClass().getSimpleName();
-			String val = String.valueOf(n);
+			String val = formatCanonicalNumberText(n);
 			return "N" + cls.length() + ":" + cls + ":" + val.length() + ":" + val;
 		}
 		if (snap instanceof Boolean b) {
@@ -637,6 +642,36 @@ public final class PersistenceAuditSnapshotter {
 		return "O" + cls.length() + ":" + cls + ":" + val.length() + ":" + val;
 	}
 
+	private static String formatCanonicalNumberText(Number n) {
+		if (n instanceof java.math.BigDecimal bd) {
+			java.math.BigDecimal stripped = bd.stripTrailingZeros();
+			return stripped.compareTo(java.math.BigDecimal.ZERO) == 0 ? "0" : stripped.toPlainString();
+		}
+		return String.valueOf(n);
+	}
+
+	private static String formatByteBufferSnapshot(java.nio.ByteBuffer buffer) {
+		java.nio.ByteBuffer dup = buffer.duplicate();
+		long digest = mixByteBufferDigest(1469598103934665603L, dup);
+		return "ByteBuffer:" + buffer.position() + ":" + buffer.limit() + ":" + buffer.capacity()
+				+ ":" + Long.toUnsignedString(digest, 16);
+	}
+
+	private static long mixByteBufferDigest(long hash, java.nio.ByteBuffer buffer) {
+		java.nio.ByteBuffer dup = buffer.duplicate();
+		long h = mixDigest(hash, "ByteBuffer");
+		h = mixLong(h, dup.position());
+		h = mixLong(h, dup.limit());
+		h = mixLong(h, dup.capacity());
+		int rem = dup.remaining();
+		h = mixLong(h, rem);
+		while (dup.hasRemaining()) {
+			h ^= (dup.get() & 0xffL);
+			h *= 1099511628211L;
+		}
+		return h;
+	}
+
 	/**
 	 * 对已规范化的快照树（null/String/Number/Boolean/Map/List 等）按显式类型标签递归混合 FNV-1a 摘要，
 	 * 彻底杜绝截断尾部中 {@code Long(1)} vs {@code "1"}、{@code null} vs {@code "null"}、{@code true} vs {@code "true"} 碰撞。
@@ -649,7 +684,7 @@ public final class PersistenceAuditSnapshotter {
 			return mixDigest(mixDigest(hash, "S"), s);
 		}
 		if (snap instanceof Number n) {
-			return mixDigest(mixDigest(mixDigest(hash, "N"), n.getClass().getSimpleName()), String.valueOf(n));
+			return mixDigest(mixDigest(mixDigest(hash, "N"), n.getClass().getSimpleName()), formatCanonicalNumberText(n));
 		}
 		if (snap instanceof Boolean b) {
 			return mixDigest(hash, b ? "B:1" : "B:0");
@@ -897,7 +932,12 @@ public final class PersistenceAuditSnapshotter {
 			return mixDigest(mixDigest(hash, value.getClass().getSimpleName()), value.toString());
 		}
 		if (value instanceof Optional<?> opt) {
-			return opt.isPresent() ? mixObjectDigest(hash, opt.get(), depth + 1, activeAncestors) : mixLong(hash, DIGEST_TAG_NULL);
+			return opt.isPresent()
+					? mixObjectDigest(hash, opt.get(), depth + 1, activeAncestors)
+					: mixDigest(hash, "<optional:empty>");
+		}
+		if (value instanceof java.nio.ByteBuffer byteBuffer) {
+			return mixByteBufferDigest(hash, byteBuffer);
 		}
 		if (value instanceof Message protoMessage) {
 			long h = mixDigest(hash, protoMessage.getClass().getName());

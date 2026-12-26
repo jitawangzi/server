@@ -52,8 +52,19 @@ public final class HotUpdateInstrumentationBridge implements ClassRedefiner {
 	private static volatile ProbeResult cachedActiveProbe;
 	/** 原始字节码抓取结束后用于恢复运行时字节码守卫的可选回调（避免 core 依赖 game，生产/压测态保持 null 零开销） */
 	private static volatile java.util.function.Predicate<Class<?>> postCaptureRetransformPredicate;
+	/** 热更新 redefineClasses 提交成功后用于刷新运行时守卫元数据缓存的可选回调（防止失败回滚毒化缓存） */
+	private static volatile java.util.function.Consumer<ClassDefinition[]> postRedefineCommitHook;
 
 	private HotUpdateInstrumentationBridge() {
+	}
+
+	/**
+	 * 注册热更新 {@code redefineClasses} 提交成功后的守卫元数据刷新回调。
+	 *
+	 * @param hook 回调（传 null 表示清除）
+	 */
+	public static void setPostRedefineCommitHook(java.util.function.Consumer<ClassDefinition[]> hook) {
+		postRedefineCommitHook = hook;
 	}
 
 	/**
@@ -492,6 +503,10 @@ public final class HotUpdateInstrumentationBridge implements ClassRedefiner {
 			ACTIVE_TRANSFORM_FAILURES.set(currentFailures);
 			try {
 				inst.redefineClasses(definitions);
+				java.util.function.Consumer<ClassDefinition[]> commitHook = postRedefineCommitHook;
+				if (commitHook != null) {
+					commitHook.accept(definitions);
+				}
 				for (ClassDefinition def : definitions) {
 					if (def == null || def.getDefinitionClass() == null) {
 						continue;

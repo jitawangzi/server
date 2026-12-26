@@ -237,23 +237,15 @@ public class AcceptanceContext {
                 arrangeAndPreCheck.run();
             }
             consecutiveFixtureFailures = 0;
-            consecutiveInvariantFailures = 0;
             arrangeSuccess = true;
         } catch (Throwable t) {
             cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
             if (invariant != null) {
-                consecutiveInvariantFailures++;
                 status = AcceptanceCaseStatus.ASSERTION_FAILED;
                 defectCategory = "[ARCHITECTURE_INVARIANT_VIOLATION]";
                 message = invariant.getMessage() != null ? invariant.getMessage() : invariant.getInvariantCode();
                 stackExcerpt = extractStackExcerpt(invariant);
-                log.error("矩阵扫描造数阶段触发架构不变量违背: caseId={}, table={}, id={}, code={}, consecutiveInvariantFailures={}",
-                        caseId, configTable, configId, invariant.getInvariantCode(), consecutiveInvariantFailures, invariant);
-                if (consecutiveInvariantFailures >= 3) {
-                    circuitBroken = true;
-                    warnings.add("造数阶段连续 3 次触发架构不变量违背，已触发熔断器中止后续矩阵扫描");
-                    log.warn("触发造数架构不变量连续失败熔断器: consecutiveInvariantFailures={}", consecutiveInvariantFailures);
-                }
+                recordMatrixInvariantFailure("造数阶段", caseId, configTable, configId, invariant);
             } else {
                 consecutiveFixtureFailures++;
                 if (t instanceof AcceptanceFixtureException) {
@@ -306,8 +298,7 @@ public class AcceptanceContext {
                     defectCategory = "[ARCHITECTURE_INVARIANT_VIOLATION]";
                     message = invariant.getMessage() != null ? invariant.getMessage() : invariant.getInvariantCode();
                     stackExcerpt = extractStackExcerpt(invariant);
-                    log.error("矩阵扫描协议执行触发架构不变量违背: caseId={}, table={}, id={}, code={}",
-                            caseId, configTable, configId, invariant.getInvariantCode(), invariant);
+                    recordMatrixInvariantFailure("协议执行阶段", caseId, configTable, configId, invariant);
                 } else {
                     status = AcceptanceCaseStatus.SUT_FAILURE;
                     defectCategory = detectDefectCategory(0, t.getMessage());
@@ -334,8 +325,7 @@ public class AcceptanceContext {
                         defectCategory = "[ARCHITECTURE_INVARIANT_VIOLATION]";
                         message = invariant.getMessage() != null ? invariant.getMessage() : invariant.getInvariantCode();
                         stackExcerpt = extractStackExcerpt(invariant);
-                        log.error("矩阵扫描阶段4触发架构不变量违背: caseId={}, table={}, id={}, code={}",
-                                caseId, configTable, configId, invariant.getInvariantCode(), invariant);
+                        recordMatrixInvariantFailure("断言验证阶段", caseId, configTable, configId, invariant);
                     } else {
                         defectCategory = detectDefectCategory(0, ae.getMessage());
                         message = ae.getMessage() != null ? ae.getMessage() : ae.getClass().getSimpleName();
@@ -349,8 +339,7 @@ public class AcceptanceContext {
                         defectCategory = "[ARCHITECTURE_INVARIANT_VIOLATION]";
                         message = invariant.getMessage() != null ? invariant.getMessage() : invariant.getInvariantCode();
                         stackExcerpt = extractStackExcerpt(invariant);
-                        log.error("矩阵扫描阶段4触发架构不变量违背: caseId={}, table={}, id={}, code={}",
-                                caseId, configTable, configId, invariant.getInvariantCode(), invariant);
+                        recordMatrixInvariantFailure("断言验证阶段", caseId, configTable, configId, invariant);
                     } else {
                         status = AcceptanceCaseStatus.SUT_FAILURE;
                         defectCategory = detectDefectCategory(0, t.getMessage());
@@ -360,6 +349,10 @@ public class AcceptanceContext {
                     }
                 }
             }
+        }
+        // 仅当整行未触发架构不变量违背时清零连续不变量计数，确保 ARRANGE/SUT_ACT/SUT_VERIFY 跨阶段连续 3 次均能触发熔断
+        if (!"[ARCHITECTURE_INVARIANT_VIOLATION]".equals(defectCategory)) {
+            consecutiveInvariantFailures = 0;
         }
 
         // 阶段 TEARDOWN
@@ -509,6 +502,23 @@ public class AcceptanceContext {
             }
         }
         return "[CODE_DEFECT]";
+    }
+
+    private void recordMatrixInvariantFailure(
+            String stageLabel,
+            String caseId,
+            String configTable,
+            Object configId,
+            cn.game.core.guard.ArchitectureInvariantError invariant) {
+        consecutiveInvariantFailures++;
+        log.error("矩阵扫描{}触发架构不变量违背: caseId={}, table={}, id={}, code={}, consecutiveInvariantFailures={}",
+                stageLabel, caseId, configTable, configId, invariant.getInvariantCode(), consecutiveInvariantFailures, invariant);
+        if (consecutiveInvariantFailures >= 3) {
+            circuitBroken = true;
+            warnings.add(stageLabel + "连续 3 次触发架构不变量违背，已触发熔断器中止后续矩阵扫描");
+            log.warn("触发矩阵扫描架构不变量连续失败熔断器: stage={}, consecutiveInvariantFailures={}",
+                    stageLabel, consecutiveInvariantFailures);
+        }
     }
 
     private static String extractStackExcerpt(Throwable t) {

@@ -46,6 +46,8 @@ import io.vertx.core.Promise;
 @Component
 public class GameServerImpl implements GameServerInterface {
 
+	private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(GameServerImpl.class);
+
 	@Override
 	public boolean addFriend(long playerId, long friendId, String serverId) {
 
@@ -200,6 +202,14 @@ public class GameServerImpl implements GameServerInterface {
 								.executeOnlineRemote(repairId, playerId, paramsJson, reason, dryRun, operator, kickAfterRepair, traceId);
 						promise.complete(JsonUtil.toJsonString(result));
 					} catch (Throwable t) {
+						cn.game.core.guard.ArchitectureInvariantError invariant =
+								cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
+						if (invariant != null) {
+							log.error("远端节点执行在线修数触发架构不变量违背 repairId={} playerId={} code={}",
+									repairId, playerId, invariant.getInvariantCode(), invariant);
+							promise.fail(invariant);
+							return;
+						}
 						cn.game.games.net.game.gm.GmResult fail = cn.game.games.net.game.gm.GmResult.fail(
 								ErrorMsgEnum.unknown, "远端节点执行在线修数异常: " + t.getMessage());
 						fail.withTraceId(traceId).withDryRun(dryRun);
@@ -222,6 +232,14 @@ public class GameServerImpl implements GameServerInterface {
 										operator, kickAfterRepair, traceId, expectedPatchSha256);
 						promise.complete(JsonUtil.toJsonString(result));
 					} catch (Throwable t) {
+						cn.game.core.guard.ArchitectureInvariantError invariant =
+								cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
+						if (invariant != null) {
+							log.error("远端节点执行热补丁在线修数触发架构不变量违背 repairId={} playerId={} code={}",
+									repairId, playerId, invariant.getInvariantCode(), invariant);
+							promise.fail(invariant);
+							return;
+						}
 						cn.game.games.net.game.gm.GmResult fail = cn.game.games.net.game.gm.GmResult.fail(
 								ErrorMsgEnum.unknown, "远端节点执行热补丁在线修数异常: " + t.getMessage());
 						fail.withTraceId(traceId).withDryRun(dryRun);

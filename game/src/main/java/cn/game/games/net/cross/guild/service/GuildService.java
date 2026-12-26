@@ -526,15 +526,29 @@ public class GuildService implements RemoteProxy, GuildServiceInterface {
 
 	@Override
 	public void testGuildNewDay() {
-
+		if (ServerContext.getInstance().getRunMode() == null
+				|| ServerContext.getInstance().getRunMode().isProduction()) {
+			fail(ErrorMsgEnum.production_gm_not_allow);
+		}
+		boolean sandboxOnly = cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted();
 		Collection<Guild> allGuild = GuildManager.getInstance().getAllGuild();
 		for (Guild guild : allGuild) {
+			if (sandboxOnly != cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxGuildId(guild.getId())) {
+				continue;
+			}
 			guild.handleEvent(GuildConstants.GuildEvenType.CROSS_DAY);
 		}
 	}
 
 	@Override
 	public void prepareBargainForAcceptance(long guildId, int bargainItemId, int bargainTotalNum) {
+		if (ServerContext.getInstance().getRunMode() == null
+				|| ServerContext.getInstance().getRunMode().isProduction()) {
+			fail(ErrorMsgEnum.production_gm_not_allow);
+		}
+		if (!cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxGuildId(guildId)) {
+			fail(ErrorMsgEnum.illegal_request);
+		}
 		Guild guildInfo = GuildManager.getInstance().getGuild(guildId);
 		if (guildInfo == null) {
 			fail(ErrorMsgEnum.zong_men_not_exist);

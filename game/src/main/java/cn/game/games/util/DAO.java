@@ -148,7 +148,7 @@ public class DAO {
 		if (cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.shouldBypassDaoMethod(mapperClass, method, args)) {
 			return Future.succeededFuture(null);
 		}
-		return VxHolder.executeBlockingWithTimeout(() -> (T) invoke(mapperClass, method, args));
+		return VxHolder.executeBlockingWithTimeout(() -> invokeInternal(mapperClass, method, false, args));
 	}
 
 	public static <T> Future<@Nullable T> execute(Callable<T> blockingCode) {
@@ -176,9 +176,15 @@ public class DAO {
 		});
 	}
 
-	@SuppressWarnings("unchecked")
 	public static <T> T invoke(Class<?> mapperClass, String method, Object... args) {
-		cn.game.games.core.guard.RequestInvariantAuditor.recordDaoOperation(mapperClass, method, args);
+		return invokeInternal(mapperClass, method, true, args);
+	}
+
+	@SuppressWarnings("unchecked")
+	private static <T> T invokeInternal(Class<?> mapperClass, String method, boolean recordAudit, Object... args) {
+		if (recordAudit) {
+			cn.game.games.core.guard.RequestInvariantAuditor.recordDaoOperation(mapperClass, method, args);
+		}
 		if (cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.shouldBypassDaoMethod(mapperClass, method, args)) {
 			log.debug("SandboxExecutionGuard bypassed DAO.invoke: mapperClass[{}]method[{}]",
 					mapperClass != null ? mapperClass.getSimpleName() : "null", method);
@@ -188,14 +194,14 @@ public class DAO {
 			log.debug("execute db operation: mapperClass[{}]method[{}]args[{}]", mapperClass.getSimpleName(), method,
 					JsonUtil.toJsonString(args));
 		}
-		long start = System.currentTimeMillis();
+		long startNanos = System.nanoTime();
 		Object targetObject = SpringContextLoader.getContext().getBean(mapperClass);
 		Method method2 = MapperConstant.getMethod(mapperClass, method);
 		Object result = ReflectionUtils.invokeMethod(method2, targetObject, args);
-		long end = System.currentTimeMillis();
-		if (end - start > 100) {
+		long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L;
+		if (elapsedMs > 100) {
 			log.warn("Slow DB operation: mapperClass[{}]method[{}]args[{}] took {} ms", mapperClass.getSimpleName(), method,
-					args != null ? args.getClass().getName() : "null", (end - start));
+					args != null ? args.getClass().getName() : "null", elapsedMs);
 		}
 		return (T) result;
 	}

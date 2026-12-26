@@ -2728,10 +2728,15 @@ public class RuntimeArchitectureGuardTest {
 			r9Transformer.transform(r9Loader, dynamicModName, null, null, v1Bytes);
 			Assertions.assertNull(r9Transformer.resolveDeclaringClass(r9Loader, dynamicModName, "newField", "I"),
 					"v1 元数据缓存中不应存在 newField");
+			// Round 26 P1-2: redefineClasses 提交前 transform 不得预覆写元数据缓存（防止回滚毒化）
 			r9Transformer.transform(r9Loader, dynamicModName, GuardProbeModule.class, null, v2Bytes);
+			Assertions.assertNull(r9Transformer.resolveDeclaringClass(r9Loader, dynamicModName, "newField", "I"),
+					"redefineClasses 原子提交前 transform 不得覆写已有 ClassMeta 缓存");
+			// 仅在 redefineClasses 原子提交成功回调 refreshMetaAfterCommit 后才刷新元数据缓存
+			r9Transformer.refreshMetaAfterCommit(r9Loader, dynamicModName, v2Bytes);
 			Assertions.assertEquals(dynamicModName,
 					r9Transformer.resolveDeclaringClass(r9Loader, dynamicModName, "newField", "I"),
-					"classBeingRedefined != null 重定义后必须刷新 ClassMeta 以识别新增字段");
+					"热更新原子提交后刷新 ClassMeta 必须识别新增字段");
 
 			// 未覆写 toString() 的自定义 POJO Map Key 快照必须确定性（不依赖 identityHashCode）
 			Map<Round9NoToStringKey, String> pojoKeyMapA = Map.of(new Round9NoToStringKey(10, "k"), "v");
@@ -4272,6 +4277,102 @@ public class RuntimeArchitectureGuardTest {
 							realScopeBoss, GUARD_TEST_PLAYER_ID, "{\"mode\":\"reset_sandbox_boss\"}");
 			Assertions.assertFalse(realScopeResetRes.isSuccess(),
 					"即使调用方为沙盒玩家，handleAcceptanceReset 也严禁放行对非沙盒战区 group_1 的重置");
+
+			// Round 26 P1-1: AbstractProcessor.process() 不得吞没 ArchitectureInvariantError（含包装异常）
+			cn.game.core.net.process.AbstractProcessor probeProcessor = new cn.game.core.net.process.AbstractProcessor() {
+			};
+			Field dispField = cn.game.core.net.process.AbstractProcessor.class.getDeclaredField("dispatcher");
+			dispField.setAccessible(true);
+			dispField.set(probeProcessor, new cn.game.core.net.socket.controller.Dispatcher() {
+				@Override
+				public void put(int module, cn.game.core.net.socket.handler.Handler handler) {
+				}
+
+				@Override
+				public void dispatch(cn.game.core.net.client.NetClient client, cn.game.core.net.protocol.IProtocol<?> protocol) {
+					throw new RuntimeException("wrapped",
+							new ArchitectureInvariantError("MAILBOX_WRITE_VIOLATION", GUARD_TEST_PLAYER_ID, "probe"));
+				}
+			});
+			Assertions.assertThrows(ArchitectureInvariantError.class,
+					() -> probeProcessor.process(null, null),
+					"AbstractProcessor.process 必须透传重抛 ArchitectureInvariantError，禁止吞没为成功");
+
+			// Round 26 P1-4 & P3-6: RankService 6 个排行写入方法与 batchUpdateScoreAsync 沙盒短路（离线无 Redis 不 NPE）
+			cn.game.games.net.game.module.rank.RankService rankSvc = cn.game.games.net.game.module.rank.RankService.getInstance();
+			Assertions.assertEquals(0.0, rankSvc.updateMaxValueAsync(
+					"s1", cn.game.protocol.generated.enume.RankType.Guild, GUARD_TEST_PLAYER_ID, 123.0).join());
+			Assertions.assertEquals(0.0, rankSvc.updateMaxValueAsyncRScript(
+					"s1", cn.game.protocol.generated.enume.RankType.Guild, GUARD_TEST_PLAYER_ID, 123.0).toCompletableFuture().join());
+			Assertions.assertEquals(0L, rankSvc.onRealScoreChangedUpdateSum(
+					"s1", GUARD_TEST_PLAYER_ID, cn.game.protocol.generated.enume.RankType.Guild,
+					cn.game.protocol.generated.enume.RankType.Guild, 50L));
+			Assertions.assertEquals(0L, rankSvc.onRealScoreChangedUpdateSumAsync(
+					"s1", GUARD_TEST_PLAYER_ID, cn.game.protocol.generated.enume.RankType.Guild,
+					cn.game.protocol.generated.enume.RankType.Guild, 50L).toCompletableFuture().join());
+			Assertions.assertEquals(0L, rankSvc.onHistScoreChangedUpdateSum(
+					"s1", GUARD_TEST_PLAYER_ID, cn.game.protocol.generated.enume.RankType.Guild,
+					cn.game.protocol.generated.enume.RankType.Guild, 50L));
+			rankSvc.batchUpdateRealScoreAndSum(
+					"s1", cn.game.protocol.generated.enume.RankType.Guild,
+					cn.game.protocol.generated.enume.RankType.Guild,
+					java.util.Map.of(GUARD_TEST_PLAYER_ID, 99L));
+			Assertions.assertNull(rankSvc.batchUpdateScoreAsync(
+					"s1", cn.game.protocol.generated.enume.RankType.Guild,
+					java.util.List.of(GUARD_TEST_PLAYER_ID), 10L),
+					"离线无 Redis 时纯沙盒 batchUpdateScoreAsync 必须提前短截避免 NPE");
+
+			// Round 26 P1-5: ChatHelper.marquee 在沙盒静默上下文下直接短路
+			SandboxExecutionGuard.setSandboxThreadMuted(true);
+			try {
+				cn.game.games.net.game.module.chat.ChatHelper.marquee("沙盒测试跑马灯", "s1");
+			} finally {
+				SandboxExecutionGuard.setSandboxThreadMuted(false);
+			}
+
+			// Round 26 P1-6: GuildService.prepareBargainForAcceptance 拒绝非沙盒公会与生产模式
+			cn.game.games.net.cross.guild.service.GuildServiceInterface guildSvc =
+					cn.game.games.net.cross.guild.service.GuildService.getInstance();
+			cn.game.core.exception.LogicException nonSandboxBargainEx = Assertions.assertThrows(
+					cn.game.core.exception.LogicException.class,
+					() -> guildSvc.prepareBargainForAcceptance(888_999_111L, 1, 0),
+					"prepareBargainForAcceptance 必须拒绝非沙盒公会 ID");
+			Assertions.assertEquals(cn.game.protocol.manual.ErrorMsgEnum.illegal_request.ID, nonSandboxBargainEx.getErrorCode());
+
+			// Round 26 P2-6, P3-2, P3-3: ByteBuffer 快照无副作用且区分内容/位置、BigDecimal toPlainString 一致、Optional.empty 区分 null
+			java.nio.ByteBuffer bb1 = java.nio.ByteBuffer.wrap(new byte[] { 1, 2, 3, 4 });
+			java.nio.ByteBuffer bb2 = java.nio.ByteBuffer.wrap(new byte[] { 1, 2, 3, 5 });
+			Object bbSnap1 = PersistenceAuditSnapshotter.toDeterministicSnapshot(bb1, 1, new java.util.IdentityHashMap<>());
+			Object bbSnap2 = PersistenceAuditSnapshotter.toDeterministicSnapshot(bb2, 1, new java.util.IdentityHashMap<>());
+			Assertions.assertEquals(0, bb1.position(), "ByteBuffer 快照严禁改变原 position");
+			Assertions.assertEquals(4, bb1.limit(), "ByteBuffer 快照严禁改变原 limit");
+			Assertions.assertNotEquals(bbSnap1, bbSnap2, "不同内容的 ByteBuffer 必须产出不同快照而非 <opaque>");
+			Assertions.assertFalse(String.valueOf(bbSnap1).startsWith("<opaque:"), "ByteBuffer 不得坍缩为 <opaque>");
+
+			Assertions.assertEquals(
+					formatSetKeyMethod.invoke(null, new java.math.BigDecimal("100")),
+					formatSetKeyMethod.invoke(null, new java.math.BigDecimal("1E+2")),
+					"BigDecimal(\"100\") 与 BigDecimal(\"1E+2\") 的 formatTypedSetKey 必须统一为 toPlainString");
+			Assertions.assertEquals("<optional:empty>",
+					PersistenceAuditSnapshotter.toDeterministicSnapshot(java.util.Optional.empty(), 1, new java.util.IdentityHashMap<>()),
+					"Optional.empty() 必须与 null 区分");
+
+			// Round 26 P3-7: AcceptanceContext.executeMatrixRow 在 SUT_ACT 连续 3 次触发 ArchitectureInvariantError 必须熔断
+			cn.game.games.net.game.gm.acceptance.AcceptanceContext matrixCtx =
+					new cn.game.games.net.game.gm.acceptance.AcceptanceContext(
+							null, cn.game.games.net.game.gm.acceptance.AcceptanceRunMode.MATRIX_SCAN,
+							null, 100, java.util.List.of("B1"));
+			for (int row = 0; row < 3; row++) {
+				final int rowIdx = row;
+				matrixCtx.executeMatrixRow("MATRIX:r26#" + rowIdx, "DummyTable", rowIdx, "B1",
+						() -> {},
+						() -> {
+							throw new ArchitectureInvariantError("MAILBOX_WRITE_VIOLATION", GUARD_TEST_PLAYER_ID, "r26-" + rowIdx);
+						},
+						res -> {});
+			}
+			Assertions.assertTrue(matrixCtx.isCircuitBroken(),
+					"SUT_ACT 阶段连续 3 次触发 ArchitectureInvariantError 必须触发矩阵扫描熔断器");
 		}
 	}
 }

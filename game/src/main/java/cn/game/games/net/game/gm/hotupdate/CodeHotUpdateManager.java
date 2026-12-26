@@ -348,7 +348,7 @@ public class CodeHotUpdateManager {
 
 			Map<String, Object> result = new LinkedHashMap<>();
 			result.put("ok", true);
-			result.put("status", "APPLIED");
+			result.put("status", guardFailedClasses.isEmpty() ? "APPLIED" : "APPLIED_WITH_GUARD_RECOVERY_FAILURE");
 			result.put("serverId", serverId);
 			result.put("txId", cleanTxId);
 			result.put("revisionId", batch.getRevisionId());
@@ -356,10 +356,13 @@ public class CodeHotUpdateManager {
 			result.put("artifactSha256", artifact.artifactSha256());
 			result.put("affectedClasses", affectedClasses);
 			if (!guardFailedClasses.isEmpty()) {
+				result.put("guardRecoveryDegraded", true);
 				result.put("guardRecoveryFailedClasses", guardFailedClasses);
 			}
 			result.put("redefineGeneration", newGen);
-			result.put("summary", "代码热更新应用成功: txId=" + cleanTxId + ", classes=" + affectedClasses.size());
+			result.put("summary", guardFailedClasses.isEmpty()
+					? "代码热更新应用成功: txId=" + cleanTxId + ", classes=" + affectedClasses.size()
+					: "代码热更新已应用但串行域守卫恢复降级: txId=" + cleanTxId + ", failedGuardClasses=" + guardFailedClasses);
 			return result;
 		} catch (Throwable t) {
 			log.error("节点代码热更新应用失败 serverId={}, txId={}, artifact={}", serverId, txId, artifactName, t);
@@ -480,17 +483,20 @@ public class CodeHotUpdateManager {
 
 			Map<String, Object> result = new LinkedHashMap<>();
 			result.put("ok", true);
-			result.put("status", "ROLLED_BACK");
+			result.put("status", guardFailedClasses.isEmpty() ? "ROLLED_BACK" : "ROLLED_BACK_WITH_GUARD_RECOVERY_FAILURE");
 			result.put("serverId", serverId);
 			result.put("mode", normalizedMode);
 			result.put("txId", rolledTxId);
 			result.put("restoredClasses", restoredClasses);
 			if (!guardFailedClasses.isEmpty()) {
+				result.put("guardRecoveryDegraded", true);
 				result.put("guardRecoveryFailedClasses", guardFailedClasses);
 			}
 			result.put("restoredSha256Map", plan.getTargetSha256ByClass());
 			result.put("redefineGeneration", newGen);
-			result.put("summary", "代码热更新回滚成功 (mode=" + normalizedMode + ", classes=" + restoredClasses.size() + ")");
+			result.put("summary", guardFailedClasses.isEmpty()
+					? "代码热更新回滚成功 (mode=" + normalizedMode + ", classes=" + restoredClasses.size() + ")"
+					: "代码热更新已回滚但串行域守卫恢复降级 (mode=" + normalizedMode + ", failedGuardClasses=" + guardFailedClasses + ")");
 			return result;
 		} catch (Throwable t) {
 			log.error("节点代码热更新回滚失败 serverId={}, mode={}, txId={}", serverId, mode, txId, t);

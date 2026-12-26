@@ -198,7 +198,9 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 		boolean isModuleSubclass = false;
 		try {
 			ClassModel model = PARSER_CLASS_FILE.parse(classfileBuffer);
-			cacheParsedMeta(loader, className, model, classBeingRedefined != null);
+			// 热更新 redefineClasses 提交前禁止强制覆写已有元数据缓存（防批次失败回滚时毒化缓存）；
+			// 仅在缺失或 UNKNOWN_META 时填充，已提交的热更新元数据由 postRedefineCommitHook 在 redefineClasses 成功返回后统一刷新
+			cacheParsedMeta(loader, className, model, false);
 			isModuleSubclass = isBasePlayerModuleSubclass(loader, className);
 			if (!hasRelevantFieldAccess(loader, model, isModuleSubclass)) {
 				if (isTrackedThread && isModuleSubclass) {
@@ -453,6 +455,41 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 			// 动态类或隐藏类缺少类文件资源时缓存 UNKNOWN，避免重复 IO 与异常干扰
 			log.warn("读取字节码元数据失败，已按 UNKNOWN 缓存 class={}", internalName, e);
 			return UNKNOWN_META;
+		}
+	}
+
+	/**
+	 * 在热更新 {@code Instrumentation.redefineClasses} 原子提交成功后，按实际生效字节码刷新元数据缓存，
+	 * 避免批次失败回滚时预写入缓存导致元数据毒化。
+	 *
+	 * @param definitions 已成功提交的类重定义集合
+	 */
+	void refreshMetaAfterRedefine(java.lang.instrument.ClassDefinition[] definitions) {
+		if (definitions == null || definitions.length == 0) {
+			return;
+		}
+		for (java.lang.instrument.ClassDefinition def : definitions) {
+			if (def == null || def.getDefinitionClass() == null || def.getDefinitionClassFile() == null
+					|| def.getDefinitionClassFile().length == 0) {
+				continue;
+			}
+			Class<?> clazz = def.getDefinitionClass();
+			String internalName = clazz.getName().replace('.', '/');
+			refreshMetaAfterCommit(clazz.getClassLoader(), internalName, def.getDefinitionClassFile());
+		}
+	}
+
+	/** 供热更新原子提交后刷新单类元数据缓存（与 {@link #refreshMetaAfterRedefine} 共用核心逻辑） */
+	void refreshMetaAfterCommit(ClassLoader loader, String internalName, byte[] committedBytes) {
+		if (internalName == null || committedBytes == null || committedBytes.length == 0
+				|| !internalName.startsWith(TARGET_PACKAGE_PREFIX_INTERNAL) || isProductionGuardClass(internalName)) {
+			return;
+		}
+		try {
+			ClassModel committed = PARSER_CLASS_FILE.parse(committedBytes);
+			cacheParsedMeta(loader, internalName, committed, true);
+		} catch (Throwable t) {
+			log.warn("热更新提交后刷新串行域守卫元数据缓存失败 class={}", internalName, t);
 		}
 	}
 

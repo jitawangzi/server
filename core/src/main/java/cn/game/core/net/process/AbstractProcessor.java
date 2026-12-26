@@ -28,6 +28,14 @@ public abstract class AbstractProcessor implements Processor {
 		try {
 			dispatcher.dispatch(netClient, protocol);
 		} catch (Throwable e) {
+			cn.game.core.guard.ArchitectureInvariantError invariant =
+					cn.game.core.guard.ArchitectureInvariantError.findInChain(e);
+			if (invariant != null) {
+				log.error("{} run msg 0x{} 触发架构不变量违背 code={}",
+						netClient, protocol != null ? Integer.toHexString(protocol.getMsgID()) : "0",
+						invariant.getInvariantCode(), invariant);
+				throw invariant;
+			}
 			log.error(netClient + "run msg" + "0x" + Integer.toHexString(protocol.getMsgID()) + "err", e);
 		}
 		if (usetimeLog.isDebugEnabled()) {
