@@ -1,0 +1,417 @@
+package cn.game.games.core.guard.stateful;
+
+import java.util.ArrayList;
+import java.util.EnumMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+
+import org.junit.jupiter.api.Assertions;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import cn.game.core.base.RunMode;
+import cn.game.core.base.ServerContext;
+import cn.game.core.guard.ArchitectureInvariantError;
+
+/**
+ * 零依赖 JDK 25 有状态属性测试核心引擎（Stateful Property-Based Testing Engine）。
+ * <p>
+ * 负责驱动多组随机长序列试验、逐步执行“单步返回对账 + 极简影子参考模型状态等价（Differential Oracle）+ 全局守恒不变量”三层校验，
+ * 并在捕获任何深层状态 Bug 或第一阶段 {@link ArchitectureInvariantError} 时自动启动 {@link SequenceShrinker} 压缩为最短确定性复现反例。
+ * </p>
+ *
+ * @param <S> 被测系统上下文类型（实现 {@link AutoCloseable}，确保每组试验和坍缩重放后零残留清理）
+ * @param <M> 极简影子参考模型类型
+ * @author shuyongqiang
+ */
+public final class StatefulPropertyEngine<S extends AutoCloseable, M extends ShadowModel> {
+
+    private static final Logger log = LoggerFactory.getLogger(StatefulPropertyEngine.class);
+
+    /** 单步寻找可执行动作的最大重试采样次数 */
+    private static final int MAX_GENERATION_ATTEMPTS_PER_STEP = 16;
+
+    /**
+     * 试验生命周期适配契约：创建干净的 {@code (SUT, MODEL)}、提取真实系统状态快照与执行终态冷重载验证。
+     *
+     * @param <S> 被测系统上下文类型
+     * @param <M> 影子模型类型
+     */
+    public interface TrialHarness<S extends AutoCloseable, M extends ShadowModel> {
+        /**
+         * 为单次试验或单次坍缩重放创建全新的干净被测系统上下文。
+         *
+         * @param trialSeed 当前试验 64 位种子
+         * @param config 运行配置
+         * @return 干净的被测上下文
+         * @throws Exception 初始化异常
+         */
+        S createSut(long trialSeed, StatefulRunConfig config) throws Exception;
+
+        /**
+         * 基于全新被测上下文构造初始极简影子参考模型。
+         *
+         * @param sut 已初始化的被测上下文
+         * @return 初始影子模型
+         * @throws Exception 初始化异常
+         */
+        M createInitialModel(S sut) throws Exception;
+
+        /**
+         * 提取真实系统的确定性可观测状态快照，用于与 {@link ShadowModel#snapshotState()} 逐字段比对。
+         *
+         * @param sut 被测系统上下文
+         * @return 真实状态快照字典
+         */
+        Map<String, Object> extractSutState(S sut);
+
+        /**
+         * 通知上下文执行收尾强冷重载（用于 {@code verifyFinalColdReload=true}）；无需冷重载的纯模型试验可保持空实现。
+         *
+         * @param sut 被测系统上下文
+         * @param model 影子参考模型
+         * @throws Exception 冷重载异常
+         */
+        default void performFinalColdReload(S sut, M model) throws Exception {
+        }
+
+        /**
+         * 判断某动作生成后，是否应被记为“最近业务动作”以供重放动作联动模型核对。
+         *
+         * @param sut 被测上下文
+         * @param action 刚成功执行的动作
+         */
+        default void afterActionExecuted(S sut, StatefulAction<S, M> action, ActionOutcome outcome) {
+        }
+    }
+
+    private final StatefulRunConfig config;
+    private final TrialHarness<S, M> harness;
+    private final StatefulActionFactory.ActionRegistry<S, M> registry;
+    private final List<ShadowInvariant<S, M>> invariants;
+
+    public StatefulPropertyEngine(StatefulRunConfig config,
+                                  TrialHarness<S, M> harness,
+                                  StatefulActionFactory.ActionRegistry<S, M> registry,
+                                  List<ShadowInvariant<S, M>> invariants) {
+        this.config = Objects.requireNonNull(config, "config");
+        this.harness = Objects.requireNonNull(harness, "harness");
+        this.registry = Objects.requireNonNull(registry, "registry");
+        this.invariants = invariants != null ? List.copyOf(invariants) : List.of();
+    }
+
+    /**
+     * 执行完整有状态属性测试并在发现缺陷时自动坍缩抛出 {@link StatefulPropertyAssertionError}。
+     *
+     * @return 全量通过的覆盖统计报告
+     */
+    public StatefulPropertyReport run() {
+        RunMode runMode = ServerContext.getInstance().getRunMode();
+        if (runMode == RunMode.PRODUCTION || runMode == RunMode.PRESSURE) {
+            throw new IllegalStateException("PRODUCTION_MODE_FORBIDDEN: StatefulPropertyEngine 严禁在 " + runMode + " 模式下运行");
+        }
+        if (registry.isEmpty()) {
+            throw new IllegalStateException("EMPTY_ACTION_REGISTRY: 必须至少注册一个业务动作工厂，禁止 0 动作空转假绿灯");
+        }
+
+        long startNs = System.nanoTime();
+        DeterministicRng masterRng = new DeterministicRng(config.getMasterSeed());
+        EnumMap<ActionKind, Integer> kindCounts = new EnumMap<>(ActionKind.class);
+        Map<String, Integer> nameCounts = new LinkedHashMap<>();
+        int totalSteps = 0;
+
+        for (int trialIdx = 0; trialIdx < config.getTries(); trialIdx++) {
+            long trialSeed = config.getExplicitTrialSeed() != null
+                    ? config.getExplicitTrialSeed()
+                    : masterRng.nextLong();
+            TrialExecutionResult<S, M> trialResult = runSingleTrial(trialSeed, kindCounts, nameCounts);
+            if (trialResult.failure != null) {
+                SequenceShrinker.ShrinkResult<S, M> shrunk = SequenceShrinker.shrink(
+                        trialResult.executedActions,
+                        trialResult.failure,
+                        config.getMaxShrinkAttempts(),
+                        candidate -> replayCandidate(trialSeed, candidate, trialResult.failedOnFinalColdReload));
+
+                SequenceShrinker.ReplayResult confirmed = shrunk.getConfirmedFailure();
+                StatefulFailureReport report = new StatefulFailureReport(
+                        config.getMasterSeed(),
+                        trialSeed,
+                        trialIdx,
+                        trialResult.executedActions.size(),
+                        shrunk.getMinimalActions().size(),
+                        shrunk.getEvaluations(),
+                        confirmed.getFailurePhase(),
+                        confirmed.getFailureKey(),
+                        confirmed.getFailureMessage(),
+                        confirmed.getRecordedSteps(),
+                        confirmed.getRootCause());
+                log.error(report.formatReport());
+                throw new StatefulPropertyAssertionError(report);
+            }
+            if (trialResult.executedActions.isEmpty()) {
+                throw new IllegalStateException(
+                        "ZERO_STEPS_EXECUTED: trial #" + trialIdx + " (seed=" + trialSeed
+                                + ") 实际执行有效步数为 0，请检查动作前置条件 canApply 或生成器返回值，严禁空转假绿灯");
+            }
+            totalSteps += trialResult.executedActions.size();
+        }
+
+        long elapsedMs = Math.max(0L, (System.nanoTime() - startNs) / 1_000_000L);
+        StatefulPropertyReport report = new StatefulPropertyReport(
+                config.getMasterSeed(), config.getTries(), totalSteps, elapsedMs, kindCounts, nameCounts);
+        log.info(report.formatSummary());
+        return report;
+    }
+
+    private TrialExecutionResult<S, M> runSingleTrial(long trialSeed,
+                                                      EnumMap<ActionKind, Integer> kindCounts,
+                                                      Map<String, Integer> nameCounts) {
+        DeterministicRng trialRng = new DeterministicRng(trialSeed);
+        int plannedSteps = trialRng.nextIntInclusive(config.getMinSteps(), config.getMaxSteps());
+        List<StatefulAction<S, M>> executedActions = new ArrayList<>(plannedSteps);
+        List<RecordedStep> recordedSteps = new ArrayList<>(plannedSteps);
+        List<StatefulActionFactory.WeightedEntry<S, M>> entries = registry.getEntries();
+
+        try (S sut = harness.createSut(trialSeed, config)) {
+            M model = harness.createInitialModel(sut);
+            // 初始基线一致性核验
+            verifyParityAndInvariants(sut, model, recordedSteps, true);
+
+            for (int stepIdx = 0; stepIdx < plannedSteps; stepIdx++) {
+                StatefulAction<S, M> chosen = sampleApplicableAction(entries, trialRng, model);
+                if (chosen == null) {
+                    break;
+                }
+                executedActions.add(chosen);
+                SequenceShrinker.ReplayResult stepFailure = executeAndVerifyOneStep(
+                        sut, model, chosen, executedActions.size(), recordedSteps);
+                kindCounts.merge(chosen.kind(), 1, Integer::sum);
+                nameCounts.merge(chosen.name(), 1, Integer::sum);
+                if (stepFailure != null) {
+                    return new TrialExecutionResult<>(executedActions, stepFailure, false);
+                }
+            }
+
+            if (config.isVerifyFinalColdReload() && !executedActions.isEmpty()) {
+                SequenceShrinker.ReplayResult finalFailure = runFinalColdReloadCheck(sut, model, recordedSteps);
+                if (finalFailure != null) {
+                    return new TrialExecutionResult<>(executedActions, finalFailure, true);
+                }
+            }
+            return new TrialExecutionResult<>(executedActions, null, false);
+        } catch (Throwable t) {
+            SequenceShrinker.ReplayResult failure = classifyThrowable(
+                    StatefulFailureReport.FailurePhase.SUT_EXECUTION, "TRIAL_BOOTSTRAP", t, recordedSteps);
+            return new TrialExecutionResult<>(executedActions, failure, false);
+        }
+    }
+
+    private SequenceShrinker.ReplayResult replayCandidate(long trialSeed,
+                                                          List<StatefulAction<S, M>> actions,
+                                                          boolean includeFinalColdReload) {
+        List<RecordedStep> recordedSteps = new ArrayList<>(actions.size());
+        try (S sut = harness.createSut(trialSeed, config)) {
+            M model = harness.createInitialModel(sut);
+            for (StatefulAction<S, M> action : actions) {
+                if (!action.canApply(model)) {
+                    // 候选序列依赖已被删除的前置状态，不满足前置条件则判定为未复现
+                    return SequenceShrinker.ReplayResult.passed(recordedSteps);
+                }
+                SequenceShrinker.ReplayResult stepFailure = executeAndVerifyOneStep(
+                        sut, model, action, recordedSteps.size() + 1, recordedSteps);
+                if (stepFailure != null) {
+                    return stepFailure;
+                }
+            }
+            if (includeFinalColdReload && !actions.isEmpty()) {
+                SequenceShrinker.ReplayResult finalFailure = runFinalColdReloadCheck(sut, model, recordedSteps);
+                if (finalFailure != null) {
+                    return finalFailure;
+                }
+            }
+            return SequenceShrinker.ReplayResult.passed(recordedSteps);
+        } catch (Throwable t) {
+            return classifyThrowable(StatefulFailureReport.FailurePhase.SUT_EXECUTION, "REPLAY_BOOTSTRAP", t, recordedSteps);
+        }
+    }
+
+    private StatefulAction<S, M> sampleApplicableAction(List<StatefulActionFactory.WeightedEntry<S, M>> entries,
+                                                        DeterministicRng rng, M model) {
+        for (int attempt = 0; attempt < MAX_GENERATION_ATTEMPTS_PER_STEP; attempt++) {
+            StatefulActionFactory.WeightedEntry<S, M> picked = rng.weightedPick(
+                    entries, StatefulActionFactory.WeightedEntry::getWeight);
+            StatefulAction<S, M> action = picked.getFactory().generate(rng, model);
+            if (action != null && action.canApply(model)) {
+                return action;
+            }
+        }
+        // 回退确定性遍历所有入口避免偶发前置条件未命中
+        for (StatefulActionFactory.WeightedEntry<S, M> entry : entries) {
+            StatefulAction<S, M> action = entry.getFactory().generate(rng, model);
+            if (action != null && action.canApply(model)) {
+                return action;
+            }
+        }
+        return null;
+    }
+
+    private SequenceShrinker.ReplayResult executeAndVerifyOneStep(S sut, M model,
+                                                                  StatefulAction<S, M> action,
+                                                                  int stepNumber,
+                                                                  List<RecordedStep> recordedSteps) {
+        ActionOutcome outcome;
+        try {
+            outcome = action.applyToSut(sut);
+            if (outcome == null) {
+                outcome = ActionOutcome.ok("ok");
+            }
+        } catch (Throwable t) {
+            recordedSteps.add(new RecordedStep(stepNumber, action.name(), action.kind(),
+                    action.describe(), "THREW " + t.getClass().getSimpleName(), safeModelSnapshot(model)));
+            return classifyThrowable(StatefulFailureReport.FailurePhase.SUT_EXECUTION, action.name(), t, recordedSteps);
+        }
+
+        if (outcome.isSkipped()) {
+            recordedSteps.add(new RecordedStep(stepNumber, action.name(), action.kind(),
+                    action.describe(), outcome.getSummary(), safeModelSnapshot(model)));
+            return null;
+        }
+
+        try {
+            action.applyToModelAndVerifyOutcome(model, outcome);
+            harness.afterActionExecuted(sut, action, outcome);
+        } catch (Throwable t) {
+            recordedSteps.add(new RecordedStep(stepNumber, action.name(), action.kind(),
+                    action.describe(), outcome.getSummary(), safeModelSnapshot(model)));
+            return classifyThrowable(StatefulFailureReport.FailurePhase.OUTCOME_MISMATCH, action.name(), t, recordedSteps);
+        }
+
+        recordedSteps.add(new RecordedStep(stepNumber, action.name(), action.kind(),
+                action.describe(), outcome.getSummary(), safeModelSnapshot(model)));
+
+        try {
+            verifyParityAndInvariants(sut, model, recordedSteps, false);
+        } catch (StepVerificationException sve) {
+            return SequenceShrinker.ReplayResult.failed(
+                    sve.phase, sve.key, sve.getMessage(), new ArrayList<>(recordedSteps), sve.getCause());
+        } catch (Throwable t) {
+            return classifyThrowable(StatefulFailureReport.FailurePhase.STATE_PARITY, action.name(), t, recordedSteps);
+        }
+        return null;
+    }
+
+    private void verifyParityAndInvariants(S sut, M model, List<RecordedStep> recordedSteps, boolean initial) {
+        if (config.isVerifyStateParityEveryStep() || initial) {
+            try {
+                Map<String, Object> expected = model.snapshotState();
+                Map<String, Object> actual = harness.extractSutState(sut);
+                Assertions.assertEquals(expected, actual,
+                        (initial ? "初始状态" : "步骤 #" + recordedSteps.size()) + " 真实系统状态与极简影子参考模型不一致");
+            } catch (Throwable t) {
+                ArchitectureInvariantError archErr = ArchitectureInvariantError.findInChain(t);
+                if (archErr != null) {
+                    throw new StepVerificationException(
+                            StatefulFailureReport.FailurePhase.ARCH_GUARD_ERROR,
+                            archErr.getInvariantCode(),
+                            archErr.getMessage(),
+                            archErr);
+                }
+                throw new StepVerificationException(
+                        StatefulFailureReport.FailurePhase.STATE_PARITY,
+                        "STATE_PARITY",
+                        t.getMessage(),
+                        t);
+            }
+        }
+
+        if (config.isVerifyInvariantsEveryStep() || initial) {
+            for (ShadowInvariant<S, M> invariant : invariants) {
+                try {
+                    invariant.verify(sut, model);
+                } catch (Throwable t) {
+                    ArchitectureInvariantError archErr = ArchitectureInvariantError.findInChain(t);
+                    if (archErr != null) {
+                        throw new StepVerificationException(
+                                StatefulFailureReport.FailurePhase.ARCH_GUARD_ERROR,
+                                archErr.getInvariantCode(),
+                                archErr.getMessage(),
+                                archErr);
+                    }
+                    throw new StepVerificationException(
+                            StatefulFailureReport.FailurePhase.INVARIANT_VIOLATION,
+                            invariant.getId(),
+                            "不变量 [" + invariant.getId() + " " + invariant.getDescription() + "] 被破坏: " + t.getMessage(),
+                            t);
+                }
+            }
+        }
+    }
+
+    private SequenceShrinker.ReplayResult runFinalColdReloadCheck(S sut, M model, List<RecordedStep> recordedSteps) {
+        try {
+            harness.performFinalColdReload(sut, model);
+            Map<String, Object> expected = model.snapshotState();
+            Map<String, Object> actual = harness.extractSutState(sut);
+            Assertions.assertEquals(expected, actual, "试验收尾冷重载后真实系统状态与极简影子参考模型不一致");
+            for (ShadowInvariant<S, M> invariant : invariants) {
+                invariant.verify(sut, model);
+            }
+            return null;
+        } catch (Throwable t) {
+            return classifyThrowable(StatefulFailureReport.FailurePhase.FINAL_COLD_RELOAD, "FINAL_COLD_RELOAD", t, recordedSteps);
+        }
+    }
+
+    private static SequenceShrinker.ReplayResult classifyThrowable(StatefulFailureReport.FailurePhase defaultPhase,
+                                                                   String defaultKey,
+                                                                   Throwable t,
+                                                                   List<RecordedStep> recordedSteps) {
+        ArchitectureInvariantError archErr = ArchitectureInvariantError.findInChain(t);
+        if (archErr != null) {
+            return SequenceShrinker.ReplayResult.failed(
+                    StatefulFailureReport.FailurePhase.ARCH_GUARD_ERROR,
+                    archErr.getInvariantCode(),
+                    archErr.getMessage(),
+                    new ArrayList<>(recordedSteps),
+                    archErr);
+        }
+        String message = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
+        return SequenceShrinker.ReplayResult.failed(defaultPhase, defaultKey, message, new ArrayList<>(recordedSteps), t);
+    }
+
+    private static Map<String, Object> safeModelSnapshot(ShadowModel model) {
+        try {
+            return model != null ? model.snapshotState() : Map.of();
+        } catch (Throwable ignored) {
+            return Map.of();
+        }
+    }
+
+    private static final class TrialExecutionResult<S, M> {
+        final List<StatefulAction<S, M>> executedActions;
+        final SequenceShrinker.ReplayResult failure;
+        final boolean failedOnFinalColdReload;
+
+        TrialExecutionResult(List<StatefulAction<S, M>> executedActions,
+                             SequenceShrinker.ReplayResult failure,
+                             boolean failedOnFinalColdReload) {
+            this.executedActions = executedActions;
+            this.failure = failure;
+            this.failedOnFinalColdReload = failedOnFinalColdReload;
+        }
+    }
+
+    private static final class StepVerificationException extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+        final StatefulFailureReport.FailurePhase phase;
+        final String key;
+
+        StepVerificationException(StatefulFailureReport.FailurePhase phase, String key, String message, Throwable cause) {
+            super(message, cause);
+            this.phase = phase;
+            this.key = key;
+        }
+    }
+}

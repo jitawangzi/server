@@ -1,0 +1,527 @@
+package cn.game.games.core.guard.stateful;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import cn.game.core.base.RunMode;
+import cn.game.core.base.ServerContext;
+import cn.game.games.core.clazz.ClassManager;
+import cn.game.games.core.event.server.ServerEventBus;
+import cn.game.games.core.guard.ModuleMailboxGuardInstaller;
+import cn.game.games.net.game.gm.acceptance.InProcessAcceptanceKit;
+import cn.game.protocol.generated.helper.ManagerHelper;
+
+/**
+ * 面向本服业务模块的有状态属性测试抽象基座（对标 {@code jqwik ActionChain} + 极简影子参考模型模式）。
+ * <p>
+ * AI 或研发人员开发新状态型玩法（商店、活动、任务、通行证、抽卡、养成、限购礼包等）时，
+ * 仅需继承本基座并实现约 50~80 行的极简影子模型与业务动作注册，即可自动获得：
+ * <ol>
+ *   <li>六类内置游戏服“环境恶魔动作”：跨 {@code 00:00} 自然日（懒重置/事件双变体）、跨 {@code 05:00} 业务日（懒重置/事件双变体）、
+ *       精准边界毫秒（{@code T-1ms / T / T+1ms}）、真实 CBOR 刷盘冷重载替换内存、模拟断线重登、连续重发上一条业务协议；</li>
+ *   <li>第一阶段 {@code ScopedValue} 串行域越界织入与七段请求持久化/奖励账本守恒自动护航；</li>
+ *   <li>数百至上千组长序列随机轰炸 + Delta-Debugging 自动路径坍缩（Shrink）与 64-bit 种子 100% 必现重放；</li>
+ *   <li>原生 JUnit 5 运行态，可直接被第二阶段 {@code InJvmMutationEngine} 内存热变异门禁驱动。</li>
+ * </ol>
+ * </p>
+ *
+ * @param <M> 极简影子参考模型类型
+ * @author shuyongqiang
+ */
+public abstract class PlayerStatefulTestBase<M extends ShadowModel> {
+
+    private static final Logger log = LoggerFactory.getLogger(PlayerStatefulTestBase.class);
+
+    private static final AtomicBoolean RUNTIME_BOOTSTRAPPED = new AtomicBoolean(false);
+    private static final long DEFAULT_SANDBOX_PLAYER_BASE = 900_000_000_500L;
+
+    /**
+     * 确保轻量离线测试运行时（{@code RunMode.TEST}、{@code ClassManager}、静态配表、事件总线与第一阶段字节码守卫）仅初始化一次。
+     */
+    public static void ensureStatefulRuntimeBootstrapped() {
+        if (RUNTIME_BOOTSTRAPPED.get()) {
+            return;
+        }
+        synchronized (PlayerStatefulTestBase.class) {
+            if (RUNTIME_BOOTSTRAPPED.get()) {
+                return;
+            }
+            try {
+                RunMode current = ServerContext.getInstance().getRunMode();
+                if (current == RunMode.PRODUCTION || current == RunMode.PRESSURE) {
+                    String prop = System.getProperty(ServerContext.SERVER_RUN_MODE);
+                    if (prop == null || prop.isBlank()) {
+                        System.setProperty(ServerContext.SERVER_RUN_MODE, RunMode.TEST.name());
+                        ServerContext.getInstance().setRunMode();
+                    }
+                }
+                ClassManager.getInstance().init();
+                ManagerHelper.init();
+                if (ServerContext.getInstance().getEventBus() == null) {
+                    ServerContext.getInstance().setEventBus(ServerEventBus.getInstance());
+                }
+                InProcessAcceptanceKit.ensureIdUtilInitialized();
+                ModuleMailboxGuardInstaller.installIfEligible();
+                RUNTIME_BOOTSTRAPPED.set(true);
+            } catch (RuntimeException | Error e) {
+                throw e;
+            } catch (Exception e) {
+                throw new IllegalStateException("初始化有状态属性测试运行时失败", e);
+            }
+        }
+    }
+
+    /**
+     * 返回当前测试目标所属的业务模块号（如商店为 {@code 0x15}；纯夹具可返回 {@code 0}）。
+     *
+     * @return 模块号
+     */
+    protected int targetModuleId() {
+        return 0;
+    }
+
+    /**
+     * 返回沙盒玩家号段偏好 ID（默认 {@code 900_000_000_500L + targetModuleId()}）。
+     *
+     * @return 沙盒玩家 ID
+     */
+    protected long sandboxPlayerId() {
+        return DEFAULT_SANDBOX_PLAYER_BASE + Math.max(0, targetModuleId());
+    }
+
+    /**
+     * 在单组试验开始前为全新沙盒玩家准备前置业务状态（如注册 {@code Handler}、解锁功能、发放初始货币或注册时间边界）。
+     *
+     * @param ctx 干净的沙盒玩家上下文
+     * @throws Exception 初始化异常
+     */
+    protected void prepareSandboxPlayer(PlayerStatefulContext ctx) throws Exception {
+    }
+
+    /**
+     * 根据刚初始化好的沙盒上下文构造极简影子参考模型。
+     *
+     * @param ctx 沙盒玩家上下文
+     * @return 极简影子参考模型
+     * @throws Exception 初始化异常
+     */
+    protected abstract M createInitialModel(PlayerStatefulContext ctx) throws Exception;
+
+    /**
+     * 从真实被测沙盒玩家中提取与 {@link ShadowModel#snapshotState()} 同口径的状态快照。
+     *
+     * @param ctx 沙盒玩家上下文
+     * @return 真实状态快照字典
+     */
+    protected abstract Map<String, Object> extractSutState(PlayerStatefulContext ctx);
+
+    /**
+     * 向动作注册表注册本模块的业务动作工厂（覆盖合法、边界与非法参数请求）。
+     *
+     * @param registry 动作注册表
+     */
+    protected abstract void registerBusinessActions(StatefulActionFactory.ActionRegistry<PlayerStatefulContext, M> registry);
+
+    /**
+     * 注册全局业务守恒不变量清单（对应 {@code 06_design_contract.md} 表 2 的 {@code INV-*} 条款）。
+     *
+     * @param invariants 不变量列表
+     */
+    protected void registerInvariants(List<ShadowInvariant<PlayerStatefulContext, M>> invariants) {
+    }
+
+    /**
+     * 启动有状态属性长序列轰炸与自动路径坍缩验证。
+     *
+     * @param config 运行配置
+     * @return 通过后的覆盖统计报告
+     */
+    protected final StatefulPropertyReport runStatefulProperty(StatefulRunConfig config) {
+        RunMode runMode = ServerContext.getInstance().getRunMode();
+        if (runMode == RunMode.PRODUCTION || runMode == RunMode.PRESSURE) {
+            throw new IllegalStateException("PRODUCTION_MODE_FORBIDDEN: PlayerStatefulTestBase 严禁在 " + runMode + " 模式下运行");
+        }
+        ensureStatefulRuntimeBootstrapped();
+
+        StatefulActionFactory.ActionRegistry<PlayerStatefulContext, M> registry = new StatefulActionFactory.ActionRegistry<>();
+        registerBusinessActions(registry);
+        if (registry.isEmpty()) {
+            throw new IllegalStateException("EMPTY_ACTION_REGISTRY: 子类未注册任何业务动作工厂");
+        }
+
+        // 跟踪当前试验内最近执行的一条业务动作，供内置“连续重发上一条协议”恶魔动作联动模型核对
+        AtomicReference<StatefulAction<PlayerStatefulContext, M>> lastBusinessActionRef = new AtomicReference<>();
+        registerBuiltInEvilActions(registry, config, lastBusinessActionRef);
+
+        List<ShadowInvariant<PlayerStatefulContext, M>> invariants = new ArrayList<>();
+        registerInvariants(invariants);
+
+        StatefulPropertyEngine.TrialHarness<PlayerStatefulContext, M> harness =
+                new StatefulPropertyEngine.TrialHarness<>() {
+                    @Override
+                    public PlayerStatefulContext createSut(long trialSeed, StatefulRunConfig cfg) throws Exception {
+                        lastBusinessActionRef.set(null);
+                        PlayerStatefulContext ctx = new PlayerStatefulContext(
+                                sandboxPlayerId(), targetModuleId(), trialSeed, cfg.getBaseClockEpochMillis());
+                        try {
+                            prepareSandboxPlayer(ctx);
+                            return ctx;
+                        } catch (Throwable t) {
+                            ctx.close();
+                            throw t;
+                        }
+                    }
+
+                    @Override
+                    public M createInitialModel(PlayerStatefulContext sut) throws Exception {
+                        return PlayerStatefulTestBase.this.createInitialModel(sut);
+                    }
+
+                    @Override
+                    public Map<String, Object> extractSutState(PlayerStatefulContext sut) {
+                        return PlayerStatefulTestBase.this.extractSutState(sut);
+                    }
+
+                    @Override
+                    public void performFinalColdReload(PlayerStatefulContext sut, M model) {
+                        sut.flushAndColdReload();
+                        model.onColdReloaded();
+                    }
+
+                    @Override
+                    public void afterActionExecuted(PlayerStatefulContext sut,
+                                                    StatefulAction<PlayerStatefulContext, M> action,
+                                                    ActionOutcome outcome) {
+                        if (action.kind() == ActionKind.BUSINESS && !outcome.isSkipped()) {
+                            lastBusinessActionRef.set(action);
+                        }
+                    }
+                };
+
+        StatefulPropertyEngine<PlayerStatefulContext, M> engine =
+                new StatefulPropertyEngine<>(config, harness, registry, invariants);
+        return engine.run();
+    }
+
+    /**
+     * 按配置自动装配六类游戏服标准“环境恶魔动作”。
+     */
+    private void registerBuiltInEvilActions(StatefulActionFactory.ActionRegistry<PlayerStatefulContext, M> registry,
+                                            StatefulRunConfig config,
+                                            AtomicReference<StatefulAction<PlayerStatefulContext, M>> lastBusinessActionRef) {
+        double scale = config.getEvilActionWeightScale();
+        if (scale <= 0.0) {
+            return;
+        }
+
+        // 1. 跨 00:00 自然日（懒重置不发事件 + 触发 NewDay 事件双变体）
+        if (config.isEnableEvilMidnight()) {
+            registry.register("EvilAdvanceMidnight", ActionKind.EVIL_ADVANCE_MIDNIGHT, 0.35 * scale, (rng, model) -> {
+                boolean fireEvent = rng.nextBoolean();
+                return new AdvanceMidnightAction<>(fireEvent);
+            });
+        }
+
+        // 2. 跨 05:00 业务日（懒重置不发事件 + 触发 NewDay5 事件双变体）
+        if (config.isEnableEvilDay5()) {
+            registry.register("EvilAdvanceDay5", ActionKind.EVIL_ADVANCE_DAY5, 0.35 * scale, (rng, model) -> {
+                boolean fireEvent = rng.nextBoolean();
+                return new AdvanceDay5Action<>(fireEvent);
+            });
+        }
+
+        // 3. 精准边界毫秒推进（针对已注册边界时间戳 T-1ms / T / T+1ms）
+        if (config.isEnableEvilBoundaryMillis()) {
+            registry.register("EvilAdvanceBoundaryMillis", ActionKind.EVIL_ADVANCE_TIME_BOUNDARY, 0.30 * scale, (rng, model) -> {
+                int offsetChoice = rng.nextInt(3);
+                long offsetMs = offsetChoice == 0 ? -1L : (offsetChoice == 1 ? 0L : 1L);
+                int indexSeed = rng.nextInt(1024);
+                return new AdvanceBoundaryMillisAction<>(indexSeed, offsetMs);
+            });
+        }
+
+        // 4. 刷盘 CBOR 快照并销毁重建内存 Player 实例
+        if (config.isEnableEvilColdReload()) {
+            registry.register("EvilFlushAndColdReload", ActionKind.EVIL_FLUSH_AND_COLD_RELOAD, 0.35 * scale,
+                    (rng, model) -> new FlushAndColdReloadAction<>());
+        }
+
+        // 5. 模拟断线重登（触发 refresh + LoginFinish + onLogin）
+        if (config.isEnableEvilRelogin()) {
+            registry.register("EvilDisconnectAndRelogin", ActionKind.EVIL_DISCONNECT_AND_RELOGIN, 0.25 * scale,
+                    (rng, model) -> new DisconnectAndReloginAction<>());
+        }
+
+        // 6. 连续重发上一条业务协议（打击非幂等、重复领奖与限购穿透）
+        if (config.isEnableEvilReplayLastProtocol()) {
+            registry.register("EvilReplayLastProtocol", ActionKind.EVIL_REPLAY_LAST_PROTOCOL, 0.35 * scale, (rng, model) -> {
+                StatefulAction<PlayerStatefulContext, M> last = lastBusinessActionRef.get();
+                if (last == null) {
+                    return null;
+                }
+                return new ReplayLastBusinessAction<>(last);
+            });
+        }
+    }
+
+    // ==================== 六类内置环境恶魔具体动作实现 ====================
+
+    private static final class AdvanceMidnightAction<M extends ShadowModel>
+            implements StatefulAction<PlayerStatefulContext, M> {
+        private final boolean fireRefreshEvent;
+
+        AdvanceMidnightAction(boolean fireRefreshEvent) {
+            this.fireRefreshEvent = fireRefreshEvent;
+        }
+
+        @Override
+        public String name() {
+            return fireRefreshEvent ? "EvilAdvanceMidnight(WithNewDay)" : "EvilAdvanceMidnight(LazyNoEvent)";
+        }
+
+        @Override
+        public ActionKind kind() {
+            return ActionKind.EVIL_ADVANCE_MIDNIGHT;
+        }
+
+        @Override
+        public String describe() {
+            return "EvilAdvanceMidnight(fireRefreshDay=" + fireRefreshEvent + ")";
+        }
+
+        @Override
+        public ActionOutcome applyToSut(PlayerStatefulContext sut) {
+            PlayerStatefulContext.ClockAdvanceResult res = sut.advanceAcrossMidnight(fireRefreshEvent);
+            return ActionOutcome.ok(
+                    "day " + res.getOldNaturalDay() + "->" + res.getNewNaturalDay()
+                            + ", day5 " + res.getOldBusinessDay5() + "->" + res.getNewBusinessDay5(),
+                    res);
+        }
+
+        @Override
+        public void applyToModelAndVerifyOutcome(M model, ActionOutcome sutOutcome) {
+            PlayerStatefulContext.ClockAdvanceResult res = sutOutcome.getPayload();
+            model.onClockAdvanced(res.getOldEpochMillis(), res.getNewEpochMillis(),
+                    res.getOldNaturalDay(), res.getNewNaturalDay(),
+                    res.getOldBusinessDay5(), res.getNewBusinessDay5());
+            if (res.isRefreshEventFired()) {
+                model.onNaturalDayRefreshed(res.getNewNaturalDay());
+            }
+        }
+    }
+
+    private static final class AdvanceDay5Action<M extends ShadowModel>
+            implements StatefulAction<PlayerStatefulContext, M> {
+        private final boolean fireRefreshEvent;
+
+        AdvanceDay5Action(boolean fireRefreshEvent) {
+            this.fireRefreshEvent = fireRefreshEvent;
+        }
+
+        @Override
+        public String name() {
+            return fireRefreshEvent ? "EvilAdvanceDay5(WithNewDay5)" : "EvilAdvanceDay5(LazyNoEvent)";
+        }
+
+        @Override
+        public ActionKind kind() {
+            return ActionKind.EVIL_ADVANCE_DAY5;
+        }
+
+        @Override
+        public String describe() {
+            return "EvilAdvanceDay5(fireRefreshFiveDay=" + fireRefreshEvent + ")";
+        }
+
+        @Override
+        public ActionOutcome applyToSut(PlayerStatefulContext sut) {
+            PlayerStatefulContext.ClockAdvanceResult res = sut.advanceAcrossDay5(fireRefreshEvent);
+            return ActionOutcome.ok(
+                    "day " + res.getOldNaturalDay() + "->" + res.getNewNaturalDay()
+                            + ", day5 " + res.getOldBusinessDay5() + "->" + res.getNewBusinessDay5(),
+                    res);
+        }
+
+        @Override
+        public void applyToModelAndVerifyOutcome(M model, ActionOutcome sutOutcome) {
+            PlayerStatefulContext.ClockAdvanceResult res = sutOutcome.getPayload();
+            model.onClockAdvanced(res.getOldEpochMillis(), res.getNewEpochMillis(),
+                    res.getOldNaturalDay(), res.getNewNaturalDay(),
+                    res.getOldBusinessDay5(), res.getNewBusinessDay5());
+            if (res.isRefreshEventFired()) {
+                model.onBusinessDay5Refreshed(res.getNewBusinessDay5());
+            }
+        }
+    }
+
+    private static final class AdvanceBoundaryMillisAction<M extends ShadowModel>
+            implements StatefulAction<PlayerStatefulContext, M> {
+        private final int boundaryIndexSeed;
+        private final long offsetMillis;
+
+        AdvanceBoundaryMillisAction(int boundaryIndexSeed, long offsetMillis) {
+            this.boundaryIndexSeed = boundaryIndexSeed;
+            this.offsetMillis = offsetMillis;
+        }
+
+        @Override
+        public String name() {
+            return "EvilAdvanceBoundaryMillis";
+        }
+
+        @Override
+        public ActionKind kind() {
+            return ActionKind.EVIL_ADVANCE_TIME_BOUNDARY;
+        }
+
+        @Override
+        public String describe() {
+            return "EvilAdvanceBoundaryMillis(offset=" + (offsetMillis >= 0 ? "+" : "") + offsetMillis + "ms)";
+        }
+
+        @Override
+        public ActionOutcome applyToSut(PlayerStatefulContext sut) {
+            List<Long> boundaries = sut.getRegisteredTimeBoundaries();
+            if (boundaries.isEmpty()) {
+                return ActionOutcome.skipped("无已注册时间边界");
+            }
+            long now = sut.currentVirtualTimeMillis();
+            List<Long> candidates = new ArrayList<>();
+            for (Long b : boundaries) {
+                long target = b + offsetMillis;
+                if (target >= now) {
+                    candidates.add(target);
+                }
+            }
+            if (candidates.isEmpty()) {
+                return ActionOutcome.skipped("全部已注册时间边界均已越过");
+            }
+            long chosenTarget = candidates.get(Math.floorMod(boundaryIndexSeed, candidates.size()));
+            PlayerStatefulContext.ClockAdvanceResult res = sut.advanceClockTo(chosenTarget);
+            return ActionOutcome.ok("clock->" + res.getNewEpochMillis() + " (offset=" + offsetMillis + "ms)", res);
+        }
+
+        @Override
+        public void applyToModelAndVerifyOutcome(M model, ActionOutcome sutOutcome) {
+            PlayerStatefulContext.ClockAdvanceResult res = sutOutcome.getPayload();
+            if (res != null) {
+                model.onClockAdvanced(res.getOldEpochMillis(), res.getNewEpochMillis(),
+                        res.getOldNaturalDay(), res.getNewNaturalDay(),
+                        res.getOldBusinessDay5(), res.getNewBusinessDay5());
+            }
+        }
+    }
+
+    private static final class FlushAndColdReloadAction<M extends ShadowModel>
+            implements StatefulAction<PlayerStatefulContext, M> {
+        @Override
+        public String name() {
+            return "EvilFlushAndColdReload";
+        }
+
+        @Override
+        public ActionKind kind() {
+            return ActionKind.EVIL_FLUSH_AND_COLD_RELOAD;
+        }
+
+        @Override
+        public String describe() {
+            return "EvilFlushAndColdReload(CborSnappy compress->decompress & replace Player)";
+        }
+
+        @Override
+        public ActionOutcome applyToSut(PlayerStatefulContext sut) {
+            sut.flushAndColdReload();
+            return ActionOutcome.ok("coldReloaded playerId=" + sut.getPlayerId());
+        }
+
+        @Override
+        public void applyToModelAndVerifyOutcome(M model, ActionOutcome sutOutcome) {
+            model.onColdReloaded();
+        }
+    }
+
+    private static final class DisconnectAndReloginAction<M extends ShadowModel>
+            implements StatefulAction<PlayerStatefulContext, M> {
+        @Override
+        public String name() {
+            return "EvilDisconnectAndRelogin";
+        }
+
+        @Override
+        public ActionKind kind() {
+            return ActionKind.EVIL_DISCONNECT_AND_RELOGIN;
+        }
+
+        @Override
+        public String describe() {
+            return "EvilDisconnectAndRelogin(refresh + LoginFinish + onLogin)";
+        }
+
+        @Override
+        public ActionOutcome applyToSut(PlayerStatefulContext sut) {
+            PlayerStatefulContext.ReloginResult res = sut.simulateDisconnectAndRelogin();
+            return ActionOutcome.ok(
+                    "relogin(dayRefreshed=" + res.isNaturalDayRefreshed()
+                            + ", day5Refreshed=" + res.isBusinessDay5Refreshed() + ")",
+                    res);
+        }
+
+        @Override
+        public void applyToModelAndVerifyOutcome(M model, ActionOutcome sutOutcome) {
+            PlayerStatefulContext.ReloginResult res = sutOutcome.getPayload();
+            if (res != null) {
+                model.onRelogin(res.getCurrentNaturalDay(), res.getCurrentBusinessDay5(),
+                        res.isNaturalDayRefreshed(), res.isBusinessDay5Refreshed());
+            }
+        }
+    }
+
+    private static final class ReplayLastBusinessAction<M extends ShadowModel>
+            implements StatefulAction<PlayerStatefulContext, M> {
+        private final StatefulAction<PlayerStatefulContext, M> target;
+
+        ReplayLastBusinessAction(StatefulAction<PlayerStatefulContext, M> target) {
+            this.target = target;
+        }
+
+        @Override
+        public String name() {
+            return "EvilReplayLastProtocol";
+        }
+
+        @Override
+        public ActionKind kind() {
+            return ActionKind.EVIL_REPLAY_LAST_PROTOCOL;
+        }
+
+        @Override
+        public String describe() {
+            return "EvilReplayLastProtocol[" + target.describe() + "]";
+        }
+
+        @Override
+        public boolean canApply(M model) {
+            return target.canApply(model);
+        }
+
+        @Override
+        public ActionOutcome applyToSut(PlayerStatefulContext sut) throws Exception {
+            if (sut.hasLastProtocolCall()) {
+                return sut.replayLastProtocol();
+            }
+            return target.applyToSut(sut);
+        }
+
+        @Override
+        public void applyToModelAndVerifyOutcome(M model, ActionOutcome sutOutcome) {
+            target.applyToModelAndVerifyOutcome(model, sutOutcome);
+        }
+    }
+}
