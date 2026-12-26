@@ -145,6 +145,7 @@ public final class InJvmMutationEngine {
 					}
 
 					long mutantStart = System.nanoTime();
+					int activeThreadsBefore = Thread.activeCount();
 					MutationExecutionWatchdog.arm(config.perMutantTimeoutMillis());
 					VerificationProbe.ProbeExecutionResult probeRes;
 					boolean watchdogTimedOut;
@@ -154,6 +155,13 @@ public final class InJvmMutationEngine {
 						watchdogTimedOut = MutationExecutionWatchdog.disarm();
 					}
 					long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - mutantStart);
+					if (watchdogTimedOut) {
+						int activeThreadsAfter = Thread.activeCount();
+						if (activeThreadsAfter > activeThreadsBefore) {
+							log.warn("变异点触发超时后活跃线程数净增（疑似变异派生异步子线程未回收） mutantId={} before={} after={}",
+									mp.mutantId(), activeThreadsBefore, activeThreadsAfter);
+						}
+					}
 
 					if (probeRes.passed()) {
 						if (watchdogTimedOut) {

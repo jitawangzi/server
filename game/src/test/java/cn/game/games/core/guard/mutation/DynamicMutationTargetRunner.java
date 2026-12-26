@@ -60,9 +60,9 @@ public class DynamicMutationTargetRunner {
 
 	private static final Logger log = LoggerFactory.getLogger(DynamicMutationTargetRunner.class);
 
-	/** 多模块仓库内可能存放测试辅助类的兄弟模块目录名 */
+	/** 多模块仓库内可能存放生产或测试源码的兄弟模块目录名（含 hotupdate-agent 与 protocol 子仓，P1-4） */
 	private static final List<String> SIBLING_MODULES = List.of(
-			"game", "core", "util", "protocol", "login", "simulationclient");
+			"game", "core", "util", "protocol", "hotupdate-agent", "login", "simulationclient");
 
 	/** 第二阶段门禁平台自身精确类白名单（不再按宽泛包前缀跳过，防止有人将白盒辅助类藏进 guard.mutation/cleanroom 包绕过） */
 	private static final Set<String> PLATFORM_INFRA_FQCNS = Set.of(
@@ -153,7 +153,8 @@ public class DynamicMutationTargetRunner {
 			}
 		}
 
-		boolean requireCleanRoom = Boolean.parseBoolean(
+		boolean requireCleanRoom = parseStrictBoolean(
+				"mutation.gate.requireCleanRoom / AI_MUTATION_GATE_REQUIRE_CLEAN_ROOM",
 				readConfig("mutation.gate.requireCleanRoom", "AI_MUTATION_GATE_REQUIRE_CLEAN_ROOM", "false"));
 
 		// P1-1 & P2-9 & T3-04: 扫描全仓多模块 src/main/java 中禁用包下的全部真实生产类注入 forbiddenFqcn（requireCleanRoom=true 且源根不可达时 Fail-Closed）
@@ -206,7 +207,8 @@ public class DynamicMutationTargetRunner {
 		VerificationProbe combinedProbe = probes.size() == 1 ? probes.get(0) : JUnit5ProbeRunner.composite(probes);
 		double minScore = Double.parseDouble(
 				readConfig("mutation.gate.minScore", "AI_MUTATION_GATE_MIN_SCORE", "0.80"));
-		boolean enforceZeroCritical = Boolean.parseBoolean(
+		boolean enforceZeroCritical = parseStrictBoolean(
+				"mutation.gate.enforceZeroCritical / AI_MUTATION_GATE_ENFORCE_ZERO_CRITICAL",
 				readConfig("mutation.gate.enforceZeroCritical", "AI_MUTATION_GATE_ENFORCE_ZERO_CRITICAL", "true"));
 		long timeoutMs = Long.parseLong(
 				readConfig("mutation.gate.perMutantTimeoutMs", "AI_MUTATION_GATE_TIMEOUT_MS", "2500"));
@@ -308,7 +310,8 @@ public class DynamicMutationTargetRunner {
 					continue;
 				}
 				Path testPath = Path.of(trimmed).toAbsolutePath().normalize();
-				assertSafeNonSymlinkFile(testPath, null);
+				Path owningRoot = findOwningRoot(normalizedRoots, testPath);
+				assertSafeNonSymlinkFile(testPath, owningRoot);
 				primaryFiles.add(testPath);
 			}
 		}
@@ -403,7 +406,10 @@ public class DynamicMutationTargetRunner {
 				} else {
 					for (Path root : normalizedRoots) {
 						Path pkgDir = root.resolve(name.replace('.', '/'));
-						if (Files.isDirectory(pkgDir) && !Files.isSymbolicLink(pkgDir)) {
+						if (Files.isSymbolicLink(pkgDir)) {
+							Assertions.fail("SYMLINK_ESCAPE_REJECTED: 净室通配导入目录不允许为符号链接: " + pkgDir);
+						}
+						if (Files.isDirectory(pkgDir)) {
 							enqueueDirectoryJavaFiles(pkgDir, root, audited, helperQueue);
 						}
 					}
@@ -511,7 +517,20 @@ public class DynamicMutationTargetRunner {
 		}
 		Assertions.assertTrue(Files.isRegularFile(file), "指定的净室测试源码文件不存在: " + file);
 		if (owningRoot != null) {
-			assertWithinRealRoot(file, owningRoot);
+			Path normRoot = owningRoot.toAbsolutePath().normalize();
+			Path cursor = file.toAbsolutePath().normalize().getParent();
+			while (cursor != null && cursor.startsWith(normRoot) && !cursor.equals(normRoot)) {
+				if (Files.isSymbolicLink(cursor)) {
+					Assertions.fail("SYMLINK_ESCAPE_REJECTED: 净室测试父目录不允许为符号链接: " + cursor);
+				}
+				cursor = cursor.getParent();
+			}
+			assertWithinRealRoot(file, normRoot);
+		} else {
+			Path parent = file.toAbsolutePath().normalize().getParent();
+			if (parent != null && Files.isSymbolicLink(parent)) {
+				Assertions.fail("SYMLINK_ESCAPE_REJECTED: 净室测试父目录不允许为符号链接: " + parent);
+			}
 		}
 	}
 
@@ -723,5 +742,24 @@ public class DynamicMutationTargetRunner {
 			return envVal.trim();
 		}
 		return defaultValue;
+	}
+
+	/**
+	 * 严格解析布尔门禁配置，仅接受 {@code true}/{@code false}（大小写不敏感），
+	 * 拒绝 {@code yes}/{@code 1}/{@code ture} 等非法值静默降级为 {@code false}（P1-5）。
+	 */
+	static boolean parseStrictBoolean(String keyName, String rawValue) {
+		if (rawValue == null) {
+			throw new IllegalArgumentException("INVALID_BOOLEAN_CONFIG: 门禁布尔配置 " + keyName + " 不能为空");
+		}
+		String trimmed = rawValue.trim();
+		if ("true".equalsIgnoreCase(trimmed)) {
+			return true;
+		}
+		if ("false".equalsIgnoreCase(trimmed)) {
+			return false;
+		}
+		throw new IllegalArgumentException(
+				"INVALID_BOOLEAN_CONFIG: 门禁布尔配置 " + keyName + " 仅允许 true/false，实际值='" + rawValue + "'");
 	}
 }

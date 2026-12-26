@@ -69,6 +69,7 @@ import com.github.javaparser.ast.stmt.ForStmt;
 import com.github.javaparser.ast.stmt.IfStmt;
 import com.github.javaparser.ast.stmt.ReturnStmt;
 import com.github.javaparser.ast.stmt.Statement;
+import com.github.javaparser.ast.stmt.SwitchEntry;
 import com.github.javaparser.ast.stmt.SwitchStmt;
 import com.github.javaparser.ast.stmt.ThrowStmt;
 import com.github.javaparser.ast.stmt.TryStmt;
@@ -318,18 +319,37 @@ public final class CleanRoomIsolationVerifier {
 			"assertThatIOException",
 			"assertThatRuntimeException");
 
-	/** AssertJ 仅做描述/投影而非终结断言的中间链方法（T1-03） */
-	private static final Set<String> ASSERTJ_NON_TERMINAL_CONFIG_METHODS = Set.of(
-			"as",
-			"describedAs",
-			"withFailMessage",
-			"overridingErrorMessage",
-			"usingRecursiveComparison",
-			"usingDefaultComparator",
-			"usingComparator",
-			"extracting",
-			"filteredOn",
-			"map");
+	/** AssertJ 允许作为有效终结断言的动词前缀集合（白名单策略，封堵 .toString()/.hashCode()/.descriptionText()/.asInstanceOf() 等绕过，P1-1） */
+	private static final Set<String> ASSERTJ_TERMINAL_PREFIXES = Set.of(
+			"is",
+			"has",
+			"contains",
+			"doesNot",
+			"satisfies",
+			"startsWith",
+			"endsWith",
+			"matches",
+			"allSatisfy",
+			"anySatisfy",
+			"noneSatisfy",
+			"allMatch",
+			"anyMatch",
+			"noneMatch",
+			"zipSatisfy",
+			"returns",
+			"fail");
+
+	/** 虽然前缀匹配但并非 AssertJ 终结断言的方法黑名单（如 Object.hashCode，P1-1） */
+	private static final Set<String> ASSERTJ_FALSE_TERMINAL_METHODS = Set.of(
+			"hashCode",
+			"isEmptyOrNull",
+			"descriptionText",
+			"actual",
+			"info",
+			"toString",
+			"getClass",
+			"equals",
+			"asInstanceOf");
 
 	/** 可信静态断言导入包前缀 */
 	private static final Set<String> TRUSTED_STATIC_ASSERTION_PREFIXES = Set.of(
@@ -2019,7 +2039,11 @@ public final class CleanRoomIsolationVerifier {
 			return containsEffectiveAssertion(lambda, localMethodsByKey, assertionImports, new HashSet<>(), true, 0);
 		}
 		if (unwrapped instanceof MethodReferenceExpr mre) {
-			String refKey = localMethodRefKey(enclosingTypeKey(hostCall), mre.getIdentifier());
+			String targetTypeKey = resolveMethodRefTargetTypeKey(mre, hostCall, localMethodsByKey);
+			if (targetTypeKey == null) {
+				return false;
+			}
+			String refKey = localMethodRefKey(targetTypeKey, mre.getIdentifier());
 			List<MethodDeclaration> targets = localMethodsByKey.get(refKey);
 			if (targets == null || targets.isEmpty()) {
 				return false;
@@ -2142,10 +2166,15 @@ public final class CleanRoomIsolationVerifier {
 		if (node instanceof WhileStmt ws && Boolean.FALSE.equals(resolveConstantBoolean(ws.getCondition(), 0))) {
 			return false;
 		}
-		if (node instanceof ForStmt fs
-				&& fs.getCompare().isPresent()
-				&& Boolean.FALSE.equals(resolveConstantBoolean(fs.getCompare().get(), 0))) {
+		if (node instanceof ForStmt fs && isDeadForLoop(fs)) {
 			return false;
+		}
+		if (node instanceof SwitchStmt ss) {
+			Object constSelector = extractLiteralConstantValue(ss.getSelector());
+			if (constSelector != null) {
+				return switchContainsEffectiveAssertionForConstant(
+						ss, constSelector, localMethodsByKey, assertionImports, visitedHelpers, depth + 1);
+			}
 		}
 		if (node instanceof IfStmt ifStmt) {
 			Boolean constCond = resolveConstantBoolean(ifStmt.getCondition(), 0);
@@ -2396,8 +2425,163 @@ public final class CleanRoomIsolationVerifier {
 	}
 
 	/**
+	 * 严格解析方法引用接收者对应的本文件类型键，封堵外部/内部空壳类型（如 {@code NoOp::verify}）窃取外层宿主类同名方法断言信用（P1-2）。
+	 */
+	private static String resolveMethodRefTargetTypeKey(
+			MethodReferenceExpr mre,
+			MethodCallExpr hostCall,
+			Map<String, List<MethodDeclaration>> localMethodsByKey) {
+		String hostTypeKey = enclosingTypeKey(hostCall);
+		String rawScope = stripGenerics(unwrapEnclosed(mre.getScope()).toString());
+		if (rawScope.isEmpty()) {
+			return null;
+		}
+		if ("this".equals(rawScope)
+				|| hostTypeKey.equals(rawScope)
+				|| hostTypeKey.replace('$', '.').equals(rawScope)
+				|| extractLastNestedTypeName(hostTypeKey).equals(rawScope)) {
+			return hostTypeKey;
+		}
+		String dottedToDollar = rawScope.replace('.', '$');
+		String nestedCandidate = hostTypeKey + "$" + dottedToDollar;
+		if (hasAnyMethodForTypeKey(nestedCandidate, localMethodsByKey)) {
+			return nestedCandidate;
+		}
+		if (hasAnyMethodForTypeKey(dottedToDollar, localMethodsByKey)) {
+			return dottedToDollar;
+		}
+		// 向上沿外层宿主类型链查找同文件可见的兄弟/外层嵌套类型
+		String prefix = hostTypeKey;
+		int dollarIdx = prefix.lastIndexOf('$');
+		while (dollarIdx > 0) {
+			prefix = prefix.substring(0, dollarIdx);
+			String siblingCandidate = prefix + "$" + dottedToDollar;
+			if (hasAnyMethodForTypeKey(siblingCandidate, localMethodsByKey)) {
+				return siblingCandidate;
+			}
+			dollarIdx = prefix.lastIndexOf('$');
+		}
+		return null;
+	}
+
+	private static boolean hasAnyMethodForTypeKey(
+			String typeKey,
+			Map<String, List<MethodDeclaration>> localMethodsByKey) {
+		String prefix = typeKey + "::";
+		for (String k : localMethodsByKey.keySet()) {
+			if (k.startsWith(prefix)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * 识别明显零次执行的死 {@code for} 循环（如 {@code for (; false; )} 或 {@code for (int i = 0; i < 0; i++)}，P2-6）。
+	 */
+	private static boolean isDeadForLoop(ForStmt fs) {
+		if (fs.getCompare().isEmpty()) {
+			return false;
+		}
+		Expression cmp = fs.getCompare().get();
+		if (Boolean.FALSE.equals(resolveConstantBoolean(cmp, 0))) {
+			return true;
+		}
+		if (fs.getInitialization().size() == 1
+				&& fs.getInitialization().get(0) instanceof VariableDeclarationExpr vde
+				&& vde.getVariables().size() == 1) {
+			VariableDeclarator vd = vde.getVariable(0);
+			if (vd.getInitializer().isPresent()) {
+				Long initVal = resolveConstantLong(vd.getInitializer().get(), 0);
+				if (initVal != null) {
+					Expression unwrappedCmp = unwrapEnclosed(cmp);
+					if (unwrappedCmp instanceof BinaryExpr be) {
+						Long leftVal = resolveForInitOrConstantLong(be.getLeft(), vd.getNameAsString(), initVal);
+						Long rightVal = resolveForInitOrConstantLong(be.getRight(), vd.getNameAsString(), initVal);
+						if (leftVal != null && rightVal != null) {
+							Boolean eval = switch (be.getOperator()) {
+								case EQUALS -> leftVal.longValue() == rightVal.longValue();
+								case NOT_EQUALS -> leftVal.longValue() != rightVal.longValue();
+								case LESS -> leftVal.longValue() < rightVal.longValue();
+								case LESS_EQUALS -> leftVal.longValue() <= rightVal.longValue();
+								case GREATER -> leftVal.longValue() > rightVal.longValue();
+								case GREATER_EQUALS -> leftVal.longValue() >= rightVal.longValue();
+								default -> null;
+							};
+							return Boolean.FALSE.equals(eval);
+						}
+					}
+				}
+			}
+		}
+		return false;
+	}
+
+	private static Long resolveForInitOrConstantLong(Expression expr, String loopVar, long initVal) {
+		Expression u = unwrapEnclosed(expr);
+		if (u instanceof NameExpr ne && loopVar.equals(ne.getNameAsString())) {
+			return initVal;
+		}
+		return resolveConstantLong(u, 0);
+	}
+
+	/**
+	 * 针对常量选择器 {@code switch (0) { case 1 -> ... }} 仅检查真实命中的分支或 {@code default} 分支（含无 break 穿透，P2-6）。
+	 */
+	private static boolean switchContainsEffectiveAssertionForConstant(
+			SwitchStmt ss,
+			Object constSelector,
+			Map<String, List<MethodDeclaration>> localMethodsByKey,
+			TrustedAssertionImports assertionImports,
+			Set<MethodDeclaration> visitedHelpers,
+			int depth) {
+		List<SwitchEntry> entries = ss.getEntries();
+		int matchedIdx = -1;
+		int defaultIdx = -1;
+		for (int i = 0; i < entries.size(); i++) {
+			SwitchEntry entry = entries.get(i);
+			if (entry.getLabels().isEmpty()) {
+				defaultIdx = i;
+				continue;
+			}
+			for (Expression label : entry.getLabels()) {
+				Object labelVal = extractLiteralConstantValue(label);
+				if (labelVal != null && labelVal.equals(constSelector)) {
+					matchedIdx = i;
+					break;
+				}
+			}
+			if (matchedIdx >= 0) {
+				break;
+			}
+		}
+		int startIdx = matchedIdx >= 0 ? matchedIdx : defaultIdx;
+		if (startIdx < 0) {
+			return false;
+		}
+		for (int i = startIdx; i < entries.size(); i++) {
+			SwitchEntry entry = entries.get(i);
+			boolean terminated = false;
+			for (Statement stmt : entry.getStatements()) {
+				if (containsEffectiveAssertion(stmt, localMethodsByKey, assertionImports, visitedHelpers, false, depth + 1)) {
+					return true;
+				}
+				if (stmt instanceof BreakStmt || stmt instanceof ReturnStmt || stmt instanceof ThrowStmt
+						|| isUnconditionalAssumptionAbort(stmt)) {
+					terminated = true;
+					break;
+				}
+			}
+			if (terminated || entry.getType() == SwitchEntry.Type.EXPRESSION || entry.getType() == SwitchEntry.Type.THROWS_STATEMENT) {
+				break;
+			}
+		}
+		return false;
+	}
+
+	/**
 	 * 判断 Lambda 表达式是否会被实际执行：作为非本地遮蔽的已知框架执行器（如 {@code assertThrows}/{@code forEach}）的直接实参，
-	 * 或赋给局部变量后在同一可调用体内显式调用了 {@code var.run()/call()/get()/apply()/accept()}（T1-02）。
+	 * 或赋给未被重赋值的局部变量后在同一可调用体的可达控制流中显式调用了 {@code var.run()/call()/get()/apply()/accept()}（T1-02 / P1-3）。
 	 */
 	private static boolean isExecutedLambda(
 			LambdaExpr lambda,
@@ -2422,13 +2606,63 @@ public final class CleanRoomIsolationVerifier {
 			if (enclosing.isEmpty()) {
 				return false;
 			}
-			for (MethodCallExpr call : enclosing.get().findAll(MethodCallExpr.class)) {
+			CallableDeclaration<?> ownerCallable = enclosing.get();
+			// P1-3: 若该变量在所在方法内存在任何重赋值（如 r = () -> {}），保守拒绝授予执行信用
+			for (AssignExpr assign : ownerCallable.findAll(AssignExpr.class)) {
+				if (unwrapEnclosed(assign.getTarget()) instanceof NameExpr targetName
+						&& varName.equals(targetName.getNameAsString())
+						&& belongsToSameLexicalCallable(assign, ownerCallable)) {
+					return false;
+				}
+			}
+			for (MethodCallExpr call : ownerCallable.findAll(MethodCallExpr.class)) {
 				if (call.getScope().isPresent()
 						&& varName.equals(normalizeScopeText(call.getScope().get()))
-						&& FUNCTIONAL_INVOCATION_METHODS.contains(call.getNameAsString())) {
+						&& FUNCTIONAL_INVOCATION_METHODS.contains(call.getNameAsString())
+						&& !isNodeInPrunedDeadBranch(call, ownerCallable)) {
 					return true;
 				}
 			}
+		}
+		return false;
+	}
+
+	/**
+	 * 检查节点是否位于 {@code if (false)}、{@code while (false)}、零次 {@code for} 循环或无条件 {@code return}/{@code throw} 之后的死分支中（P1-3）。
+	 */
+	private static boolean isNodeInPrunedDeadBranch(Node target, Node stopAncestor) {
+		Node cur = target;
+		int depth = 0;
+		while (cur != null && cur != stopAncestor && depth++ < MAX_AST_DEPTH) {
+			Optional<Node> parentOpt = cur.getParentNode();
+			if (parentOpt.isEmpty()) {
+				break;
+			}
+			Node parent = parentOpt.get();
+			if (parent instanceof IfStmt ifStmt) {
+				Boolean cond = resolveConstantBoolean(ifStmt.getCondition(), 0);
+				if (Boolean.FALSE.equals(cond) && cur == ifStmt.getThenStmt()) {
+					return true;
+				}
+				if (Boolean.TRUE.equals(cond) && ifStmt.getElseStmt().isPresent() && cur == ifStmt.getElseStmt().get()) {
+					return true;
+				}
+			} else if (parent instanceof WhileStmt ws && cur == ws.getBody()
+					&& Boolean.FALSE.equals(resolveConstantBoolean(ws.getCondition(), 0))) {
+				return true;
+			} else if (parent instanceof ForStmt fs && cur == fs.getBody() && isDeadForLoop(fs)) {
+				return true;
+			} else if (parent instanceof BlockStmt block && cur instanceof Statement curStmt) {
+				for (Statement s : block.getStatements()) {
+					if (s == curStmt) {
+						break;
+					}
+					if (s instanceof ReturnStmt || s instanceof ThrowStmt || isUnconditionalAssumptionAbort(s)) {
+						return true;
+					}
+				}
+			}
+			cur = parent;
 		}
 		return false;
 	}
@@ -2448,17 +2682,20 @@ public final class CleanRoomIsolationVerifier {
 		if (!trustedReceiver) {
 			return false;
 		}
-		if (ASSERTJ_BUILDER_ENTRY_METHODS.contains(name) && !hasAssertJTerminalCall(call)) {
-			return false;
+		if (ASSERTJ_BUILDER_ENTRY_METHODS.contains(name)) {
+			return hasEffectiveAssertJTerminalCall(call);
 		}
 		return !isTautologicalOrEmptyAssertion(call, name, localMethodsByKey, assertionImports);
 	}
 
 	/**
-	 * 校验 AssertJ {@code assertThat(...)} 等构建器入口必须衔接至少一个终结断言链调用（如 {@code isEqualTo}/{@code isNotNull}），
-	 * 封堵裸调 {@code Assertions.assertThat(actual);} 假绿绕过（T1-03）。
+	 * 基于 AssertJ 终结断言动词白名单校验 {@code assertThat(...)} 链上至少存在一处非恒真的终结断言调用，
+	 * 封堵 {@code assertThat(x).toString()} / {@code .hashCode()} / {@code .asInstanceOf(...)} 及
+	 * {@code assertThat(true).isTrue()} / {@code assertThat(x).isEqualTo(x)} 等假绿绕过（P1-1 / P2-6）。
 	 */
-	private static boolean hasAssertJTerminalCall(MethodCallExpr builderCall) {
+	private static boolean hasEffectiveAssertJTerminalCall(MethodCallExpr builderCall) {
+		Expression subject = builderCall.getArguments().size() == 1 ? builderCall.getArgument(0) : null;
+		boolean subjectTransformed = false;
 		Node cur = builderCall;
 		int depth = 0;
 		while (depth++ < MAX_AST_DEPTH) {
@@ -2474,8 +2711,21 @@ public final class CleanRoomIsolationVerifier {
 			if (parent instanceof MethodCallExpr outer
 					&& outer.getScope().isPresent()
 					&& outer.getScope().get() == cur) {
-				if (!ASSERTJ_NON_TERMINAL_CONFIG_METHODS.contains(outer.getNameAsString())) {
-					return true;
+				String mName = outer.getNameAsString();
+				if (isAssertJTerminalAssertionName(mName)) {
+					if (subjectTransformed || !isTautologicalAssertJTerminal(subject, outer, mName)) {
+						return true;
+					}
+				} else if ("extracting".equals(mName)
+						|| "filteredOn".equals(mName)
+						|| "map".equals(mName)
+						|| "flatMap".equals(mName)
+						|| "flatExtracting".equals(mName)
+						|| "size".equals(mName)
+						|| "element".equals(mName)
+						|| "first".equals(mName)
+						|| "last".equals(mName)) {
+					subjectTransformed = true;
 				}
 				cur = outer;
 				continue;
@@ -2485,11 +2735,84 @@ public final class CleanRoomIsolationVerifier {
 		return false;
 	}
 
+	private static boolean isAssertJTerminalAssertionName(String methodName) {
+		if (methodName == null || methodName.isEmpty() || ASSERTJ_FALSE_TERMINAL_METHODS.contains(methodName)) {
+			return false;
+		}
+		for (String prefix : ASSERTJ_TERMINAL_PREFIXES) {
+			if (methodName.equals(prefix)) {
+				return true;
+			}
+			if (methodName.startsWith(prefix) && methodName.length() > prefix.length()) {
+				char next = methodName.charAt(prefix.length());
+				if (Character.isUpperCase(next)) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	private static boolean isTautologicalAssertJTerminal(Expression subject, MethodCallExpr terminalCall, String mName) {
+		if (subject == null) {
+			return false;
+		}
+		List<Expression> args = terminalCall.getArguments();
+		if ("isTrue".equals(mName) && args.isEmpty()) {
+			return Boolean.TRUE.equals(resolveConstantBoolean(subject, 0));
+		}
+		if ("isFalse".equals(mName) && args.isEmpty()) {
+			return Boolean.FALSE.equals(resolveConstantBoolean(subject, 0));
+		}
+		if ("isNotNull".equals(mName) && args.isEmpty()) {
+			return isGuaranteedNonNullExpr(subject);
+		}
+		if (("isEqualTo".equals(mName) || "isSameAs".equals(mName)) && args.size() == 1) {
+			if (areIdenticalPureExpressions(subject, args.get(0))) {
+				return true;
+			}
+			Object a = extractLiteralConstantValue(subject);
+			Object b = extractLiteralConstantValue(args.get(0));
+			return a != null && a.equals(b);
+		}
+		if ("isNotEqualTo".equals(mName) && args.size() == 1) {
+			Object a = extractLiteralConstantValue(subject);
+			Object b = extractLiteralConstantValue(args.get(0));
+			return a != null && b != null && !a.equals(b);
+		}
+		if ("isNotSameAs".equals(mName) && args.size() == 1) {
+			Expression s = unwrapEnclosed(subject);
+			Expression a = unwrapEnclosed(args.get(0));
+			return s instanceof ObjectCreationExpr || s instanceof ArrayCreationExpr
+					|| a instanceof ObjectCreationExpr || a instanceof ArrayCreationExpr;
+		}
+		return false;
+	}
+
+	private static boolean isGuaranteedNonNullExpr(Expression expr) {
+		Expression target = unwrapEnclosed(expr);
+		return target instanceof ObjectCreationExpr
+				|| target instanceof ArrayCreationExpr
+				|| target instanceof ThisExpr
+				|| target instanceof ClassExpr
+				|| target instanceof LambdaExpr
+				|| target instanceof MethodReferenceExpr
+				|| target instanceof StringLiteralExpr
+				|| target instanceof TextBlockLiteralExpr
+				|| target instanceof LiteralStringValueExpr
+				|| target instanceof BooleanLiteralExpr
+				|| target instanceof DoubleLiteralExpr
+				|| target instanceof CharLiteralExpr
+				|| target instanceof IntegerLiteralExpr
+				|| target instanceof LongLiteralExpr;
+	}
+
 	/**
 	 * 拦截恒真字面量/同表达式断言与空体/空壳执行器断言（如 {@code assertTrue(true)}、{@code assertTrue(x == x)}、
 	 * {@code assertTrue(Boolean.TRUE)}、{@code assertEquals(x, x)}、{@code assertEquals(1.0, 1.0)}、
+	 * {@code assertNotEquals(1, 2)}、{@code assertNotSame(new Object(), new Object())}、
 	 * {@code assertNotNull(this)}、{@code assertNotNull(new int[0])}、{@code assertDoesNotThrow(() -> {})}、
-	 * {@code assertAll(() -> Assertions.assertTrue(true))}），封堵空壳假绿测试（P1-2 / T1-04）。
+	 * {@code assertAll(() -> Assertions.assertTrue(true))}），封堵空壳假绿测试（P1-2 / T1-04 / P2-6）。
 	 */
 	private static boolean isTautologicalOrEmptyAssertion(
 			MethodCallExpr call,
@@ -2515,22 +2838,19 @@ public final class CleanRoomIsolationVerifier {
 			Object b = extractLiteralConstantValue(args.get(1));
 			return a != null && a.equals(b);
 		}
+		if ("assertNotEquals".equals(name) && args.size() >= 2) {
+			Object a = extractLiteralConstantValue(args.get(0));
+			Object b = extractLiteralConstantValue(args.get(1));
+			return a != null && b != null && !a.equals(b);
+		}
+		if ("assertNotSame".equals(name) && args.size() >= 2) {
+			Expression a = unwrapEnclosed(args.get(0));
+			Expression b = unwrapEnclosed(args.get(1));
+			return a instanceof ObjectCreationExpr || a instanceof ArrayCreationExpr
+					|| b instanceof ObjectCreationExpr || b instanceof ArrayCreationExpr;
+		}
 		if ("assertNotNull".equals(name) && !args.isEmpty()) {
-			Expression target = unwrapEnclosed(args.get(0));
-			return target instanceof ObjectCreationExpr
-					|| target instanceof ArrayCreationExpr
-					|| target instanceof ThisExpr
-					|| target instanceof ClassExpr
-					|| target instanceof LambdaExpr
-					|| target instanceof MethodReferenceExpr
-					|| target instanceof StringLiteralExpr
-					|| target instanceof TextBlockLiteralExpr
-					|| target instanceof LiteralStringValueExpr
-					|| target instanceof BooleanLiteralExpr
-					|| target instanceof DoubleLiteralExpr
-					|| target instanceof CharLiteralExpr
-					|| target instanceof IntegerLiteralExpr
-					|| target instanceof LongLiteralExpr;
+			return isGuaranteedNonNullExpr(args.get(0));
 		}
 		if ("assertDoesNotThrow".equals(name) && !args.isEmpty()) {
 			return isEmptyLambda(args.get(0));
@@ -2698,11 +3018,80 @@ public final class CleanRoomIsolationVerifier {
 		return lastDot > 0 ? fqcn.substring(0, lastDot) : fqcn;
 	}
 
+	/**
+	 * 线性剥离类型字符串中的平衡泛型实参（支持限定泛型 {@code Outer<String>.Inner<T>}）、
+	 * 类型注解（{@code java.lang.@Deprecated Class<?>} / {@code @SuppressWarnings("x") Unsafe}）与数组后缀（P2-4）。
+	 */
 	private static String stripGenerics(String typeText) {
-		int lt = typeText.indexOf('<');
-		String base = lt >= 0 ? typeText.substring(0, lt) : typeText;
-		int bracket = base.indexOf('[');
-		return (bracket >= 0 ? base.substring(0, bracket) : base).trim();
+		if (typeText == null || typeText.isEmpty()) {
+			return "";
+		}
+		StringBuilder noGenerics = new StringBuilder(typeText.length());
+		int angleDepth = 0;
+		for (int i = 0; i < typeText.length(); i++) {
+			char c = typeText.charAt(i);
+			if (c == '<') {
+				angleDepth++;
+			} else if (c == '>') {
+				if (angleDepth > 0) {
+					angleDepth--;
+				}
+			} else if (angleDepth == 0) {
+				noGenerics.append(c);
+			}
+		}
+		String s = noGenerics.toString();
+		StringBuilder noAnnotations = new StringBuilder(s.length());
+		int i = 0;
+		while (i < s.length()) {
+			char c = s.charAt(i);
+			if (c == '@') {
+				i++;
+				while (i < s.length()
+						&& (Character.isJavaIdentifierPart(s.charAt(i)) || s.charAt(i) == '.')) {
+					i++;
+				}
+				while (i < s.length() && Character.isWhitespace(s.charAt(i))) {
+					i++;
+				}
+				if (i < s.length() && s.charAt(i) == '(') {
+					int parenDepth = 1;
+					i++;
+					boolean inQuote = false;
+					while (i < s.length() && parenDepth > 0) {
+						char pc = s.charAt(i++);
+						if (pc == '\\' && inQuote && i < s.length()) {
+							i++;
+						} else if (pc == '"') {
+							inQuote = !inQuote;
+						} else if (!inQuote) {
+							if (pc == '(') {
+								parenDepth++;
+							} else if (pc == ')') {
+								parenDepth--;
+							}
+						}
+					}
+				}
+				continue;
+			}
+			noAnnotations.append(c);
+			i++;
+		}
+		String cleaned = noAnnotations.toString();
+		int bracket = cleaned.indexOf('[');
+		if (bracket >= 0) {
+			cleaned = cleaned.substring(0, bracket);
+		}
+		// 压缩类型注解移除后在 "." 附近残留的空白（如 "java.lang. Class" -> "java.lang.Class"）
+		StringBuilder compact = new StringBuilder(cleaned.length());
+		for (int j = 0; j < cleaned.length(); j++) {
+			char ch = cleaned.charAt(j);
+			if (!Character.isWhitespace(ch)) {
+				compact.append(ch);
+			}
+		}
+		return compact.toString();
 	}
 
 	private static String extractSimpleName(String name) {

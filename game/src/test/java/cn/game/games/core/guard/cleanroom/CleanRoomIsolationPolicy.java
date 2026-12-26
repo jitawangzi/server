@@ -40,9 +40,13 @@ public record CleanRoomIsolationPolicy(
 				continue;
 			}
 			String trimmed = entry.trim();
-			if (!trimmed.isEmpty()) {
-				cleaned.add(trimmed);
+			if (trimmed.isEmpty()) {
+				continue;
 			}
+			if (!VALID_PACKAGE_PREFIX.matcher(trimmed).matches()) {
+				throw new IllegalArgumentException("非法的净室禁读类 FQCN 配置（不得含通配符、空白或非法字符）: '" + entry + "'");
+			}
+			cleaned.add(trimmed);
 		}
 		return Set.copyOf(cleaned);
 	}

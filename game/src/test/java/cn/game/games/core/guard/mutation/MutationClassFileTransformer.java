@@ -67,9 +67,11 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 	/** 按类加载器缓存带层次解析器的 ClassFile，用于自动重算 StackMapTable */
 	private static final Map<ClassLoader, ClassFile> WRITER_CF_BY_LOADER =
 			Collections.synchronizedMap(new WeakHashMap<>());
-	/** 按类加载器缓存内部类名是否为 BasePlayerModule 子类的纯字节码解析结果（零类加载风险，T2-03） */
-	private static final Map<ClassLoader, Map<String, Boolean>> MODULE_SUBCLASS_CACHE_BY_LOADER =
+	/** 按类加载器缓存 (internalName + "->" + baseInternalName) 纯字节码继承判定结果（零类加载风险，T2-03 / P2-2） */
+	private static final Map<ClassLoader, Map<String, Boolean>> SUBCLASS_CACHE_BY_LOADER =
 			Collections.synchronizedMap(new WeakHashMap<>());
+	/** GoodsModule 抽象物品/货币基类内部名（覆盖 AbstractItemIdModule/AbstractItemNoStackModule/AbstractItemOnlyOneModule 等子类，P2-2） */
+	private static final String GOODS_MODULE_INTERNAL = "cn/game/games/core/GoodsModule";
 	/** Bootstrap 类加载器缓存键哨兵 */
 	private static final ClassLoader BOOTSTRAP_KEY = new ClassLoader(null) {
 	};
@@ -585,14 +587,14 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 			if (isFrameworkGuardOrLoggerOwner(owner)) {
 				return Collections.emptyList();
 			}
-			if (isCostDeductionCall(owner, name)) {
+			if (isCostDeductionCall(loader, owner, name)) {
 				return List.of(new CandidateMutation(
 						MutationOperator.GAME_COST_DEDUCTION_REMOVAL,
 						"INVOKE " + extractSimpleName(owner) + "." + name + desc,
 						"ELIDE_COST_DEDUCTION",
 						builder -> emitElidedInvocation(builder, inv, true)));
 			}
-			if (isRewardGrantCall(owner, name)) {
+			if (isRewardGrantCall(loader, owner, name)) {
 				return List.of(new CandidateMutation(
 						MutationOperator.GAME_REWARD_GRANT_REMOVAL,
 						"INVOKE " + extractSimpleName(owner) + "." + name + desc,
@@ -884,28 +886,34 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 		return false;
 	}
 
-	private static boolean isCostDeductionCall(String owner, String name) {
+	private static boolean isCostDeductionCall(ClassLoader loader, String owner, String name) {
 		if ("cn/game/games/net/game/helper/PlayerHelper".equals(owner) && name.startsWith("delResources")) {
 			return true;
 		}
 		if ("cn/game/games/cache/entity/Player".equals(owner) && "pay".equals(name)) {
 			return true;
 		}
-		if ((owner.endsWith("GoodsModule") || owner.endsWith("CurrencyModule") || owner.endsWith("ItemModule"))
-				&& ("del".equals(name) || "delItem".equals(name))) {
+		if (("del".equals(name) || "delItem".equals(name))
+				&& (owner.endsWith("GoodsModule")
+						|| owner.endsWith("CurrencyModule")
+						|| owner.endsWith("ItemModule")
+						|| isSubclassOf(loader, owner, GOODS_MODULE_INTERNAL))) {
 			return true;
 		}
 		return (owner.endsWith("Module") || owner.endsWith("Helper"))
 				&& ("deductCost".equals(name) || "consumeCost".equals(name) || "delResources".equals(name));
 	}
 
-	private static boolean isRewardGrantCall(String owner, String name) {
+	private static boolean isRewardGrantCall(ClassLoader loader, String owner, String name) {
 		if ("cn/game/games/net/game/helper/PlayerHelper".equals(owner)
 				&& (name.startsWith("addResources") || "addReward".equals(name) || "addGoods".equals(name))) {
 			return true;
 		}
-		return (owner.endsWith("GoodsModule") || owner.endsWith("CurrencyModule") || owner.endsWith("ItemModule"))
-				&& ("addReward".equals(name) || "add".equals(name));
+		return ("addReward".equals(name) || "add".equals(name))
+				&& (owner.endsWith("GoodsModule")
+						|| owner.endsWith("CurrencyModule")
+						|| owner.endsWith("ItemModule")
+						|| isSubclassOf(loader, owner, GOODS_MODULE_INTERNAL));
 	}
 
 	private static boolean isGuardFailCall(String owner, String name, String desc) {
@@ -1011,6 +1019,8 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 				|| lower.startsWith("checkreset")
 				|| lower.startsWith("lazyreset")
 				|| lower.startsWith("refreshday")
+				|| "newday".equals(lower)
+				|| "newday5".equals(lower)
 				|| "onnewday".equals(lower)
 				|| "onnewday5".equals(lower);
 		if (!isCycleResetName) {
@@ -1181,10 +1191,14 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 			case "Ljava/util/Set;" ->
 					builder.invokestatic(COLLECTIONS_DESC, "emptySet", MTD_EMPTY_SET);
 			case "Lio/vertx/core/Future;" -> {
+				String invOwner = inv.owner().asInternalName();
 				String invName = inv.name().stringValue();
 				if (preferTrueForPay
 						&& (invName.startsWith("pay") || invName.startsWith("deduct") || invName.startsWith("consume"))) {
 					builder.getstatic(BOOLEAN_BOX_DESC, "TRUE", BOOLEAN_BOX_DESC);
+				} else if ("cn/game/games/util/DAO".equals(invOwner) && "executeDbTaskList".equals(invName)) {
+					// P2-3: DAO.executeDbTaskList 返回 Future<List<Object>>，注入空列表而非 null 避免下游遍历触发 NPE 假杀
+					builder.invokestatic(COLLECTIONS_DESC, "emptyList", MTD_EMPTY_LIST);
 				} else {
 					builder.aconst_null();
 				}
@@ -1276,27 +1290,35 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 	 * 补齐非模块类（如 Handler/Helper）直接写入玩家模块业务字段时的 {@code CRITICAL} 变异点覆盖（T2-03）。
 	 */
 	private static boolean isBasePlayerModuleSubclass(ClassLoader loader, String internalName) {
+		return isSubclassOf(loader, internalName, ModuleFieldAccessTransformer.BASE_MODULE_INTERNAL);
+	}
+
+	/**
+	 * 基于纯类资源字节码解析判断 {@code internalName} 是否继承自指定基类 {@code baseInternalName}（不触发类加载与 {@code <clinit>}，P2-2）。
+	 */
+	private static boolean isSubclassOf(ClassLoader loader, String internalName, String baseInternalName) {
 		if (loader == null
 				|| internalName == null
 				|| internalName.isEmpty()
 				|| !internalName.startsWith("cn/game/")
-				|| ModuleFieldAccessTransformer.BASE_MODULE_INTERNAL.equals(internalName)) {
+				|| baseInternalName.equals(internalName)) {
 			return false;
 		}
 		Map<String, Boolean> cache;
-		synchronized (MODULE_SUBCLASS_CACHE_BY_LOADER) {
-			cache = MODULE_SUBCLASS_CACHE_BY_LOADER.computeIfAbsent(loader, ignored -> new ConcurrentHashMap<>());
+		synchronized (SUBCLASS_CACHE_BY_LOADER) {
+			cache = SUBCLASS_CACHE_BY_LOADER.computeIfAbsent(loader, ignored -> new ConcurrentHashMap<>());
 		}
-		Boolean cached = cache.get(internalName);
+		String cacheKey = internalName + "->" + baseInternalName;
+		Boolean cached = cache.get(cacheKey);
 		if (cached != null) {
 			return cached;
 		}
-		boolean result = resolveIsBasePlayerModuleSubclass(loader, internalName);
-		cache.put(internalName, result);
+		boolean result = resolveIsSubclassOf(loader, internalName, baseInternalName);
+		cache.put(cacheKey, result);
 		return result;
 	}
 
-	private static boolean resolveIsBasePlayerModuleSubclass(ClassLoader loader, String internalName) {
+	private static boolean resolveIsSubclassOf(ClassLoader loader, String internalName, String baseInternalName) {
 		String cursor = internalName;
 		for (int depth = 0; depth < 16 && cursor != null; depth++) {
 			try (InputStream is = loader.getResourceAsStream(cursor + ".class")) {
@@ -1311,7 +1333,7 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 				if (superInternal == null || "java/lang/Object".equals(superInternal)) {
 					return false;
 				}
-				if (ModuleFieldAccessTransformer.BASE_MODULE_INTERNAL.equals(superInternal)) {
+				if (baseInternalName.equals(superInternal)) {
 					return true;
 				}
 				cursor = superInternal;

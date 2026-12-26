@@ -127,6 +127,12 @@ public final class JUnit5ProbeRunner {
 								single.failingCaseName(),
 								single.failureThrowable());
 					}
+					// P1-8: 多类探针中任一测试类实际执行 0 用例（如全部被 Assumptions 中止）时立即 Fail-Closed，防止被其他类掩盖
+					if (copy.size() > 1 && single.executedCases() <= 0) {
+						throw new IllegalStateException(
+								"EMPTY_TEST_CLASS_EXECUTED: 多类探针中的测试类 " + testClass.getName()
+										+ " 实际执行用例数为 0（疑似全部被 Assumptions 中止），拒绝被其他测试类掩盖");
+					}
 				}
 				return ProbeExecutionResult.success(totalExecuted);
 			}
@@ -274,15 +280,20 @@ public final class JUnit5ProbeRunner {
 						MutationExecutionWatchdog.disarmBeforeTeardownIfNotTimedOut();
 					}
 				} finally {
+					if (testFailure != null || MutationExecutionWatchdog.isTimedOut()) {
+						MutationExecutionWatchdog.pauseTimerKeepTimedOutLatch();
+					}
 					for (Method am : afterEachMethods) {
 						try {
 							invokeLifecycleOrTestMethod(am, instance);
 						} catch (Throwable afterErr) {
 							Throwable unwrapped = unwrapInvocationException(afterErr);
-							if (testFailure == null) {
-								testFailure = unwrapped;
-							} else {
-								testFailure.addSuppressed(unwrapped);
+							if (!isTestAbortedException(unwrapped)) {
+								if (testFailure == null) {
+									testFailure = unwrapped;
+								} else {
+									testFailure.addSuppressed(unwrapped);
+								}
 							}
 						}
 					}
@@ -301,17 +312,22 @@ public final class JUnit5ProbeRunner {
 				MutationExecutionWatchdog.disarmBeforeTeardownIfNotTimedOut();
 			}
 		} finally {
+			if (primaryFailure != null || MutationExecutionWatchdog.isTimedOut()) {
+				MutationExecutionWatchdog.pauseTimerKeepTimedOutLatch();
+			}
 			if (beforeAllCompleted) {
 				for (Method aam : afterAllMethods) {
 					try {
 						invokeLifecycleOrTestMethod(aam, Modifier.isStatic(aam.getModifiers()) ? null : sharedInstance);
 					} catch (Throwable afterAllErr) {
 						Throwable unwrapped = unwrapInvocationException(afterAllErr);
-						if (primaryFailure == null) {
-							primaryFailure = unwrapped;
-							primaryFailLabel = testClass.getSimpleName() + "#@AfterAll";
-						} else {
-							primaryFailure.addSuppressed(unwrapped);
+						if (!isTestAbortedException(unwrapped)) {
+							if (primaryFailure == null) {
+								primaryFailure = unwrapped;
+								primaryFailLabel = testClass.getSimpleName() + "#@AfterAll";
+							} else {
+								primaryFailure.addSuppressed(unwrapped);
+							}
 						}
 					}
 				}

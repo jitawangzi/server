@@ -13,6 +13,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -2346,6 +2347,289 @@ public class MutationGatePlatformTest {
 				"T3-05 类级 @Disabled 必须立即 Fail-Fast 报错");
 	}
 
+	/**
+	 * 第六轮对抗审计确认的 9 项 P1、11 项 P2 与 2 项 P3 缺陷专项回归：
+	 * 覆盖 AssertJ 终结动词白名单与恒真链（P1-1 / P2-6）、方法引用接收者作用域校验 {@code NoOp::verify}（P1-2）、
+	 * Lambda 变量重赋值与死分支调用（P1-3）、{@code hotupdate-agent} 兄弟模块扫描（P1-4）、
+	 * 布尔门禁配置严格校验（P1-5）、{@code perMutantTimeoutMillis} 上限与负数采样拒绝（P1-7 / P3-4）、
+	 * 多类探针 0 用例测试类 Fail-Closed（P1-8）、超时后 teardown 暂停定时中断保留锁存态（P1-9）、
+	 * {@code newDay()}/{@code AbstractItemIdModule}/{@code DAO.executeDbTaskList} 空列表 Future 算子（P2-1~3）、
+	 * 限定泛型与类型注解 {@code stripGenerics}（P2-4）、{@code normalizeClasses} FQCN 校验（P2-5）、
+	 * {@code assertNotEquals}/{@code assertNotSame}/常量 {@code for}/常量 {@code switch}（P2-6）、
+	 * {@code @AfterEach}/{@code @AfterAll} 过滤 {@code TestAbortedException}（P2-7）以及
+	 * {@link MutationGateReport} 小样本豁免诊断、全失败原因输出与 {@code toCleanRoomSafeMap()} 全字段脱敏覆盖（P2-10~12 / P3-3）。
+	 */
+	@Test
+	public void testAuditRound6CleanRoomOperatorsWatchdogReportAndRunnerHardening() throws Exception {
+		CleanRoomIsolationPolicy policy = CleanRoomIsolationPolicy.strictBlackbox(
+				Set.of("cn.game.games.net.game.module.shop.ShopModule", "cn.game.games.net.game.module.shop.ShopHandler"),
+				Set.of("cn.game.games.net.game.module.shop"));
+
+		// P1-1, P1-2, P1-3 & P2-6: AssertJ 终结白名单/恒真链、NoOp::verify 窃取信用、Lambda 重赋值/死分支调用、assertNotEquals/assertNotSame/死 for/死 switch
+		String round6VacuousSrc = """
+				import org.junit.jupiter.api.Assertions;
+				import org.junit.jupiter.api.Test;
+				public class Round6VacuousBypassTest {
+				    static void verify() { Assertions.assertEquals(1, Integer.parseInt("1")); }
+				    static class NoOp {
+				        static void verify() {}
+				    }
+				    @Test public void r1_assertThatToString(int actual) { org.assertj.core.api.Assertions.assertThat(actual).toString(); }
+				    @Test public void r2_assertThatHashCode(int actual) { org.assertj.core.api.Assertions.assertThat(actual).hashCode(); }
+				    @Test public void r3_assertThatAsInstanceOf(Object actual) { org.assertj.core.api.Assertions.assertThat(actual).asInstanceOf(null); }
+				    @Test public void r4_assertThatTautologyTrue() { org.assertj.core.api.Assertions.assertThat(true).isTrue(); }
+				    @Test public void r5_assertThatSameVar(int x) { org.assertj.core.api.Assertions.assertThat(x).isEqualTo(x); }
+				    @Test public void r6_noOpMethodRef() { Assertions.assertAll(NoOp::verify); }
+				    @Test public void r7_reassignedLambda(int actual) {
+				        Runnable r = () -> Assertions.assertEquals(1, actual);
+				        r = () -> {};
+				        r.run();
+				    }
+				    @Test public void r8_deadBranchLambda(int actual) {
+				        Runnable r = () -> Assertions.assertEquals(1, actual);
+				        if (false) { r.run(); }
+				    }
+				    @Test public void r9_tautologyNotEquals() { Assertions.assertNotEquals(1, 2); }
+				    @Test public void r10_tautologyNotSame() { Assertions.assertNotSame(new Object(), new Object()); }
+				    @Test public void r11_zeroTripFor(int actual) { for (int i = 0; i < 0; i++) { Assertions.assertEquals(1, actual); } }
+				    @Test public void r12_deadConstSwitch(int actual) { switch (0) { case 1 -> Assertions.assertEquals(1, actual); } }
+				}
+				""";
+		List<CleanRoomViolation> r6v = CleanRoomIsolationVerifier.verifySource("Round6VacuousBypassTest.java", round6VacuousSrc, policy);
+		for (String sym : new String[] {
+				"@Test r1_assertThatToString",
+				"@Test r2_assertThatHashCode",
+				"@Test r3_assertThatAsInstanceOf",
+				"@Test r4_assertThatTautologyTrue",
+				"@Test r5_assertThatSameVar",
+				"@Test r6_noOpMethodRef",
+				"@Test r7_reassignedLambda",
+				"@Test r8_deadBranchLambda",
+				"@Test r9_tautologyNotEquals",
+				"@Test r10_tautologyNotSame",
+				"@Test r11_zeroTripFor",
+				"@Test r12_deadConstSwitch"
+		}) {
+			Assertions.assertTrue(
+					hasSymbol(r6v, CleanRoomViolationKind.VACUOUS_TEST_NO_ASSERTION, sym),
+					"Round 6 空断言/绕过场景必须逐项拦截: " + sym);
+		}
+
+		// P2-4: 类型注解（@Deprecated Unsafe）与限定泛型（Outer<String>.Inner<ShopModule>）不得绕过 stripGenerics
+		String typeAnnotationBypassSrc = """
+				import org.junit.jupiter.api.Assertions;
+				import org.junit.jupiter.api.Test;
+				public class Round6TypeAnnotationBypassTest {
+				    @Test
+				    public void probe(java.lang.@Deprecated Class<?> cls, int actual) {
+				        Object f = cls.getFields();
+				        Assertions.assertNotNull(f);
+				        Assertions.assertEquals(1, actual);
+				    }
+				}
+				""";
+		List<CleanRoomViolation> p24v = CleanRoomIsolationVerifier.verifySource("Round6TypeAnnotationBypassTest.java", typeAnnotationBypassSrc, policy);
+		Assertions.assertTrue(hasSymbol(p24v, CleanRoomViolationKind.REFLECTION_BACKDOOR, "cls.getFields()"),
+				"P2-4 带类型注解的 java.lang.@Deprecated Class<?> 仍必须被识别为反射句柄并拦截");
+
+		// P2-5: CleanRoomIsolationPolicy.normalizeClasses 拒绝通配符/双点/非法空白 FQCN
+		Assertions.assertThrows(IllegalArgumentException.class,
+				() -> CleanRoomIsolationPolicy.strictBlackbox(Set.of("cn.game.shop.*"), Set.of()));
+		Assertions.assertThrows(IllegalArgumentException.class,
+				() -> CleanRoomIsolationPolicy.strictBlackbox(Set.of("cn.game..ShopModule"), Set.of()));
+
+		// P1-5: parseStrictBoolean 拒绝 yes / 1 / ture 静默 fail-open
+		Assertions.assertTrue(DynamicMutationTargetRunner.parseStrictBoolean("k", "true"));
+		Assertions.assertFalse(DynamicMutationTargetRunner.parseStrictBoolean("k", "FALSE"));
+		Assertions.assertThrows(IllegalArgumentException.class,
+				() -> DynamicMutationTargetRunner.parseStrictBoolean("enforceZeroCritical", "yes"));
+		Assertions.assertThrows(IllegalArgumentException.class,
+				() -> DynamicMutationTargetRunner.parseStrictBoolean("requireCleanRoom", "1"));
+		Assertions.assertThrows(IllegalArgumentException.class,
+				() -> DynamicMutationTargetRunner.parseStrictBoolean("enforceZeroCritical", "ture"));
+
+		// P1-4: 生产源码扫描包含 hotupdate-agent 兄弟模块
+		Path hotAgentMain = Path.of("hotupdate-agent/src/main/java");
+		if (!Files.isDirectory(hotAgentMain)) {
+			hotAgentMain = Path.of("../hotupdate-agent/src/main/java");
+		}
+		if (Files.isDirectory(hotAgentMain)) {
+			Set<String> agentClasses = new LinkedHashSet<>();
+			DynamicMutationTargetRunner.collectProductionClassesInPackages(
+					List.of(hotAgentMain.toAbsolutePath().normalize()),
+					Set.of("cn.game.hotupdate"),
+					agentClasses,
+					true);
+			Assertions.assertTrue(agentClasses.contains("cn.game.hotupdate.agent.HotUpdateAgent"),
+					"P1-4 兄弟模块扫描必须覆盖 hotupdate-agent/src/main/java");
+		}
+
+		// P1-7 & P3-4: perMutantTimeoutMillis 上限 (>600_000ms) 与 maxMutantsPerClass < 0 Fail-Fast
+		VerificationProbe okProbe = new VerificationProbe() {
+			@Override
+			public String getProbeName() {
+				return "Round6OkProbe";
+			}
+
+			@Override
+			public ProbeExecutionResult execute() {
+				return ProbeExecutionResult.success(1);
+			}
+		};
+		Assertions.assertThrows(IllegalArgumentException.class, () -> new MutationGateConfig(
+				List.of(SampleLoopCalculator.class), okProbe, Set.of(), Set.of(), 0.80, true,
+				MutationGateConfig.MAX_PER_MUTANT_TIMEOUT_MILLIS + 1L, 0, true));
+		Assertions.assertThrows(IllegalArgumentException.class, () -> new MutationGateConfig(
+				List.of(SampleLoopCalculator.class), okProbe, Set.of(), Set.of(), 0.80, true, 500L, -1, true));
+
+		// P1-8 & P2-7: 多类探针掩盖 0 用例类 Fail-Closed；@AfterEach/@AfterAll 抛出 TestAbortedException 不得误计为失败
+		Assertions.assertThrows(IllegalStateException.class, () -> JUnit5ProbeRunner
+				.forTestClasses(List.of(SimplePassingProbeFixture.class, BeforeAllAbortedFixture.class)).execute(),
+				"P1-8 多类探针中存在 0 执行用例的测试类时必须 Fail-Closed 抛 EMPTY_TEST_CLASS_EXECUTED");
+		VerificationProbe.ProbeExecutionResult abortedAfterRes = JUnit5ProbeRunner
+				.forTestClasses(List.of(AbortedInTeardownFixture.class)).execute();
+		Assertions.assertTrue(abortedAfterRes.passed(), "P2-7 @AfterEach/@AfterAll 抛出 TestAbortedException 不得被误判为测试失败");
+		Assertions.assertEquals(1, abortedAfterRes.executedCases());
+
+		// P1-9: @Test 超时后进入 @AfterEach 清理期不得再被 100ms 看门狗中断，且外层仍准确归因 TIMED_OUT
+		TimeoutWithCleanTeardownFixture.TEARDOWN_INTERRUPTED.set(false);
+		TimeoutWithCleanTeardownFixture.TEARDOWN_COMPLETED.set(false);
+		MutationGateReport pauseTimerReport = InJvmMutationEngine.execute(new MutationGateConfig(
+				List.of(AuditRound1BlockingFixture.class),
+				JUnit5ProbeRunner.forTestClasses(List.of(TimeoutWithCleanTeardownFixture.class)),
+				Set.of("returnOrBlock"),
+				Set.of(MutationOperator.NEGATE_CONDITIONALS),
+				1.00,
+				true,
+				100L,
+				0,
+				true));
+		Assertions.assertEquals(1, pauseTimerReport.getTimedOutCount(), "P1-9 暂停定时器后外层仍必须准确归因为 TIMED_OUT");
+		Assertions.assertTrue(TimeoutWithCleanTeardownFixture.TEARDOWN_COMPLETED.get(), "P1-9 @AfterEach 必须完整执行");
+		Assertions.assertFalse(TimeoutWithCleanTeardownFixture.TEARDOWN_INTERRUPTED.get(),
+				"P1-9 超时后进入 @AfterEach 清理期间不得继续被看门狗 100ms 重发中断打断");
+
+		// P2-1, P2-2 & P2-3: newDay()、GoodsModule 子类 AbstractItemIdModule.add/del 与 DAO.executeDbTaskList 空列表 Future
+		MutationGateReport newDayReport = InJvmMutationEngine.execute(new MutationGateConfig(
+				List.of(AuditRound6OperatorsFixture.class),
+				okProbe,
+				Set.of("triggerNewDay"),
+				Set.of(MutationOperator.GAME_PERSISTENCE_AND_RESET_REMOVAL),
+				0.80,
+				false,
+				500L,
+				0,
+				true));
+		Assertions.assertEquals(1, newDayReport.getTotalMutants(), "P2-1 newDay() 必须归类为 CRITICAL 周期重置变异点");
+
+		MutationGateReport goodsSubCostReport = InJvmMutationEngine.execute(new MutationGateConfig(
+				List.of(AuditRound6OperatorsFixture.class),
+				okProbe,
+				Set.of("delViaAbstractItemIdModule"),
+				Set.of(MutationOperator.GAME_COST_DEDUCTION_REMOVAL),
+				0.80,
+				false,
+				500L,
+				0,
+				true));
+		Assertions.assertEquals(1, goodsSubCostReport.getTotalMutants(), "P2-2 AbstractItemIdModule.del 必须通过 GoodsModule 继承识别为扣费变异点");
+
+		MutationGateReport goodsSubRewardReport = InJvmMutationEngine.execute(new MutationGateConfig(
+				List.of(AuditRound6OperatorsFixture.class),
+				okProbe,
+				Set.of("addViaAbstractItemIdModule"),
+				Set.of(MutationOperator.GAME_REWARD_GRANT_REMOVAL),
+				0.80,
+				false,
+				500L,
+				0,
+				true));
+		Assertions.assertEquals(1, goodsSubRewardReport.getTotalMutants(), "P2-2 AbstractItemIdModule.add 必须通过 GoodsModule 继承识别为发奖变异点");
+
+		MutationGateReport dbTaskListReport = InJvmMutationEngine.execute(new MutationGateConfig(
+				List.of(AuditRound6OperatorsFixture.class),
+				new VerificationProbe() {
+					@Override
+					public String getProbeName() {
+						return "Round6DbTaskListNonNullProbe";
+					}
+
+					@Override
+					public ProbeExecutionResult execute() {
+						try {
+							int size = AuditRound6OperatorsFixture.executeDbTasksAndCount();
+							Assertions.assertEquals(0, size);
+							return ProbeExecutionResult.success(1);
+						} catch (Throwable t) {
+							return ProbeExecutionResult.failure(1, "dbTaskList", t);
+						}
+					}
+				},
+				Set.of("executeDbTasksAndCount"),
+				Set.of(MutationOperator.GAME_PERSISTENCE_AND_RESET_REMOVAL),
+				0.80,
+				false,
+				500L,
+				0,
+				true));
+		Assertions.assertEquals(1, dbTaskListReport.getTotalMutants(), "P2-3 DAO.executeDbTaskList 必须发现 1 个持久化变异点");
+		Assertions.assertEquals(1, dbTaskListReport.getSurvivedCount(),
+				"P2-3 DAO.executeDbTaskList 消除后必须返回 Future.succeededFuture(emptyList()) 而非 null，防止下游 size() 抛 NPE 假杀");
+
+		// P2-10, P2-11, P2-12 & P3-3: 小样本豁免文案、失败诊断完整性、零变异豁免、null 参校验与 toCleanRoomSafeMap() 全字段断言
+		Assertions.assertThrows(IllegalArgumentException.class, () -> new MutationGateReport(null, 1, 1L, List.of(), true));
+		Assertions.assertThrows(IllegalArgumentException.class, () -> new MutationGateReport(
+				MutationGateConfig.defaultGate(List.of(SampleLoopCalculator.class), okProbe), 1, 1L, null, true));
+
+		MutationPoint stdPoint = new MutationPoint(
+				"M001:MATH", "cn.game.Demo", "cn/game/Demo", "calc", "()I", 12,
+				MutationOperator.MATH_AND_INCREMENTS, 0, "IADD", "ISUB", "补充算术不变量断言");
+		MutationGateConfig smallCfg = new MutationGateConfig(
+				List.of(SampleLoopCalculator.class), okProbe, Set.of(), Set.of(MutationOperator.MATH_AND_INCREMENTS),
+				0.80, true, 500L, 0, true, 0.50);
+		MutationGateReport smallTimedOutReport = new MutationGateReport(
+				smallCfg, 1, 5L,
+				List.of(
+						new MutantOutcome(stdPoint, MutationStatus.TIMED_OUT, "c1", "to", false, 50L),
+						new MutantOutcome(stdPoint, MutationStatus.TIMED_OUT, "c2", "to", false, 50L)),
+				true);
+		Assertions.assertTrue(smallTimedOutReport.formatCleanRoomDiagnosticReport().contains("guard=skipped<3"),
+				"P2-10 样本数 < 3 时不得输出矛盾的 100.00%<=50.00%，须标注 guard=skipped<3");
+
+		MutationGateConfig zeroAllowedCfg = new MutationGateConfig(
+				List.of(SampleLoopCalculator.class), okProbe, Set.of(), Set.of(MutationOperator.MATH_AND_INCREMENTS),
+				0.80, true, 500L, 0, false, 0.50);
+		MutationGateReport zeroAllowedReport = new MutationGateReport(zeroAllowedCfg, 1, 1L, List.of(), true);
+		Assertions.assertTrue(zeroAllowedReport.isGatePassed());
+		Assertions.assertTrue(zeroAllowedReport.formatCleanRoomDiagnosticReport().contains("score=N/A(zeroMutantsAllowed)"),
+				"P2-11 failOnZeroMutants=false 且 total=0 时应输出 score=N/A(zeroMutantsAllowed)");
+
+		MutationGateReport restoreAndScoreFailReport = new MutationGateReport(
+				smallCfg, 2, 10L,
+				List.of(new MutantOutcome(stdPoint, MutationStatus.SURVIVED, "", "survived", false, 5L)),
+				false);
+		Assertions.assertFalse(restoreAndScoreFailReport.isGatePassed());
+		String diag = restoreAndScoreFailReport.formatCleanRoomDiagnosticReport();
+		Assertions.assertTrue(diag.contains("字节码恢复失败阻断"), "P2-11 必须显式输出字节码恢复失败原因");
+		Assertions.assertTrue(diag.contains("变异杀死率未达标"), "P2-11 必须显式输出杀死率未达标原因");
+
+		Map<String, Object> safeMap = restoreAndScoreFailReport.toCleanRoomSafeMap();
+		Assertions.assertEquals(false, safeMap.get("gatePassed"));
+		Assertions.assertEquals(true, safeMap.get("failOnZeroMutants"));
+		Assertions.assertEquals(false, safeMap.get("bytecodeRestoredCleanly"));
+		Assertions.assertEquals(1, safeMap.get("totalMutants"));
+		Assertions.assertEquals(1, safeMap.get("survivedCount"));
+		@SuppressWarnings("unchecked")
+		List<String> reasons = (List<String>) safeMap.get("failureReasons");
+		Assertions.assertTrue(reasons.contains("BYTECODE_RESTORE_FAILED"));
+		Assertions.assertTrue(reasons.contains("MUTATION_SCORE_BELOW_THRESHOLD"));
+		@SuppressWarnings("unchecked")
+		List<Map<String, Object>> spots = (List<Map<String, Object>>) safeMap.get("survivingBlindSpots");
+		Assertions.assertEquals(1, spots.size());
+		Assertions.assertEquals("M001:MATH", spots.get(0).get("mutantId"));
+		Assertions.assertFalse(spots.get(0).containsKey("originalSummary"), "P2-12 脱敏报告严禁泄露原始字节码/源码指令摘要");
+	}
+
 	@SuppressWarnings("unchecked")
 	static <T extends BasePlayerModule> T ensureAttachedModule(Player player, Class<T> moduleClass) {
 		BasePlayerModule existing = player.getModules().get(moduleClass.getName());
@@ -2875,6 +3159,92 @@ public class MutationGatePlatformTest {
 		@Test
 		public void dummy() {
 			Assertions.assertTrue(true);
+		}
+	}
+
+	/**
+	 * 第六轮 P1-8 回归夹具：多类探针中正常通过的单用例测试类（配合 0 用例测试类验证 Fail-Closed）。
+	 */
+	public static class SimplePassingProbeFixture {
+		@Test
+		public void ok() {
+			Assertions.assertEquals(2, 1 + 1);
+		}
+	}
+
+	/**
+	 * 第六轮 P2-7 回归夹具：@AfterEach / @AfterAll 抛出 TestAbortedException 不得误判为测试失败。
+	 */
+	public static class AbortedInTeardownFixture {
+		@Test
+		public void ok() {
+			Assertions.assertEquals(2, 1 + 1);
+		}
+
+		@AfterEach
+		public void afterEachAbort() {
+			Assumptions.assumeTrue(false);
+		}
+
+		@AfterAll
+		public static void afterAllAbort() {
+			Assumptions.assumeTrue(false);
+		}
+	}
+
+	/**
+	 * 第六轮 P1-9 回归夹具：@Test 触发看门狗超时后进入 @AfterEach 阻塞清理（260ms > 100ms 重发周期），不得被看门狗再次打断。
+	 */
+	public static class TimeoutWithCleanTeardownFixture {
+		static final AtomicBoolean TEARDOWN_INTERRUPTED = new AtomicBoolean();
+		static final AtomicBoolean TEARDOWN_COMPLETED = new AtomicBoolean();
+
+		@Test
+		public void mayBlock() {
+			int v = AuditRound1BlockingFixture.returnOrBlock(false);
+			Assertions.assertEquals(1, v);
+		}
+
+		@AfterEach
+		public void cleanUpWithoutInterrupt() {
+			try {
+				Thread.sleep(260L);
+				TEARDOWN_COMPLETED.set(true);
+			} catch (InterruptedException e) {
+				TEARDOWN_INTERRUPTED.set(true);
+				Thread.currentThread().interrupt();
+			}
+		}
+	}
+
+	/**
+	 * 第六轮 P2-1 / P2-2 / P2-3 算子识别与空列表 Future 回归夹具。
+	 */
+	public static class AuditRound6OperatorsFixture {
+		private void newDay() {
+		}
+
+		public void triggerNewDay() {
+			newDay();
+		}
+
+		public static boolean delViaAbstractItemIdModule(
+				cn.game.games.net.game.module.item.AbstractItemIdModule<?> mod,
+				int configId,
+				long count) {
+			return mod.del(configId, count, OpType.None);
+		}
+
+		public static Object addViaAbstractItemIdModule(
+				cn.game.games.net.game.module.item.AbstractItemIdModule<?> mod,
+				int configId,
+				int count) {
+			return mod.add(configId, count, OpType.None);
+		}
+
+		public static int executeDbTasksAndCount() {
+			io.vertx.core.Future<List<Object>> future = DAO.executeDbTaskList(List.of());
+			return future.result().size();
 		}
 	}
 

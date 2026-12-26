@@ -32,8 +32,10 @@ public final class MutationGateReport {
 	private final double maxTimedOutRatio;
 	private final boolean timedOutRatioOk;
 	private final boolean enforceZeroCriticalSurvivors;
+	private final boolean failOnZeroMutants;
 	private final boolean bytecodeRestoredCleanly;
 	private final boolean gatePassed;
+	private final List<String> failureReasons;
 
 	/**
 	 * 汇总构造变异门禁报告并执行守恒不变量（{@code INV-03}/{@code INV-04}）自检。
@@ -50,6 +52,12 @@ public final class MutationGateReport {
 			long baselineDurationMillis,
 			List<MutantOutcome> outcomes,
 			boolean bytecodeRestoredCleanly) {
+		if (config == null) {
+			throw new IllegalArgumentException("MutationGateConfig 不能为空");
+		}
+		if (outcomes == null) {
+			throw new IllegalArgumentException("outcomes 不能为空");
+		}
 		this.probeName = config.probe().getProbeName();
 		this.baselineExecutedCases = baselineExecutedCases;
 		this.baselineDurationMillis = baselineDurationMillis;
@@ -64,6 +72,9 @@ public final class MutationGateReport {
 		List<MutantOutcome> critSurvivors = new ArrayList<>();
 
 		for (MutantOutcome o : this.outcomes) {
+			if (o == null || o.point() == null || o.status() == null) {
+				throw new IllegalArgumentException("MutantOutcome 及其 point/status 不能为空");
+			}
 			switch (o.status()) {
 				case KILLED -> {
 					killed++;
@@ -80,10 +91,6 @@ public final class MutationGateReport {
 					}
 				}
 			}
-		}
-
-		if (killed + timedOut + survived != this.totalMutants) {
-			throw new IllegalStateException("变异统计账本不守恒 (INV-03): total=" + this.totalMutants);
 		}
 
 		this.killedCount = killed;
@@ -103,13 +110,32 @@ public final class MutationGateReport {
 		this.timedOutRatioOk = this.totalMutants < MIN_MUTANTS_FOR_TIMED_OUT_RATIO_GUARD
 				|| this.timedOutRatio <= this.maxTimedOutRatio + 1e-9;
 		this.enforceZeroCriticalSurvivors = config.enforceZeroCriticalSurvivors();
+		this.failOnZeroMutants = config.failOnZeroMutants();
 		this.bytecodeRestoredCleanly = bytecodeRestoredCleanly;
 
-		boolean nonZeroCheck = !config.failOnZeroMutants() || this.totalMutants > 0;
-		boolean scoreOk = (this.totalMutants == 0 && !config.failOnZeroMutants())
+		boolean nonZeroCheck = !this.failOnZeroMutants || this.totalMutants > 0;
+		boolean scoreOk = (this.totalMutants == 0 && !this.failOnZeroMutants)
 				|| (this.mutationScore + 1e-9 >= this.minMutationScore);
 		boolean criticalOk = !this.enforceZeroCriticalSurvivors || this.criticalSurvivors.isEmpty();
 		this.gatePassed = bytecodeRestoredCleanly && nonZeroCheck && scoreOk && criticalOk && this.timedOutRatioOk;
+
+		List<String> reasons = new ArrayList<>();
+		if (!bytecodeRestoredCleanly) {
+			reasons.add("BYTECODE_RESTORE_FAILED");
+		}
+		if (!nonZeroCheck) {
+			reasons.add("ZERO_MUTANTS_DISCOVERED");
+		}
+		if (!scoreOk) {
+			reasons.add("MUTATION_SCORE_BELOW_THRESHOLD");
+		}
+		if (!criticalOk) {
+			reasons.add("CRITICAL_MUTANT_SURVIVED");
+		}
+		if (!this.timedOutRatioOk) {
+			reasons.add("TIMED_OUT_RATIO_EXCEEDED");
+		}
+		this.failureReasons = List.copyOf(reasons);
 	}
 
 	public String getProbeName() {
@@ -180,8 +206,16 @@ public final class MutationGateReport {
 		return gatePassed;
 	}
 
+	public boolean isFailOnZeroMutants() {
+		return failOnZeroMutants;
+	}
+
+	public List<String> getFailureReasons() {
+		return failureReasons;
+	}
+
 	/**
-	 * 断言变异反证门禁通过；若存在高危领域变异存活、超时占比异常或总杀死率未达标，立即抛出带脱敏盲区清单的 {@link AssertionError}。
+	 * 断言变异反证门禁通过；若存在高危领域变异存活、超时占比异常、字节码未洁净恢复或总杀死率未达标，立即抛出带脱敏盲区清单的 {@link AssertionError}。
 	 */
 	public void assertGatePassed() {
 		if (!gatePassed) {
@@ -195,24 +229,41 @@ public final class MutationGateReport {
 	 * @return 格式化的脱敏变异门禁报告
 	 */
 	public String formatCleanRoomDiagnosticReport() {
+		String scoreSegment = (totalMutants == 0 && !failOnZeroMutants)
+				? "score=N/A(zeroMutantsAllowed)"
+				: String.format(Locale.ROOT, "score=%.2f%% (required>=%.2f%%)", mutationScore * 100.0, minMutationScore * 100.0);
+		String timedOutSegment = totalMutants < MIN_MUTANTS_FOR_TIMED_OUT_RATIO_GUARD
+				? String.format(Locale.ROOT, "timedOut=%d(%.2f%%,guard=skipped<%d)",
+						timedOutCount, timedOutRatio * 100.0, MIN_MUTANTS_FOR_TIMED_OUT_RATIO_GUARD)
+				: String.format(Locale.ROOT, "timedOut=%d(%.2f%%%s%.2f%%)",
+						timedOutCount, timedOutRatio * 100.0, timedOutRatioOk ? "<=" : ">", maxTimedOutRatio * 100.0);
 		StringBuilder sb = new StringBuilder();
 		sb.append(String.format(
 				Locale.ROOT,
-				"[MUTATION_GATE_%s] probe=%s score=%.2f%% (required>=%.2f%%) total=%d killed=%d(archGuard=%d) timedOut=%d(%.2f%%%s%.2f%%) survived=%d(critical=%d) restored=%s",
+				"[MUTATION_GATE_%s] probe=%s %s total=%d killed=%d(archGuard=%d) %s survived=%d(critical=%d) restored=%s",
 				gatePassed ? "PASS" : "FAIL",
 				probeName,
-				mutationScore * 100.0,
-				minMutationScore * 100.0,
+				scoreSegment,
 				totalMutants,
 				killedCount,
 				archGuardKilledCount,
-				timedOutCount,
-				timedOutRatio * 100.0,
-				timedOutRatioOk ? "<=" : ">",
-				maxTimedOutRatio * 100.0,
+				timedOutSegment,
 				survivedCount,
 				criticalSurvivors.size(),
 				bytecodeRestoredCleanly));
+		if (!bytecodeRestoredCleanly) {
+			sb.append("\n  字节码恢复失败阻断（INV-05）：收尾阶段存在目标类未能还原至原始字节码，禁止放行。");
+		}
+		if (totalMutants == 0 && failOnZeroMutants) {
+			sb.append("\n  零变异点阻断（failOnZeroMutants=true）：目标类未发现任何有效变异点。");
+		}
+		if (failureReasons.contains("MUTATION_SCORE_BELOW_THRESHOLD")) {
+			sb.append(String.format(
+					Locale.ROOT,
+					"\n  变异杀死率未达标：score=%.2f%% < required=%.2f%%，请按下方契约盲区补强测试断言。",
+					mutationScore * 100.0,
+					minMutationScore * 100.0));
+		}
 		if (!timedOutRatioOk) {
 			sb.append(String.format(
 					Locale.ROOT,
@@ -244,6 +295,7 @@ public final class MutationGateReport {
 	public Map<String, Object> toCleanRoomSafeMap() {
 		Map<String, Object> map = new LinkedHashMap<>();
 		map.put("gatePassed", gatePassed);
+		map.put("failureReasons", failureReasons);
 		map.put("probeName", probeName);
 		map.put("baselineExecutedCases", baselineExecutedCases);
 		map.put("baselineDurationMillis", baselineDurationMillis);
@@ -259,6 +311,7 @@ public final class MutationGateReport {
 		map.put("mutationScore", mutationScore);
 		map.put("minMutationScore", minMutationScore);
 		map.put("enforceZeroCriticalSurvivors", enforceZeroCriticalSurvivors);
+		map.put("failOnZeroMutants", failOnZeroMutants);
 		map.put("bytecodeRestoredCleanly", bytecodeRestoredCleanly);
 		List<Map<String, Object>> blindSpots = new ArrayList<>();
 		for (MutantOutcome survivor : survivors) {

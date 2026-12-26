@@ -49,11 +49,13 @@ public final class MutationExecutionWatchdog {
 	/**
 	 * 开启单变异执行超时保护窗口（包含协作式截止时间与后台有界定时间隔中断保护）。
 	 *
-	 * @param timeoutMillis 最大允许执行时长（毫秒，最小保底 50ms）
+	 * @param timeoutMillis 最大允许执行时长（毫秒，有效区间 {@code [50, 600000]}）
 	 */
 	public static void arm(long timeoutMillis) {
 		disarm();
-		long effectiveMs = Math.max(50L, timeoutMillis);
+		long effectiveMs = Math.min(
+				Math.max(50L, timeoutMillis),
+				MutationGateConfig.MAX_PER_MUTANT_TIMEOUT_MILLIS);
 		long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(effectiveMs);
 		Thread owner = Thread.currentThread();
 		WatchdogEpoch epoch = new WatchdogEpoch(deadline, owner);
@@ -104,6 +106,21 @@ public final class MutationExecutionWatchdog {
 		}
 		if (epoch.disarmOnlyIfArmed()) {
 			CURRENT_EPOCH.compareAndSet(epoch, null);
+		}
+	}
+
+	/**
+	 * 在已触发超时后即将进入 {@code @AfterEach}/{@code @AfterAll} 清理前调用：
+	 * 立即取消后台周期中断定时器并清除当前线程中断位，避免清理阶段的锁/释放逻辑每 {@code 100ms} 被重复打断，
+	 * 同时严格保留 {@code STATE_TIMED_OUT} 锁存态与 {@code CURRENT_EPOCH} 供外层 {@link #disarm()} 准确归因（P1-9）。
+	 */
+	public static void pauseTimerKeepTimedOutLatch() {
+		WatchdogEpoch epoch = CURRENT_EPOCH.get();
+		if (epoch == null || Thread.currentThread() != epoch.ownerThread) {
+			return;
+		}
+		if (epoch.pauseTimerIfTimedOut()) {
+			Thread.interrupted();
 		}
 	}
 
@@ -212,6 +229,17 @@ public final class MutationExecutionWatchdog {
 				return false;
 			}
 			state = STATE_DISARMED;
+			if (timerTask != null) {
+				timerTask.cancel(false);
+				timerTask = null;
+			}
+			return true;
+		}
+
+		private synchronized boolean pauseTimerIfTimedOut() {
+			if (state != STATE_TIMED_OUT) {
+				return false;
+			}
 			if (timerTask != null) {
 				timerTask.cancel(false);
 				timerTask = null;
