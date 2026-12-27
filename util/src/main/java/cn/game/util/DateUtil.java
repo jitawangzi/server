@@ -10,10 +10,14 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.Date;
+import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.LongSupplier;
 
 import cn.game.util.ai.annotation.AiExport;
+import cn.game.util.dst.DstNonProdGuard;
 
 /**   
  * 
@@ -27,6 +31,45 @@ public final class DateUtil {
 
 	/** 跨平台 JVM 虚拟时钟毫秒偏移量 */
 	private static final AtomicLong offsetMillis = new AtomicLong(0L);
+	/** 非生产确定性仿真固定虚拟时钟源；为 null 时走既有系统时钟加偏移量路径 */
+	private static final AtomicReference<LongSupplier> fixedClockSupplier = new AtomicReference<>();
+
+	/**
+	 * 安装非生产确定性固定虚拟时钟（消除物理墙钟自然滴答漂移）。
+	 * 生产、压测、未配置或非法运行模式下硬拒绝，且禁止嵌套覆盖已有固定时钟。
+	 *
+	 * @param clock 返回当前虚拟毫秒时间戳的时钟源
+	 * @throws IllegalStateException 处于受保护运行态或已存在活跃固定时钟时抛出
+	 */
+	public static void setFixedClock(LongSupplier clock) {
+		DstNonProdGuard.requireNonProduction("DateUtil#setFixedClock");
+		Objects.requireNonNull(clock, "clock must not be null");
+		if (!fixedClockSupplier.compareAndSet(null, clock)) {
+			throw new IllegalStateException(DstNonProdGuard.CODE_SESSION_ALREADY_ACTIVE + ": DateUtil fixed clock already active");
+		}
+	}
+
+	/**
+	 * 精准 CAS 卸载此前安装的固定虚拟时钟源。
+	 *
+	 * @param expected 预期当前活跃时钟源实例
+	 * @return {@code true} 表示卸载成功
+	 */
+	public static boolean clearFixedClock(LongSupplier expected) {
+		if (expected == null) {
+			return false;
+		}
+		return fixedClockSupplier.compareAndSet(expected, null);
+	}
+
+	/**
+	 * 只读查询当前是否激活了确定性固定虚拟时钟（生产态无异常安全返回 {@code false}）。
+	 *
+	 * @return {@code true} 表示已启用固定虚拟时钟
+	 */
+	public static boolean isFixedClockActive() {
+		return fixedClockSupplier.get() != null;
+	}
 
 	/**
 	 * 获取当前虚拟时钟相对于系统物理时钟的毫秒偏移量
@@ -507,6 +550,10 @@ public final class DateUtil {
 	}
 
 	public static long currentTimeMillis() {
+		LongSupplier fixed = fixedClockSupplier.get();
+		if (fixed != null) {
+			return fixed.getAsLong();
+		}
 		return System.currentTimeMillis() + offsetMillis.get();
 	}
 

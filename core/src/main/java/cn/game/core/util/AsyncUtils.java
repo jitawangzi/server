@@ -16,6 +16,9 @@ import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import cn.game.core.dst.AsyncSimulationHook;
+import cn.game.core.dst.AsyncSimulationHooks;
+import cn.game.core.guard.ArchitectureInvariantError;
 import cn.game.core.net.vertx.VxHolder;
 import cn.game.util.ai.annotation.AiExport;
 import cn.game.util.perf.PerfTelemetry;
@@ -99,10 +102,32 @@ public class AsyncUtils {
 	public static <T> T awaitWithException(Future<T> future, long timeout, TimeUnit unit)
 			throws InterruptedException, TimeoutException, ExecutionException {
 		checkEventLoop();
-		if (Thread.currentThread().isVirtual() || !isVertxThread()) {
-			return future.await(timeout, unit);
+		try {
+			AsyncSimulationHook dst = AsyncSimulationHooks.current();
+			if (dst != null) {
+				return dst.awaitWithException(future, timeout, unit);
+			}
+			if (Thread.currentThread().isVirtual() || !isVertxThread()) {
+				return future.await(timeout, unit);
+			}
+			return future.toCompletionStage().toCompletableFuture().get(timeout, unit);
+		} catch (ExecutionException e) {
+			ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(e);
+			if (invariant != null) {
+				logger.error("异步 awaitWithException 透传架构不变量违背 code={}", invariant.getInvariantCode(), e);
+				throw invariant;
+			}
+			logger.warn("异步 awaitWithException 执行失败，原样抛出", e);
+			throw e;
+		} catch (RuntimeException e) {
+			ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(e);
+			if (invariant != null) {
+				logger.error("异步 awaitWithException 运行时异常透传架构不变量违背 code={}", invariant.getInvariantCode(), e);
+				throw invariant;
+			}
+			logger.warn("异步 awaitWithException 抛出运行时异常，原样抛出", e);
+			throw e;
 		}
-		return future.toCompletionStage().toCompletableFuture().get(timeout, unit);
 	}
 
 	/** 
@@ -120,19 +145,39 @@ public class AsyncUtils {
 		try {
 			return awaitWithException(future, timeout, unit);
 		} catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+			ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(e);
+			if (invariant != null) {
+				logger.error("异步等待中断链透传架构不变量违背 code={}", invariant.getInvariantCode(), e);
+				throw invariant;
+			}
 //			由于需要通过getCause()获取具体异常信息，调用方记录具体异常会有点麻烦
 			// 所以在这里统一记录一下，以免丢失原始异常信息
-			Thread.currentThread().interrupt();
 			logger.error("Interrupted while waiting for async result", e);
 			throw new RuntimeException(e);
 		} catch (TimeoutException e) {
+			ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(e);
+			if (invariant != null) {
+				logger.error("异步等待超时链透传架构不变量违背 code={}", invariant.getInvariantCode(), e);
+				throw invariant;
+			}
 			logger.error("Timeout waiting for async result after {} {}", timeout, unit, e);
 			throw new RuntimeException(e);
 		} catch (ExecutionException e) {
+			ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(e);
+			if (invariant != null) {
+				logger.error("异步等待执行异常链透传架构不变量违背 code={}", invariant.getInvariantCode(), e);
+				throw invariant;
+			}
 			Throwable cause = e.getCause() != null ? e.getCause() : e;
 			logger.error("Async execution failed", cause);
 			throw new RuntimeException(cause);
 		} catch (Exception e) {
+			ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(e);
+			if (invariant != null) {
+				logger.error("异步等待异常链透传架构不变量违背 code={}", invariant.getInvariantCode(), e);
+				throw invariant;
+			}
 			logger.error("Async operation failed", e);
 			throw new RuntimeException(e);
 		}
@@ -151,7 +196,21 @@ public class AsyncUtils {
 
 	public static <T> T join(Future<T> future) {
 		checkEventLoop();
-		return future.toCompletionStage().toCompletableFuture().join();
+		try {
+			AsyncSimulationHook dst = AsyncSimulationHooks.current();
+			if (dst != null) {
+				return dst.join(future);
+			}
+			return future.toCompletionStage().toCompletableFuture().join();
+		} catch (Throwable t) {
+			ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(t);
+			if (invariant != null) {
+				logger.error("异步 join 透传架构不变量违背 code={}", invariant.getInvariantCode(), t);
+				throw invariant;
+			}
+			logger.warn("异步 join 失败，原样抛出", t);
+			throw t;
+		}
 	}
 
 	/**

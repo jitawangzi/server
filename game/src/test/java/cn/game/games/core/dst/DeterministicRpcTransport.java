@@ -1,0 +1,549 @@
+package cn.game.games.core.dst;
+
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Deque;
+import java.util.EnumMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import cn.game.core.cache.id.DistributedObjectType;
+import cn.game.core.dst.RpcSimulationHook;
+import cn.game.core.guard.ArchitectureInvariantError;
+import cn.game.core.net.rpc.CallType;
+import cn.game.util.ServerType;
+import io.vertx.core.Future;
+import io.vertx.core.Promise;
+import net.bytebuddy.ByteBuddy;
+import net.bytebuddy.description.modifier.Visibility;
+import net.bytebuddy.dynamic.loading.ClassLoadingStrategy;
+import net.bytebuddy.implementation.FieldAccessor;
+import net.bytebuddy.implementation.MethodDelegation;
+import net.bytebuddy.implementation.bind.annotation.AllArguments;
+import net.bytebuddy.implementation.bind.annotation.FieldValue;
+import net.bytebuddy.implementation.bind.annotation.Origin;
+import net.bytebuddy.implementation.bind.annotation.RuntimeType;
+import net.bytebuddy.implementation.bind.annotation.This;
+import net.bytebuddy.matcher.ElementMatchers;
+
+/**
+ * 单 JVM 多节点确定性 RPC 仿真传输层。
+ * 实现 {@link RpcSimulationHook}，使用 JDK 25 {@link ScopedValue} 绑定当前执行节点的逻辑身份，
+ * 支持接口（JDK Proxy）与缓存具体类（ByteBuddy）动态代理，并可在虚拟时间轴上确定性注入
+ * 延迟（{@code RPC_DELAY}）、乱序（{@code RPC_REORDER}）、网络分区/丢包（{@code RPC_DROP_PARTITION}）
+ * 以及远端已提交但调用方超时（{@code RPC_COMMITTED_BUT_TIMEOUT}）混沌故障。
+ */
+public final class DeterministicRpcTransport implements RpcSimulationHook {
+
+	private static final Logger log = LoggerFactory.getLogger(DeterministicRpcTransport.class);
+
+	/** 单 JVM 仿真节点逻辑身份载体 */
+	public record SimNodeIdentity(String nodeId, ServerType serverType) {
+	}
+
+	/** ByteBuddy 具体类代理的处理器注入接口 */
+	public interface DstProxyHandlerHolder {
+		/**
+		 * 绑定当前代理实例对应的调用分发处理器。
+		 *
+		 * @param handler 调用分发处理器
+		 */
+		void setDstProxyHandler(InvocationHandler handler);
+	}
+
+	/** ByteBuddy 具体类代理子类缓存（按原始服务类缓存，避免反复生成子类推高 Metaspace） */
+	private static final Map<Class<?>, Class<?>> BYTEBUDDY_SUBCLASS_CACHE = new ConcurrentHashMap<>();
+
+	/** 当前调用线程所处仿真节点的 ScopedValue 身份上下文 */
+	private static final ScopedValue<SimNodeIdentity> CURRENT_NODE = ScopedValue.newInstance();
+
+	/** 关联确定性调度器 */
+	private final DeterministicScheduler scheduler;
+	/** RPC 专属确定性随机流 */
+	private final DeterministicRandomStream random;
+	/** 轨迹记录器 */
+	private final SimTraceRecorder trace;
+	/** 节点注册表（保持注册顺序以确保负载均衡选择确定性） */
+	private final Map<String, SimNode> nodes = new LinkedHashMap<>();
+	/** 分布式对象路由表（DistributedObjectType -> (objectId -> nodeId)） */
+	private final Map<DistributedObjectType, Map<Long, String>> objectRoutes = new EnumMap<>(DistributedObjectType.class);
+	/** 当前混沌注入策略 */
+	private SimChaosPolicy chaosPolicy;
+	/** 可选的定点单次故障注入队列（优先于概率故障消费） */
+	private final Deque<ChaosFaultKind> forcedFaultQueue = new ArrayDeque<>();
+	/** 默认回退节点 ID（仅当外部未显式进入 runAsNode 时使用） */
+	private String defaultCallerNodeId;
+	/** 累计注入 COMMITTED_BUT_TIMEOUT 故障次数 */
+	private int committedButTimeoutCount = 0;
+	/** 累计注入分区/丢包故障次数 */
+	private int droppedOrPartitionedCount = 0;
+	/** 累计注入乱序抖动次数 */
+	private int reorderedCount = 0;
+
+	/**
+	 * 构造确定性 RPC 传输层。
+	 *
+	 * @param scheduler 确定性调度器
+	 * @param random RPC 专属随机流
+	 * @param trace 轨迹记录器
+	 * @param chaosPolicy 混沌策略
+	 */
+	public DeterministicRpcTransport(
+			DeterministicScheduler scheduler,
+			DeterministicRandomStream random,
+			SimTraceRecorder trace,
+			SimChaosPolicy chaosPolicy) {
+		this.scheduler = Objects.requireNonNull(scheduler, "scheduler must not be null");
+		this.random = Objects.requireNonNull(random, "random must not be null");
+		this.trace = Objects.requireNonNull(trace, "trace must not be null");
+		this.chaosPolicy = chaosPolicy == null ? SimChaosPolicy.clean() : chaosPolicy;
+	}
+
+	/**
+	 * 注册仿真节点。
+	 *
+	 * @param node 逻辑服务节点
+	 */
+	public void registerNode(SimNode node) {
+		Objects.requireNonNull(node, "node must not be null");
+		nodes.put(node.nodeId(), node);
+		if (defaultCallerNodeId == null && node.serverType() == ServerType.Game) {
+			defaultCallerNodeId = node.nodeId();
+		}
+	}
+
+	/**
+	 * 根据节点 ID 查询已注册节点。
+	 *
+	 * @param nodeId 节点 ID
+	 * @return 仿真节点或 {@code null}
+	 */
+	public SimNode getNode(String nodeId) {
+		return nodes.get(nodeId);
+	}
+
+	/**
+	 * 绑定分布式对象到目标节点路由表。
+	 *
+	 * @param type 分布式对象类型
+	 * @param objectId 对象 ID
+	 * @param nodeId 宿主节点 ID
+	 */
+	public void bindObjectRoute(DistributedObjectType type, long objectId, String nodeId) {
+		Objects.requireNonNull(type, "type must not be null");
+		Objects.requireNonNull(nodeId, "nodeId must not be null");
+		objectRoutes.computeIfAbsent(type, k -> new LinkedHashMap<>()).put(objectId, nodeId);
+	}
+
+	/**
+	 * 移除分布式对象路由映射。
+	 *
+	 * @param type 分布式对象类型
+	 * @param objectId 对象 ID
+	 */
+	public void unbindObjectRoute(DistributedObjectType type, long objectId) {
+		Map<Long, String> map = objectRoutes.get(type);
+		if (map != null) {
+			map.remove(objectId);
+		}
+	}
+
+	/**
+	 * 更新运行期混沌策略。
+	 *
+	 * @param policy 新混沌策略
+	 */
+	public void setChaosPolicy(SimChaosPolicy policy) {
+		this.chaosPolicy = policy == null ? SimChaosPolicy.clean() : policy;
+	}
+
+	/**
+	 * 压入一次定点故障（下一次跨节点 RPC 必然触发该故障）。
+	 *
+	 * @param faultKind 故障类型（支持 {@code RPC_COMMITTED_BUT_TIMEOUT} / {@code RPC_DROP_PARTITION} / {@code RPC_REORDER}）
+	 */
+	public void enqueueForcedFault(ChaosFaultKind faultKind) {
+		if (faultKind != null) {
+			forcedFaultQueue.offerLast(faultKind);
+		}
+	}
+
+	/**
+	 * 以指定仿真节点身份执行无返回值任务（通过 JDK 25 {@link ScopedValue} 绑定）。
+	 *
+	 * @param node 目标执行节点
+	 * @param action 待执行动作
+	 */
+	public void runAsNode(SimNode node, Runnable action) {
+		Objects.requireNonNull(node, "node must not be null");
+		Objects.requireNonNull(action, "action must not be null");
+		ScopedValue.where(CURRENT_NODE, new SimNodeIdentity(node.nodeId(), node.serverType())).run(action);
+	}
+
+	/**
+	 * 以指定仿真节点身份执行带返回值任务（通过 JDK 25 {@link ScopedValue} 绑定）。
+	 *
+	 * @param node 目标执行节点
+	 * @param callable 待执行任务
+	 * @param <V> 返回值类型
+	 * @return 执行结果
+	 * @throws Exception 任务执行抛出的异常
+	 */
+	public <V> V callAsNode(SimNode node, Callable<V> callable) throws Exception {
+		Objects.requireNonNull(node, "node must not be null");
+		Objects.requireNonNull(callable, "callable must not be null");
+		return ScopedValue.where(CURRENT_NODE, new SimNodeIdentity(node.nodeId(), node.serverType())).call(callable::call);
+	}
+
+	/**
+	 * 返回累计注入 {@code COMMITTED_BUT_TIMEOUT} 故障次数。
+	 *
+	 * @return 故障次数
+	 */
+	public int committedButTimeoutCount() {
+		return committedButTimeoutCount;
+	}
+
+	/**
+	 * 返回累计注入分区或丢包故障次数。
+	 *
+	 * @return 故障次数
+	 */
+	public int droppedOrPartitionedCount() {
+		return droppedOrPartitionedCount;
+	}
+
+	/**
+	 * 返回累计注入乱序抖动次数。
+	 *
+	 * @return 乱序次数
+	 */
+	public int reorderedCount() {
+		return reorderedCount;
+	}
+
+	@Override
+	public String currentCallerServerId() {
+		if (CURRENT_NODE.isBound()) {
+			return CURRENT_NODE.get().nodeId();
+		}
+		return defaultCallerNodeId;
+	}
+
+	@Override
+	public String resolveObjectServerId(DistributedObjectType type, long targetId) {
+		if (type == null) {
+			return null;
+		}
+		Map<Long, String> map = objectRoutes.get(type);
+		return map == null ? null : map.get(targetId);
+	}
+
+	@Override
+	public <T> T resolveProxy(Class<T> clazz, CallType callType, String serverId, ServerType serverType, long objectId) {
+		Objects.requireNonNull(clazz, "clazz must not be null");
+		InvocationHandler handler = (proxy, method, args) -> {
+			String mname = method.getName();
+			if ("toString".equals(mname) && method.getParameterCount() == 0) {
+				return "SimRpcProxy[" + clazz.getSimpleName() + "->" + (serverId == null ? serverType : serverId) + "]";
+			}
+			if ("hashCode".equals(mname) && method.getParameterCount() == 0) {
+				return System.identityHashCode(proxy);
+			}
+			if ("equals".equals(mname) && method.getParameterCount() == 1) {
+				return args != null && args.length >= 1 && proxy == args[0];
+			}
+			return dispatchRpcCall(clazz, callType, serverId, serverType, objectId, method, args);
+		};
+		return instantiateProxy(clazz, handler);
+	}
+
+	@Override
+	public <T> List<T> resolveAllProxies(ServerType serverType, Class<T> clazz) {
+		List<T> result = new ArrayList<>();
+		for (SimNode node : nodes.values()) {
+			if (node.serverType() == serverType && node.isOnline()) {
+				result.add(resolveProxy(clazz, CallType.PointToPoint, node.nodeId(), serverType, 0L));
+			}
+		}
+		return result;
+	}
+
+	private Object dispatchRpcCall(
+			Class<?> serviceType,
+			CallType callType,
+			String explicitServerId,
+			ServerType serverType,
+			long objectId,
+			Method method,
+			Object[] args) throws Throwable {
+		String callerId = currentCallerServerId();
+		SimNode target = resolveTargetNode(callType, explicitServerId, serverType);
+		if (target == null) {
+			throw new IllegalStateException("No online SimNode for callType=" + callType + ", serverId=" + explicitServerId + ", serverType=" + serverType);
+		}
+		Object serviceImpl = target.getService(serviceType);
+		if (serviceImpl == null) {
+			throw new IllegalStateException("Service " + serviceType.getName() + " not registered on SimNode " + target.nodeId());
+		}
+
+		boolean returnsFuture = Future.class.isAssignableFrom(method.getReturnType());
+		Promise<Object> promise = Promise.promise();
+
+		ChaosFaultKind forced = forcedFaultQueue.pollFirst();
+		boolean partitioned = chaosPolicy.isPartitioned(callerId, target.nodeId())
+				|| !target.isOnline()
+				|| forced == ChaosFaultKind.RPC_DROP_PARTITION
+				|| (forced == null && random.chance(chaosPolicy.rpcDropProbability()));
+
+		int baseDelay = random.nextIntBetween(chaosPolicy.minRpcDelayMs(), chaosPolicy.maxRpcDelayMs());
+		boolean reorder = forced == ChaosFaultKind.RPC_REORDER
+				|| (forced == null && random.chance(chaosPolicy.rpcReorderProbability()));
+		int effectiveDelay = baseDelay;
+		if (reorder) {
+			int extraJitter = random.nextIntBetween(5, 45);
+			effectiveDelay += extraJitter;
+			reorderedCount++;
+			trace.record(callerId, "RPC_REORDER",
+					"target=" + target.nodeId() + ",method=" + method.getName() + ",delayMs=" + effectiveDelay);
+		}
+
+		if (partitioned) {
+			droppedOrPartitionedCount++;
+			int dropDelay = Math.max(1, effectiveDelay);
+			trace.record(callerId, "RPC_DROP_PARTITION",
+					"target=" + target.nodeId() + ",method=" + method.getName() + ",delayMs=" + dropDelay);
+			scheduler.scheduleAfter(dropDelay, "rpc.drop:" + target.nodeId() + "#" + method.getName(), () ->
+					promise.tryFail(new TimeoutException("DST_RPC_DROP_PARTITION from=" + callerId + " to=" + target.nodeId()
+							+ " method=" + method.getName())));
+			return finishReturn(returnsFuture, promise, method);
+		}
+
+		boolean committedButTimeout = forced == ChaosFaultKind.RPC_COMMITTED_BUT_TIMEOUT
+				|| (forced == null && random.chance(chaosPolicy.rpcCommittedButTimeoutProbability()));
+
+		if (committedButTimeout) {
+			trace.record(callerId, "RPC_COMMITTED_BUT_TIMEOUT",
+					"target=" + target.nodeId() + ",method=" + method.getName() + ",delayMs=" + effectiveDelay);
+			scheduler.scheduleAfter(effectiveDelay, "rpc.commitThenTimeout:" + target.nodeId() + "#" + method.getName(), () -> {
+				Object remoteResult;
+				try {
+					remoteResult = invokeOnTargetNode(target, serviceImpl, method, args);
+				} catch (Throwable t) {
+					ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(t);
+					if (invariant != null) {
+						log.error("DST RPC COMMITTED_BUT_TIMEOUT 远端同步触发架构不变量违背 code={}", invariant.getInvariantCode(), invariant);
+						promise.tryFail(invariant);
+						throw invariant;
+					}
+					log.warn("DST RPC COMMITTED_BUT_TIMEOUT 远端执行失败（未提交），以超时掩码返回调用方 target={} method={}",
+							target.nodeId(), method.getName(), t);
+					promise.tryFail(new TimeoutException("DST_RPC_REMOTE_FAILED_MASKED_AS_TIMEOUT from=" + callerId
+							+ " to=" + target.nodeId() + " method=" + method.getName()));
+					return;
+				}
+				if (remoteResult instanceof Future<?> remoteFuture) {
+					// 必须等待远端异步提交完成，并在其失败链携带架构不变量错误时原样透传绝不吞没
+					remoteFuture.onComplete(ar -> {
+						if (ar.failed()) {
+							Throwable cause = ar.cause();
+							ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(cause);
+							if (invariant != null) {
+								log.error("DST RPC COMMITTED_BUT_TIMEOUT 远端异步透传架构不变量违背 code={}", invariant.getInvariantCode(), invariant);
+								promise.tryFail(invariant);
+								throw invariant;
+							}
+							log.warn("DST RPC COMMITTED_BUT_TIMEOUT 远端异步执行失败（未提交），以超时掩码返回 target={} method={}",
+									target.nodeId(), method.getName(), cause);
+							promise.tryFail(new TimeoutException("DST_RPC_REMOTE_FAILED_MASKED_AS_TIMEOUT from=" + callerId
+									+ " to=" + target.nodeId() + " method=" + method.getName()));
+							return;
+						}
+						committedButTimeoutCount++;
+						promise.tryFail(new TimeoutException("DST_RPC_COMMITTED_BUT_TIMEOUT from=" + callerId
+								+ " to=" + target.nodeId() + " method=" + method.getName()));
+					});
+					return;
+				}
+				// 同步返回：远端已经真实执行并落库，但调用方收到 TimeoutException
+				committedButTimeoutCount++;
+				promise.tryFail(new TimeoutException("DST_RPC_COMMITTED_BUT_TIMEOUT from=" + callerId + " to=" + target.nodeId()
+						+ " method=" + method.getName()));
+			});
+			return finishReturn(returnsFuture, promise, method);
+		}
+
+		trace.record(callerId, "RPC_SEND",
+				"target=" + target.nodeId() + ",method=" + method.getName() + ",objectId=" + objectId + ",delayMs=" + effectiveDelay);
+		scheduler.scheduleAfter(effectiveDelay, "rpc.deliver:" + target.nodeId() + "#" + method.getName(), () -> {
+			try {
+				Object result = invokeOnTargetNode(target, serviceImpl, method, args);
+				if (result instanceof Future<?> remoteFuture) {
+					remoteFuture.onComplete(ar -> {
+						if (ar.succeeded()) {
+							promise.tryComplete(ar.result());
+						} else {
+							Throwable cause = ar.cause();
+							ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(cause);
+							if (invariant != null) {
+								log.error("DST RPC 异步响应透传架构不变量违背 code={}", invariant.getInvariantCode(), invariant);
+								promise.tryFail(invariant);
+								throw invariant;
+							}
+							promise.tryFail(cause);
+						}
+					});
+				} else {
+					promise.tryComplete(result);
+				}
+			} catch (Throwable t) {
+				ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(t);
+				if (invariant != null) {
+					log.error("DST RPC 远端调用透传架构不变量违背 code={}", invariant.getInvariantCode(), invariant);
+					promise.tryFail(invariant);
+					throw invariant;
+				}
+				log.warn("DST RPC 远端调用失败 target={} method={}", target.nodeId(), method.getName(), t);
+				promise.tryFail(t);
+			}
+		});
+		return finishReturn(returnsFuture, promise, method);
+	}
+
+	private Object finishReturn(boolean returnsFuture, Promise<Object> promise, Method method) throws Throwable {
+		if (returnsFuture) {
+			return promise.future();
+		}
+		try {
+			return scheduler.awaitWithException(promise.future(), 30_000L, TimeUnit.MILLISECONDS);
+		} catch (ExecutionException e) {
+			Throwable cause = e.getCause() != null ? e.getCause() : e;
+			ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(cause);
+			if (invariant != null) {
+				log.error("DST 同步 RPC 透传架构不变量违背 method={} code={}", method.getName(), invariant.getInvariantCode(), invariant);
+				throw invariant;
+			}
+			log.warn("DST 同步 RPC 调用异常 method={}", method.getName(), cause);
+			throw cause;
+		}
+	}
+
+	private Object invokeOnTargetNode(SimNode target, Object serviceImpl, Method method, Object[] args) throws Throwable {
+		SimNodeIdentity targetIdentity = new SimNodeIdentity(target.nodeId(), target.serverType());
+		return ScopedValue.where(CURRENT_NODE, targetIdentity).call(() -> {
+			try {
+				Method targetMethod = serviceImpl.getClass().getMethod(method.getName(), method.getParameterTypes());
+				targetMethod.setAccessible(true);
+				return targetMethod.invoke(serviceImpl, args);
+			} catch (InvocationTargetException ite) {
+				Throwable targetEx = ite.getTargetException();
+				ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(targetEx);
+				if (invariant != null) {
+					log.error("DST 远端反射调用透传架构不变量违背 target={} method={} code={}",
+							target.nodeId(), method.getName(), invariant.getInvariantCode(), invariant);
+					throw invariant;
+				}
+				log.warn("DST 远端反射调用抛出异常 target={} method={}", target.nodeId(), method.getName(), targetEx);
+				if (targetEx instanceof Error err) {
+					throw err;
+				}
+				if (targetEx instanceof Exception ex) {
+					throw ex;
+				}
+				throw new RuntimeException(targetEx);
+			}
+		});
+	}
+
+	private SimNode resolveTargetNode(CallType callType, String explicitServerId, ServerType serverType) {
+		if (callType == CallType.PointToPoint && explicitServerId != null && !explicitServerId.isBlank()) {
+			return nodes.get(explicitServerId.trim());
+		}
+		List<SimNode> candidates = new ArrayList<>();
+		for (SimNode node : nodes.values()) {
+			if (node.serverType() == serverType && node.isOnline()) {
+				candidates.add(node);
+			}
+		}
+		if (candidates.isEmpty()) {
+			return null;
+		}
+		return random.pick(candidates);
+	}
+
+	/** ByteBuddy 具体类代理静态委托拦截器（支持缓存代理类并向 handler 传递真实代理实例 {@code self}） */
+	public static final class ByteBuddyRpcBridge {
+
+		private ByteBuddyRpcBridge() {
+		}
+
+		/**
+		 * 拦截非 Object 公开方法并转发至对应代理实例绑定的仿真 RPC 处理器。
+		 *
+		 * @param self 当前具体类代理实例
+		 * @param handler 代理实例绑定的调用分发器
+		 * @param method 被拦截方法
+		 * @param args 方法实参
+		 * @return 仿真代理返回值
+		 * @throws Throwable 远端或仿真异常
+		 */
+		@RuntimeType
+		public static Object intercept(
+				@This Object self,
+				@FieldValue("dstProxyHandler") InvocationHandler handler,
+				@Origin Method method,
+				@AllArguments Object[] args) throws Throwable {
+			return handler.invoke(self, method, args);
+		}
+	}
+
+	@SuppressWarnings("unchecked")
+	private <T> T instantiateProxy(Class<T> clazz, InvocationHandler handler) {
+		if (clazz.isInterface()) {
+			return (T) Proxy.newProxyInstance(clazz.getClassLoader(), new Class<?>[] { clazz }, handler);
+		}
+		try {
+			Class<?> proxyClass = BYTEBUDDY_SUBCLASS_CACHE.computeIfAbsent(clazz, this::buildByteBuddySubclass);
+			Object instance = proxyClass.getDeclaredConstructor().newInstance();
+			((DstProxyHandlerHolder) instance).setDstProxyHandler(handler);
+			return (T) instance;
+		} catch (Exception e) {
+			log.error("DST 构造 ByteBuddy 类代理失败 class={}", clazz.getName(), e);
+			throw new IllegalStateException("Failed to create DST ByteBuddy proxy for " + clazz.getName(), e);
+		}
+	}
+
+	private Class<?> buildByteBuddySubclass(Class<?> clazz) {
+		return new ByteBuddy()
+				.subclass(clazz)
+				.defineField("dstProxyHandler", InvocationHandler.class, Visibility.PRIVATE)
+				.implement(DstProxyHandlerHolder.class)
+				.method(ElementMatchers.named("setDstProxyHandler"))
+				.intercept(FieldAccessor.ofField("dstProxyHandler"))
+				.method(ElementMatchers.isPublic()
+						.and(ElementMatchers.not(ElementMatchers.isStatic()))
+						.and(ElementMatchers.not(ElementMatchers.isFinal()))
+						.and(ElementMatchers.not(ElementMatchers.isDeclaredBy(Object.class)))
+						.and(ElementMatchers.not(ElementMatchers.isDeclaredBy(DstProxyHandlerHolder.class)))
+						.and(ElementMatchers.not(ElementMatchers.isSynthetic()))
+						.and(ElementMatchers.not(ElementMatchers.isBridge())))
+				.intercept(MethodDelegation.to(ByteBuddyRpcBridge.class))
+				.make()
+				.load(clazz.getClassLoader(), ClassLoadingStrategy.Default.INJECTION)
+				.getLoaded();
+	}
+}

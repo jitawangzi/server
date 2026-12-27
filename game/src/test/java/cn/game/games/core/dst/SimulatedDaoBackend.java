@@ -1,0 +1,568 @@
+package cn.game.games.core.dst;
+
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Deque;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.function.Supplier;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import cn.game.core.guard.ArchitectureInvariantError;
+import cn.game.games.cache.base.DbEntity;
+import cn.game.games.core.guard.RequestInvariantAuditor;
+import cn.game.games.net.game.db.DbTask;
+import cn.game.games.util.DAO;
+import io.vertx.core.Future;
+import io.vertx.core.Promise;
+
+/**
+ * 确定性独立表 {@link DAO} 仿真后端（零 MySQL/Spring 容器、零逃逸虚拟线程）。
+ * 实现 {@link DaoSimulationHook}，按 {@code (nodeId, ownerId)} 隔离维护严格 FIFO 虚拟写通道，
+ * 由 {@link DeterministicScheduler} 确定性驱动；支持按单节点精准取消在途调度与失败化挂起栅栏，
+ * 根除节点断电后旧写事件复活以及多节点误清他节点队列缺陷。
+ */
+public final class SimulatedDaoBackend implements DaoSimulationHook {
+
+	private static final Logger log = LoggerFactory.getLogger(SimulatedDaoBackend.class);
+
+	/** 单条已入队任务与关联回调句柄 */
+	private static final class PendingLaneEntry {
+		/** 待执行的任务体 */
+		private final Runnable action;
+		/** 任务结果对应的 Promise（断电取消时用于失败通知避免永久挂死） */
+		private final Promise<?> promise;
+
+		private PendingLaneEntry(Runnable action, Promise<?> promise) {
+			this.action = action;
+			this.promise = promise;
+		}
+	}
+
+	/** 单实体归属有序虚拟写队列 */
+	private static final class VirtualOwnerLane {
+		/** 严格 FIFO 待执行条目队列 */
+		private final Deque<PendingLaneEntry> queue = new ArrayDeque<>();
+		/** 当前通道是否已有排期中的下一步执行事件 */
+		private boolean scheduled = false;
+		/** 当前排期事件的取消句柄（断电时精准撤回） */
+		private Runnable cancelHandle;
+	}
+
+	/** 无归属（ownerId <= 0）挂起任务跟踪记录 */
+	private static final class PendingUnkeyedTask {
+		/** 任务异步凭证 */
+		private final Future<?> future;
+		/** 任务对应的 Promise */
+		private final Promise<?> promise;
+		/** 调度器取消句柄 */
+		private final Runnable cancelHandle;
+
+		private PendingUnkeyedTask(Future<?> future, Promise<?> promise, Runnable cancelHandle) {
+			this.future = future;
+			this.promise = promise;
+			this.cancelHandle = cancelHandle;
+		}
+	}
+
+	/** 关联确定性调度器 */
+	private final DeterministicScheduler scheduler;
+	/** 关联仿真数据库 */
+	private final SimulatedDB db;
+	/** DAO 专属确定性随机流 */
+	private final DeterministicRandomStream random;
+	/** 轨迹记录器 */
+	private final SimTraceRecorder trace;
+	/** 按节点 ID 与归属实体 ID 双层隔离的虚拟 FIFO 通道 */
+	private final Map<String, Map<Long, VirtualOwnerLane>> lanesByNode = new LinkedHashMap<>();
+	/** 按节点 ID 隔离的无归属在途异步任务列表 */
+	private final Map<String, List<PendingUnkeyedTask>> unkeyedByNode = new LinkedHashMap<>();
+	/** 按节点 ID 递增的崩溃代次令牌（防止旧排期回调复活） */
+	private final Map<String, Integer> nodeEpochs = new LinkedHashMap<>();
+	/** 当前节点 ID 解析器（用于归属通道与检查断电切点） */
+	private final Supplier<String> currentNodeIdSupplier;
+
+	/**
+	 * 构造确定性独立表仿真后端。
+	 *
+	 * @param scheduler 确定性调度器
+	 * @param db 仿真数据库
+	 * @param random 确定性随机流
+	 * @param trace 轨迹记录器
+	 * @param currentNodeIdSupplier 当前节点 ID 提供者
+	 */
+	public SimulatedDaoBackend(
+			DeterministicScheduler scheduler,
+			SimulatedDB db,
+			DeterministicRandomStream random,
+			SimTraceRecorder trace,
+			Supplier<String> currentNodeIdSupplier) {
+		this.scheduler = Objects.requireNonNull(scheduler, "scheduler must not be null");
+		this.db = Objects.requireNonNull(db, "db must not be null");
+		this.random = Objects.requireNonNull(random, "random must not be null");
+		this.trace = Objects.requireNonNull(trace, "trace must not be null");
+		this.currentNodeIdSupplier = currentNodeIdSupplier == null ? () -> "DEFAULT" : currentNodeIdSupplier;
+	}
+
+	/**
+	 * 仅精准取消并丢弃指定崩溃节点尚未执行的全部独立表在途写队列与调度句柄，不影响其他存活节点。
+	 *
+	 * @param nodeId 发生断电崩溃的节点 ID
+	 */
+	public void discardPendingForNode(String nodeId) {
+		String normalizedNode = normalizeNode(nodeId);
+		int nextEpoch = nodeEpochs.getOrDefault(normalizedNode, 1) + 1;
+		nodeEpochs.put(normalizedNode, nextEpoch);
+
+		int cancelledLanes = 0;
+		int cancelledEntries = 0;
+		Map<Long, VirtualOwnerLane> nodeLanes = lanesByNode.remove(normalizedNode);
+		if (nodeLanes != null) {
+			for (VirtualOwnerLane lane : nodeLanes.values()) {
+				cancelledLanes++;
+				if (lane.cancelHandle != null) {
+					lane.cancelHandle.run();
+					lane.cancelHandle = null;
+				}
+				lane.scheduled = false;
+				while (!lane.queue.isEmpty()) {
+					PendingLaneEntry entry = lane.queue.pollFirst();
+					cancelledEntries++;
+					if (entry.promise != null) {
+						try {
+							entry.promise.tryFail(new SimulatedDB.SimulatedPowerLossException(
+									normalizedNode, PowerLossCutPoint.BEFORE_STANDALONE_DAO));
+						} catch (Throwable t) {
+							log.warn("崩溃取消独立表通道 Promise 回调异常 node={}", normalizedNode, t);
+						}
+					}
+				}
+			}
+		}
+
+		int cancelledUnkeyed = 0;
+		List<PendingUnkeyedTask> unkeyed = unkeyedByNode.remove(normalizedNode);
+		if (unkeyed != null) {
+			for (PendingUnkeyedTask task : unkeyed) {
+				if (task.cancelHandle != null) {
+					task.cancelHandle.run();
+				}
+				if (task.promise != null) {
+					try {
+						task.promise.tryFail(new SimulatedDB.SimulatedPowerLossException(
+								normalizedNode, PowerLossCutPoint.BEFORE_STANDALONE_DAO));
+					} catch (Throwable t) {
+						log.warn("崩溃取消无归属独立表 Promise 回调异常 node={}", normalizedNode, t);
+					}
+				}
+				cancelledUnkeyed++;
+			}
+		}
+		trace.record(normalizedNode, "DAO_DISCARD_PENDING",
+				"epoch=" + nextEpoch + ",lanes=" + cancelledLanes + ",entries=" + cancelledEntries + ",unkeyed=" + cancelledUnkeyed);
+	}
+
+	@Override
+	public <T> Future<T> executeAsync(long ownerId, Class<?> mapperClass, String method, Object... args) {
+		String capturedNode = currentNodeId();
+		Promise<T> promise = Promise.promise();
+		enqueueTask(capturedNode, ownerId, "dao." + (mapperClass == null ? "null" : mapperClass.getSimpleName()) + "." + method, promise, () -> {
+			try {
+				T result = invokeMapperInternal(capturedNode, mapperClass, method, args);
+				promise.tryComplete(result);
+			} catch (Throwable t) {
+				ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(t);
+				if (invariant != null) {
+					log.error("DST DAO 异步执行透传架构不变量违背 code={}", invariant.getInvariantCode(), invariant);
+					promise.tryFail(invariant);
+					throw invariant;
+				}
+				log.warn("DST DAO 异步执行失败 mapper={} method={}", mapperClass, method, t);
+				promise.tryFail(t);
+			}
+		});
+		return promise.future();
+	}
+
+	@Override
+	public <T> T invokeSync(Class<?> mapperClass, String method, Object... args) {
+		return invokeMapperInternal(currentNodeId(), mapperClass, method, args);
+	}
+
+	@Override
+	public <T> Future<T> executeCallableAsync(long ownerId, Callable<T> blockingCode) {
+		String capturedNode = currentNodeId();
+		Promise<T> promise = Promise.promise();
+		enqueueTask(capturedNode, ownerId, "dao.callable", promise, () -> {
+			try {
+				T result = blockingCode == null ? null : blockingCode.call();
+				promise.tryComplete(result);
+			} catch (Throwable t) {
+				ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(t);
+				if (invariant != null) {
+					log.error("DST DAO Callable 异步透传架构不变量违背 code={}", invariant.getInvariantCode(), invariant);
+					promise.tryFail(invariant);
+					throw invariant;
+				}
+				log.warn("DST DAO Callable 异步失败", t);
+				promise.tryFail(t);
+			}
+		});
+		return promise.future();
+	}
+
+	@Override
+	public <T> T executeCallableSync(Callable<T> blockingCode) {
+		if (blockingCode == null) {
+			return null;
+		}
+		try {
+			return blockingCode.call();
+		} catch (Throwable t) {
+			ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(t);
+			if (invariant != null) {
+				log.error("DST DAO Callable 同步透传架构不变量违背 code={}", invariant.getInvariantCode(), invariant);
+				throw invariant;
+			}
+			log.warn("DST DAO Callable 同步失败", t);
+			if (t instanceof RuntimeException re) {
+				throw re;
+			}
+			throw new RuntimeException("DST DAO executeCallableSync failed", t);
+		}
+	}
+
+	@Override
+	public Future<List<Object>> executeDbTaskListAsync(List<DbTask> tasks) {
+		String capturedNode = currentNodeId();
+		Promise<List<Object>> promise = Promise.promise();
+		enqueueTask(capturedNode, 0L, "dao.taskList", promise, () -> {
+			try {
+				promise.tryComplete(executeDbTaskListSyncForNode(capturedNode, tasks));
+			} catch (Throwable t) {
+				ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(t);
+				if (invariant != null) {
+					log.error("DST DAO executeDbTaskListAsync 透传架构不变量违背 code={}", invariant.getInvariantCode(), invariant);
+					promise.tryFail(invariant);
+					throw invariant;
+				}
+				log.warn("DST DAO executeDbTaskListAsync 失败", t);
+				promise.tryFail(t);
+			}
+		});
+		return promise.future();
+	}
+
+	@Override
+	public List<Object> executeDbTaskListSync(List<DbTask> tasks) {
+		return executeDbTaskListSyncForNode(currentNodeId(), tasks);
+	}
+
+	private List<Object> executeDbTaskListSyncForNode(String nodeId, List<DbTask> tasks) {
+		List<Object> results = new ArrayList<>();
+		if (tasks == null || tasks.isEmpty()) {
+			return results;
+		}
+		for (DbTask task : tasks) {
+			if (task == null) {
+				results.add(null);
+				continue;
+			}
+			Object arg = task.getArg();
+			Object[] args = arg == null ? new Object[0] : new Object[] { arg };
+			results.add(invokeMapperInternal(nodeId, task.getMapper(), task.getMethod(), args));
+		}
+		return results;
+	}
+
+	@Override
+	public Future<Object> insertBatch(Class<?> mapper, List<? extends DbEntity> list) {
+		if (list == null || list.isEmpty()) {
+			return Future.succeededFuture(0);
+		}
+		Map<Long, List<DbEntity>> grouped = new LinkedHashMap<>();
+		for (DbEntity entity : list) {
+			long ownerId = DAO.resolveOwnerId(entity);
+			grouped.computeIfAbsent(ownerId, k -> new ArrayList<>()).add(entity);
+		}
+		List<Future<Object>> futures = new ArrayList<>(grouped.size());
+		for (Map.Entry<Long, List<DbEntity>> entry : grouped.entrySet()) {
+			futures.add(executeAsync(entry.getKey(), mapper, "insertBatch", entry.getValue()));
+		}
+		return Future.all(futures).map(cf -> list.size());
+	}
+
+	@Override
+	public Future<Object> deleteBatch(Class<?> mapper, List<? extends DbEntity> list) {
+		if (list == null || list.isEmpty()) {
+			return Future.succeededFuture(0);
+		}
+		Map<Long, List<DbEntity>> grouped = new LinkedHashMap<>();
+		for (DbEntity entity : list) {
+			long ownerId = DAO.resolveOwnerId(entity);
+			grouped.computeIfAbsent(ownerId, k -> new ArrayList<>()).add(entity);
+		}
+		List<Future<Object>> futures = new ArrayList<>(grouped.size());
+		for (Map.Entry<Long, List<DbEntity>> entry : grouped.entrySet()) {
+			futures.add(executeAsync(entry.getKey(), mapper, "deleteBatch", entry.getValue()));
+		}
+		return Future.all(futures).map(cf -> list.size());
+	}
+
+	@Override
+	public Future<Void> flushAsync(long ownerId) {
+		if (ownerId <= 0L) {
+			return Future.succeededFuture();
+		}
+		String nodeId = currentNodeId();
+		Map<Long, VirtualOwnerLane> nodeLanes = lanesByNode.get(nodeId);
+		VirtualOwnerLane lane = nodeLanes == null ? null : nodeLanes.get(ownerId);
+		if (lane == null || (lane.queue.isEmpty() && !lane.scheduled)) {
+			return Future.succeededFuture();
+		}
+		Promise<Void> barrier = Promise.promise();
+		enqueueTask(nodeId, ownerId, "dao.flushBarrier:" + ownerId, barrier, barrier::tryComplete);
+		return barrier.future();
+	}
+
+	@Override
+	public void flushSync(long ownerId, long timeout, TimeUnit unit) {
+		if (ownerId <= 0L) {
+			return;
+		}
+		awaitBarrier(flushAsync(ownerId), timeout, unit, "DAO.flushSync(" + ownerId + ")");
+	}
+
+	@Override
+	public Future<Void> flushAllAsync() {
+		String nodeId = currentNodeId();
+		List<Future<Void>> barriers = new ArrayList<>();
+		Map<Long, VirtualOwnerLane> nodeLanes = lanesByNode.get(nodeId);
+		if (nodeLanes != null) {
+			for (Long ownerId : new ArrayList<>(nodeLanes.keySet())) {
+				barriers.add(flushAsync(ownerId));
+			}
+		}
+		List<PendingUnkeyedTask> unkeyed = unkeyedByNode.get(nodeId);
+		if (unkeyed != null) {
+			for (PendingUnkeyedTask task : new ArrayList<>(unkeyed)) {
+				if (!task.future.isComplete()) {
+					barriers.add(task.future.mapEmpty());
+				}
+			}
+		}
+		if (barriers.isEmpty()) {
+			return Future.succeededFuture();
+		}
+		return Future.all(barriers).mapEmpty();
+	}
+
+	@Override
+	public void flushAll(long timeout, TimeUnit unit) {
+		awaitBarrier(flushAllAsync(), timeout, unit, "DAO.flushAll");
+	}
+
+	private void awaitBarrier(Future<Void> future, long timeout, TimeUnit unit, String label) {
+		try {
+			scheduler.awaitWithException(future, timeout, unit);
+		} catch (TimeoutException e) {
+			log.warn("DST {} 虚拟超时", label, e);
+			throw new RuntimeException(label + " timed out in DST virtual clock", e);
+		} catch (InterruptedException e) {
+			Thread.currentThread().interrupt();
+			log.warn("DST {} 被中断", label, e);
+			throw new RuntimeException(label + " interrupted", e);
+		} catch (ExecutionException e) {
+			ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(e);
+			if (invariant != null) {
+				log.error("DST {} 透传架构不变量违背 code={}", label, invariant.getInvariantCode(), invariant);
+				throw invariant;
+			}
+			log.warn("DST {} 失败", label, e);
+			throw new RuntimeException(label + " failed", e.getCause());
+		}
+	}
+
+	private void enqueueTask(String nodeId, long ownerId, String label, Promise<?> promise, Runnable action) {
+		String normalizedNode = normalizeNode(nodeId);
+		int capturedEpoch = nodeEpochs.getOrDefault(normalizedNode, 1);
+
+		if (ownerId <= 0L) {
+			int delay = random.nextIntBetween(0, 2);
+			List<PendingUnkeyedTask> list = unkeyedByNode.computeIfAbsent(normalizedNode, k -> new ArrayList<>());
+			Runnable cancel = scheduler.scheduleAfter(delay, label, () -> {
+				if (nodeEpochs.getOrDefault(normalizedNode, 1) != capturedEpoch) {
+					return;
+				}
+				action.run();
+			});
+			PendingUnkeyedTask record = new PendingUnkeyedTask(promise.future(), promise, cancel);
+			list.add(record);
+			promise.future().onComplete(ar -> {
+				List<PendingUnkeyedTask> cur = unkeyedByNode.get(normalizedNode);
+				if (cur != null) {
+					cur.remove(record);
+					if (cur.isEmpty()) {
+						unkeyedByNode.remove(normalizedNode, cur);
+					}
+				}
+			});
+			return;
+		}
+
+		Map<Long, VirtualOwnerLane> nodeLanes = lanesByNode.computeIfAbsent(normalizedNode, k -> new LinkedHashMap<>());
+		VirtualOwnerLane lane = nodeLanes.computeIfAbsent(ownerId, k -> new VirtualOwnerLane());
+		lane.queue.offerLast(new PendingLaneEntry(action, promise));
+		if (!lane.scheduled) {
+			lane.scheduled = true;
+			scheduleNextForLane(normalizedNode, capturedEpoch, ownerId, lane, label);
+		}
+	}
+
+	private void scheduleNextForLane(String nodeId, int capturedEpoch, long ownerId, VirtualOwnerLane lane, String label) {
+		int delay = random.nextIntBetween(0, 2);
+		lane.cancelHandle = scheduler.scheduleAfter(delay, label, () -> {
+			lane.cancelHandle = null;
+			if (nodeEpochs.getOrDefault(nodeId, 1) != capturedEpoch) {
+				return;
+			}
+			PendingLaneEntry entry = lane.queue.pollFirst();
+			if (entry == null) {
+				lane.scheduled = false;
+				removeLaneIfMatch(nodeId, ownerId, lane);
+				return;
+			}
+			try {
+				entry.action.run();
+			} finally {
+				if (nodeEpochs.getOrDefault(nodeId, 1) != capturedEpoch) {
+					lane.scheduled = false;
+				} else if (lane.queue.isEmpty()) {
+					lane.scheduled = false;
+					removeLaneIfMatch(nodeId, ownerId, lane);
+				} else {
+					scheduleNextForLane(nodeId, capturedEpoch, ownerId, lane, "dao.laneNext:" + ownerId);
+				}
+			}
+		});
+	}
+
+	private void removeLaneIfMatch(String nodeId, long ownerId, VirtualOwnerLane lane) {
+		Map<Long, VirtualOwnerLane> nodeLanes = lanesByNode.get(nodeId);
+		if (nodeLanes != null) {
+			nodeLanes.remove(ownerId, lane);
+			if (nodeLanes.isEmpty()) {
+				lanesByNode.remove(nodeId, nodeLanes);
+			}
+		}
+	}
+
+	@SuppressWarnings("unchecked")
+	private <T> T invokeMapperInternal(String nodeId, Class<?> mapperClass, String method, Object[] args) {
+		String normalizedNode = normalizeNode(nodeId);
+		boolean isWriteOp = method != null && RequestInvariantAuditor.isKnownWriteDaoMethod(method);
+		String stagedOpKey = (mapperClass == null ? "null" : mapperClass.getSimpleName()) + "." + method;
+		if (isWriteOp) {
+			db.stageStandaloneOp(normalizedNode, stagedOpKey);
+			db.checkCutPoint(normalizedNode, PowerLossCutPoint.BEFORE_STANDALONE_DAO);
+		}
+		try {
+			SimulatedDB.SimulatedMapperHandler customHandler = mapperClass == null ? null : db.getMapperHandler(mapperClass);
+			if (customHandler != null) {
+				return (T) customHandler.invoke(db, method, args);
+			}
+			String tableKey = mapperClass == null ? "UNKNOWN_MAPPER" : mapperClass.getName();
+			if (args == null || args.length == 0) {
+				if (method != null && method.startsWith("select")) {
+					return (T) db.listStandaloneRows(tableKey);
+				}
+				return null;
+			}
+			if ("insertBatch".equals(method) && args[0] instanceof List<?> batch) {
+				for (Object item : batch) {
+					if (item instanceof DbEntity entity) {
+						db.putStandaloneRow(tableKey, resolveRowKey(entity), entity);
+					}
+				}
+				return (T) Integer.valueOf(batch.size());
+			}
+			if ("deleteBatch".equals(method) && args[0] instanceof List<?> batch) {
+				int count = 0;
+				for (Object item : batch) {
+					if (item instanceof DbEntity entity && db.deleteStandaloneRow(tableKey, resolveRowKey(entity))) {
+						count++;
+					}
+				}
+				return (T) Integer.valueOf(count);
+			}
+			if (args[0] instanceof DbEntity entity) {
+				String rowKey = resolveRowKey(entity);
+				if (method != null && RequestInvariantAuditor.isKnownReadDaoMethod(method)) {
+					return db.getStandaloneRow(tableKey, rowKey);
+				}
+				if (isDeleteMethod(method)) {
+					return (T) Integer.valueOf(db.deleteStandaloneRow(tableKey, rowKey) ? 1 : 0);
+				}
+				db.putStandaloneRow(tableKey, rowKey, entity);
+				return (T) Integer.valueOf(1);
+			}
+			String compositeKey = formatKeyArgs(args);
+			if (method != null && RequestInvariantAuditor.isKnownReadDaoMethod(method)) {
+				return db.getStandaloneRow(tableKey, compositeKey);
+			}
+			if (isDeleteMethod(method)) {
+				return (T) Integer.valueOf(db.deleteStandaloneRow(tableKey, compositeKey) ? 1 : 0);
+			}
+			return null;
+		} finally {
+			if (isWriteOp) {
+				db.completeStagedStandaloneOp(normalizedNode, stagedOpKey);
+			}
+		}
+	}
+
+	private static boolean isDeleteMethod(String method) {
+		if (method == null) {
+			return false;
+		}
+		String lower = method.toLowerCase(java.util.Locale.ROOT);
+		return lower.startsWith("delete") || lower.startsWith("del")
+				|| lower.startsWith("remove") || lower.startsWith("discard");
+	}
+
+	private String resolveRowKey(DbEntity entity) {
+		Object pk = entity.primaryKey();
+		if (pk instanceof Object[] arr) {
+			return Arrays.toString(arr);
+		}
+		if (pk != null) {
+			return String.valueOf(pk);
+		}
+		return String.valueOf(DAO.resolveOwnerId(entity));
+	}
+
+	private String formatKeyArgs(Object[] args) {
+		if (args.length == 1) {
+			Object single = args[0];
+			return single instanceof Object[] arr ? Arrays.toString(arr) : String.valueOf(single);
+		}
+		return Arrays.toString(args);
+	}
+
+	private String currentNodeId() {
+		return normalizeNode(currentNodeIdSupplier.get());
+	}
+
+	private static String normalizeNode(String nodeId) {
+		return (nodeId == null || nodeId.isBlank()) ? "DEFAULT" : nodeId;
+	}
+}

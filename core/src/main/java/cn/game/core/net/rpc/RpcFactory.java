@@ -12,7 +12,10 @@ import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import cn.game.core.dst.RpcSimulationHook;
+import cn.game.core.dst.RpcSimulationHooks;
 import cn.game.core.exception.LogicException;
+import cn.game.core.guard.ArchitectureInvariantError;
 import cn.game.core.net.vertx.VxHolder;
 import cn.game.core.util.ExceptionHelper;
 import cn.game.util.ServerType;
@@ -49,6 +52,13 @@ public class RpcFactory {
 			long objectId) {
 		if (callType == CallType.PointToPoint && StringUtils.isBlank(serverId)) {
 			throw new IllegalArgumentException("serverId can't be null when callType is PointToPoint");
+		}
+		RpcSimulationHook dst = RpcSimulationHooks.current();
+		if (dst != null) {
+			T proxy = dst.resolveProxy(clazz, callType, serverId, serverType, objectId);
+			if (proxy != null) {
+				return proxy;
+			}
 		}
 		String targetAddr = callType == CallType.PointToPoint ? VxHolder.rpcServiceAddr(serverId) : VxHolder.rpcServiceAddr(serverType);
 		// 当objectId=0时使用缓存
@@ -141,6 +151,11 @@ public class RpcFactory {
 				}
 				return rpcClient.invoke(callType, method, args, targetAddr, objectId);
 			} catch (Throwable e) {
+				ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(e);
+				if (invariant != null) {
+					log.error("rpc invoke 透传架构不变量违背 code={}", invariant.getInvariantCode(), invariant);
+					throw invariant;
+				}
 				LogicException le = (e instanceof LogicException) ? (LogicException) e : ExceptionHelper.findCause(e, LogicException.class);
 				if (le != null) {
 					throw le;
@@ -215,6 +230,11 @@ public class RpcFactory {
 	            // 其他方法通过RPC调用
 	            return invocation.rpcClient.invoke(invocation.callType, method, args, invocation.targetAddr, invocation.objectId);
 	        } catch (Throwable e) {
+	            ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(e);
+	            if (invariant != null) {
+	                log.error("rpc bytebuddy invoke 透传架构不变量违背 code={}", invariant.getInvariantCode(), invariant);
+	                throw invariant;
+	            }
 	            LogicException le = (e instanceof LogicException) ? (LogicException) e : ExceptionHelper.findCause(e, LogicException.class);
 	            if (le != null) {
 	                throw le;

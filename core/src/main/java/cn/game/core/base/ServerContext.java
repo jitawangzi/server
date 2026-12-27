@@ -64,6 +64,21 @@ public class ServerContext {
 	}
 
 	private static final ServerContext instance = new ServerContext();
+	static {
+		// 仅注册惰性回调，不在类初始化期调用 getRunMode()，避免静态初始化顺序循环
+		boolean registered = cn.game.util.dst.DstNonProdGuard.registerProductionChecker(() -> {
+			try {
+				RunMode current = instance.getRunMode();
+				return current == null || current.isProduction() || current.isPressure();
+			} catch (RuntimeException e) {
+				logger().warn("读取 ServerContext 运行模式失败，按 Fail-Closed 视为受保护生产态", e);
+				return true;
+			}
+		});
+		if (!registered) {
+			logger().warn("DstNonProdGuard 已预先注册其他运行模式检测回调，ServerContext 回调未覆盖");
+		}
+	}
 	public static final String SERVER_RUN_MODE = "server.run.mode";
 	/** POSIX 兼容的运行模式环境变量名（优先级高于旧键 {@link #SERVER_RUN_MODE}） */
 	public static final String ENV_SERVER_RUN_MODE = "SERVER_RUN_MODE";

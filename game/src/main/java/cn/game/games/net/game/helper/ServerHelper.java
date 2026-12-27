@@ -20,6 +20,8 @@ import cn.game.core.base.ServerContext;
 import cn.game.core.base.VirtualServerRegistry.VirtualServerView;
 import cn.game.core.cache.id.DistributedObjectType;
 import cn.game.core.cache.id.IdCache;
+import cn.game.core.dst.RpcSimulationHook;
+import cn.game.core.dst.RpcSimulationHooks;
 import cn.game.core.net.remote.RemoteLoginServerInterface;
 import cn.game.core.net.rpc.CallType;
 import cn.game.core.net.rpc.RpcFactory;
@@ -46,6 +48,10 @@ public class ServerHelper {
 	 * @return
 	 */
 	public static <T> List<T> getAllServerInterface(ServerType serverType, Class<T> clazz) {
+		RpcSimulationHook dst = RpcSimulationHooks.current();
+		if (dst != null) {
+			return dst.resolveAllProxies(serverType, clazz);
+		}
 
 		Set<String> serverSet = ActiveServerListManager.getInstance().getServerSet(serverType);
 		List<T> ret = new ArrayList<>();
@@ -75,6 +81,12 @@ public class ServerHelper {
 	 * @return
 	 */
 	public static <T> T getRemoteInterfaceProxy(ServerType serverType, Class<T> clazz, DistributedObjectType type, long targetId) {
+		RpcSimulationHook dst = RpcSimulationHooks.current();
+		if (dst != null) {
+			String simServerId = dst.resolveObjectServerId(type, targetId);
+			CallType simCallType = StringUtils.isEmpty(simServerId) ? CallType.LoadBalancer : CallType.PointToPoint;
+			return dst.resolveProxy(clazz, simCallType, simServerId, serverType, targetId);
+		}
 
 		CallType callType = CallType.PointToPoint;
 		String serverId = IdCache.getServerId(type, targetId);
@@ -108,6 +120,10 @@ public class ServerHelper {
 		return RpcFactory.getImpl(clazz, ServerContext.getInstance().getRpcClient(), callType, serverId, serverType, targetId);
 	}
 	public static RemoteLoginServerInterface getRemoteLoginInterfaceProxy() {
+		RpcSimulationHook dst = RpcSimulationHooks.current();
+		if (dst != null) {
+			return dst.resolveProxy(RemoteLoginServerInterface.class, CallType.LoadBalancer, "", ServerType.Login, 0L);
+		}
 		
 		CallType callType = CallType.LoadBalancer;
 		if (ServerContext.getInstance().getServerType() == ServerType.Login) {
@@ -136,6 +152,14 @@ public class ServerHelper {
 		if (activityUid <= 0) {
 			throw new CrossActivityRouteMissingException(activityUid, cn.game.protocol.manual.ErrorMsgEnum.activity_not_found.ID);
 		}
+		RpcSimulationHook dst = RpcSimulationHooks.current();
+		if (dst != null) {
+			String simServerId = dst.resolveObjectServerId(DistributedObjectType.CROSS_ACTIVITY, activityUid);
+			if (StringUtils.isEmpty(simServerId)) {
+				throw new CrossActivityRouteMissingException(activityUid, cn.game.protocol.manual.ErrorMsgEnum.activity_not_found.ID);
+			}
+			return dst.resolveProxy(CrossActivityServiceInterface.class, CallType.PointToPoint, simServerId, ServerType.Cross, activityUid);
+		}
 		String serverId = IdCache.getServerId(DistributedObjectType.CROSS_ACTIVITY, activityUid);
 		if (StringUtils.isEmpty(serverId)) {
 			throw new CrossActivityRouteMissingException(activityUid, cn.game.protocol.manual.ErrorMsgEnum.activity_not_found.ID);
@@ -158,6 +182,10 @@ public class ServerHelper {
 	 * @return 跨服活动负载均衡代理
 	 */
 	public static CrossActivityServiceInterface getCrossActivityBalanceProxy() {
+		RpcSimulationHook dst = RpcSimulationHooks.current();
+		if (dst != null) {
+			return dst.resolveProxy(CrossActivityServiceInterface.class, CallType.LoadBalancer, "", ServerType.Cross, 0L);
+		}
 		boolean isSandboxWithoutRpc = ServerContext.getInstance().getRpcClient() == null
 				|| (ServerContext.getInstance().getRpcClient() instanceof VertxRpcClient && ((VertxRpcClient) ServerContext.getInstance().getRpcClient()).getVertx() == null);
 		if (isSandboxWithoutRpc) {
@@ -183,6 +211,12 @@ public class ServerHelper {
 	 * @return 本服单例或远端节点级代理
 	 */
 	public static GameServerInterface getPlayerNodeProxy(long playerId) {
+		RpcSimulationHook dst = RpcSimulationHooks.current();
+		if (dst != null) {
+			String simServerId = dst.resolveObjectServerId(DistributedObjectType.PLAYER, playerId);
+			CallType simCallType = StringUtils.isEmpty(simServerId) ? CallType.LoadBalancer : CallType.PointToPoint;
+			return dst.resolveProxy(GameServerInterface.class, simCallType, simServerId, ServerType.Game, 0L);
+		}
 		CallType callType = CallType.PointToPoint;
 		String serverId = IdCache.getServerId(DistributedObjectType.PLAYER, playerId);
 		if (StringUtils.isEmpty(serverId)) {
@@ -213,6 +247,15 @@ public class ServerHelper {
 			throw new IllegalArgumentException("目标 GameServer serverId 不能为空");
 		}
 		String target = serverId.trim();
+		RpcSimulationHook dst = RpcSimulationHooks.current();
+		if (dst != null) {
+			String callerServerId = dst.currentCallerServerId();
+			String normalizedCaller = callerServerId == null ? null : callerServerId.trim();
+			if (target.equals(normalizedCaller)) {
+				throw new IllegalArgumentException("禁止通过远程点对点代理调用本服节点: " + target);
+			}
+			return dst.resolveProxy(GameServerInterface.class, CallType.PointToPoint, target, ServerType.Game, 0L);
+		}
 		String currentServerId = ServerContext.getInstance().getServerId();
 		if (target.equals(currentServerId)) {
 			throw new IllegalArgumentException("禁止通过远程点对点代理调用本服节点: " + target);

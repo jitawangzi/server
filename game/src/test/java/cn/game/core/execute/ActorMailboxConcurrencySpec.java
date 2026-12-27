@@ -1,0 +1,534 @@
+package cn.game.core.execute;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import cn.game.core.execute.error.ErrorHandler;
+import cn.game.games.core.dst.concurrency.ConcurrencyModelCheckHarness;
+import io.vertx.core.Promise;
+
+/**
+ * {@link ActorMailbox} 同包共享内存并发模型检查规约（零生产 API 扩容、零反射）。
+ * 直接访问包私有 {@code processingGeneration()}、{@code enterProcessing(long)}、
+ * {@code finishProcessing(long, boolean)}、{@code ownsProcessing(long)} 与 {@code retireIfIdle(long, long)}，
+ * 通过「有界种子确定性微步交错（生产正例双消费者 + 生产者 + 退役扫描）」与「真实 4 线程同步屏障压测（含延迟重试交接）」双轨验证：
+ * <ol>
+ *   <li>同刻至多 1 个消费者进入执行态；</li>
+ *   <li>消费权代次单调递增且延迟重试交接后过期代次不可复用；</li>
+ *   <li>空闲退役成功后队列必为空、未处于处理态且后续新任务/抢占消费权一律拒绝。</li>
+ * </ol>
+ * 同时提供独立 TOCTOU 反例模型（缺少互斥与代次校验）校准模型检查器的缺陷检出能力。
+ */
+public final class ActorMailboxConcurrencySpec {
+
+	private static final Logger log = LoggerFactory.getLogger(ActorMailboxConcurrencySpec.class);
+
+	/** 无副作用任务桩（供邮箱队列入队与出队消费） */
+	private static final Task<Void> NOOP_TASK = new Task<>() {
+		@Override
+		public Void execute() {
+			return null;
+		}
+
+		@Override
+		public boolean isFast() {
+			return false;
+		}
+
+		@Override
+		public long getTimeoutMs() {
+			return 0L;
+		}
+
+		@Override
+		public String getDescription() {
+			return "dst-mailbox-noop";
+		}
+
+		@Override
+		public ErrorHandler getErrorHandler() {
+			return null;
+		}
+	};
+
+	private ActorMailboxConcurrencySpec() {
+	}
+
+	/** 生产真实 {@link ActorMailbox} 线性一致性与并发不变量测试上下文 */
+	private static final class ProductionMailboxContext {
+		/** 被测生产真实邮箱实例 */
+		private final ActorMailbox mailbox = new ActorMailbox(1001L, 8, () -> 1_000L);
+		/** 同刻并发消费者数探针（不变量：恒 <= 1） */
+		private final AtomicInteger activeConsumers = new AtomicInteger(0);
+		/** 历史观测到的最大消费权代次 */
+		private final AtomicLong maxGeneration = new AtomicLong(0L);
+		/** 记录是否已成功退役 */
+		private final AtomicBoolean retiredSucceeded = new AtomicBoolean(false);
+		/** 若发生任意并发不变量违背则锁存违背原因 */
+		private volatile String violation;
+		/** 主消费者捕获的代次 */
+		private long mainGen;
+		/** 主消费者是否成功占得消费权 */
+		private boolean mainAcquired;
+		/** 主消费者延迟重试交接后的新代次 */
+		private long delayedHandoffGen;
+		/** 竞争消费者是否成功占得消费权 */
+		private boolean contenderAcquired;
+		/** 竞争消费者捕获的代次 */
+		private long contenderGen;
+
+		private void recordViolation(String reason) {
+			if (this.violation == null) {
+				this.violation = reason;
+			}
+		}
+
+		private void observeGeneration(long gen) {
+			long prev = maxGeneration.getAndAccumulate(gen, Math::max);
+			if (gen < prev) {
+				recordViolation("GENERATION_REGRESSION current=" + gen + " < prev=" + prev);
+			}
+		}
+	}
+
+	/** 独立 TOCTOU 反例模型：缺少同步锁与代次校验，用于校准检查器必然抓出并发违例 */
+	private static final class RacyBrokenMailbox {
+		/** 缺陷实现：非原子队列大小 */
+		private int queueSize = 0;
+		/** 缺陷实现：非原子退役标志 */
+		private boolean retired = false;
+		/** 缺陷实现：非原子消费中标志 */
+		private boolean processing = false;
+		/** 缺陷实现：非原子代次号 */
+		private long generation = 1L;
+		/** 同刻并发消费者数探针 */
+		private int activeConsumers = 0;
+		/** 是否曾观察到双消费者违例 */
+		private boolean doubleConsumerDetected = false;
+		/** 是否曾观察到过期代次覆盖新代次违例 */
+		private boolean staleGenerationOverwrite = false;
+		/** 生产者局部缓存快照 */
+		private boolean producerSawNotRetired;
+		/** 退役器局部缓存快照 */
+		private boolean retirerSawIdle;
+		/** 消费者 A 局部缓存快照 */
+		private boolean consumerASawFree;
+		/** 消费者 A 捕获的旧代次 */
+		private long consumerAGen;
+		/** 消费者 B 局部缓存快照 */
+		private boolean consumerBSawFree;
+
+		private String checkInvariants() {
+			if (doubleConsumerDetected || activeConsumers > 1) {
+				return "DOUBLE_CONSUMER_VIOLATION activeConsumers=" + activeConsumers;
+			}
+			if (staleGenerationOverwrite) {
+				return "STALE_GENERATION_OVERWRITE";
+			}
+			if (retired && queueSize > 0) {
+				return "ORPHAN_TASK_AFTER_RETIRE retired=true, queueSize=" + queueSize;
+			}
+			return null;
+		}
+	}
+
+	/**
+	 * 运行生产真实 {@link ActorMailbox} 的双轨并发检查（确定性微步交错 400 调度 + 真实 4 线程同步屏障 200 轮）。
+	 *
+	 * @return 综合模型检查报告
+	 */
+	public static ConcurrencyModelCheckHarness.CheckReport verifyProductionPositive() {
+		log.info("开始执行 ActorMailbox 生产实现共享内存并发模型检查（引擎={}）", ConcurrencyModelCheckHarness.activeEngineMode());
+
+		ConcurrencyModelCheckHarness.CheckReport interleavingReport = ConcurrencyModelCheckHarness.exploreDeterministicInterleavings(
+				"ActorMailbox(Production-Interleaving)",
+				10_000L,
+				400,
+				ProductionMailboxContext::new,
+				ctx -> List.of(
+						new ConcurrencyModelCheckHarness.ThreadProgram<>("Producer", List.of(
+								c -> {
+									boolean ok = c.mailbox.offerTask(new TaskWrapper<>(NOOP_TASK, Promise.promise()));
+									if (c.retiredSucceeded.get() && ok) {
+										c.recordViolation("OFFER_SUCCEEDED_AFTER_RETIRE");
+									}
+									return "offer1=" + ok;
+								},
+								c -> {
+									boolean ok = c.mailbox.offerTask(new TaskWrapper<>(NOOP_TASK, Promise.promise()));
+									if (c.retiredSucceeded.get() && ok) {
+										c.recordViolation("OFFER_SUCCEEDED_AFTER_RETIRE");
+									}
+									return "offer2=" + ok;
+								}
+						)),
+						new ConcurrencyModelCheckHarness.ThreadProgram<>("Consumer-Main", List.of(
+								c -> {
+									c.mainAcquired = c.mailbox.compareAndSetProcessing(false, true);
+									if (c.retiredSucceeded.get() && c.mainAcquired) {
+										c.recordViolation("PROCESSING_ACQUIRED_AFTER_RETIRE_MAIN");
+									}
+									if (c.mainAcquired) {
+										c.mainGen = c.mailbox.processingGeneration();
+										c.observeGeneration(c.mainGen);
+									}
+									return "mainAcquire=" + c.mainAcquired + ",gen=" + c.mainGen;
+								},
+								c -> {
+									if (!c.mainAcquired) {
+										return "mainSkipEnter";
+									}
+									if (!c.mailbox.enterProcessing(c.mainGen)) {
+										c.recordViolation("OWNER_ENTER_FAILED gen=" + c.mainGen);
+										return "mainEnterFailed";
+									}
+									int active = c.activeConsumers.incrementAndGet();
+									if (active > 1) {
+										c.recordViolation("DOUBLE_CONSUMER active=" + active);
+									}
+									if (c.mailbox.enterProcessing(c.mainGen)) {
+										c.recordViolation("REENTRANT_ENTER_ALLOWED gen=" + c.mainGen);
+									}
+									c.mailbox.pollTask();
+									return "mainEnteredAndPolled";
+								},
+								c -> {
+									if (!c.mainAcquired) {
+										return "mainSkipFinish";
+									}
+									long nextGen = c.mailbox.finishProcessing(c.mainGen, true);
+									c.activeConsumers.decrementAndGet();
+									if (nextGen > 0L) {
+										if (nextGen <= c.mainGen) {
+											c.recordViolation("DELAYED_GEN_NOT_INCREASED " + nextGen + "<=" + c.mainGen);
+										}
+										c.observeGeneration(nextGen);
+										if (c.mailbox.ownsProcessing(c.mainGen) || c.mailbox.enterProcessing(c.mainGen)) {
+											c.recordViolation("STALE_GEN_ACCEPTED gen=" + c.mainGen);
+										}
+										c.delayedHandoffGen = nextGen;
+									}
+									return "mainFinishDelayed nextGen=" + nextGen;
+								},
+								c -> {
+									if (c.delayedHandoffGen <= 0L) {
+										return "noDelayedHandoff";
+									}
+									// 有效延迟交接代次必须被 enterProcessing 接受，绝不允许静默跳过
+									if (!c.mailbox.enterProcessing(c.delayedHandoffGen)) {
+										c.recordViolation("DELAYED_HANDOFF_ENTER_FAILED gen=" + c.delayedHandoffGen);
+										return "handoffEnterFailed";
+									}
+									int active = c.activeConsumers.incrementAndGet();
+									if (active > 1) {
+										c.recordViolation("DOUBLE_CONSUMER_HANDOFF active=" + active);
+									}
+									c.mailbox.pollTask();
+									long endGen = c.mailbox.finishProcessing(c.delayedHandoffGen, false);
+									c.activeConsumers.decrementAndGet();
+									if (endGen != 0L) {
+										c.recordViolation("EXPECTED_ZERO_END_GEN actual=" + endGen);
+									}
+									return "handoffFinished";
+								}
+						)),
+						new ConcurrencyModelCheckHarness.ThreadProgram<>("Consumer-Contender", List.of(
+								c -> {
+									c.contenderAcquired = c.mailbox.compareAndSetProcessing(false, true);
+									if (c.retiredSucceeded.get() && c.contenderAcquired) {
+										c.recordViolation("PROCESSING_ACQUIRED_AFTER_RETIRE_CONTENDER");
+									}
+									if (c.contenderAcquired && c.activeConsumers.get() > 0) {
+										c.recordViolation("CONTENDER_ACQUIRED_WHILE_ACTIVE");
+									}
+									if (c.contenderAcquired) {
+										c.contenderGen = c.mailbox.processingGeneration();
+										c.observeGeneration(c.contenderGen);
+									}
+									return "contenderAcquire=" + c.contenderAcquired + ",gen=" + c.contenderGen;
+								},
+								c -> {
+									if (!c.contenderAcquired) {
+										return "contenderSkip";
+									}
+									if (!c.mailbox.enterProcessing(c.contenderGen)) {
+										c.recordViolation("CONTENDER_ENTER_FAILED gen=" + c.contenderGen);
+										return "contenderEnterFailed";
+									}
+									int active = c.activeConsumers.incrementAndGet();
+									if (active > 1) {
+										c.recordViolation("DOUBLE_CONSUMER_CONTENDER active=" + active);
+									}
+									c.mailbox.pollTask();
+									long endGen = c.mailbox.finishProcessing(c.contenderGen, false);
+									c.activeConsumers.decrementAndGet();
+									if (endGen != 0L) {
+										c.recordViolation("CONTENDER_EXPECTED_ZERO_END_GEN actual=" + endGen);
+									}
+									return "contenderFinished";
+								}
+						)),
+						new ConcurrencyModelCheckHarness.ThreadProgram<>("RetireScanner", List.of(
+								c -> {
+									boolean retired = c.mailbox.retireIfIdle(2_000L, 0L);
+									if (retired) {
+										if (!c.mailbox.isEmpty() || c.mailbox.isProcessing()) {
+											c.recordViolation("RETIRED_WHILE_NON_IDLE");
+										}
+										c.retiredSucceeded.set(true);
+									}
+									return "retire1=" + retired;
+								},
+								c -> {
+									boolean retired = c.mailbox.retireIfIdle(3_000L, 0L);
+									if (retired) {
+										if (!c.mailbox.isEmpty() || c.mailbox.isProcessing()) {
+											c.recordViolation("RETIRED_WHILE_NON_IDLE");
+										}
+										c.retiredSucceeded.set(true);
+									}
+									return "retire2=" + retired;
+								}
+						))
+				),
+				ctx -> {
+					if (ctx.violation != null) {
+						return ctx.violation;
+					}
+					if (ctx.activeConsumers.get() > 1) {
+						return "ACTIVE_CONSUMERS_EXCEEDED=" + ctx.activeConsumers.get();
+					}
+					if (ctx.retiredSucceeded.get() && (!ctx.mailbox.isEmpty() || ctx.mailbox.isProcessing())) {
+						return "RETIRED_MAILBOX_INVALID_STATE size=" + ctx.mailbox.getQueueSize()
+								+ ",processing=" + ctx.mailbox.isProcessing();
+					}
+					return null;
+				});
+		if (!interleavingReport.passed()) {
+			return interleavingReport;
+		}
+
+		// 第二轨：真实 4 线程同步屏障并发验证生产 ActorMailbox（含延迟重试交接与退役后状态核验）
+		return ConcurrencyModelCheckHarness.runRealMultithreadBarrierCheck(
+				"ActorMailbox(Production-RealMT)",
+				200,
+				4,
+				round -> {
+					ActorMailbox mailbox = new ActorMailbox(2000L + round, 16, () -> 1_000L);
+					AtomicInteger concurrentConsumers = new AtomicInteger(0);
+					AtomicBoolean retiredFlag = new AtomicBoolean(false);
+					AtomicLong maxGen = new AtomicLong(0L);
+					List<Callable<String>> workers = new ArrayList<>();
+
+					workers.add(() -> {
+						for (int k = 0; k < 10; k++) {
+							boolean offered = mailbox.offerTask(new TaskWrapper<>(NOOP_TASK, Promise.promise()));
+							if (retiredFlag.get() && offered) {
+								return "MT_OFFER_AFTER_RETIRE";
+							}
+						}
+						return null;
+					});
+					for (int cIdx = 0; cIdx < 2; cIdx++) {
+						workers.add(() -> {
+							for (int k = 0; k < 12; k++) {
+								if (mailbox.compareAndSetProcessing(false, true)) {
+									long gen = mailbox.processingGeneration();
+									long prev = maxGen.getAndAccumulate(gen, Math::max);
+									if (gen < prev) {
+										return "MT_GENERATION_REGRESSION " + gen + " < " + prev;
+									}
+									if (!mailbox.enterProcessing(gen)) {
+										return "MT_ENTER_PROCESSING_FAILED gen=" + gen;
+									}
+									int active = concurrentConsumers.incrementAndGet();
+									boolean delayed = (k % 3 == 0);
+									long handoffGen;
+									try {
+										if (active > 1) {
+											return "MT_DOUBLE_CONSUMER active=" + active;
+										}
+										mailbox.pollTask();
+									} finally {
+										concurrentConsumers.decrementAndGet();
+										handoffGen = mailbox.finishProcessing(gen, delayed);
+									}
+									if (handoffGen > 0L) {
+										if (handoffGen <= gen) {
+											return "MT_DELAYED_GEN_NOT_INCREASED " + handoffGen + "<=" + gen;
+										}
+										if (mailbox.enterProcessing(gen)) {
+											return "MT_STALE_GEN_ACCEPTED gen=" + gen;
+										}
+										if (!mailbox.enterProcessing(handoffGen)) {
+											return "MT_HANDOFF_ENTER_FAILED gen=" + handoffGen;
+										}
+										int active2 = concurrentConsumers.incrementAndGet();
+										try {
+											if (active2 > 1) {
+												return "MT_DOUBLE_CONSUMER_HANDOFF active=" + active2;
+											}
+											mailbox.pollTask();
+										} finally {
+											concurrentConsumers.decrementAndGet();
+											mailbox.finishProcessing(handoffGen, false);
+										}
+									}
+								}
+							}
+							return null;
+						});
+					}
+					workers.add(() -> {
+						for (int k = 0; k < 10; k++) {
+							if (mailbox.retireIfIdle(5_000L, 0L)) {
+								retiredFlag.set(true);
+								if (!mailbox.isEmpty() || mailbox.isProcessing()) {
+									return "MT_RETIRED_NON_IDLE";
+								}
+								if (mailbox.offerTask(new TaskWrapper<>(NOOP_TASK, Promise.promise()))) {
+									return "MT_OFFER_ACCEPTED_POST_RETIRE";
+								}
+								if (mailbox.compareAndSetProcessing(false, true)) {
+									return "MT_PROCESSING_ACQUIRED_POST_RETIRE";
+								}
+							}
+						}
+						return null;
+					});
+
+					return new ConcurrencyModelCheckHarness.ConcurrentRound(workers, () -> {
+						if (retiredFlag.get() && (!mailbox.isEmpty() || mailbox.isProcessing())) {
+							return "POST_RETIRED_INVALID size=" + mailbox.getQueueSize() + ",processing=" + mailbox.isProcessing();
+						}
+						return null;
+					});
+				});
+	}
+
+	/**
+	 * 运行独立 TOCTOU 反例模型 {@link RacyBrokenMailbox}（支持单种子重放），严格断言命中预期并发违背码。
+	 *
+	 * @return 反例校准报告（{@code passed == true} 表示精准捕获目标并发竞态）
+	 */
+	public static ConcurrencyModelCheckHarness.CheckReport verifyRacyNegativeCaught() {
+		return verifyRacyNegativeAtSeed(20_000L, 200);
+	}
+
+	/**
+	 * 从指定起始种子运行反例模型校准（供单种子重放一致性验证调用）。
+	 *
+	 * @param baseSeed 起始种子
+	 * @param scheduleCount 探索调度数
+	 * @return 反例校准报告
+	 */
+	public static ConcurrencyModelCheckHarness.CheckReport verifyRacyNegativeAtSeed(long baseSeed, int scheduleCount) {
+		log.info("开始执行 ActorMailbox 独立 TOCTOU 反例模型检查校准 baseSeed={}", baseSeed);
+		ConcurrencyModelCheckHarness.CheckReport raw = ConcurrencyModelCheckHarness.exploreDeterministicInterleavings(
+				"ActorMailbox(RacyNegative)",
+				baseSeed,
+				scheduleCount,
+				RacyBrokenMailbox::new,
+				m -> List.of(
+						new ConcurrencyModelCheckHarness.ThreadProgram<>("RacyProducer", List.of(
+								b -> {
+									b.producerSawNotRetired = !b.retired;
+									return "checkNotRetired=" + b.producerSawNotRetired;
+								},
+								b -> {
+									if (b.producerSawNotRetired) {
+										b.queueSize++;
+									}
+									return "incrementQueue=" + b.queueSize;
+								}
+						)),
+						new ConcurrencyModelCheckHarness.ThreadProgram<>("RacyRetirer", List.of(
+								b -> {
+									b.retirerSawIdle = !b.retired && !b.processing && b.queueSize == 0;
+									return "checkIdle=" + b.retirerSawIdle;
+								},
+								b -> {
+									if (b.retirerSawIdle) {
+										b.retired = true;
+									}
+									return "setRetired=" + b.retired;
+								}
+						)),
+						new ConcurrencyModelCheckHarness.ThreadProgram<>("RacyConsumerA", List.of(
+								b -> {
+									b.consumerASawFree = !b.retired && !b.processing;
+									b.consumerAGen = b.generation;
+									return "checkFreeA=" + b.consumerASawFree + ",gen=" + b.consumerAGen;
+								},
+								b -> {
+									if (b.consumerASawFree) {
+										if (b.generation != b.consumerAGen) {
+											b.staleGenerationOverwrite = true;
+										}
+										b.generation++;
+										b.processing = true;
+										b.activeConsumers++;
+										if (b.activeConsumers > 1) {
+											b.doubleConsumerDetected = true;
+										}
+									}
+									return "enterA active=" + b.activeConsumers;
+								},
+								b -> {
+									if (b.consumerASawFree) {
+										b.activeConsumers--;
+										b.processing = false;
+									}
+									return "exitA";
+								}
+						)),
+						new ConcurrencyModelCheckHarness.ThreadProgram<>("RacyConsumerB", List.of(
+								b -> {
+									b.consumerBSawFree = !b.retired && !b.processing;
+									return "checkFreeB=" + b.consumerBSawFree;
+								},
+								b -> {
+									if (b.consumerBSawFree) {
+										b.generation++;
+										b.processing = true;
+										b.activeConsumers++;
+										if (b.activeConsumers > 1) {
+											b.doubleConsumerDetected = true;
+										}
+									}
+									return "enterB active=" + b.activeConsumers;
+								},
+								b -> {
+									if (b.consumerBSawFree) {
+										b.activeConsumers--;
+										b.processing = false;
+									}
+									return "exitB";
+								}
+						))
+				),
+				RacyBrokenMailbox::checkInvariants);
+
+		String diag = raw.diagnosticSummary() == null ? "" : raw.diagnosticSummary();
+		boolean expectedRace = diag.contains("DOUBLE_CONSUMER_VIOLATION")
+				|| diag.contains("ORPHAN_TASK_AFTER_RETIRE")
+				|| diag.contains("STALE_GENERATION_OVERWRITE");
+		boolean caught = !raw.passed() && expectedRace && !raw.counterexampleTrace().isBlank();
+		return new ConcurrencyModelCheckHarness.CheckReport(
+				"ActorMailbox(RacyNegative)",
+				raw.engineMode(),
+				caught,
+				raw.failingSeed(),
+				raw.schedulesExplored(),
+				caught ? "Caught intentional ActorMailbox race (" + diag + ") at seed=" + raw.failingSeed()
+						: "Unexpected negative result: passed=" + raw.passed() + ", diag=" + diag,
+				raw.counterexampleTrace());
+	}
+}

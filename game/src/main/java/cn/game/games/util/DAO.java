@@ -23,6 +23,8 @@ import org.springframework.util.ReflectionUtils;
 
 import cn.game.core.util.AsyncUtils;
 import cn.game.games.cache.base.DbEntity;
+import cn.game.games.core.dst.DaoSimulationHook;
+import cn.game.games.core.dst.DaoSimulationHooks;
 import cn.game.games.net.game.constant.MapperConstant;
 import cn.game.games.net.game.db.DbTask;
 import cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard;
@@ -140,6 +142,12 @@ public class DAO {
 			return Future.succeededFuture(null);
 		}
 		long ownerId = resolveOwnerId(arg);
+		DaoSimulationHook dst = DaoSimulationHooks.current();
+		if (dst != null) {
+			arg.beforeSave();
+			cn.game.games.core.guard.RequestInvariantAuditor.recordDaoOperation(arg.getMapperClass(), MapperConstant.insert, arg);
+			return dst.executeAsync(ownerId, arg.getMapperClass(), MapperConstant.insert, arg);
+		}
 		if (shouldSkipWriteBeforeSave(ownerId, arg.getMapperClass(), MapperConstant.insert, arg)) {
 			cn.game.games.core.guard.RequestInvariantAuditor.recordDaoOperation(arg.getMapperClass(), MapperConstant.insert, arg);
 			return Future.succeededFuture(defaultReturnValueForBypassedMethod(arg.getMapperClass(), MapperConstant.insert));
@@ -159,6 +167,12 @@ public class DAO {
 			return Future.succeededFuture(null);
 		}
 		long ownerId = resolveOwnerId(arg);
+		DaoSimulationHook dst = DaoSimulationHooks.current();
+		if (dst != null) {
+			arg.beforeSave();
+			cn.game.games.core.guard.RequestInvariantAuditor.recordDaoOperation(arg.getMapperClass(), MapperConstant.insertOrUpdate, arg);
+			return dst.executeAsync(ownerId, arg.getMapperClass(), MapperConstant.insertOrUpdate, arg);
+		}
 		if (shouldSkipWriteBeforeSave(ownerId, arg.getMapperClass(), MapperConstant.insertOrUpdate, arg)) {
 			cn.game.games.core.guard.RequestInvariantAuditor.recordDaoOperation(arg.getMapperClass(), MapperConstant.insertOrUpdate, arg);
 			return Future.succeededFuture(defaultReturnValueForBypassedMethod(arg.getMapperClass(), MapperConstant.insertOrUpdate));
@@ -178,6 +192,12 @@ public class DAO {
 			return Future.succeededFuture(null);
 		}
 		long ownerId = resolveOwnerId(arg);
+		DaoSimulationHook dst = DaoSimulationHooks.current();
+		if (dst != null) {
+			arg.beforeSave();
+			cn.game.games.core.guard.RequestInvariantAuditor.recordDaoOperation(arg.getMapperClass(), MapperConstant.updateByPrimaryKey, arg);
+			return dst.executeAsync(ownerId, arg.getMapperClass(), MapperConstant.updateByPrimaryKey, arg);
+		}
 		if (shouldSkipWriteBeforeSave(ownerId, arg.getMapperClass(), MapperConstant.updateByPrimaryKey, arg)) {
 			cn.game.games.core.guard.RequestInvariantAuditor.recordDaoOperation(arg.getMapperClass(), MapperConstant.updateByPrimaryKey, arg);
 			return Future.succeededFuture(defaultReturnValueForBypassedMethod(arg.getMapperClass(), MapperConstant.updateByPrimaryKey));
@@ -216,6 +236,16 @@ public class DAO {
 		if (list == null || list.isEmpty()) {
 			return Future.succeededFuture(null);
 		}
+		DaoSimulationHook dst = DaoSimulationHooks.current();
+		if (dst != null) {
+			for (DbEntity dbEntity : list) {
+				if (dbEntity != null) {
+					dbEntity.beforeSave();
+				}
+			}
+			cn.game.games.core.guard.RequestInvariantAuditor.recordDaoOperation(mapper, MapperConstant.insertBatch, list);
+			return dst.insertBatch(mapper, list);
+		}
 		if (SandboxExecutionGuard.isSandboxThreadMuted()) {
 			cn.game.games.core.guard.RequestInvariantAuditor.recordDaoOperation(mapper, MapperConstant.insertBatch, list);
 			return Future.succeededFuture(defaultReturnValueForBypassedMethod(mapper, MapperConstant.insertBatch));
@@ -243,6 +273,11 @@ public class DAO {
 	public static Future<@Nullable Object> deleteBatch(Class<?> mapper, List<? extends DbEntity> list) {
 		if (list == null || list.isEmpty()) {
 			return Future.succeededFuture(null);
+		}
+		DaoSimulationHook dst = DaoSimulationHooks.current();
+		if (dst != null) {
+			cn.game.games.core.guard.RequestInvariantAuditor.recordDaoOperation(mapper, MapperConstant.deleteBatch, list);
+			return dst.deleteBatch(mapper, list);
 		}
 		return executeBatchByOwner(list, (ownerId, subList) -> execute(ownerId, mapper, MapperConstant.deleteBatch, subList));
 	}
@@ -347,6 +382,10 @@ public class DAO {
 		if (blockingCode == null) {
 			return null;
 		}
+		DaoSimulationHook dst = DaoSimulationHooks.current();
+		if (dst != null) {
+			return dst.executeCallableSync(blockingCode);
+		}
 		if (SandboxExecutionGuard.isSandboxThreadMuted()) {
 			log.warn("DAO.executeSync(Callable) 命中沙盒静音上下文，已旁路跳过真实数据库调用");
 			return null;
@@ -391,7 +430,14 @@ public class DAO {
 				}
 			}
 		}
-		if (SandboxExecutionGuard.isSandboxThreadMuted() || tasks == null || tasks.isEmpty()) {
+		if (tasks == null || tasks.isEmpty()) {
+			return Collections.emptyList();
+		}
+		DaoSimulationHook dst = DaoSimulationHooks.current();
+		if (dst != null) {
+			return dst.executeDbTaskListSync(tasks);
+		}
+		if (SandboxExecutionGuard.isSandboxThreadMuted()) {
 			return Collections.emptyList();
 		}
 		List<DbTask> effectiveTasks = new ArrayList<>(tasks.size());
@@ -429,7 +475,14 @@ public class DAO {
 				}
 			}
 		}
-		if (SandboxExecutionGuard.isSandboxThreadMuted() || tasks == null || tasks.isEmpty()) {
+		if (tasks == null || tasks.isEmpty()) {
+			return Future.succeededFuture(Collections.emptyList());
+		}
+		DaoSimulationHook dst = DaoSimulationHooks.current();
+		if (dst != null) {
+			return dst.executeDbTaskListAsync(tasks);
+		}
+		if (SandboxExecutionGuard.isSandboxThreadMuted()) {
 			return Future.succeededFuture(Collections.emptyList());
 		}
 		List<DbTask> effectiveTasks = new ArrayList<>(tasks.size());
@@ -480,6 +533,10 @@ public class DAO {
 	@SuppressWarnings("unchecked")
 	public static <T> Future<@Nullable T> execute(long ownerId, Class<?> mapperClass, String method, Object... args) {
 		cn.game.games.core.guard.RequestInvariantAuditor.recordDaoOperation(mapperClass, method, args);
+		DaoSimulationHook dst = DaoSimulationHooks.current();
+		if (dst != null) {
+			return dst.executeAsync(ownerId, mapperClass, method, args);
+		}
 		if (SandboxExecutionGuard.shouldBypassDaoMethod(mapperClass, method, args)
 				|| (ownerId > 0L && PlayerSaveCoordinator.isSandboxPlayerId(ownerId) && !isReadOnlyMethodName(method))) {
 			return Future.succeededFuture((T) defaultReturnValueForBypassedMethod(mapperClass, method));
@@ -511,15 +568,19 @@ public class DAO {
 		if (blockingCode == null) {
 			return Future.succeededFuture(null);
 		}
-		if (SandboxExecutionGuard.isSandboxThreadMuted()
-				|| (ownerId > 0L && PlayerSaveCoordinator.isSandboxPlayerId(ownerId))) {
-			return Future.succeededFuture(null);
-		}
 		cn.game.games.core.guard.RequestInvariantAuditor.RequestAuditSession auditSession =
 				cn.game.games.core.guard.RequestInvariantAuditor.currentSession();
 		Callable<T> effectiveAction = auditSession == null
 				? blockingCode
 				: () -> cn.game.games.core.guard.RequestInvariantAuditor.callWithInheritedSession(auditSession, blockingCode);
+		DaoSimulationHook dst = DaoSimulationHooks.current();
+		if (dst != null) {
+			return dst.executeCallableAsync(ownerId, effectiveAction);
+		}
+		if (SandboxExecutionGuard.isSandboxThreadMuted()
+				|| (ownerId > 0L && PlayerSaveCoordinator.isSandboxPlayerId(ownerId))) {
+			return Future.succeededFuture(null);
+		}
 		return submitAsync(ownerId, "customCallable", effectiveAction);
 	}
 
@@ -531,7 +592,14 @@ public class DAO {
 	 * @return 排空完成凭证；当前无在途或排队写入时立即返回已完成 Future
 	 */
 	public static Future<Void> flushAsync(long ownerId) {
-		if (ownerId <= 0L || PlayerSaveCoordinator.isSandboxPlayerId(ownerId) || SandboxExecutionGuard.isSandboxThreadMuted()) {
+		if (ownerId <= 0L) {
+			return Future.succeededFuture();
+		}
+		DaoSimulationHook dst = DaoSimulationHooks.current();
+		if (dst != null) {
+			return dst.flushAsync(ownerId);
+		}
+		if (PlayerSaveCoordinator.isSandboxPlayerId(ownerId) || SandboxExecutionGuard.isSandboxThreadMuted()) {
 			return Future.succeededFuture();
 		}
 		AtomicReference<Future<Void>> barrierFuture = new AtomicReference<>();
@@ -567,6 +635,14 @@ public class DAO {
 	public static void flushSync(long ownerId, long timeout, TimeUnit unit) {
 		AsyncUtils.checkEventLoop();
 		guardNotInAnyLane(ownerId);
+		if (ownerId <= 0L) {
+			return;
+		}
+		DaoSimulationHook dst = DaoSimulationHooks.current();
+		if (dst != null) {
+			dst.flushSync(ownerId, timeout, unit);
+			return;
+		}
 		AsyncUtils.await(flushAsync(ownerId), timeout, unit);
 	}
 
@@ -584,6 +660,10 @@ public class DAO {
 	 * @return 所有当前在途与排队任务执行完毕后的汇总 Future
 	 */
 	public static Future<Void> flushAllAsync() {
+		DaoSimulationHook dst = DaoSimulationHooks.current();
+		if (dst != null) {
+			return dst.flushAllAsync();
+		}
 		List<Future<?>> barriers = new ArrayList<>();
 		for (Long ownerId : OWNER_LANES.keySet()) {
 			if (ownerId != null && ownerId > 0L) {
@@ -612,6 +692,11 @@ public class DAO {
 		Long currentLane = CURRENT_LANE_OWNER_ID.get();
 		if (currentLane != null) {
 			throw new IllegalStateException("禁止在 DAO 有序写通道内部调用 flushAll（自死锁）: currentLaneOwnerId=" + currentLane);
+		}
+		DaoSimulationHook dst = DaoSimulationHooks.current();
+		if (dst != null) {
+			dst.flushAll(timeout, unit);
+			return;
 		}
 		long deadlineNs = System.nanoTime() + unit.toNanos(Math.max(1L, timeout));
 		while (!OWNER_LANES.isEmpty() || !IN_FLIGHT_UNKEYED.isEmpty()) {
@@ -821,6 +906,10 @@ public class DAO {
 	private static <T> T invokeInternal(Class<?> mapperClass, String method, boolean recordAudit, Object... args) {
 		if (recordAudit) {
 			cn.game.games.core.guard.RequestInvariantAuditor.recordDaoOperation(mapperClass, method, args);
+		}
+		DaoSimulationHook dst = DaoSimulationHooks.current();
+		if (dst != null) {
+			return dst.invokeSync(mapperClass, method, args);
 		}
 		if (SandboxExecutionGuard.shouldBypassDaoMethod(mapperClass, method, args)) {
 			log.debug("SandboxExecutionGuard bypassed DAO.invoke: mapperClass[{}]method[{}]",

@@ -10,6 +10,7 @@ import java.util.function.Supplier;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -22,8 +23,10 @@ import java.util.function.LongSupplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import cn.game.core.guard.ArchitectureInvariantError;
 import cn.game.games.cache.entity.PlayerData;
 import cn.game.util.DateUtil;
+import cn.game.util.dst.DstNonProdGuard;
 import io.vertx.core.Future;
 import io.vertx.core.Promise;
 
@@ -84,8 +87,41 @@ public final class PlayerSaveCoordinator {
                     return () -> scheduled.cancel(false);
                 }, () -> timeOrigin + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - nanoOrigin));
     }
+    /** 非生产确定性仿真覆写实例；生产与压测态恒为 null */
+    private static final AtomicReference<PlayerSaveCoordinator> SIMULATION_OVERRIDE = new AtomicReference<>();
+
+    /**
+     * 安装非生产确定性仿真保存协调器覆写（生产/压测态硬拒绝，且禁止嵌套覆盖）。
+     *
+     * @param override 仿真协调器实例
+     * @throws IllegalStateException 处于受保护运行态或已存在活跃覆写时抛出
+     */
+    public static void installSimulationOverride(PlayerSaveCoordinator override) {
+        DstNonProdGuard.requireNonProduction("PlayerSaveCoordinator#installSimulationOverride");
+        Objects.requireNonNull(override, "override must not be null");
+        if (!SIMULATION_OVERRIDE.compareAndSet(null, override)) {
+            throw new IllegalStateException(DstNonProdGuard.CODE_SESSION_ALREADY_ACTIVE + ": PlayerSaveCoordinator simulation override already active");
+        }
+    }
+
+    /**
+     * 精准 CAS 卸载此前安装的仿真保存协调器覆写。
+     *
+     * @param expected 预期当前活跃覆写实例
+     * @return {@code true} 表示卸载成功
+     */
+    public static boolean uninstallSimulationOverride(PlayerSaveCoordinator expected) {
+        if (expected == null) {
+            return false;
+        }
+        return SIMULATION_OVERRIDE.compareAndSet(expected, null);
+    }
+
     /** @return 进程内统一通道，不能以新实例绕过 UNKNOWN */
-    public static PlayerSaveCoordinator shared() { return Shared.instance; }
+    public static PlayerSaveCoordinator shared() {
+        PlayerSaveCoordinator override = SIMULATION_OVERRIDE.get();
+        return override != null ? override : Shared.instance;
+    }
     /** 实际事务结果；NOT_WRITTEN 必须有未写入证明，任何不明异常使用 UNKNOWN。 */
     enum Outcome { COMMITTED, NOT_WRITTEN, UNKNOWN }
     /** 写入器的真实结果，不含调用者等待期限。 */
@@ -158,6 +194,8 @@ public final class PlayerSaveCoordinator {
     private final LongSupplier clock;
     /** 仅在确认提交并完成回执后，由有界独立出口消费快照标量。 */
     private final java.util.function.Consumer<PaymentCapacityMonitor.Sample> capacityObserver;
+    /** 可选确定性通知执行器；为 null 时走既有生产虚拟线程通知路径，不改变生产行为与基线签名。 */
+    private final Executor notifier;
     /** 墙钟回拨不得缩短已观察风险。 */
     private final java.util.concurrent.atomic.AtomicInteger automaticOutstanding = new java.util.concurrent.atomic.AtomicInteger();
     /** 墙钟观察上界。 */
@@ -279,11 +317,17 @@ public final class PlayerSaveCoordinator {
     /** @param capacity 队列上限 @param waitMillis 等待期限 @param writer 写入器 @param timer 计时器 @param clock 时钟 @param policy 风险策略 @param capacityObserver 已提交容量出口 */
     PlayerSaveCoordinator(int capacity, long waitMillis, Writer writer, Timer timer, LongSupplier clock, RiskPolicy policy,
             java.util.function.Consumer<PaymentCapacityMonitor.Sample> capacityObserver) {
+        this(capacity, waitMillis, writer, timer, clock, policy, capacityObserver, null);
+    }
+    /** 含可选确定性通知执行器的仿真构造重载；notifier 为 null 时完全沿用既有生产通知路径。 */
+    PlayerSaveCoordinator(int capacity, long waitMillis, Writer writer, Timer timer, LongSupplier clock, RiskPolicy policy,
+            java.util.function.Consumer<PaymentCapacityMonitor.Sample> capacityObserver, Executor notifier) {
         if (capacity < 1 || waitMillis < 1) { throw new IllegalArgumentException("保存容量和等待期限必须为正"); }
         this.capacity = capacity; this.waitMillis = waitMillis;
         this.writer = Objects.requireNonNull(writer); this.timer = Objects.requireNonNull(timer);
         this.clock = Objects.requireNonNull(clock); this.policy = Objects.requireNonNull(policy);
         this.capacityObserver = Objects.requireNonNull(capacityObserver);
+        this.notifier = notifier;
     }
     /** @param owner 权威对象 @param id 玩家；捕获前登记风险，准备失败也不能清理玩家 */
     public Capture preparing(Object owner, long id) {
@@ -395,21 +439,73 @@ public final class PlayerSaveCoordinator {
             return lane;
         });
         if (waiting.get()) {
-            Thread.startVirtualThread(() -> job.waiter.tryFail(new SaveFailure("WAIT_TIMEOUT", id, job.generation, null)));
+            Runnable notify = () -> job.waiter.tryFail(new SaveFailure("WAIT_TIMEOUT", id, job.generation, null));
+            if (notifier != null) { notifier.execute(notify); }
+            else { Thread.startVirtualThread(notify); }
         }
     }
     /** @param id 玩家 @param job 已预留写入权的请求，IO 与回调必须在键临界区外执行 */
     private void start(long id, Job job) {
         try {
-            writer.write(job.data, job.insert).onComplete(result -> finish(id, job, result.succeeded()
-                    ? result.result() : new WriteResult(Outcome.UNKNOWN, result.cause())));
+            writer.write(job.data, job.insert).onComplete(result -> {
+                if (result.failed()) {
+                    ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(result.cause());
+                    if (invariant != null) {
+                        log.error("保存异步写入透传架构不变量违背 playerId={} generation={} code={}",
+                                id, job.generation, invariant.getInvariantCode(), invariant);
+                        abortOnInvariantError(id, job, invariant);
+                        return;
+                    }
+                }
+                finish(id, job, result.succeeded()
+                        ? result.result() : new WriteResult(Outcome.UNKNOWN, result.cause()));
+            });
         } catch (Throwable failure) {
+            ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(failure);
+            if (invariant != null) {
+                log.error("保存同步提交透传架构不变量违背 playerId={} generation={} code={}",
+                        id, job.generation, invariant.getInvariantCode(), invariant);
+                abortOnInvariantError(id, job, invariant);
+                throw invariant;
+            }
             log.error("保存提交器异常，无法证明未写入，隔离 playerId={} generation={}", id, job.generation, failure);
             finish(id, job, new WriteResult(Outcome.UNKNOWN, failure));
         }
     }
+    /** 架构不变量违背属于致命缺陷，禁止降级为 UNKNOWN 或触发支付冻结掩盖根因；仅当本 job 为活动任务且通道未进入 UNKNOWN 时清退活动位与整条排队队列，防止后续提交越过队头破坏 FIFO。 */
+    private void abortOnInvariantError(long id, Job job, ArchitectureInvariantError invariant) {
+        AtomicReference<Boolean> matched = new AtomicReference<>(false);
+        List<Job> stranded = new ArrayList<>();
+        lanes.computeIfPresent(id, (key, lane) -> {
+            if (lane.active != job || lane.unknown) {
+                return lane;
+            }
+            matched.set(true);
+            lane.terminalSequence++;
+            lane.active = null;
+            stranded.addAll(lane.queue);
+            lane.queue.clear();
+            return lane;
+        });
+        if (!matched.get()) {
+            return;
+        }
+        job.cancelTimer.run();
+        job.waiter.tryFail(invariant);
+        for (Job queued : stranded) {
+            queued.cancelTimer.run();
+            queued.waiter.tryFail(invariant);
+        }
+    }
     /** @param id 玩家 @param job 本次请求 @param result 实际终态，先预留并启动后继再通知等待者 */
     private void finish(long id, Job job, WriteResult result) {
+        ArchitectureInvariantError invariant = result != null ? ArchitectureInvariantError.findInChain(result.cause()) : null;
+        if (invariant != null) {
+            log.error("保存结果透传架构不变量违背 playerId={} generation={} code={}",
+                    id, job.generation, invariant.getInvariantCode(), invariant);
+            abortOnInvariantError(id, job, invariant);
+            return;
+        }
         if (result.outcome() != Outcome.COMMITTED && PlayerDataSnapshot.durablePayment(job.data) != null) {
             freezePayment(id, null, result.cause());
         }
@@ -425,20 +521,32 @@ public final class PlayerSaveCoordinator {
             refreshRisk(id, lane);
             return lane;
         });
-        if (next.get() != null) { start(id, next.get()); }
-        job.cancelTimer.run();
-        // 独立通知线程避免用户同步回调等待其他代次时阻塞写入推进或等待计时器。
-        Thread.startVirtualThread(() -> {
+        // 无论后继任务 start 是否同步抛出架构不变量违背，均必须先完成当前 job 的计时器取消与回执通知
+        Runnable notify = () -> {
             if (result.outcome() == Outcome.COMMITTED) {
                 // 先完成回执，再以有界出口发布；指标、日志或注入观察者均不能延迟已提交的结果。
                 job.waiter.tryComplete(receipt.get());
-                if (receipt.get() != null) { PaymentCapacityMonitor.publish(PlayerDataSnapshot.capacity(job.data), capacityObserver); }
-            }
-            else {
+                if (receipt.get() != null && notifier == null) {
+                    PaymentCapacityMonitor.publish(PlayerDataSnapshot.capacity(job.data), capacityObserver);
+                }
+            } else {
                 log.warn("玩家保存未确认 playerId={} generation={} outcome={}", id, job.generation, result.outcome(), result.cause());
                 job.waiter.tryFail(new SaveFailure(result.outcome().name(), id, job.generation, result.cause()));
             }
-        });
+        };
+        Throwable nextFailure = null;
+        try {
+            if (next.get() != null) { start(id, next.get()); }
+        } catch (Throwable t) {
+            log.error("后继保存任务启动抛出异常，先完成前序回执通知后原样重抛 playerId={} generation={}", id, job.generation, t);
+            nextFailure = t;
+        }
+        job.cancelTimer.run();
+        if (notifier != null) { notifier.execute(notify); }
+        else { Thread.startVirtualThread(notify); }
+        if (nextFailure instanceof Error err) { throw err; }
+        if (nextFailure instanceof RuntimeException re) { throw re; }
+        if (nextFailure != null) { throw new RuntimeException(nextFailure); }
     }
     /** @param id 玩家 @param lane 所属状态 @param job 已确认请求 @return 本代提交回执 */
     private Receipt confirm(long id, Lane lane, Job job) {

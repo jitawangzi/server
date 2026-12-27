@@ -12,6 +12,9 @@ import org.redisson.api.RLock;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import cn.game.util.dst.LockSimulationHook;
+import cn.game.util.dst.LockSimulationHooks;
+
 /**
  * Redisson分布式锁
  * 尽量避免使用直接获取锁的方法，需要手动释放，增加代码复杂度和出错概率
@@ -38,6 +41,10 @@ public class LockUtil {
 	 * @return
 	 */
 	public static boolean acquire(String key,long leaseTime, TimeUnit unit) {
+		LockSimulationHook dst = LockSimulationHooks.current();
+		if (dst != null) {
+			return dst.acquire(key, leaseTime, unit);
+		}
 		RBucket<String> leaseBucket = RedisUtil.getRedis().getBucket(key); 	    
 		return leaseBucket.trySet("1", leaseTime, unit);
 	}
@@ -45,6 +52,10 @@ public class LockUtil {
 		return acquireAsync(key,leaseTime, TimeUnit.SECONDS); 
 	}
 	public static RFuture<Boolean> acquireAsync(String key, long leaseTime, TimeUnit unit) {
+		LockSimulationHook dst = LockSimulationHooks.current();
+		if (dst != null) {
+			return dst.acquireAsync(key, leaseTime, unit);
+		}
 		RBucket<String> leaseBucket = RedisUtil.getRedis().getBucket(key); 	    
 		return leaseBucket.trySetAsync("1", leaseTime, unit);
 	}
@@ -56,6 +67,10 @@ public class LockUtil {
 	 * 
 	 */
 	public static RLock tryLockSync(String... locks) {
+		LockSimulationHook dst = LockSimulationHooks.current();
+		if (dst != null) {
+			return dst.tryLockSync(waitTime, leaseTime, TimeUnit.SECONDS, locks);
+		}
 		RLock lock = initLock(locks);
 		try {
 			boolean tryLock = lock.tryLock(waitTime, leaseTime, TimeUnit.SECONDS);
@@ -78,6 +93,10 @@ public class LockUtil {
 	 * @return lock，成功获取到锁，只能在获取锁成功情况下才能进行后续处理； null，获取锁失败
 	 */
 	public static RLock tryLockSync(long waitTime, long leaseTime, TimeUnit unit, String... locks) {
+		LockSimulationHook dst = LockSimulationHooks.current();
+		if (dst != null) {
+			return dst.tryLockSync(waitTime, leaseTime, unit, locks);
+		}
 		RLock lock = initLock(locks);
 		try {
 			boolean tryLock = lock.tryLock(waitTime, leaseTime, TimeUnit.SECONDS);
@@ -98,6 +117,10 @@ public class LockUtil {
 	 * @return lock lock !=null 则获取到锁，否则 未获取到锁
 	 */
 	public static RLock tryLockNoWait(int leaseTime, String... keys) {
+		LockSimulationHook dst = LockSimulationHooks.current();
+		if (dst != null) {
+			return dst.tryLockNoWait(leaseTime, keys);
+		}
 		RLock lock = initLock(keys);
 		boolean tryLock = false;
 		try {
@@ -118,6 +141,10 @@ public class LockUtil {
 	 * @return 获取到的锁，没获取到返回null
 	 */
 	public static RLock tryLockNoExpiredNoWaitSync(String... locks) {
+		LockSimulationHook dst = LockSimulationHooks.current();
+		if (dst != null) {
+			return dst.tryLockNoExpiredNoWaitSync(locks);
+		}
 		RLock lock = initLock(locks);
 		try {
 			boolean tryLock = lock.tryLock(0, -1, TimeUnit.SECONDS);
@@ -137,6 +164,10 @@ public class LockUtil {
 	 * @return
 	 */
 	public static RFuture<Boolean> lockAsync(String... locks) {
+		LockSimulationHook dst = LockSimulationHooks.current();
+		if (dst != null) {
+			return dst.lockAsync(locks);
+		}
 
 		RLock lock = initLock(locks);
 		return lock.tryLockAsync(waitTime, leaseTime, TimeUnit.SECONDS);
@@ -147,6 +178,11 @@ public class LockUtil {
 	 * @param locks
 	 */
 	public static void lockAndRunAsync(Consumer<? super Boolean> action, String... locks) {
+		LockSimulationHook dst = LockSimulationHooks.current();
+		if (dst != null) {
+			dst.lockAndRunAsync(action, locks);
+			return;
+		}
 
 		RLock lock = initLock(locks);
 		long threadId = Thread.currentThread().getId();
@@ -181,6 +217,11 @@ public class LockUtil {
 	 *            键集合
 	 */
 	public static void lockAndRunAsync(Consumer<List<?>> action, Consumer<?> failAction, String... keys) {
+		LockSimulationHook dst = LockSimulationHooks.current();
+		if (dst != null) {
+			dst.lockAndRunAsyncBatch(action, failAction, keys);
+			return;
+		}
 
 		String[] locks = getLockKey(keys);
 		RLock lock = initLock(locks);
@@ -236,6 +277,11 @@ public class LockUtil {
 	 * @param lock
 	 */
 	public static void unlock(RLock lock) {
+		LockSimulationHook dst = LockSimulationHooks.current();
+		if (dst != null) {
+			dst.unlock(lock);
+			return;
+		}
 		if (lock == null) {
 			return ; 
 		}
@@ -247,6 +293,10 @@ public class LockUtil {
 	}
 
 	public static RLock initLock(String... locks) {
+		LockSimulationHook dst = LockSimulationHooks.current();
+		if (dst != null) {
+			return dst.initLock(locks);
+		}
 		if (locks == null || locks.length == 0) {
 			throw new IllegalArgumentException("locks cannot be null or empty");
 		}
