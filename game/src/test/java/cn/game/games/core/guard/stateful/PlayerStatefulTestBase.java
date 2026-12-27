@@ -42,25 +42,30 @@ public abstract class PlayerStatefulTestBase<M extends ShadowModel> {
     private static final long DEFAULT_SANDBOX_PLAYER_BASE = 900_000_000_500L;
 
     /**
-     * 确保轻量离线测试运行时（{@code RunMode.TEST}、{@code ClassManager}、静态配表、事件总线与第一阶段字节码守卫）仅初始化一次。
+     * 确保轻量离线测试运行时（{@code ClassManager}、静态配表、事件总线与第一阶段字节码守卫）仅初始化一次。
+     * 严禁在 {@code PRODUCTION} 或 {@code PRESSURE} 模式下静默降级运行模式，必须 fail-closed 抛错。
      */
     public static void ensureStatefulRuntimeBootstrapped() {
+        RunMode current = ServerContext.getInstance().getRunMode();
+        if (current == RunMode.PRODUCTION || current == RunMode.PRESSURE) {
+            throw new IllegalStateException(
+                    "PRODUCTION_MODE_FORBIDDEN: PlayerStatefulTestBase.ensureStatefulRuntimeBootstrapped 严禁在 "
+                            + current + " 模式下运行，请先显式切换至 TEST/DEV/CHECK 模式");
+        }
         if (RUNTIME_BOOTSTRAPPED.get()) {
             return;
         }
         synchronized (PlayerStatefulTestBase.class) {
+            RunMode rechecked = ServerContext.getInstance().getRunMode();
+            if (rechecked == RunMode.PRODUCTION || rechecked == RunMode.PRESSURE) {
+                throw new IllegalStateException(
+                        "PRODUCTION_MODE_FORBIDDEN: PlayerStatefulTestBase.ensureStatefulRuntimeBootstrapped 严禁在 "
+                                + rechecked + " 模式下运行");
+            }
             if (RUNTIME_BOOTSTRAPPED.get()) {
                 return;
             }
             try {
-                RunMode current = ServerContext.getInstance().getRunMode();
-                if (current == RunMode.PRODUCTION || current == RunMode.PRESSURE) {
-                    String prop = System.getProperty(ServerContext.SERVER_RUN_MODE);
-                    if (prop == null || prop.isBlank()) {
-                        System.setProperty(ServerContext.SERVER_RUN_MODE, RunMode.TEST.name());
-                        ServerContext.getInstance().setRunMode();
-                    }
-                }
                 ClassManager.getInstance().init();
                 ManagerHelper.init();
                 if (ServerContext.getInstance().getEventBus() == null) {
@@ -155,8 +160,9 @@ public abstract class PlayerStatefulTestBase<M extends ShadowModel> {
             throw new IllegalStateException("EMPTY_ACTION_REGISTRY: 子类未注册任何业务动作工厂");
         }
 
-        // 跟踪当前试验内最近执行的一条业务动作，供内置“连续重发上一条协议”恶魔动作联动模型核对
-        AtomicReference<StatefulAction<PlayerStatefulContext, M>> lastBusinessActionRef = new AtomicReference<>();
+        // 跟踪当前试验内最近执行的一条业务动作及其对应的精确协议快照，供“连续重发上一条协议”防错位重放
+        AtomicReference<LastBusinessRecord<M>> lastBusinessActionRef = new AtomicReference<>();
+        long[] lastSeenProtoSeq = new long[] { 0L };
         registerBuiltInEvilActions(registry, config, lastBusinessActionRef);
 
         List<ShadowInvariant<PlayerStatefulContext, M>> invariants = new ArrayList<>();
@@ -167,10 +173,12 @@ public abstract class PlayerStatefulTestBase<M extends ShadowModel> {
                     @Override
                     public PlayerStatefulContext createSut(long trialSeed, StatefulRunConfig cfg) throws Exception {
                         lastBusinessActionRef.set(null);
+                        lastSeenProtoSeq[0] = 0L;
                         PlayerStatefulContext ctx = new PlayerStatefulContext(
                                 sandboxPlayerId(), targetModuleId(), trialSeed, cfg.getBaseClockEpochMillis());
                         try {
                             prepareSandboxPlayer(ctx);
+                            lastSeenProtoSeq[0] = ctx.getProtocolInvokeSeq();
                             return ctx;
                         } catch (Throwable t) {
                             ctx.close();
@@ -198,9 +206,13 @@ public abstract class PlayerStatefulTestBase<M extends ShadowModel> {
                     public void afterActionExecuted(PlayerStatefulContext sut,
                                                     StatefulAction<PlayerStatefulContext, M> action,
                                                     ActionOutcome outcome) {
+                        long currentSeq = sut.getProtocolInvokeSeq();
                         if (action.kind() == ActionKind.BUSINESS && !outcome.isSkipped()) {
-                            lastBusinessActionRef.set(action);
+                            PlayerStatefulContext.LastProtocolCall boundProto =
+                                    currentSeq > lastSeenProtoSeq[0] ? sut.getLastProtocolCall() : null;
+                            lastBusinessActionRef.set(new LastBusinessRecord<>(action, boundProto));
                         }
+                        lastSeenProtoSeq[0] = currentSeq;
                     }
                 };
 
@@ -214,7 +226,7 @@ public abstract class PlayerStatefulTestBase<M extends ShadowModel> {
      */
     private void registerBuiltInEvilActions(StatefulActionFactory.ActionRegistry<PlayerStatefulContext, M> registry,
                                             StatefulRunConfig config,
-                                            AtomicReference<StatefulAction<PlayerStatefulContext, M>> lastBusinessActionRef) {
+                                            AtomicReference<LastBusinessRecord<M>> lastBusinessActionRef) {
         double scale = config.getEvilActionWeightScale();
         if (scale <= 0.0) {
             return;
@@ -261,12 +273,23 @@ public abstract class PlayerStatefulTestBase<M extends ShadowModel> {
         // 6. 连续重发上一条业务协议（打击非幂等、重复领奖与限购穿透）
         if (config.isEnableEvilReplayLastProtocol()) {
             registry.register("EvilReplayLastProtocol", ActionKind.EVIL_REPLAY_LAST_PROTOCOL, 0.35 * scale, (rng, model) -> {
-                StatefulAction<PlayerStatefulContext, M> last = lastBusinessActionRef.get();
+                LastBusinessRecord<M> last = lastBusinessActionRef.get();
                 if (last == null) {
                     return null;
                 }
-                return new ReplayLastBusinessAction<>(last);
+                return new ReplayLastBusinessAction<>(last.action, last.capturedProtoCall, lastBusinessActionRef);
             });
+        }
+    }
+
+    private static final class LastBusinessRecord<M extends ShadowModel> {
+        final StatefulAction<PlayerStatefulContext, M> action;
+        final PlayerStatefulContext.LastProtocolCall capturedProtoCall;
+
+        LastBusinessRecord(StatefulAction<PlayerStatefulContext, M> action,
+                           PlayerStatefulContext.LastProtocolCall capturedProtoCall) {
+            this.action = action;
+            this.capturedProtoCall = capturedProtoCall;
         }
     }
 
@@ -486,9 +509,15 @@ public abstract class PlayerStatefulTestBase<M extends ShadowModel> {
     private static final class ReplayLastBusinessAction<M extends ShadowModel>
             implements StatefulAction<PlayerStatefulContext, M> {
         private final StatefulAction<PlayerStatefulContext, M> target;
+        private final PlayerStatefulContext.LastProtocolCall capturedProtoCall;
+        private final AtomicReference<LastBusinessRecord<M>> lastBusinessActionRef;
 
-        ReplayLastBusinessAction(StatefulAction<PlayerStatefulContext, M> target) {
+        ReplayLastBusinessAction(StatefulAction<PlayerStatefulContext, M> target,
+                                 PlayerStatefulContext.LastProtocolCall capturedProtoCall,
+                                 AtomicReference<LastBusinessRecord<M>> lastBusinessActionRef) {
             this.target = target;
+            this.capturedProtoCall = capturedProtoCall;
+            this.lastBusinessActionRef = lastBusinessActionRef;
         }
 
         @Override
@@ -513,8 +542,12 @@ public abstract class PlayerStatefulTestBase<M extends ShadowModel> {
 
         @Override
         public ActionOutcome applyToSut(PlayerStatefulContext sut) throws Exception {
-            if (sut.hasLastProtocolCall()) {
-                return sut.replayLastProtocol();
+            LastBusinessRecord<M> currentLast = lastBusinessActionRef.get();
+            if (currentLast == null || currentLast.action != target) {
+                return ActionOutcome.skipped("目标业务动作不在当前执行链末尾（可能已被坍缩删除），跳过协议重放");
+            }
+            if (capturedProtoCall != null) {
+                return sut.replayProtocolCall(capturedProtoCall);
             }
             return target.applyToSut(sut);
         }

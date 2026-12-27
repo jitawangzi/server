@@ -150,12 +150,12 @@ public final class StatefulPropertyEngine<S extends AutoCloseable, M extends Sha
                 log.error(report.formatReport());
                 throw new StatefulPropertyAssertionError(report);
             }
-            if (trialResult.executedActions.isEmpty()) {
+            if (trialResult.effectiveSteps == 0) {
                 throw new IllegalStateException(
                         "ZERO_STEPS_EXECUTED: trial #" + trialIdx + " (seed=" + trialSeed
-                                + ") 实际执行有效步数为 0，请检查动作前置条件 canApply 或生成器返回值，严禁空转假绿灯");
+                                + ") 实际执行有效步数为 0，请检查动作前置条件 canApply、生成器返回值或动作是否全部跳过，严禁空转假绿灯");
             }
-            totalSteps += trialResult.executedActions.size();
+            totalSteps += trialResult.effectiveSteps;
         }
 
         long elapsedMs = Math.max(0L, (System.nanoTime() - startNs) / 1_000_000L);
@@ -173,6 +173,7 @@ public final class StatefulPropertyEngine<S extends AutoCloseable, M extends Sha
         List<StatefulAction<S, M>> executedActions = new ArrayList<>(plannedSteps);
         List<RecordedStep> recordedSteps = new ArrayList<>(plannedSteps);
         List<StatefulActionFactory.WeightedEntry<S, M>> entries = registry.getEntries();
+        int effectiveSteps = 0;
 
         try (S sut = harness.createSut(trialSeed, config)) {
             M model = harness.createInitialModel(sut);
@@ -184,27 +185,37 @@ public final class StatefulPropertyEngine<S extends AutoCloseable, M extends Sha
                 if (chosen == null) {
                     break;
                 }
+                StepExecutionOutcome stepOutcome = executeAndVerifyOneStep(
+                        sut, model, chosen, executedActions.size() + 1, recordedSteps);
+                if (stepOutcome.skipped) {
+                    continue;
+                }
                 executedActions.add(chosen);
-                SequenceShrinker.ReplayResult stepFailure = executeAndVerifyOneStep(
-                        sut, model, chosen, executedActions.size(), recordedSteps);
+                effectiveSteps++;
                 kindCounts.merge(chosen.kind(), 1, Integer::sum);
                 nameCounts.merge(chosen.name(), 1, Integer::sum);
-                if (stepFailure != null) {
-                    return new TrialExecutionResult<>(executedActions, stepFailure, false);
+                if (stepOutcome.failure != null) {
+                    return new TrialExecutionResult<>(executedActions, effectiveSteps, stepOutcome.failure, false);
                 }
             }
 
-            if (config.isVerifyFinalColdReload() && !executedActions.isEmpty()) {
+            if (config.isVerifyFinalColdReload() && effectiveSteps > 0) {
                 SequenceShrinker.ReplayResult finalFailure = runFinalColdReloadCheck(sut, model, recordedSteps);
                 if (finalFailure != null) {
-                    return new TrialExecutionResult<>(executedActions, finalFailure, true);
+                    return new TrialExecutionResult<>(executedActions, effectiveSteps, finalFailure, true);
                 }
             }
-            return new TrialExecutionResult<>(executedActions, null, false);
+            return new TrialExecutionResult<>(executedActions, effectiveSteps, null, false);
+        } catch (StepVerificationException sve) {
+            SequenceShrinker.ReplayResult failure = SequenceShrinker.ReplayResult.failed(
+                    sve.phase, sve.key, sve.getMessage(), new ArrayList<>(recordedSteps), sve.getCause());
+            return new TrialExecutionResult<>(executedActions, effectiveSteps, failure, false);
+        } catch (VirtualMachineError vme) {
+            throw vme;
         } catch (Throwable t) {
             SequenceShrinker.ReplayResult failure = classifyThrowable(
                     StatefulFailureReport.FailurePhase.SUT_EXECUTION, "TRIAL_BOOTSTRAP", t, recordedSteps);
-            return new TrialExecutionResult<>(executedActions, failure, false);
+            return new TrialExecutionResult<>(executedActions, effectiveSteps, failure, false);
         }
     }
 
@@ -219,10 +230,10 @@ public final class StatefulPropertyEngine<S extends AutoCloseable, M extends Sha
                     // 候选序列依赖已被删除的前置状态，不满足前置条件则判定为未复现
                     return SequenceShrinker.ReplayResult.passed(recordedSteps);
                 }
-                SequenceShrinker.ReplayResult stepFailure = executeAndVerifyOneStep(
+                StepExecutionOutcome stepOutcome = executeAndVerifyOneStep(
                         sut, model, action, recordedSteps.size() + 1, recordedSteps);
-                if (stepFailure != null) {
-                    return stepFailure;
+                if (stepOutcome.failure != null) {
+                    return stepOutcome.failure;
                 }
             }
             if (includeFinalColdReload && !actions.isEmpty()) {
@@ -232,6 +243,11 @@ public final class StatefulPropertyEngine<S extends AutoCloseable, M extends Sha
                 }
             }
             return SequenceShrinker.ReplayResult.passed(recordedSteps);
+        } catch (StepVerificationException sve) {
+            return SequenceShrinker.ReplayResult.failed(
+                    sve.phase, sve.key, sve.getMessage(), new ArrayList<>(recordedSteps), sve.getCause());
+        } catch (VirtualMachineError vme) {
+            throw vme;
         } catch (Throwable t) {
             return classifyThrowable(StatefulFailureReport.FailurePhase.SUT_EXECUTION, "REPLAY_BOOTSTRAP", t, recordedSteps);
         }
@@ -257,35 +273,50 @@ public final class StatefulPropertyEngine<S extends AutoCloseable, M extends Sha
         return null;
     }
 
-    private SequenceShrinker.ReplayResult executeAndVerifyOneStep(S sut, M model,
-                                                                  StatefulAction<S, M> action,
-                                                                  int stepNumber,
-                                                                  List<RecordedStep> recordedSteps) {
+    private StepExecutionOutcome executeAndVerifyOneStep(S sut, M model,
+                                                         StatefulAction<S, M> action,
+                                                         int stepNumber,
+                                                         List<RecordedStep> recordedSteps) {
         ActionOutcome outcome;
         try {
             outcome = action.applyToSut(sut);
             if (outcome == null) {
                 outcome = ActionOutcome.ok("ok");
             }
+        } catch (VirtualMachineError vme) {
+            throw vme;
         } catch (Throwable t) {
             recordedSteps.add(new RecordedStep(stepNumber, action.name(), action.kind(),
                     action.describe(), "THREW " + t.getClass().getSimpleName(), safeModelSnapshot(model)));
-            return classifyThrowable(StatefulFailureReport.FailurePhase.SUT_EXECUTION, action.name(), t, recordedSteps);
+            return StepExecutionOutcome.failed(
+                    classifyThrowable(StatefulFailureReport.FailurePhase.SUT_EXECUTION, action.name(), t, recordedSteps));
         }
 
         if (outcome.isSkipped()) {
-            recordedSteps.add(new RecordedStep(stepNumber, action.name(), action.kind(),
-                    action.describe(), outcome.getSummary(), safeModelSnapshot(model)));
-            return null;
+            return StepExecutionOutcome.SKIPPED;
         }
 
         try {
             action.applyToModelAndVerifyOutcome(model, outcome);
-            harness.afterActionExecuted(sut, action, outcome);
+        } catch (VirtualMachineError vme) {
+            throw vme;
         } catch (Throwable t) {
             recordedSteps.add(new RecordedStep(stepNumber, action.name(), action.kind(),
                     action.describe(), outcome.getSummary(), safeModelSnapshot(model)));
-            return classifyThrowable(StatefulFailureReport.FailurePhase.OUTCOME_MISMATCH, action.name(), t, recordedSteps);
+            return StepExecutionOutcome.failed(
+                    classifyThrowable(StatefulFailureReport.FailurePhase.OUTCOME_MISMATCH, action.name(), t, recordedSteps));
+        }
+
+        try {
+            harness.afterActionExecuted(sut, action, outcome);
+        } catch (VirtualMachineError vme) {
+            throw vme;
+        } catch (Throwable t) {
+            recordedSteps.add(new RecordedStep(stepNumber, action.name(), action.kind(),
+                    action.describe(), outcome.getSummary(), safeModelSnapshot(model)));
+            return StepExecutionOutcome.failed(
+                    classifyThrowable(StatefulFailureReport.FailurePhase.SUT_EXECUTION,
+                            action.name() + ":afterActionExecuted", t, recordedSteps));
         }
 
         recordedSteps.add(new RecordedStep(stepNumber, action.name(), action.kind(),
@@ -294,12 +325,15 @@ public final class StatefulPropertyEngine<S extends AutoCloseable, M extends Sha
         try {
             verifyParityAndInvariants(sut, model, recordedSteps, false);
         } catch (StepVerificationException sve) {
-            return SequenceShrinker.ReplayResult.failed(
-                    sve.phase, sve.key, sve.getMessage(), new ArrayList<>(recordedSteps), sve.getCause());
+            return StepExecutionOutcome.failed(SequenceShrinker.ReplayResult.failed(
+                    sve.phase, sve.key, sve.getMessage(), new ArrayList<>(recordedSteps), sve.getCause()));
+        } catch (VirtualMachineError vme) {
+            throw vme;
         } catch (Throwable t) {
-            return classifyThrowable(StatefulFailureReport.FailurePhase.STATE_PARITY, action.name(), t, recordedSteps);
+            return StepExecutionOutcome.failed(
+                    classifyThrowable(StatefulFailureReport.FailurePhase.STATE_PARITY, action.name(), t, recordedSteps));
         }
-        return null;
+        return StepExecutionOutcome.PASSED;
     }
 
     private void verifyParityAndInvariants(S sut, M model, List<RecordedStep> recordedSteps, boolean initial) {
@@ -309,6 +343,8 @@ public final class StatefulPropertyEngine<S extends AutoCloseable, M extends Sha
                 Map<String, Object> actual = harness.extractSutState(sut);
                 Assertions.assertEquals(expected, actual,
                         (initial ? "初始状态" : "步骤 #" + recordedSteps.size()) + " 真实系统状态与极简影子参考模型不一致");
+            } catch (VirtualMachineError vme) {
+                throw vme;
             } catch (Throwable t) {
                 ArchitectureInvariantError archErr = ArchitectureInvariantError.findInChain(t);
                 if (archErr != null) {
@@ -330,6 +366,8 @@ public final class StatefulPropertyEngine<S extends AutoCloseable, M extends Sha
             for (ShadowInvariant<S, M> invariant : invariants) {
                 try {
                     invariant.verify(sut, model);
+                } catch (VirtualMachineError vme) {
+                    throw vme;
                 } catch (Throwable t) {
                     ArchitectureInvariantError archErr = ArchitectureInvariantError.findInChain(t);
                     if (archErr != null) {
@@ -352,22 +390,44 @@ public final class StatefulPropertyEngine<S extends AutoCloseable, M extends Sha
     private SequenceShrinker.ReplayResult runFinalColdReloadCheck(S sut, M model, List<RecordedStep> recordedSteps) {
         try {
             harness.performFinalColdReload(sut, model);
+        } catch (VirtualMachineError vme) {
+            throw vme;
+        } catch (Throwable t) {
+            return classifyThrowable(StatefulFailureReport.FailurePhase.FINAL_COLD_RELOAD,
+                    "FINAL_COLD_RELOAD:RELOAD", t, recordedSteps);
+        }
+
+        try {
             Map<String, Object> expected = model.snapshotState();
             Map<String, Object> actual = harness.extractSutState(sut);
             Assertions.assertEquals(expected, actual, "试验收尾冷重载后真实系统状态与极简影子参考模型不一致");
-            for (ShadowInvariant<S, M> invariant : invariants) {
-                invariant.verify(sut, model);
-            }
-            return null;
+        } catch (VirtualMachineError vme) {
+            throw vme;
         } catch (Throwable t) {
-            return classifyThrowable(StatefulFailureReport.FailurePhase.FINAL_COLD_RELOAD, "FINAL_COLD_RELOAD", t, recordedSteps);
+            return classifyThrowable(StatefulFailureReport.FailurePhase.FINAL_COLD_RELOAD,
+                    "FINAL_COLD_RELOAD:STATE_PARITY", t, recordedSteps);
         }
+
+        for (ShadowInvariant<S, M> invariant : invariants) {
+            try {
+                invariant.verify(sut, model);
+            } catch (VirtualMachineError vme) {
+                throw vme;
+            } catch (Throwable t) {
+                return classifyThrowable(StatefulFailureReport.FailurePhase.FINAL_COLD_RELOAD,
+                        "FINAL_COLD_RELOAD:" + invariant.getId(), t, recordedSteps);
+            }
+        }
+        return null;
     }
 
     private static SequenceShrinker.ReplayResult classifyThrowable(StatefulFailureReport.FailurePhase defaultPhase,
                                                                    String defaultKey,
                                                                    Throwable t,
                                                                    List<RecordedStep> recordedSteps) {
+        if (t instanceof VirtualMachineError vme) {
+            throw vme;
+        }
         ArchitectureInvariantError archErr = ArchitectureInvariantError.findInChain(t);
         if (archErr != null) {
             return SequenceShrinker.ReplayResult.failed(
@@ -384,20 +444,42 @@ public final class StatefulPropertyEngine<S extends AutoCloseable, M extends Sha
     private static Map<String, Object> safeModelSnapshot(ShadowModel model) {
         try {
             return model != null ? model.snapshotState() : Map.of();
+        } catch (VirtualMachineError vme) {
+            throw vme;
         } catch (Throwable ignored) {
             return Map.of();
         }
     }
 
+    private static final class StepExecutionOutcome {
+        static final StepExecutionOutcome PASSED = new StepExecutionOutcome(false, null);
+        static final StepExecutionOutcome SKIPPED = new StepExecutionOutcome(true, null);
+
+        final boolean skipped;
+        final SequenceShrinker.ReplayResult failure;
+
+        private StepExecutionOutcome(boolean skipped, SequenceShrinker.ReplayResult failure) {
+            this.skipped = skipped;
+            this.failure = failure;
+        }
+
+        static StepExecutionOutcome failed(SequenceShrinker.ReplayResult failure) {
+            return new StepExecutionOutcome(false, failure);
+        }
+    }
+
     private static final class TrialExecutionResult<S, M> {
         final List<StatefulAction<S, M>> executedActions;
+        final int effectiveSteps;
         final SequenceShrinker.ReplayResult failure;
         final boolean failedOnFinalColdReload;
 
         TrialExecutionResult(List<StatefulAction<S, M>> executedActions,
+                             int effectiveSteps,
                              SequenceShrinker.ReplayResult failure,
                              boolean failedOnFinalColdReload) {
             this.executedActions = executedActions;
+            this.effectiveSteps = effectiveSteps;
             this.failure = failure;
             this.failedOnFinalColdReload = failedOnFinalColdReload;
         }

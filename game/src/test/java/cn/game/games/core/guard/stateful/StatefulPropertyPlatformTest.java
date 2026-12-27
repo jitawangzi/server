@@ -1,9 +1,11 @@
 package cn.game.games.core.guard.stateful;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
@@ -19,15 +21,20 @@ import cn.game.core.base.ServerContext;
 import cn.game.core.guard.GuardEnforcementMode;
 import cn.game.games.cache.entity.Player;
 import cn.game.games.cache.entity.ShopItem;
+import cn.game.games.core.BasePlayerModule;
+import cn.game.games.core.GoodsModule;
 import cn.game.games.core.guard.mutation.InJvmMutationEngine;
 import cn.game.games.core.guard.mutation.JUnit5ProbeRunner;
 import cn.game.games.core.guard.mutation.MutationGateConfig;
 import cn.game.games.core.guard.mutation.MutationGateReport;
 import cn.game.games.core.guard.mutation.MutationOperator;
 import cn.game.games.net.game.gm.acceptance.InProcessAcceptanceKit;
+import cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard;
 import cn.game.games.net.game.gm.acceptance.SandboxResetter;
 import cn.game.games.net.game.helper.PlayerHelper;
 import cn.game.games.net.game.manager.PlayerManager;
+import cn.game.games.net.game.module.currency.CurrencyModule;
+import cn.game.games.net.game.module.item.ItemModule;
 import cn.game.games.net.game.module.shop.ShopHandler;
 import cn.game.games.net.game.module.shop.ShopModule;
 import cn.game.protocol.generated.config.ShopConfig;
@@ -38,20 +45,22 @@ import cn.game.protocol.generated.manager.ShopManager;
 import cn.game.protocol.manual.ErrorMsgEnum;
 import cn.game.protocol.manual.OpType;
 import cn.game.protocol.protobuf.PbProtocol;
+import cn.game.protocol.protobuf.PlayerMsg.PlayerAllInfo;
 import cn.game.util.DateUtil;
 import cn.game.util.Rnd;
 
 /**
  * 第三阶段零缺陷质量铁笼平台核心门禁测试套件（Profile: {@code stateful-pbt}）。
  * <p>
- * 覆盖六大验证靶点：
+ * 覆盖七大验证靶点：
  * <ol>
  *   <li>{@code TC-SPT-01}：深层多步组合缺陷捕获、Delta-Debugging 自动路径坍缩（30~40 步压缩至 {@code <= 4} 步）及 64 位种子 100% 确定性重放；</li>
  *   <li>{@code TC-SPT-02}：五类游戏服经典复杂状态 Bug（{@code transient} 漏存、00:00/05:00 口径混用、懒重置缺失、边界毫秒差一、协议连续重发双领）100% 自动拦截；</li>
  *   <li>{@code TC-SPT-03}：真实宿主 {@link Player} CBOR+Snappy 冷重载替换实例与断线重登生命周期验证；</li>
- *   <li>{@code TC-SPT-04}：真实宿主商店模块（{@link ShopHandler} / {@link ShopModule} {@code 0x15}）极简影子模型长序列轰炸实战通过；</li>
+ *   <li>{@code TC-SPT-04}：真实宿主商店模块（{@link ShopHandler} / {@link ShopModule} {@code 0x15}）极简影子模型长序列轰炸实战（含余额不足拦截与奖励物品增量守恒）；</li>
  *   <li>{@code TC-SPT-05}：与第二阶段 {@link InJvmMutationEngine} 内存热变异门禁协同验证（0 高危存活）；</li>
- *   <li>{@code TC-SPT-06}：{@code PRODUCTION}/{@code PRESSURE} Fail-Closed 阻断、零有效动作防假绿与失败后全局时钟/随机/玩家零残留验证。</li>
+ *   <li>{@code TC-SPT-06}：{@code PRODUCTION}/{@code PRESSURE} Fail-Closed 阻断、零有效动作防假绿与失败后全局时钟/随机/玩家零残留验证；</li>
+ *   <li>{@code TC-SPT-07}：首轮对抗审计全量加固回归（坍缩防失败类漂移、重放防错位与深拷贝、构造失败零泄漏、冷重载/重登异常透传、引擎细粒度归因/跳过步数/VME/权重归一化/RunConfig fail-fast）。</li>
  * </ol>
  * </p>
  *
@@ -74,6 +83,8 @@ public class StatefulPropertyPlatformTest {
 
     @BeforeAll
     public static void bootstrapRuntime() {
+        System.setProperty(ServerContext.SERVER_RUN_MODE, RunMode.TEST.name());
+        ServerContext.getInstance().setRunMode();
         PlayerStatefulTestBase.ensureStatefulRuntimeBootstrapped();
     }
 
@@ -279,6 +290,10 @@ public class StatefulPropertyPlatformTest {
         Assertions.assertTrue(report.getKindCount(ActionKind.BUSINESS) > 0);
         Assertions.assertTrue(report.getKindCount(ActionKind.EVIL_FLUSH_AND_COLD_RELOAD) > 0);
         Assertions.assertTrue(report.getKindCount(ActionKind.EVIL_REPLAY_LAST_PROTOCOL) > 0);
+        Assertions.assertTrue(shopRunner.getInsufficientCurrencyHits() > 0,
+                "TC-SPT-04 必须实际触发真实商店货币不足（resource_not_enough）拦截校验");
+        Assertions.assertTrue(shopRunner.getSuccessfulPurchases() > 0,
+                "TC-SPT-04 必须实际完成真实商店购买与奖励物品增量核对");
     }
 
     // ==================== TC-SPT-05: 与第二阶段 InJvmMutationEngine 内存热变异门禁协同 ====================
@@ -360,6 +375,309 @@ public class StatefulPropertyPlatformTest {
         Assertions.assertEquals(0L, DateUtil.getTimeOffsetMillis(), "属性测试失败退出后虚拟时钟必须恢复 0");
         Assertions.assertNull(PlayerManager.getInstance().getPlayer(failHarness.sandboxPlayerId()),
                 "属性测试失败退出后沙盒玩家必须彻底清理");
+    }
+
+    // ==================== TC-SPT-07: 首轮对抗审计全量加固回归（P1/P2/P3 逐项锁定） ====================
+
+    @Test
+    public void testAuditRound1HardeningRegressions() {
+        // 1. P1-1: SequenceShrinker.matchesFailureClass 防止坍缩发生失败类漂移（比对 failureKey 与 SUT_EXECUTION 异常类）
+        List<StatefulAction<StringBuilder, SimpleCounterModel>> driftActions = List.of(
+                simpleAction("login", s -> s.append("L")),
+                simpleAction("noop1", s -> { }),
+                simpleAction("buy_bug", s -> {
+                    if (s.indexOf("L") < 0) {
+                        throw new NullPointerException("not logged in");
+                    }
+                    throw new IllegalStateException("real buy bug");
+                }));
+        SequenceShrinker.CandidateEvaluator<StringBuilder, SimpleCounterModel> driftEval = candidate -> {
+            StringBuilder state = new StringBuilder();
+            List<RecordedStep> rec = new ArrayList<>();
+            for (StatefulAction<StringBuilder, SimpleCounterModel> act : candidate) {
+                try {
+                    act.applyToSut(state);
+                    rec.add(new RecordedStep(rec.size() + 1, act.name(), act.kind(), act.describe(), "ok", Map.of()));
+                } catch (Throwable t) {
+                    rec.add(new RecordedStep(rec.size() + 1, act.name(), act.kind(), act.describe(), "err", Map.of()));
+                    return SequenceShrinker.ReplayResult.failed(
+                            StatefulFailureReport.FailurePhase.SUT_EXECUTION, act.name(), t.getMessage(), rec, t);
+                }
+            }
+            return SequenceShrinker.ReplayResult.passed(rec);
+        };
+        SequenceShrinker.ReplayResult initialDriftFail = driftEval.evaluate(driftActions);
+        SequenceShrinker.ShrinkResult<StringBuilder, SimpleCounterModel> driftShrunk =
+                SequenceShrinker.shrink(driftActions, initialDriftFail, 50, driftEval);
+        Assertions.assertEquals(2, driftShrunk.getMinimalActions().size(),
+                "删除 login 会漂移为 NullPointerException，坍缩器必须保留 [login, buy_bug]");
+        Assertions.assertEquals("login", driftShrunk.getMinimalActions().get(0).name());
+        Assertions.assertEquals("buy_bug", driftShrunk.getMinimalActions().get(1).name());
+        Assertions.assertInstanceOf(IllegalStateException.class, driftShrunk.getConfirmedFailure().getRootCause());
+
+        // 2. P2-4: 单步失败仍须执行 Phase 1 干净重放确认与 Phase 4 参数坍缩
+        AtomicInteger singleStepEvalCount = new AtomicInteger();
+        StatefulAction<StringBuilder, SimpleCounterModel> shrinkableSingle = new StatefulAction<>() {
+            @Override public String name() { return "BigBuy"; }
+            @Override public ActionKind kind() { return ActionKind.BUSINESS; }
+            @Override public String describe() { return "BigBuy(50)"; }
+            @Override public ActionOutcome applyToSut(StringBuilder sut) { return ActionOutcome.ok("50"); }
+            @Override public void applyToModelAndVerifyOutcome(SimpleCounterModel model, ActionOutcome sutOutcome) { }
+            @Override public List<StatefulAction<StringBuilder, SimpleCounterModel>> shrinkCandidates() {
+                return List.of(simpleAction("BigBuy", s -> { }));
+            }
+        };
+        SequenceShrinker.ReplayResult singleBase = SequenceShrinker.ReplayResult.failed(
+                StatefulFailureReport.FailurePhase.OUTCOME_MISMATCH, "BigBuy", "boom",
+                List.of(new RecordedStep(1, "BigBuy", ActionKind.BUSINESS, "BigBuy(50)", "50", Map.of())),
+                new AssertionError("boom"));
+        SequenceShrinker.ShrinkResult<StringBuilder, SimpleCounterModel> singleShrunk = SequenceShrinker.shrink(
+                List.of(shrinkableSingle), singleBase, 10, cand -> {
+                    singleStepEvalCount.incrementAndGet();
+                    return SequenceShrinker.ReplayResult.failed(
+                            StatefulFailureReport.FailurePhase.OUTCOME_MISMATCH, "BigBuy", "boom",
+                            List.of(new RecordedStep(1, "BigBuy", ActionKind.BUSINESS, cand.get(0).describe(), "ok", Map.of())),
+                            new AssertionError("boom"));
+                });
+        Assertions.assertTrue(singleStepEvalCount.get() >= 2, "单步失败必须执行 Phase 1 重放与 Phase 4 参数收缩");
+        Assertions.assertEquals("BigBuy", singleShrunk.getMinimalActions().get(0).describe());
+
+        // 3. P1-3 & P2-8: PlayerStatefulContext 构造失败与正常关闭必须恢复既有 DateUtil 偏移、Rnd 种子与 muted 标记
+        long priorOffset = 123_456L;
+        DateUtil.setTimeOffsetMillis(priorOffset);
+        Rnd.setControlledRandomSeed(777_888L);
+        SandboxExecutionGuard.setSandboxThreadMuted(false);
+        try (PlayerStatefulContext normalCtx = new PlayerStatefulContext(
+                900_000_000_681L, 0, 101L, StatefulRunConfig.DEFAULT_BASE_CLOCK_EPOCH_MILLIS)) {
+            Assertions.assertTrue(SandboxExecutionGuard.isSandboxThreadMuted());
+        }
+        Assertions.assertEquals(priorOffset, DateUtil.getTimeOffsetMillis(), "close() 必须恢复调用方原有 DateUtil 偏移");
+        Assertions.assertEquals(777_888L, Rnd.getControlledRandomStatus().get("seed"), "close() 必须恢复调用方原有 Rnd 种子");
+        Assertions.assertFalse(SandboxExecutionGuard.isSandboxThreadMuted());
+
+        // 构造器在 PRODUCTION 模式下抛错时不得泄漏 DateUtil / Rnd / muted
+        System.setProperty(ServerContext.SERVER_RUN_MODE, RunMode.PRODUCTION.name());
+        ServerContext.getInstance().setRunMode();
+        Assertions.assertThrows(IllegalStateException.class, () -> new PlayerStatefulContext(
+                900_000_000_682L, 0, 202L, StatefulRunConfig.DEFAULT_BASE_CLOCK_EPOCH_MILLIS));
+        Assertions.assertEquals(priorOffset, DateUtil.getTimeOffsetMillis(), "构造失败必须恢复 DateUtil 原偏移");
+        Assertions.assertEquals(777_888L, Rnd.getControlledRandomStatus().get("seed"), "构造失败必须恢复 Rnd 原种子");
+        Assertions.assertFalse(SandboxExecutionGuard.isSandboxThreadMuted(), "构造失败必须恢复 muted 原值");
+
+        // 4. P2-6: ensureStatefulRuntimeBootstrapped 在 PRODUCTION/PRESSURE 且属性为空时不得静默降级为 TEST
+        System.clearProperty(ServerContext.SERVER_RUN_MODE);
+        IllegalStateException prodBootstrapEx = Assertions.assertThrows(
+                IllegalStateException.class, PlayerStatefulTestBase::ensureStatefulRuntimeBootstrapped);
+        Assertions.assertTrue(prodBootstrapEx.getMessage().contains("PRODUCTION_MODE_FORBIDDEN"));
+        System.setProperty(ServerContext.SERVER_RUN_MODE, RunMode.TEST.name());
+        ServerContext.getInstance().setRunMode();
+        DateUtil.resetTimeOffset();
+        Rnd.resetControlledRandom();
+
+        // 5. P1-4: 扩展夹具模块在冷重载 initFromDbAfter / 重登 onLogin 抛出的业务异常严禁被静默吞没
+        try (PlayerStatefulContext errCtx = new PlayerStatefulContext(
+                900_000_000_683L, 0, 303L, StatefulRunConfig.DEFAULT_BASE_CLOCK_EPOCH_MILLIS)) {
+            errCtx.registerExtraModule("throwing_extra", new ThrowingLifecycleExtraModule());
+            RuntimeException reloadEx = Assertions.assertThrows(RuntimeException.class, errCtx::flushAndColdReload);
+            Assertions.assertTrue(reloadEx.getMessage().contains("EXTRA_INIT_AFTER_BOOM"),
+                    "扩展夹具 initFromDbAfter 缺陷不得被吞没，实际: " + reloadEx);
+            RuntimeException reloginEx = Assertions.assertThrows(RuntimeException.class, errCtx::simulateDisconnectAndRelogin);
+            Assertions.assertTrue(reloginEx.getMessage().contains("EXTRA_ON_LOGIN_BOOM"),
+                    "扩展夹具 onLogin 缺陷不得被吞没，实际: " + reloginEx);
+        }
+
+        // 6. P2-7: LastProtocolCall 嵌套 Map/List/数组深拷贝防污染
+        Map<String, Object> nestedMap = new LinkedHashMap<>();
+        nestedMap.put("k", "v1");
+        List<String> nestedList = new ArrayList<>(List.of("a"));
+        int[] nestedArr = new int[] { 1, 2 };
+        Map<String, Object> rawPayload = new LinkedHashMap<>();
+        rawPayload.put("m", nestedMap);
+        rawPayload.put("l", nestedList);
+        rawPayload.put("a", nestedArr);
+        PlayerStatefulContext.LastProtocolCall callSnapshot = new PlayerStatefulContext.LastProtocolCall(1001, rawPayload);
+        nestedMap.put("k", "MUTATED");
+        nestedList.add("MUTATED");
+        nestedArr[0] = 999;
+        Assertions.assertEquals("v1", ((Map<?, ?>) callSnapshot.getPayload().get("m")).get("k"));
+        Assertions.assertEquals(List.of("a"), callSnapshot.getPayload().get("l"));
+        Assertions.assertEquals(1, ((int[]) callSnapshot.getPayload().get("a"))[0]);
+
+        // 7. P2-1 & P2-2 & P2-3 & P3-2 & P3-3: 引擎初始态校验归因、收尾冷重载细粒度键、全跳过触发 ZERO_STEPS_EXECUTED、VME 直抛、afterActionExecuted 隔离
+        StatefulActionFactory.ActionRegistry<AutoCloseable, SimpleCounterModel> noopReg = new StatefulActionFactory.ActionRegistry<>();
+        noopReg.registerBusiness("Noop", 1.0, (rng, m) -> simpleCloseableAction("Noop", false));
+        // P2-1: 初始态不匹配保留 STATE_PARITY（不误报 TRIAL_BOOTSTRAP）
+        StatefulPropertyEngine<AutoCloseable, SimpleCounterModel> initFailEngine = new StatefulPropertyEngine<>(
+                StatefulRunConfig.builder().tries(1).stepRange(1, 2).maxShrinkAttempts(0).honorSystemPropertyOverrides(false).build(),
+                new StatefulPropertyEngine.TrialHarness<>() {
+                    @Override public AutoCloseable createSut(long s, StatefulRunConfig c) { return () -> { }; }
+                    @Override public SimpleCounterModel createInitialModel(AutoCloseable sut) { return new SimpleCounterModel(1); }
+                    @Override public Map<String, Object> extractSutState(AutoCloseable sut) { return Map.of("v", 999); }
+                },
+                noopReg, List.of());
+        StatefulPropertyAssertionError initErr = Assertions.assertThrows(StatefulPropertyAssertionError.class, initFailEngine::run);
+        Assertions.assertEquals(StatefulFailureReport.FailurePhase.STATE_PARITY, initErr.getReport().getFailurePhase());
+        Assertions.assertEquals("STATE_PARITY", initErr.getReport().getFailureKey());
+
+        // P2-2: 收尾冷重载不变量归因精确到 FINAL_COLD_RELOAD:<invId>
+        boolean[] finalReloadTriggered = new boolean[] { false };
+        StatefulPropertyEngine<AutoCloseable, SimpleCounterModel> finalInvEngine = new StatefulPropertyEngine<>(
+                StatefulRunConfig.builder().tries(1).stepRange(1, 1).maxShrinkAttempts(0)
+                        .verifyFinalColdReload(true).honorSystemPropertyOverrides(false).build(),
+                new StatefulPropertyEngine.TrialHarness<>() {
+                    @Override public AutoCloseable createSut(long s, StatefulRunConfig c) {
+                        finalReloadTriggered[0] = false;
+                        return () -> { };
+                    }
+                    @Override public SimpleCounterModel createInitialModel(AutoCloseable sut) { return new SimpleCounterModel(0); }
+                    @Override public Map<String, Object> extractSutState(AutoCloseable sut) { return Map.of("v", 0); }
+                    @Override public void performFinalColdReload(AutoCloseable sut, SimpleCounterModel model) {
+                        finalReloadTriggered[0] = true;
+                    }
+                },
+                noopReg,
+                List.of(ShadowInvariant.of("INV-FINAL-02", "收尾冷重载专项不变量", (s, m) -> {
+                    if (finalReloadTriggered[0]) {
+                        Assertions.fail("broken final inv");
+                    }
+                })));
+        StatefulPropertyAssertionError finalErr = Assertions.assertThrows(StatefulPropertyAssertionError.class, finalInvEngine::run);
+        Assertions.assertEquals(StatefulFailureReport.FailurePhase.FINAL_COLD_RELOAD, finalErr.getReport().getFailurePhase());
+        Assertions.assertEquals("FINAL_COLD_RELOAD:INV-FINAL-02", finalErr.getReport().getFailureKey());
+
+        // P2-3: 全部动作 skipped 必须触发 ZERO_STEPS_EXECUTED
+        StatefulActionFactory.ActionRegistry<AutoCloseable, SimpleCounterModel> skipReg = new StatefulActionFactory.ActionRegistry<>();
+        skipReg.registerBusiness("AlwaysSkip", 1.0, (rng, m) -> simpleCloseableAction("AlwaysSkip", true));
+        StatefulPropertyEngine<AutoCloseable, SimpleCounterModel> skipEngine = new StatefulPropertyEngine<>(
+                StatefulRunConfig.builder().tries(1).stepRange(3, 5).honorSystemPropertyOverrides(false).build(),
+                new StatefulPropertyEngine.TrialHarness<>() {
+                    @Override public AutoCloseable createSut(long s, StatefulRunConfig c) { return () -> { }; }
+                    @Override public SimpleCounterModel createInitialModel(AutoCloseable sut) { return new SimpleCounterModel(0); }
+                    @Override public Map<String, Object> extractSutState(AutoCloseable sut) { return Map.of("v", 0); }
+                },
+                skipReg, List.of());
+        IllegalStateException zeroEffEx = Assertions.assertThrows(IllegalStateException.class, skipEngine::run);
+        Assertions.assertTrue(zeroEffEx.getMessage().contains("ZERO_STEPS_EXECUTED"));
+
+        // P3-2: VirtualMachineError 必须立即穿透不进入坍缩
+        StatefulActionFactory.ActionRegistry<AutoCloseable, SimpleCounterModel> vmeReg = new StatefulActionFactory.ActionRegistry<>();
+        vmeReg.registerBusiness("ThrowVme", 1.0, (rng, m) -> new StatefulAction<>() {
+            @Override public String name() { return "ThrowVme"; }
+            @Override public ActionKind kind() { return ActionKind.BUSINESS; }
+            @Override public String describe() { return "ThrowVme"; }
+            @Override public ActionOutcome applyToSut(AutoCloseable sut) { throw new StackOverflowError("simulated vme"); }
+            @Override public void applyToModelAndVerifyOutcome(SimpleCounterModel model, ActionOutcome sutOutcome) { }
+        });
+        StatefulPropertyEngine<AutoCloseable, SimpleCounterModel> vmeEngine = new StatefulPropertyEngine<>(
+                StatefulRunConfig.builder().tries(1).stepRange(1, 2).honorSystemPropertyOverrides(false).build(),
+                new StatefulPropertyEngine.TrialHarness<>() {
+                    @Override public AutoCloseable createSut(long s, StatefulRunConfig c) { return () -> { }; }
+                    @Override public SimpleCounterModel createInitialModel(AutoCloseable sut) { return new SimpleCounterModel(0); }
+                    @Override public Map<String, Object> extractSutState(AutoCloseable sut) { return Map.of("v", 0); }
+                },
+                vmeReg, List.of());
+        Assertions.assertThrows(StackOverflowError.class, vmeEngine::run);
+
+        // P3-3: harness.afterActionExecuted 异常归类为 SUT_EXECUTION 而非 OUTCOME_MISMATCH
+        StatefulPropertyEngine<AutoCloseable, SimpleCounterModel> afterHookEngine = new StatefulPropertyEngine<>(
+                StatefulRunConfig.builder().tries(1).stepRange(1, 1).maxShrinkAttempts(0).honorSystemPropertyOverrides(false).build(),
+                new StatefulPropertyEngine.TrialHarness<>() {
+                    @Override public AutoCloseable createSut(long s, StatefulRunConfig c) { return () -> { }; }
+                    @Override public SimpleCounterModel createInitialModel(AutoCloseable sut) { return new SimpleCounterModel(0); }
+                    @Override public Map<String, Object> extractSutState(AutoCloseable sut) { return Map.of("v", 0); }
+                    @Override public void afterActionExecuted(AutoCloseable sut, StatefulAction<AutoCloseable, SimpleCounterModel> a, ActionOutcome o) {
+                        throw new IllegalStateException("after hook boom");
+                    }
+                },
+                noopReg, List.of());
+        StatefulPropertyAssertionError afterHookErr = Assertions.assertThrows(StatefulPropertyAssertionError.class, afterHookEngine::run);
+        Assertions.assertEquals(StatefulFailureReport.FailurePhase.SUT_EXECUTION, afterHookErr.getReport().getFailurePhase());
+        Assertions.assertEquals("Noop:afterActionExecuted", afterHookErr.getReport().getFailureKey());
+
+        // 8. P2-5: StatefulRunConfig 对非法 -Dstateful.pbt.* 参数必须 fail-fast 抛 IllegalArgumentException
+        try {
+            System.setProperty(StatefulRunConfig.PROP_TRIES, "0");
+            Assertions.assertThrows(IllegalArgumentException.class, () -> StatefulRunConfig.builder().build());
+            System.clearProperty(StatefulRunConfig.PROP_TRIES);
+
+            System.setProperty(StatefulRunConfig.PROP_MAX_STEPS, "-3");
+            Assertions.assertThrows(IllegalArgumentException.class, () -> StatefulRunConfig.builder().build());
+            System.clearProperty(StatefulRunConfig.PROP_MAX_STEPS);
+
+            System.setProperty(StatefulRunConfig.PROP_MAX_SHRINK, "-1");
+            Assertions.assertThrows(IllegalArgumentException.class, () -> StatefulRunConfig.builder().build());
+            System.clearProperty(StatefulRunConfig.PROP_MAX_SHRINK);
+
+            System.setProperty(StatefulRunConfig.PROP_SEED, "not-a-number");
+            IllegalArgumentException badSeedEx = Assertions.assertThrows(
+                    IllegalArgumentException.class, () -> StatefulRunConfig.builder().build());
+            Assertions.assertTrue(badSeedEx.getMessage().contains(StatefulRunConfig.PROP_SEED));
+        } finally {
+            System.clearProperty(StatefulRunConfig.PROP_TRIES);
+            System.clearProperty(StatefulRunConfig.PROP_MAX_STEPS);
+            System.clearProperty(StatefulRunConfig.PROP_MAX_SHRINK);
+            System.clearProperty(StatefulRunConfig.PROP_SEED);
+        }
+
+        // 9. P3-1: DeterministicRng.weightedPick 大权重（1e308）归一化不溢出，均衡采样两项
+        DeterministicRng bigWeightRng = new DeterministicRng(2026122707L);
+        List<String> twoHeavy = List.of("A", "B");
+        int countA = 0;
+        int countB = 0;
+        for (int i = 0; i < 400; i++) {
+            String picked = bigWeightRng.weightedPick(twoHeavy, s -> 1e308);
+            if ("A".equals(picked)) {
+                countA++;
+            } else {
+                countB++;
+            }
+        }
+        Assertions.assertTrue(countA > 120 && countB > 120,
+                "权重 1e308 归一化后须均衡分布而非退化到末尾项: A=" + countA + ", B=" + countB);
+    }
+
+    private static final class SimpleCounterModel implements ShadowModel {
+        final int v;
+        SimpleCounterModel(int v) { this.v = v; }
+        @Override public Map<String, Object> snapshotState() { return Map.of("v", v); }
+    }
+
+    private static StatefulAction<StringBuilder, SimpleCounterModel> simpleAction(
+            String name, java.util.function.Consumer<StringBuilder> fn) {
+        return new StatefulAction<>() {
+            @Override public String name() { return name; }
+            @Override public ActionKind kind() { return ActionKind.BUSINESS; }
+            @Override public String describe() { return name; }
+            @Override public ActionOutcome applyToSut(StringBuilder sut) {
+                fn.accept(sut);
+                return ActionOutcome.ok("ok");
+            }
+            @Override public void applyToModelAndVerifyOutcome(SimpleCounterModel model, ActionOutcome sutOutcome) { }
+        };
+    }
+
+    private static StatefulAction<AutoCloseable, SimpleCounterModel> simpleCloseableAction(String name, boolean skipped) {
+        return new StatefulAction<>() {
+            @Override public String name() { return name; }
+            @Override public ActionKind kind() { return ActionKind.BUSINESS; }
+            @Override public String describe() { return name; }
+            @Override public ActionOutcome applyToSut(AutoCloseable sut) {
+                return skipped ? ActionOutcome.skipped("skip") : ActionOutcome.ok("ok");
+            }
+            @Override public void applyToModelAndVerifyOutcome(SimpleCounterModel model, ActionOutcome sutOutcome) { }
+        };
+    }
+
+    /** 专供 P1-4 校验扩展夹具模块 initFromDbAfter / onLogin 异常不被静默吞没 */
+    public static final class ThrowingLifecycleExtraModule extends BasePlayerModule {
+        public ThrowingLifecycleExtraModule() { }
+        @Override public void buildPlayerAllInfo(PlayerAllInfo.Builder builder) { }
+        @Override public cn.game.games.core.event.EventTypeEnum[] getEventTypes() {
+            return new cn.game.games.core.event.EventTypeEnum[0];
+        }
+        @Override public void handleEvent(cn.game.games.core.event.PlayerEvent event) { }
+        @Override public void initFromDbAfter() { throw new IllegalStateException("EXTRA_INIT_AFTER_BOOM"); }
+        @Override public void onLogin() { throw new IllegalStateException("EXTRA_ON_LOGIN_BOOM"); }
     }
 
     // ==================== 辅助极简影子模型与夹具实现（示范 50~80 行接入范式） ====================
@@ -745,7 +1063,7 @@ public class StatefulPropertyPlatformTest {
     // ==================== 真实宿主商店模块（0x15）有状态属性测试示范 ====================
 
     /**
-     * 真实宿主 {@link ShopHandler} + {@link ShopModule} 的极简影子参考模型（~50 行）。
+     * 真实宿主 {@link ShopHandler} + {@link ShopModule} 的极简影子参考模型（~75 行，同时校验货币扣费、限购次数与奖励物品增量）。
      */
     private static final class ShopShadowModel implements ShadowModel {
         final int shopId;
@@ -754,13 +1072,20 @@ public class StatefulPropertyPlatformTest {
         final long unitCost;
         final int quota;
         final boolean resetsOnNewDay;
+        final Map<Integer, Long> unitRewardPerPurchase;
+        final Map<Integer, Long> initialRewardBalances;
+        final Map<Integer, Long> rewardBalances;
         long currencyBalance;
         long initialCurrencyBalance;
+        long totalDrainedCurrency;
+        long totalRefilledCurrency;
         int boughtTimes;
         int totalPurchasedCount;
 
         ShopShadowModel(int shopId, int targetItemId, int costCurrencyId, long unitCost,
-                        int quota, boolean resetsOnNewDay, long initialBalance) {
+                        int quota, boolean resetsOnNewDay, long initialBalance,
+                        Map<Integer, Long> unitRewardPerPurchase,
+                        Map<Integer, Long> initialRewardBalances) {
             this.shopId = shopId;
             this.targetItemId = targetItemId;
             this.costCurrencyId = costCurrencyId;
@@ -769,6 +1094,9 @@ public class StatefulPropertyPlatformTest {
             this.resetsOnNewDay = resetsOnNewDay;
             this.currencyBalance = initialBalance;
             this.initialCurrencyBalance = initialBalance;
+            this.unitRewardPerPurchase = new LinkedHashMap<>(unitRewardPerPurchase);
+            this.initialRewardBalances = new LinkedHashMap<>(initialRewardBalances);
+            this.rewardBalances = new LinkedHashMap<>(initialRewardBalances);
         }
 
         @Override
@@ -790,6 +1118,9 @@ public class StatefulPropertyPlatformTest {
             currencyBalance -= need;
             boughtTimes += count;
             totalPurchasedCount += count;
+            for (Map.Entry<Integer, Long> e : unitRewardPerPurchase.entrySet()) {
+                rewardBalances.merge(e.getKey(), e.getValue() * count, Long::sum);
+            }
             return 0;
         }
 
@@ -798,6 +1129,9 @@ public class StatefulPropertyPlatformTest {
             Map<String, Object> s = new LinkedHashMap<>();
             s.put("currencyBalance", currencyBalance);
             s.put("boughtTimes", boughtTimes);
+            for (Map.Entry<Integer, Long> e : rewardBalances.entrySet()) {
+                s.put("reward_" + e.getKey(), e.getValue());
+            }
             return s;
         }
     }
@@ -811,9 +1145,20 @@ public class StatefulPropertyPlatformTest {
         private int selectedShopId = -1;
         private ShopItemConfig selectedConfig;
         private boolean resetsOnNewDay;
+        private Map<Integer, Long> selectedUnitRewards = new LinkedHashMap<>();
+        private final AtomicInteger insufficientCurrencyHits = new AtomicInteger();
+        private final AtomicInteger successfulPurchases = new AtomicInteger();
 
         StatefulPropertyReport execute(StatefulRunConfig config) {
             return runStatefulProperty(config);
+        }
+
+        int getInsufficientCurrencyHits() {
+            return insufficientCurrencyHits.get();
+        }
+
+        int getSuccessfulPurchases() {
+            return successfulPurchases.get();
         }
 
         @Override
@@ -824,6 +1169,7 @@ public class StatefulPropertyPlatformTest {
         @Override
         protected void prepareSandboxPlayer(PlayerStatefulContext ctx) {
             InProcessAcceptanceKit.ensureHandlerRegistered(0x15, ShopHandler::new);
+            ctx.registerStrictTargetModule(ShopModule.class);
             ctx.satisfyFunctionsAndLevel(100, 14, 100);
 
             ctx.runInMailbox(player -> {
@@ -847,8 +1193,15 @@ public class StatefulPropertyPlatformTest {
             int costId = selectedConfig.PurchaseParameter[1];
             long unitCost = selectedConfig.PurchaseParameter[2];
             long balance = ctx.callInMailbox(p -> p.getCurrencyModule().getCount(costId));
+            Map<Integer, Long> initialRewards = ctx.callInMailbox(p -> {
+                Map<Integer, Long> map = new LinkedHashMap<>();
+                for (Integer rewardId : selectedUnitRewards.keySet()) {
+                    map.put(rewardId, p.getGoodsModule(rewardId).getCount(rewardId));
+                }
+                return map;
+            });
             return new ShopShadowModel(selectedShopId, selectedConfig.ID, costId, unitCost,
-                    selectedConfig.ShopItemQuota, resetsOnNewDay, balance);
+                    selectedConfig.ShopItemQuota, resetsOnNewDay, balance, selectedUnitRewards, initialRewards);
         }
 
         @Override
@@ -862,6 +1215,9 @@ public class StatefulPropertyPlatformTest {
                 Map<String, Object> s = new LinkedHashMap<>();
                 s.put("currencyBalance", player.getCurrencyModule().getCount(costId));
                 s.put("boughtTimes", buyTimes);
+                for (Integer rewardId : selectedUnitRewards.keySet()) {
+                    s.put("reward_" + rewardId, player.getGoodsModule(rewardId).getCount(rewardId));
+                }
                 return s;
             });
         }
@@ -870,25 +1226,37 @@ public class StatefulPropertyPlatformTest {
         protected void registerBusinessActions(
                 StatefulActionFactory.ActionRegistry<PlayerStatefulContext, ShopShadowModel> registry) {
             // 1. 正常/边界数量购买真实商店协议 ShopItemBuyRequest_15000003
-            registry.registerBusiness("ShopBuyItem", 2.0, (rng, model) -> {
+            registry.registerBusiness("ShopBuyItem", 2.2, (rng, model) -> {
                 int maxPick = Math.max(2, model.quota + 1);
                 int count = rng.nextChance(0.10) ? 0 : rng.nextIntInclusive(1, Math.min(maxPick, 5));
-                return new ShopBuyProtoAction(model.shopId, model.targetItemId, count);
+                return new ShopBuyProtoAction(model.shopId, model.targetItemId, count,
+                        insufficientCurrencyHits, successfulPurchases);
             });
             // 2. 查询商店列表协议 ShopItemListRequest_15000001
-            registry.registerBusiness("ShopListQuery", 0.6,
+            registry.registerBusiness("ShopListQuery", 0.5,
                     (rng, model) -> new ShopListProtoAction(model.shopId));
             // 3. 购买不存在商品异常路径
-            registry.registerBusiness("ShopBuyNonExist", 0.4,
+            registry.registerBusiness("ShopBuyNonExist", 0.35,
                     (rng, model) -> new ShopBuyInvalidItemProtoAction(model.shopId));
+            // 4. P1-5: 精确抽干货币至 unitCost（刚好够买 1 次）或 unitCost - 1（差 1 不足），覆盖真实 resource_not_enough
+            registry.registerBusiness("ShopDrainCurrency", 0.55, (rng, model) -> {
+                long targetLeave = rng.nextBoolean() ? model.unitCost : Math.max(0L, model.unitCost - 1L);
+                return new ShopDrainCurrencyAction(model.costCurrencyId, targetLeave);
+            });
+            // 5. 低余额补资，使抽干验证完 resource_not_enough 后长序列仍能继续多轮购买与跨天
+            registry.registerBusiness("ShopRefillCurrency", 0.45,
+                    (rng, model) -> new ShopRefillCurrencyAction(model.costCurrencyId, model.unitCost * 10L));
         }
 
         @Override
         protected void registerInvariants(List<ShadowInvariant<PlayerStatefulContext, ShopShadowModel>> invariants) {
-            invariants.add(ShadowInvariant.of("INV-SHOP-01", "货币扣减净额严格等于成功购买次数×单价",
+            invariants.add(ShadowInvariant.of("INV-SHOP-01", "货币扣减净额严格等于成功购买次数×单价（含抽干/补资对账）",
                     (ctx, model) -> ctx.runInMailbox(player -> {
                         long actual = player.getCurrencyModule().getCount(model.costCurrencyId);
-                        long expected = model.initialCurrencyBalance - model.unitCost * model.totalPurchasedCount;
+                        long expected = model.initialCurrencyBalance
+                                - model.totalDrainedCurrency
+                                + model.totalRefilledCurrency
+                                - model.unitCost * model.totalPurchasedCount;
                         Assertions.assertEquals(expected, actual, "商店货币净额守恒违背");
                         Assertions.assertTrue(actual >= 0L, "货币余额不得为负");
                     })));
@@ -899,6 +1267,17 @@ public class StatefulPropertyPlatformTest {
                         Assertions.assertTrue(si.getItemBuyTimes() >= 0 && si.getItemBuyTimes() <= model.quota,
                                 "商店已购次数越界: " + si.getItemBuyTimes() + " / " + model.quota);
                     })));
+            invariants.add(ShadowInvariant.of("INV-SHOP-03", "商店奖励物品累计发奖增量严格等于单份发奖×成功购买次数",
+                    (ctx, model) -> ctx.runInMailbox(player -> {
+                        for (Map.Entry<Integer, Long> e : model.unitRewardPerPurchase.entrySet()) {
+                            int rewardId = e.getKey();
+                            long expected = model.initialRewardBalances.get(rewardId)
+                                    + e.getValue() * model.totalPurchasedCount;
+                            long actual = player.getGoodsModule(rewardId).getCount(rewardId);
+                            Assertions.assertEquals(expected, actual,
+                                    "商店奖励物品增量不守恒 rewardId=" + rewardId);
+                        }
+                    })));
         }
 
         private void selectRealShopAndItem(Player player) {
@@ -906,10 +1285,11 @@ public class StatefulPropertyPlatformTest {
             Assertions.assertNotNull(ShopItemManager.instance(), "ShopItemManager 必须已加载静态配表");
             ShopModule shopModule = player.getShopModule();
 
-            // 优先挑选“每日重置且非随机黑市”的真实商店商品（直接验证跨 00:00 自然日重置与冷重载）
+            // 优先挑选“每日重置、固定可计数奖励且非随机黑市”的真实商店商品
             int fallbackShopId = -1;
             ShopItemConfig fallbackCfg = null;
             boolean fallbackResetsDaily = false;
+            Map<Integer, Long> fallbackRewards = null;
 
             for (ShopConfig shopCfg : ShopManager.instance().list()) {
                 // 跳过随机黑市(Type=2)、宗门商店(ID=17)与随功能开启事件重刷的特殊人参果树商店(Type=18)
@@ -932,18 +1312,24 @@ public class StatefulPropertyPlatformTest {
                             || rewardContainsAsset(cfg.Item, cfg.PurchaseParameter[1])) {
                         continue;
                     }
+                    Map<Integer, Long> countableRewards = extractCountableRewards(player, cfg.Item);
+                    if (countableRewards == null) {
+                        continue;
+                    }
                     boolean dailyReset = (shopCfg.Refresh == 1) || (shopCfg.Refresh == 4 && cfg.ResetType == 1);
                     boolean noReset = (shopCfg.Refresh == 0) || (shopCfg.Refresh == 4 && cfg.ResetType == 0);
                     if (dailyReset) {
                         selectedShopId = shopCfg.ID;
                         selectedConfig = cfg;
                         resetsOnNewDay = true;
+                        selectedUnitRewards = countableRewards;
                         return;
                     }
                     if (noReset && fallbackCfg == null) {
                         fallbackShopId = shopCfg.ID;
                         fallbackCfg = cfg;
                         fallbackResetsDaily = false;
+                        fallbackRewards = countableRewards;
                     }
                 }
             }
@@ -951,9 +1337,33 @@ public class StatefulPropertyPlatformTest {
                 selectedShopId = fallbackShopId;
                 selectedConfig = fallbackCfg;
                 resetsOnNewDay = fallbackResetsDaily;
+                selectedUnitRewards = fallbackRewards;
                 return;
             }
-            throw new IllegalStateException("未在正式 ShopConfig/ShopItemConfig 中找到带货币扣费且有限购的固定商店商品");
+            throw new IllegalStateException("未在正式 ShopConfig/ShopItemConfig 中找到带货币扣费、有限购且固定可计数发奖的商店商品");
+        }
+
+        private static Map<Integer, Long> extractCountableRewards(Player player, int[][] items) {
+            if (items == null || items.length == 0) {
+                return null;
+            }
+            Map<Integer, Long> aggregated = new LinkedHashMap<>();
+            for (int[] row : items) {
+                if (row == null || row.length < 2 || row[0] <= 0 || row[1] <= 0) {
+                    return null;
+                }
+                GoodsModule<?> gm;
+                try {
+                    gm = player.getGoodsModule(row[0]);
+                } catch (Exception e) {
+                    return null;
+                }
+                if (!(gm instanceof CurrencyModule || gm instanceof ItemModule)) {
+                    return null;
+                }
+                aggregated.merge(row[0], (long) row[1], Long::sum);
+            }
+            return aggregated.isEmpty() ? null : aggregated;
         }
 
         private static boolean rewardContainsAsset(int[][] items, int assetId) {
@@ -972,11 +1382,16 @@ public class StatefulPropertyPlatformTest {
             private final int shopId;
             private final int itemId;
             private final int count;
+            private final AtomicInteger insufficientHits;
+            private final AtomicInteger successHits;
 
-            ShopBuyProtoAction(int shopId, int itemId, int count) {
+            ShopBuyProtoAction(int shopId, int itemId, int count,
+                               AtomicInteger insufficientHits, AtomicInteger successHits) {
                 this.shopId = shopId;
                 this.itemId = itemId;
                 this.count = count;
+                this.insufficientHits = insufficientHits;
+                this.successHits = successHits;
             }
 
             @Override
@@ -1008,11 +1423,111 @@ public class StatefulPropertyPlatformTest {
                 int expectedCode = model.simulateBuy(count);
                 Assertions.assertEquals(expectedCode, sutOutcome.getErrorCode(),
                         "ShopBuyItem 错误码与影子模型不一致: " + describe());
+                if (expectedCode == ErrorMsgEnum.resource_not_enough.getId()) {
+                    insufficientHits.incrementAndGet();
+                } else if (expectedCode == 0) {
+                    successHits.incrementAndGet();
+                }
             }
 
             @Override
             public List<StatefulAction<PlayerStatefulContext, ShopShadowModel>> shrinkCandidates() {
-                return count > 1 ? List.of(new ShopBuyProtoAction(shopId, itemId, 1)) : List.of();
+                return count > 1
+                        ? List.of(new ShopBuyProtoAction(shopId, itemId, 1, insufficientHits, successHits))
+                        : List.of();
+            }
+        }
+
+        private static final class ShopDrainCurrencyAction implements StatefulAction<PlayerStatefulContext, ShopShadowModel> {
+            private final int currencyId;
+            private final long targetLeave;
+
+            ShopDrainCurrencyAction(int currencyId, long targetLeave) {
+                this.currencyId = currencyId;
+                this.targetLeave = targetLeave;
+            }
+
+            @Override
+            public String name() {
+                return "ShopDrainCurrency";
+            }
+
+            @Override
+            public ActionKind kind() {
+                return ActionKind.BUSINESS;
+            }
+
+            @Override
+            public String describe() {
+                return "ShopDrainCurrency(leave=" + targetLeave + ")";
+            }
+
+            @Override
+            public boolean canApply(ShopShadowModel model) {
+                return model.currencyBalance > targetLeave;
+            }
+
+            @Override
+            public ActionOutcome applyToSut(PlayerStatefulContext sut) {
+                long drained = sut.callInMailbox(player -> {
+                    long cur = player.getCurrencyModule().getCount(currencyId);
+                    long toDel = Math.max(0L, cur - targetLeave);
+                    if (toDel > 0L) {
+                        PlayerHelper.delResources(player, currencyId, toDel, OpType.GM);
+                    }
+                    return toDel;
+                });
+                return ActionOutcome.ok("drained=" + drained, drained);
+            }
+
+            @Override
+            public void applyToModelAndVerifyOutcome(ShopShadowModel model, ActionOutcome sutOutcome) {
+                Long drained = sutOutcome.getPayload();
+                long delta = drained != null ? drained : 0L;
+                model.currencyBalance -= delta;
+                model.totalDrainedCurrency += delta;
+            }
+        }
+
+        private static final class ShopRefillCurrencyAction implements StatefulAction<PlayerStatefulContext, ShopShadowModel> {
+            private final int currencyId;
+            private final long refillAmount;
+
+            ShopRefillCurrencyAction(int currencyId, long refillAmount) {
+                this.currencyId = currencyId;
+                this.refillAmount = refillAmount;
+            }
+
+            @Override
+            public String name() {
+                return "ShopRefillCurrency";
+            }
+
+            @Override
+            public ActionKind kind() {
+                return ActionKind.BUSINESS;
+            }
+
+            @Override
+            public String describe() {
+                return "ShopRefillCurrency(add=" + refillAmount + ")";
+            }
+
+            @Override
+            public boolean canApply(ShopShadowModel model) {
+                return model.currencyBalance < model.unitCost * 5L;
+            }
+
+            @Override
+            public ActionOutcome applyToSut(PlayerStatefulContext sut) {
+                sut.runInMailbox(player -> PlayerHelper.addResources(player, currencyId, (int) refillAmount, OpType.GM));
+                return ActionOutcome.ok("refilled=" + refillAmount, refillAmount);
+            }
+
+            @Override
+            public void applyToModelAndVerifyOutcome(ShopShadowModel model, ActionOutcome sutOutcome) {
+                model.currencyBalance += refillAmount;
+                model.totalRefilledCurrency += refillAmount;
             }
         }
 

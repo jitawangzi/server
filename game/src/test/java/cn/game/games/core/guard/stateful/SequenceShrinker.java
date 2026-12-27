@@ -86,9 +86,15 @@ public final class SequenceShrinker {
             if (this.failurePhase != baseline.failurePhase) {
                 return false;
             }
-            if (this.failurePhase == StatefulFailureReport.FailurePhase.ARCH_GUARD_ERROR
-                    || this.failurePhase == StatefulFailureReport.FailurePhase.INVARIANT_VIOLATION) {
-                return Objects.equals(this.failureKey, baseline.failureKey);
+            if (!Objects.equals(this.failureKey, baseline.failureKey)) {
+                return false;
+            }
+            if (this.failurePhase == StatefulFailureReport.FailurePhase.SUT_EXECUTION) {
+                Class<?> thisCauseClass = this.rootCause != null ? this.rootCause.getClass() : null;
+                Class<?> baseCauseClass = baseline.rootCause != null ? baseline.rootCause.getClass() : null;
+                if (!Objects.equals(thisCauseClass, baseCauseClass)) {
+                    return false;
+                }
             }
             return true;
         }
@@ -161,7 +167,7 @@ public final class SequenceShrinker {
         ReplayResult bestFailure = initialFailure;
         int evaluations = 0;
 
-        if (maxAttempts <= 0 || bestActions.size() <= 1) {
+        if (maxAttempts <= 0 || bestActions.isEmpty()) {
             return new ShrinkResult<>(bestActions, bestFailure, evaluations);
         }
 

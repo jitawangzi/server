@@ -74,14 +74,4 @@ public interface ShadowModel {
             onBusinessDay5Refreshed(currentBusinessDay5);
         }
     }
-
-    /**
-     * 当内置恶魔动作“连续重发上一条业务协议”执行完成时回调，供影子模型同步演进重复请求的预期状态与错误码断言。
-     * 若未覆写，默认通过原业务动作自身的 {@link StatefulAction#applyToModelAndVerifyOutcome} 演进。
-     *
-     * @return 是否由模型接管自定义重放核对（默认 {@code false}，交由原动作逻辑处理）
-     */
-    default boolean handlesCustomProtocolReplay() {
-        return false;
-    }
 }

@@ -59,18 +59,18 @@ public final class StatefulRunConfig {
                 effExplicitSeed = sysSeed;
             }
             Integer sysTries = parseIntProp(PROP_TRIES);
-            if (sysTries != null && sysTries >= 1) {
+            if (sysTries != null) {
                 effTries = sysTries;
             }
             Integer sysMaxSteps = parseIntProp(PROP_MAX_STEPS);
-            if (sysMaxSteps != null && sysMaxSteps >= 1) {
+            if (sysMaxSteps != null) {
                 effMaxSteps = sysMaxSteps;
-                if (effMinSteps > effMaxSteps) {
+                if (effMaxSteps >= 1 && effMinSteps > effMaxSteps) {
                     effMinSteps = effMaxSteps;
                 }
             }
             Integer sysMaxShrink = parseIntProp(PROP_MAX_SHRINK);
-            if (sysMaxShrink != null && sysMaxShrink >= 0) {
+            if (sysMaxShrink != null) {
                 effMaxShrink = sysMaxShrink;
             }
         }
@@ -80,6 +80,9 @@ public final class StatefulRunConfig {
         }
         if (effMinSteps < 1) {
             throw new IllegalArgumentException("minSteps must be >= 1: " + effMinSteps);
+        }
+        if (effMaxSteps < 1) {
+            throw new IllegalArgumentException("maxSteps must be >= 1: " + effMaxSteps);
         }
         if (effMaxSteps < effMinSteps) {
             throw new IllegalArgumentException("maxSteps < minSteps: " + effMaxSteps + " < " + effMinSteps);
@@ -192,7 +195,11 @@ public final class StatefulRunConfig {
         if (raw == null || raw.isBlank()) {
             return null;
         }
-        return Long.parseLong(raw.trim());
+        try {
+            return Long.parseLong(raw.trim());
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("Invalid long system property -D" + key + "='" + raw + "'", e);
+        }
     }
 
     private static Integer parseIntProp(String key) {
@@ -200,7 +207,11 @@ public final class StatefulRunConfig {
         if (raw == null || raw.isBlank()) {
             return null;
         }
-        return Integer.parseInt(raw.trim());
+        try {
+            return Integer.parseInt(raw.trim());
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("Invalid integer system property -D" + key + "='" + raw + "'", e);
+        }
     }
 
     public static final class Builder {
