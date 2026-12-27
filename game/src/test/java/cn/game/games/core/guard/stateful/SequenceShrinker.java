@@ -29,24 +29,38 @@ public final class SequenceShrinker {
         private final String failureMessage;
         private final List<RecordedStep> recordedSteps;
         private final Throwable rootCause;
+        /** 候选动作序列中实际触发失败的 0-based 下标（-1 表示尚未进入步骤执行或调用方未提供下标） */
+        private final int lastCandidateIndex;
 
         private ReplayResult(boolean failed, StatefulFailureReport.FailurePhase failurePhase, String failureKey,
-                             String failureMessage, List<RecordedStep> recordedSteps, Throwable rootCause) {
+                             String failureMessage, List<RecordedStep> recordedSteps, Throwable rootCause,
+                             int lastCandidateIndex) {
             this.failed = failed;
             this.failurePhase = failurePhase;
             this.failureKey = failureKey;
             this.failureMessage = failureMessage;
             this.recordedSteps = recordedSteps;
             this.rootCause = rootCause;
+            this.lastCandidateIndex = lastCandidateIndex;
         }
 
         public static ReplayResult passed(List<RecordedStep> recordedSteps) {
-            return new ReplayResult(false, null, null, "", recordedSteps, null);
+            return new ReplayResult(false, null, null, "", recordedSteps, null, -1);
         }
 
         public static ReplayResult failed(StatefulFailureReport.FailurePhase failurePhase, String failureKey,
                                           String failureMessage, List<RecordedStep> recordedSteps, Throwable rootCause) {
-            return new ReplayResult(true, failurePhase, failureKey, failureMessage, recordedSteps, rootCause);
+            return new ReplayResult(true, failurePhase, failureKey, failureMessage, recordedSteps, rootCause, -1);
+        }
+
+        public static ReplayResult failed(StatefulFailureReport.FailurePhase failurePhase, String failureKey,
+                                          String failureMessage, List<RecordedStep> recordedSteps, Throwable rootCause,
+                                          int lastCandidateIndex) {
+            return new ReplayResult(true, failurePhase, failureKey, failureMessage, recordedSteps, rootCause, lastCandidateIndex);
+        }
+
+        public ReplayResult withLastCandidateIndex(int index) {
+            return new ReplayResult(failed, failurePhase, failureKey, failureMessage, recordedSteps, rootCause, index);
         }
 
         public boolean isFailed() {
@@ -71,6 +85,10 @@ public final class SequenceShrinker {
 
         public Throwable getRootCause() {
             return rootCause;
+        }
+
+        public int getLastCandidateIndex() {
+            return lastCandidateIndex;
         }
 
         /**
@@ -171,16 +189,13 @@ public final class SequenceShrinker {
             return new ShrinkResult<>(bestActions, bestFailure, evaluations);
         }
 
-        // 阶段 1：确认完整前缀本身可干净重放（并修剪任何实际提前失败的尾巴）
+        // 阶段 1：确认完整前缀本身可干净重放（按实际候选动作下标修剪尾巴，严禁用 recordedSteps.size() 避免 SKIPPED 误切失败步）
         if (evaluations < maxAttempts) {
             ReplayResult replayed = evaluator.evaluate(bestActions);
             evaluations++;
             if (replayed.matchesFailureClass(initialFailure)) {
                 bestFailure = replayed;
-                int actualFailCount = replayed.getRecordedSteps().size();
-                if (actualFailCount > 0 && actualFailCount < bestActions.size()) {
-                    bestActions = new ArrayList<>(bestActions.subList(0, actualFailCount));
-                }
+                bestActions = trimToActualSteps(bestActions, replayed);
             } else {
                 // 若非确定性无法在干净态重现，保留原始失败现场不强行裁剪
                 return new ShrinkResult<>(bestActions, bestFailure, evaluations);
@@ -277,8 +292,11 @@ public final class SequenceShrinker {
                 continue;
             }
             for (StatefulAction<S, M> simpler : simplerCandidates) {
-                if (simpler == null || evaluations >= maxAttempts) {
+                if (evaluations >= maxAttempts) {
                     break;
+                }
+                if (simpler == null) {
+                    continue;
                 }
                 List<StatefulAction<S, M>> mutated = new ArrayList<>(bestActions);
                 mutated.set(i, simpler);
@@ -296,9 +314,9 @@ public final class SequenceShrinker {
     }
 
     private static <S, M> List<StatefulAction<S, M>> trimToActualSteps(List<StatefulAction<S, M>> candidate, ReplayResult r) {
-        int recorded = r.getRecordedSteps().size();
-        if (recorded > 0 && recorded < candidate.size()) {
-            return new ArrayList<>(candidate.subList(0, recorded));
+        int lastIdx = r.getLastCandidateIndex();
+        if (lastIdx >= 0 && lastIdx + 1 < candidate.size()) {
+            return new ArrayList<>(candidate.subList(0, lastIdx + 1));
         }
         return candidate;
     }

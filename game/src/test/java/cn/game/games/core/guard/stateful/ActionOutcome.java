@@ -1,6 +1,7 @@
 package cn.game.games.core.guard.stateful;
 
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
@@ -21,7 +22,9 @@ public final class ActionOutcome {
         this.errorCode = errorCode;
         this.skipped = skipped;
         this.summary = summary != null ? summary : "";
-        this.response = response != null ? Collections.unmodifiableMap(response) : Collections.emptyMap();
+        this.response = response != null
+                ? Collections.unmodifiableMap(new LinkedHashMap<>(response))
+                : Collections.emptyMap();
         this.payload = payload;
     }
 

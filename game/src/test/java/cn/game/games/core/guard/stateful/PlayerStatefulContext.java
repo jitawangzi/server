@@ -8,7 +8,8 @@ import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
-import java.util.HashMap;
+import java.util.Date;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -22,6 +23,8 @@ import org.junit.jupiter.api.Assertions;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import cn.game.core.base.RunMode;
+import cn.game.core.base.ServerContext;
 import cn.game.core.guard.ArchitectureInvariantError;
 import cn.game.core.guard.ExemptionReason;
 import cn.game.core.guard.MailboxExecutionScope;
@@ -81,7 +84,7 @@ public final class PlayerStatefulContext implements AutoCloseable {
         }
 
         public Map<String, Object> getPayload() {
-            return payload;
+            return deepCopyUnmodifiableMap(payload);
         }
     }
 
@@ -558,7 +561,7 @@ public final class PlayerStatefulContext implements AutoCloseable {
                 });
                 if (!extraColdReloadModules.isEmpty()) {
                     extraModulesBytes = MailboxExecutionScope.callWithExemption(ExemptionReason.SAVE_SNAPSHOT,
-                            () -> CborSnappyUtil.compress(new HashMap<>(extraColdReloadModules)));
+                            () -> CborSnappyUtil.compress(new LinkedHashMap<>(extraColdReloadModules)));
                 }
             } catch (RuntimeException | Error e) {
                 throw e;
@@ -569,17 +572,17 @@ public final class PlayerStatefulContext implements AutoCloseable {
             PlayerData clonedData = copyPlayerDataFields(source, mainModulesBytes);
             Account savedAccount = oldPlayer.getAccount();
 
-            // 销毁旧实例定时器与管理器缓存，防止内存指针偷渡
-            oldPlayer.cancelAllTimer();
-            if (oldPlayer.getGameClient() != null) {
-                GameClientManager.getInstance().removeGameClient(
-                        oldPlayer.getGameClient(), cn.game.core.net.client.LogoutType.ServerClose);
-            }
+            // P2-02: 先确认 PlayerManager.deletePlayer 成功释放再销毁旧定时器与虚拟连接，避免 deletePlayer 返回 null 时残留半残实例
             Player deleted = PlayerManager.getInstance().deletePlayer(oldPlayer);
             if (deleted == null) {
                 throw new IllegalStateException(
                         "COLD_RELOAD_DELETE_PLAYER_FAILED: PlayerManager.deletePlayer 返回 null（可能仍处于 paymentFrozen 或未决保存锁定），playerId="
                                 + playerId);
+            }
+            oldPlayer.cancelAllTimer();
+            if (oldPlayer.getGameClient() != null) {
+                GameClientManager.getInstance().removeGameClient(
+                        oldPlayer.getGameClient(), cn.game.core.net.client.LogoutType.ServerClose);
             }
 
             // 严格经 Player(PlayerData) -> initPlayerModule() -> CborSnappyUtil.decompress 冷反序列化重建
@@ -618,14 +621,14 @@ public final class PlayerStatefulContext implements AutoCloseable {
                 }
             });
 
-            // 同步冷反序列化扩展夹具模块（纯测试夹具严禁吞异常）
+            // 同步冷反序列化扩展夹具模块（纯测试夹具严禁吞异常，保持 LinkedHashMap 注册顺序）
             if (extraModulesBytes != null) {
                 final byte[] bytesToRead = extraModulesBytes;
                 Map<String, BasePlayerModule> restoredExtras;
                 try {
                     restoredExtras = MailboxExecutionScope.callWithExemption(
                             ExemptionReason.INIT_AND_LOAD, () -> {
-                                HashMap<String, BasePlayerModule> decompressed = CborSnappyUtil.decompress(bytesToRead);
+                                Map<String, BasePlayerModule> decompressed = CborSnappyUtil.decompress(bytesToRead);
                                 if (decompressed != null) {
                                     for (BasePlayerModule m : decompressed.values()) {
                                         if (m != null) {
@@ -652,8 +655,9 @@ public final class PlayerStatefulContext implements AutoCloseable {
     }
 
     /**
-     * 模拟玩家断线并重新登录，依次触发 {@link PlayerHelper#refresh(Player)}（跨天/5点/周/月刷新）、
-     * {@code LoginStart} / {@code LoginFinish} / {@code LoginSuccess} 事件与全模块 {@link BasePlayerModule#onLogin()}。
+     * 模拟玩家断线并重新登录，严格对齐生产 {@link PlayerHelper#initAfterLogin(Player)} 顺序：
+     * {@code LoginStart} → {@code setLoginDate} → {@link PlayerHelper#refresh(Player)} → {@code LoginFinish} → {@code LoginSuccess} → {@code onLogin()}，
+     * 并在 {@code finally} 中确保复位 {@code islogining=false}。
      *
      * @return 重登刷新结果（报告本次重登是否实际触发了自然日或 05:00 业务日刷新）
      */
@@ -663,35 +667,38 @@ public final class PlayerStatefulContext implements AutoCloseable {
             int beforeDay = player.getData().getRefreshDay();
             int beforeFiveDay = player.getData().getRefreshFiveDay();
 
-            // 模拟断线标记
+            // 模拟断线标记（严格对齐线上 PlayerData.offlineTime 毫秒口径）
             player.setOnline(false);
-            player.getData().setOfflineTime((int) DateUtil.currentTimeSeconds());
+            player.getData().setOfflineTime(DateUtil.currentTimeMillis());
 
             // 模拟重连与登录刷新链路
             player.setOnline(true);
             player.setIslogining(true);
             player.setIslogouting(false);
-            PlayerWriteGuard.run(player, () -> {
-                player.getData().setLoginDate(DateUtil.getStringDate());
-                PlayerHelper.refresh(player);
-                fireEventPreservingErrors(player, EventTypeEnum.LoginStart);
-                fireEventPreservingErrors(player, EventTypeEnum.LoginFinish);
-                fireEventPreservingErrors(player, EventTypeEnum.LoginSuccess);
-                Collection<BasePlayerModule> allModules = player.getAllModule();
-                if (allModules != null) {
-                    for (BasePlayerModule module : allModules) {
-                        if (module != null) {
-                            invokeOnLogin(module, isStrictModule(module));
+            try {
+                PlayerWriteGuard.run(player, () -> {
+                    fireEventPreservingErrors(player, EventTypeEnum.LoginStart);
+                    player.getData().setLoginDate(DateUtil.getStringDate());
+                    PlayerHelper.refresh(player);
+                    fireEventPreservingErrors(player, EventTypeEnum.LoginFinish);
+                    fireEventPreservingErrors(player, EventTypeEnum.LoginSuccess);
+                    Collection<BasePlayerModule> allModules = player.getAllModule();
+                    if (allModules != null) {
+                        for (BasePlayerModule module : allModules) {
+                            if (module != null) {
+                                invokeOnLogin(module, isStrictModule(module));
+                            }
                         }
                     }
-                }
-                for (BasePlayerModule extra : extraColdReloadModules.values()) {
-                    if (extra != null) {
-                        extra.onLogin();
+                    for (BasePlayerModule extra : extraColdReloadModules.values()) {
+                        if (extra != null) {
+                            extra.onLogin();
+                        }
                     }
-                }
-            });
-            player.setIslogining(false);
+                });
+            } finally {
+                player.setIslogining(false);
+            }
 
             int afterDay = player.getData().getRefreshDay();
             int afterFiveDay = player.getData().getRefreshFiveDay();
@@ -778,8 +785,10 @@ public final class PlayerStatefulContext implements AutoCloseable {
     }
 
     private static Player createCleanSandboxPlayer(long effectiveId, int moduleId) {
-        if (cn.game.games.net.game.gm.GmSecurityPolicy.currentRunMode().isProduction()) {
-            throw new IllegalStateException("PRODUCTION_MODE_FORBIDDEN: 生产环境严禁创建沙盒测试角色");
+        RunMode runMode = ServerContext.getInstance().getRunMode();
+        if (runMode == RunMode.PRODUCTION || runMode == RunMode.PRESSURE) {
+            throw new IllegalStateException(
+                    "PRODUCTION_MODE_FORBIDDEN: " + runMode + " 模式下严禁创建沙盒测试角色");
         }
         try {
             return MailboxExecutionScope.callWithEntity(effectiveId, () -> {
@@ -789,7 +798,7 @@ public final class PlayerStatefulContext implements AutoCloseable {
                 data.setUid(effectiveId);
                 data.setAccountId("sandbox_" + effectiveId);
                 data.setName("StatefulSandbox_" + moduleId);
-                String serverId = cn.game.core.base.ServerContext.getInstance().getServerId();
+                String serverId = ServerContext.getInstance().getServerId();
                 data.setServerId(serverId != null ? serverId : "1");
                 data.setLevel(100);
                 data.setVipLevel(14);
@@ -817,21 +826,31 @@ public final class PlayerStatefulContext implements AutoCloseable {
                 player.setIslogouting(false);
                 VirtualGameClient vClient = new VirtualGameClient(effectiveId);
                 player.setGameClient(vClient);
-                GameClientManager.getInstance().addGameClientPlayer(vClient);
-                PlayerManager.getInstance().initAdd(player);
+                // P1-03: 一旦注册进全局管理器，后半段任意异常必须强制回滚释放 Player 与 VirtualGameClient，杜绝全局泄漏
+                try {
+                    GameClientManager.getInstance().addGameClientPlayer(vClient);
+                    PlayerManager.getInstance().initAdd(player);
 
-                ConditionSatisfier.satisfyAllFunctionsAndBaseLevel(player, 100, 14, 100);
-                MailboxExecutionScope.runWithExemption(ExemptionReason.INIT_AND_LOAD, () -> {
-                    Collection<BasePlayerModule> loadedModules = player.getAllModule();
-                    if (loadedModules != null) {
-                        for (BasePlayerModule m : loadedModules) {
-                            if (m != null) {
-                                invokeInitFromDbAfter(m, false);
+                    ConditionSatisfier.satisfyAllFunctionsAndBaseLevel(player, 100, 14, 100);
+                    MailboxExecutionScope.runWithExemption(ExemptionReason.INIT_AND_LOAD, () -> {
+                        Collection<BasePlayerModule> loadedModules = player.getAllModule();
+                        if (loadedModules != null) {
+                            for (BasePlayerModule m : loadedModules) {
+                                if (m != null) {
+                                    invokeInitFromDbAfter(m, false);
+                                }
                             }
                         }
+                    });
+                    return player;
+                } catch (Throwable t) {
+                    try {
+                        SandboxExecutionGuard.releaseSandboxPlayer(player);
+                    } catch (Throwable cleanupErr) {
+                        t.addSuppressed(cleanupErr);
                     }
-                });
-                return player;
+                    throw t;
+                }
             });
         } catch (RuntimeException | Error e) {
             throw e;
@@ -840,7 +859,7 @@ public final class PlayerStatefulContext implements AutoCloseable {
         }
     }
 
-    private static void fireEventPreservingErrors(Player player, EventTypeEnum eventType) {
+    private void fireEventPreservingErrors(Player player, EventTypeEnum eventType) {
         try {
             player.fireAndHandleEvent(eventType);
         } catch (Error e) {
@@ -850,9 +869,33 @@ public final class PlayerStatefulContext implements AutoCloseable {
             if (invariant != null) {
                 throw invariant;
             }
+            if (isThrownFromStrictModule(t)) {
+                throw new IllegalStateException(
+                        "被测目标模块在离线重登事件 " + eventType + " 监听处理中失败", t);
+            }
             log.warn("离线重登事件 {} 捕获非架构守卫异常（可能为外围离线依赖缺失，请留意目标模块是否受影响）: {}",
                     eventType, t.toString());
         }
+    }
+
+    private boolean isThrownFromStrictModule(Throwable t) {
+        if (t == null || strictModuleClasses.isEmpty()) {
+            return false;
+        }
+        Set<Throwable> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        Throwable cur = t;
+        while (cur != null && seen.add(cur)) {
+            for (StackTraceElement frame : cur.getStackTrace()) {
+                String clsName = frame.getClassName();
+                for (Class<? extends BasePlayerModule> strictCls : strictModuleClasses) {
+                    if (strictCls.getName().equals(clsName)) {
+                        return true;
+                    }
+                }
+            }
+            cur = cur.getCause();
+        }
+        return false;
     }
 
     private static void invokeInitFromDbAfter(BasePlayerModule module, boolean strict) {
@@ -894,54 +937,89 @@ public final class PlayerStatefulContext implements AutoCloseable {
     }
 
     private static Map<String, Object> deepCopyUnmodifiableMap(Map<String, Object> source) {
+        IdentityHashMap<Object, Object> visited = new IdentityHashMap<>();
         Map<String, Object> copy = new LinkedHashMap<>(source.size());
+        Map<String, Object> wrapped = Collections.unmodifiableMap(copy);
+        visited.put(source, wrapped);
         for (Map.Entry<String, Object> entry : source.entrySet()) {
-            copy.put(entry.getKey(), deepCopyValue(entry.getValue(), true));
+            copy.put(entry.getKey(), deepCopyValue(entry.getValue(), true, visited));
         }
-        return Collections.unmodifiableMap(copy);
+        return wrapped;
     }
 
     private static Map<String, Object> deepCopyMutableMap(Map<String, Object> source) {
+        IdentityHashMap<Object, Object> visited = new IdentityHashMap<>();
         Map<String, Object> copy = new LinkedHashMap<>(source.size());
+        visited.put(source, copy);
         for (Map.Entry<String, Object> entry : source.entrySet()) {
-            copy.put(entry.getKey(), deepCopyValue(entry.getValue(), false));
+            copy.put(entry.getKey(), deepCopyValue(entry.getValue(), false, visited));
         }
         return copy;
     }
 
-    @SuppressWarnings("unchecked")
-    private static Object deepCopyValue(Object value, boolean unmodifiable) {
+    private static Object deepCopyValue(Object value, boolean unmodifiable, IdentityHashMap<Object, Object> visited) {
         if (value == null) {
             return null;
         }
+        if (visited.containsKey(value)) {
+            return visited.get(value);
+        }
         if (value instanceof Map<?, ?> map) {
             Map<Object, Object> copy = new LinkedHashMap<>(map.size());
+            Object result = unmodifiable ? Collections.unmodifiableMap(copy) : copy;
+            visited.put(value, result);
             for (Map.Entry<?, ?> e : map.entrySet()) {
-                copy.put(deepCopyValue(e.getKey(), unmodifiable), deepCopyValue(e.getValue(), unmodifiable));
+                copy.put(deepCopyValue(e.getKey(), unmodifiable, visited),
+                        deepCopyValue(e.getValue(), unmodifiable, visited));
             }
-            return unmodifiable ? Collections.unmodifiableMap(copy) : copy;
+            return result;
         }
         if (value instanceof List<?> list) {
             List<Object> copy = new ArrayList<>(list.size());
+            Object result = unmodifiable ? Collections.unmodifiableList(copy) : copy;
+            visited.put(value, result);
             for (Object item : list) {
-                copy.add(deepCopyValue(item, unmodifiable));
+                copy.add(deepCopyValue(item, unmodifiable, visited));
             }
-            return unmodifiable ? Collections.unmodifiableList(copy) : copy;
+            return result;
         }
         if (value instanceof Set<?> set) {
             Set<Object> copy = new LinkedHashSet<>(set.size());
+            Object result = unmodifiable ? Collections.unmodifiableSet(copy) : copy;
+            visited.put(value, result);
             for (Object item : set) {
-                copy.add(deepCopyValue(item, unmodifiable));
+                copy.add(deepCopyValue(item, unmodifiable, visited));
             }
-            return unmodifiable ? Collections.unmodifiableSet(copy) : copy;
+            return result;
+        }
+        if (value instanceof Collection<?> col) {
+            List<Object> copy = new ArrayList<>(col.size());
+            Object result = unmodifiable ? Collections.unmodifiableList(copy) : copy;
+            visited.put(value, result);
+            for (Object item : col) {
+                copy.add(deepCopyValue(item, unmodifiable, visited));
+            }
+            return result;
+        }
+        if (value instanceof Date date) {
+            return new Date(date.getTime());
+        }
+        if (value instanceof StringBuilder sb) {
+            return new StringBuilder(sb);
+        }
+        if (value instanceof StringBuffer sb) {
+            return new StringBuffer(sb);
         }
         Class<?> cls = value.getClass();
         if (cls.isArray()) {
             int len = Array.getLength(value);
             Object arrCopy = Array.newInstance(cls.getComponentType(), len);
+            visited.put(value, arrCopy);
             for (int i = 0; i < len; i++) {
                 Object elem = Array.get(value, i);
-                Array.set(arrCopy, i, cls.getComponentType().isPrimitive() ? elem : deepCopyValue(elem, unmodifiable));
+                Array.set(arrCopy, i, cls.getComponentType().isPrimitive()
+                        ? elem
+                        : deepCopyValue(elem, unmodifiable, visited));
             }
             return arrCopy;
         }

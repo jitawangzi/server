@@ -72,6 +72,7 @@ public class BuggyStatefulGiftModule extends SampleStatefulGiftModule {
                 this.dailyBoughtCount = 0;
                 this.transientShadowBoughtCount = 0;
                 this.lastResetNaturalDay = today0;
+                this.lastResetDay5 = DateUtil.getDayCustom();
             }
         } else if (bugMode != BugMode.MISSING_LAZY_RESET_ON_WRITE) {
             resetIfBusinessDayChanged();
@@ -93,7 +94,7 @@ public class BuggyStatefulGiftModule extends SampleStatefulGiftModule {
         }
 
         PlayerHelper.delResources(targetPlayer, Asset.diamond.ID, totalCost, OpType.ShopTrade);
-        PlayerHelper.addResources(targetPlayer, Asset.gold.ID, unitGoldReward * count, OpType.ShopTrade);
+        PlayerHelper.addResources(targetPlayer, Asset.gold.ID, Math.multiplyExact(unitGoldReward, count), OpType.ShopTrade);
 
         if (bugMode == BugMode.UNPERSISTED_TRANSIENT_COUNT) {
             this.transientShadowBoughtCount += count;

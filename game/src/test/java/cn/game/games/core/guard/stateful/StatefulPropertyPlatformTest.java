@@ -225,6 +225,48 @@ public class StatefulPropertyPlatformTest {
                     "缺陷 [" + mode + "] 不应触发架构守卫误报: " + report.getFailureMessage());
             Assertions.assertTrue(report.getShrunkStepCount() >= 1 && report.getShrunkStepCount() <= 5,
                     "缺陷 [" + mode + "] 坍缩步数应 <= 5，实际: " + report.getShrunkStepCount());
+            assertBugModeExpectedSignature(mode, report);
+        }
+    }
+
+    private static void assertBugModeExpectedSignature(BuggyStatefulGiftModule.BugMode mode, StatefulFailureReport report) {
+        List<RecordedStep> steps = report.getMinimalSteps();
+        switch (mode) {
+            case UNPERSISTED_TRANSIENT_COUNT -> {
+                boolean hasColdReload = report.getFailurePhase() == StatefulFailureReport.FailurePhase.FINAL_COLD_RELOAD
+                        || steps.stream().anyMatch(s -> s.getActionKind() == ActionKind.EVIL_FLUSH_AND_COLD_RELOAD);
+                Assertions.assertTrue(hasColdReload,
+                        "UNPERSISTED_TRANSIENT_COUNT 必须由冷重载检出，实际: " + report.formatReport());
+            }
+            case DAY0_INSTEAD_OF_DAY5_CONFUSION -> Assertions.assertTrue(
+                    steps.stream().anyMatch(s -> s.getActionKind() == ActionKind.EVIL_ADVANCE_MIDNIGHT),
+                    "DAY0_INSTEAD_OF_DAY5_CONFUSION 最小反例必须包含跨 00:00 恶魔动作，实际: " + report.formatReport());
+            case MISSING_LAZY_RESET_ON_WRITE -> {
+                boolean crossedDay5ByClock = steps.stream().anyMatch(
+                        s -> s.getActionKind() == ActionKind.EVIL_ADVANCE_DAY5
+                                || s.getActionKind() == ActionKind.EVIL_ADVANCE_MIDNIGHT);
+                boolean hasBuy = steps.stream().anyMatch(s -> "BuyGift".equals(s.getActionName()));
+                Assertions.assertTrue(crossedDay5ByClock && hasBuy,
+                        "MISSING_LAZY_RESET_ON_WRITE 最小反例必须包含跨天时钟推进与直接调用 BuyGift，实际: " + report.formatReport());
+            }
+            case BOUNDARY_OFF_BY_ONE_LE -> {
+                Assertions.assertEquals(StatefulFailureReport.FailurePhase.OUTCOME_MISMATCH, report.getFailurePhase(),
+                        "BOUNDARY_OFF_BY_ONE_LE 应由 BuyGift 错误码失配检出");
+                Assertions.assertTrue(
+                        steps.stream().anyMatch(s -> s.getActionKind() == ActionKind.EVIL_ADVANCE_TIME_BOUNDARY),
+                        "BOUNDARY_OFF_BY_ONE_LE 最小反例必须包含精准时间边界恶魔动作，实际: " + report.formatReport());
+            }
+            case REPLAY_DOUBLE_CLAIM -> {
+                Assertions.assertEquals(StatefulFailureReport.FailurePhase.OUTCOME_MISMATCH, report.getFailurePhase(),
+                        "REPLAY_DOUBLE_CLAIM 应由重复领取错误码失配检出");
+                long claimOrReplay = steps.stream()
+                        .filter(s -> "ClaimWelcome".equals(s.getActionName())
+                                || s.getActionKind() == ActionKind.EVIL_REPLAY_LAST_PROTOCOL)
+                        .count();
+                Assertions.assertTrue(claimOrReplay >= 2,
+                        "REPLAY_DOUBLE_CLAIM 最小反例必须包含至少 2 次领取/重发步骤，实际: " + report.formatReport());
+            }
+            default -> { }
         }
     }
 
@@ -258,6 +300,9 @@ public class StatefulPropertyPlatformTest {
             PlayerStatefulContext.ReloginResult reloginAfterMidnight = ctx.simulateDisconnectAndRelogin();
             Assertions.assertTrue(reloginAfterMidnight.isNaturalDayRefreshed(), "跨 00:00 重登应触发自然日刷新");
             Assertions.assertFalse(reloginAfterMidnight.isBusinessDay5Refreshed(), "未跨 05:00 重登不得触发业务日刷新");
+            long recordedOfflineMillis = ctx.callInMailbox(p -> p.getData().getOfflineTime());
+            Assertions.assertEquals(ctx.currentVirtualTimeMillis(), recordedOfflineMillis,
+                    "P1-02: simulateDisconnectAndRelogin 必须以毫秒 epoch 写入 PlayerData.offlineTime（不得截断为秒）");
 
             // 3. 再跨 05:00（不发事件）-> 再次重登 -> 应触发 05:00 业务日刷新，不重复触发自然日刷新
             PlayerStatefulContext.ClockAdvanceResult day5Res = ctx.advanceAcrossDay5(false);
@@ -272,8 +317,12 @@ public class StatefulPropertyPlatformTest {
         Assertions.assertNull(PlayerManager.getInstance().getPlayer(testPid), "上下文关闭后沙盒玩家必须销毁");
     }
 
-    // ==================== TC-SPT-04: 真实宿主商店模块（0x15）极简影子模型长序列实战 ====================
+    // ==================== TC-SPT-04: 真实宿主商店模块（0x15）极简影子模型单品类长序列示范 ====================
 
+    /**
+     * 平台接入示范：以约 70 行极简影子模型对单一无前置条件、固定可计数发奖的真实商店限购商品发动长序列随机轰炸
+     * （全商店配表多态分支覆盖仍由 {@code ShopAcceptanceSuite} {@code MATRIX_SCAN} 承担）。
+     */
     @Test
     public void testRealHostShopModuleStatefulPropertyBombardment() {
         ShopStatefulPropertyRunner shopRunner = new ShopStatefulPropertyRunner();
@@ -288,7 +337,13 @@ public class StatefulPropertyPlatformTest {
         Assertions.assertTrue(report.getTrialsExecuted() >= 1);
         Assertions.assertTrue(report.getTotalStepsExecuted() >= 20);
         Assertions.assertTrue(report.getKindCount(ActionKind.BUSINESS) > 0);
+        Assertions.assertTrue(report.getKindCount(ActionKind.EVIL_ADVANCE_MIDNIGHT) > 0,
+                "TC-SPT-04 必须实际触发跨 00:00 自然日恶魔动作");
+        Assertions.assertTrue(report.getKindCount(ActionKind.EVIL_ADVANCE_DAY5) > 0,
+                "TC-SPT-04 必须实际触发跨 05:00 业务日恶魔动作");
         Assertions.assertTrue(report.getKindCount(ActionKind.EVIL_FLUSH_AND_COLD_RELOAD) > 0);
+        Assertions.assertTrue(report.getKindCount(ActionKind.EVIL_DISCONNECT_AND_RELOGIN) > 0,
+                "TC-SPT-04 必须实际触发模拟断线重登恶魔动作");
         Assertions.assertTrue(report.getKindCount(ActionKind.EVIL_REPLAY_LAST_PROTOCOL) > 0);
         Assertions.assertTrue(shopRunner.getInsufficientCurrencyHits() > 0,
                 "TC-SPT-04 必须实际触发真实商店货币不足（resource_not_enough）拦截校验");
@@ -634,6 +689,118 @@ public class StatefulPropertyPlatformTest {
         }
         Assertions.assertTrue(countA > 120 && countB > 120,
                 "权重 1e308 归一化后须均衡分布而非退化到末尾项: A=" + countA + ", B=" + countB);
+
+        // 10. Round2 P1-01: 回放存在 SKIPPED 动作时按 lastCandidateIndex 截断，严禁按 recordedSteps.size() 切掉失败步
+        List<StatefulAction<StringBuilder, SimpleCounterModel>> skipThenFail = List.of(
+                simpleAction("A0_SKIP", s -> { }),
+                simpleAction("A1_PREP", s -> s.append("P")),
+                simpleAction("A2_FAIL", s -> {
+                    if (s.indexOf("P") >= 0) {
+                        throw new IllegalStateException("skip_trim_bug");
+                    }
+                }));
+        SequenceShrinker.CandidateEvaluator<StringBuilder, SimpleCounterModel> skipAwareEval = candidate -> {
+            StringBuilder state = new StringBuilder();
+            List<RecordedStep> rec = new ArrayList<>();
+            for (int i = 0; i < candidate.size(); i++) {
+                StatefulAction<StringBuilder, SimpleCounterModel> act = candidate.get(i);
+                if ("A0_SKIP".equals(act.name())) {
+                    // 模拟回放期 SKIPPED（不加入 recordedSteps）
+                    continue;
+                }
+                try {
+                    act.applyToSut(state);
+                    rec.add(new RecordedStep(rec.size() + 1, act.name(), act.kind(), act.describe(), "ok", Map.of()));
+                } catch (Throwable t) {
+                    rec.add(new RecordedStep(rec.size() + 1, act.name(), act.kind(), act.describe(), "err", Map.of()));
+                    return SequenceShrinker.ReplayResult.failed(
+                            StatefulFailureReport.FailurePhase.SUT_EXECUTION, act.name(), t.getMessage(), rec, t, i);
+                }
+            }
+            return SequenceShrinker.ReplayResult.passed(rec);
+        };
+        SequenceShrinker.ReplayResult skipInitial = skipAwareEval.evaluate(skipThenFail);
+        Assertions.assertEquals(2, skipInitial.getRecordedSteps().size(), "SKIPPED 步不进 recordedSteps");
+        Assertions.assertEquals(2, skipInitial.getLastCandidateIndex(), "实际失败动作位于 candidate 下标 2");
+        SequenceShrinker.ShrinkResult<StringBuilder, SimpleCounterModel> skipShrunk =
+                SequenceShrinker.shrink(skipThenFail, skipInitial, 50, skipAwareEval);
+        Assertions.assertEquals(2, skipShrunk.getMinimalActions().size(), "应坍缩至 [A1_PREP, A2_FAIL]");
+        Assertions.assertEquals("A1_PREP", skipShrunk.getMinimalActions().get(0).name());
+        Assertions.assertEquals("A2_FAIL", skipShrunk.getMinimalActions().get(1).name());
+        Assertions.assertTrue(skipAwareEval.evaluate(skipShrunk.getMinimalActions()).isFailed(),
+                "坍缩产物重放必须依然复现失败（INV-02）");
+
+        // 11. Round2 P3-01: Phase 4 遇到 null 候选参数必须 continue 而非 break
+        StatefulAction<StringBuilder, SimpleCounterModel> nullThenValidShrink = new StatefulAction<>() {
+            @Override public String name() { return "NullCand"; }
+            @Override public ActionKind kind() { return ActionKind.BUSINESS; }
+            @Override public String describe() { return "NullCand(99)"; }
+            @Override public ActionOutcome applyToSut(StringBuilder sut) { return ActionOutcome.ok("99"); }
+            @Override public void applyToModelAndVerifyOutcome(SimpleCounterModel model, ActionOutcome sutOutcome) { }
+            @Override public List<StatefulAction<StringBuilder, SimpleCounterModel>> shrinkCandidates() {
+                List<StatefulAction<StringBuilder, SimpleCounterModel>> list = new ArrayList<>();
+                list.add(null);
+                list.add(simpleAction("NullCand", s -> { }));
+                return list;
+            }
+        };
+        SequenceShrinker.ReplayResult nullCandBase = SequenceShrinker.ReplayResult.failed(
+                StatefulFailureReport.FailurePhase.OUTCOME_MISMATCH, "NullCand", "fail",
+                List.of(new RecordedStep(1, "NullCand", ActionKind.BUSINESS, "NullCand(99)", "ok", Map.of())),
+                new AssertionError("fail"), 0);
+        SequenceShrinker.ShrinkResult<StringBuilder, SimpleCounterModel> nullCandShrunk = SequenceShrinker.shrink(
+                List.of(nullThenValidShrink), nullCandBase, 10, cand -> SequenceShrinker.ReplayResult.failed(
+                        StatefulFailureReport.FailurePhase.OUTCOME_MISMATCH, "NullCand", "fail",
+                        List.of(new RecordedStep(1, "NullCand", ActionKind.BUSINESS, cand.get(0).describe(), "ok", Map.of())),
+                        new AssertionError("fail"), 0));
+        Assertions.assertEquals("NullCand", nullCandShrunk.getMinimalActions().get(0).describe(),
+                "Phase 4 遇到 null 候选必须继续尝试后续非空简化动作");
+
+        // 12. Round2 P2-01: 动作工厂 generate() 抛错归因 FACTORY_GENERATE:<name> 且不执行无效坍缩
+        StatefulActionFactory.ActionRegistry<AutoCloseable, SimpleCounterModel> badFactoryReg =
+                new StatefulActionFactory.ActionRegistry<>();
+        badFactoryReg.registerBusiness("BrokenFactory", 1.0, (rng, m) -> {
+            throw new IllegalArgumentException("bad factory param");
+        });
+        StatefulPropertyEngine<AutoCloseable, SimpleCounterModel> badFactoryEngine = new StatefulPropertyEngine<>(
+                StatefulRunConfig.builder().tries(1).stepRange(1, 3).honorSystemPropertyOverrides(false).build(),
+                new StatefulPropertyEngine.TrialHarness<>() {
+                    @Override public AutoCloseable createSut(long s, StatefulRunConfig c) { return () -> { }; }
+                    @Override public SimpleCounterModel createInitialModel(AutoCloseable sut) { return new SimpleCounterModel(0); }
+                    @Override public Map<String, Object> extractSutState(AutoCloseable sut) { return Map.of("v", 0); }
+                },
+                badFactoryReg, List.of());
+        StatefulPropertyAssertionError factoryErr =
+                Assertions.assertThrows(StatefulPropertyAssertionError.class, badFactoryEngine::run);
+        Assertions.assertEquals("FACTORY_GENERATE:BrokenFactory", factoryErr.getReport().getFailureKey());
+        Assertions.assertEquals(0, factoryErr.getReport().getShrinkEvaluations());
+
+        // 13. Round2 P2-05: 直接构造 PlayerStatefulContext 同样拦截 RunMode.PRESSURE
+        System.setProperty(ServerContext.SERVER_RUN_MODE, RunMode.PRESSURE.name());
+        ServerContext.getInstance().setRunMode();
+        IllegalStateException pressureCtxEx = Assertions.assertThrows(IllegalStateException.class,
+                () -> new PlayerStatefulContext(900_000_000_684L, 0, 404L, StatefulRunConfig.DEFAULT_BASE_CLOCK_EPOCH_MILLIS));
+        Assertions.assertTrue(pressureCtxEx.getMessage().contains("PRODUCTION_MODE_FORBIDDEN"));
+        System.setProperty(ServerContext.SERVER_RUN_MODE, RunMode.TEST.name());
+        ServerContext.getInstance().setRunMode();
+
+        // 14. Round2 P2-06 & P3-02: 循环引用深拷贝不栈溢出、读侧数组克隆防篡改、ActionOutcome.response 防御性拷贝
+        Map<String, Object> cyclic = new LinkedHashMap<>();
+        cyclic.put("arr", new int[] { 7, 8 });
+        cyclic.put("self", cyclic);
+        PlayerStatefulContext.LastProtocolCall cyclicCall = new PlayerStatefulContext.LastProtocolCall(2002, cyclic);
+        int[] readArr = (int[]) cyclicCall.getPayload().get("arr");
+        readArr[0] = -1;
+        Assertions.assertEquals(7, ((int[]) cyclicCall.getPayload().get("arr"))[0],
+                "修改 LastProtocolCall.getPayload() 返回的数组不得污染内部快照");
+
+        Map<String, Object> mutableResp = new LinkedHashMap<>();
+        mutableResp.put("errorCode", 0);
+        mutableResp.put("tag", "orig");
+        ActionOutcome protoOut = ActionOutcome.fromProtocolResponse(mutableResp);
+        mutableResp.put("tag", "tampered");
+        Assertions.assertEquals("orig", protoOut.getResponse().get("tag"),
+                "ActionOutcome.response 必须做防御性拷贝防外部篡改");
     }
 
     private static final class SimpleCounterModel implements ShadowModel {

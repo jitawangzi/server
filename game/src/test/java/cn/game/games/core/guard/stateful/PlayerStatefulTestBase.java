@@ -207,9 +207,11 @@ public abstract class PlayerStatefulTestBase<M extends ShadowModel> {
                                                     StatefulAction<PlayerStatefulContext, M> action,
                                                     ActionOutcome outcome) {
                         long currentSeq = sut.getProtocolInvokeSeq();
+                        long protoDelta = currentSeq - lastSeenProtoSeq[0];
                         if (action.kind() == ActionKind.BUSINESS && !outcome.isSkipped()) {
+                            // 仅在单步精确发起 1 次协议调用时绑定单包快照；复合多协议或非协议动作置 null，由重放直接回放整个业务动作避免丢包脱节
                             PlayerStatefulContext.LastProtocolCall boundProto =
-                                    currentSeq > lastSeenProtoSeq[0] ? sut.getLastProtocolCall() : null;
+                                    protoDelta == 1L ? sut.getLastProtocolCall() : null;
                             lastBusinessActionRef.set(new LastBusinessRecord<>(action, boundProto));
                         }
                         lastSeenProtoSeq[0] = currentSeq;

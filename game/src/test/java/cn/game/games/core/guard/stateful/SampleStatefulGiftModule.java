@@ -99,7 +99,7 @@ public class SampleStatefulGiftModule extends BasePlayerModule {
         }
 
         PlayerHelper.delResources(targetPlayer, Asset.diamond.ID, totalCost, OpType.ShopTrade);
-        PlayerHelper.addResources(targetPlayer, Asset.gold.ID, unitGoldReward * count, OpType.ShopTrade);
+        PlayerHelper.addResources(targetPlayer, Asset.gold.ID, Math.multiplyExact(unitGoldReward, count), OpType.ShopTrade);
 
         this.dailyBoughtCount = this.dailyBoughtCount + count;
         this.totalBoughtCount = this.totalBoughtCount + count;

@@ -128,20 +128,31 @@ public final class StatefulPropertyEngine<S extends AutoCloseable, M extends Sha
                     : masterRng.nextLong();
             TrialExecutionResult<S, M> trialResult = runSingleTrial(trialSeed, kindCounts, nameCounts);
             if (trialResult.failure != null) {
-                SequenceShrinker.ShrinkResult<S, M> shrunk = SequenceShrinker.shrink(
-                        trialResult.executedActions,
-                        trialResult.failure,
-                        config.getMaxShrinkAttempts(),
-                        candidate -> replayCandidate(trialSeed, candidate, trialResult.failedOnFinalColdReload));
+                SequenceShrinker.ReplayResult confirmed;
+                int shrunkSteps;
+                int shrinkEvaluations;
+                if (trialResult.skipShrink) {
+                    confirmed = trialResult.failure;
+                    shrunkSteps = trialResult.executedActions.size();
+                    shrinkEvaluations = 0;
+                } else {
+                    SequenceShrinker.ShrinkResult<S, M> shrunk = SequenceShrinker.shrink(
+                            trialResult.executedActions,
+                            trialResult.failure,
+                            config.getMaxShrinkAttempts(),
+                            candidate -> replayCandidate(trialSeed, candidate, trialResult.failedOnFinalColdReload));
+                    confirmed = shrunk.getConfirmedFailure();
+                    shrunkSteps = shrunk.getMinimalActions().size();
+                    shrinkEvaluations = shrunk.getEvaluations();
+                }
 
-                SequenceShrinker.ReplayResult confirmed = shrunk.getConfirmedFailure();
                 StatefulFailureReport report = new StatefulFailureReport(
                         config.getMasterSeed(),
                         trialSeed,
                         trialIdx,
                         trialResult.executedActions.size(),
-                        shrunk.getMinimalActions().size(),
-                        shrunk.getEvaluations(),
+                        shrunkSteps,
+                        shrinkEvaluations,
                         confirmed.getFailurePhase(),
                         confirmed.getFailureKey(),
                         confirmed.getFailureMessage(),
@@ -195,27 +206,36 @@ public final class StatefulPropertyEngine<S extends AutoCloseable, M extends Sha
                 kindCounts.merge(chosen.kind(), 1, Integer::sum);
                 nameCounts.merge(chosen.name(), 1, Integer::sum);
                 if (stepOutcome.failure != null) {
-                    return new TrialExecutionResult<>(executedActions, effectiveSteps, stepOutcome.failure, false);
+                    return new TrialExecutionResult<>(executedActions, effectiveSteps,
+                            stepOutcome.failure.withLastCandidateIndex(executedActions.size() - 1), false, false);
                 }
             }
 
             if (config.isVerifyFinalColdReload() && effectiveSteps > 0) {
                 SequenceShrinker.ReplayResult finalFailure = runFinalColdReloadCheck(sut, model, recordedSteps);
                 if (finalFailure != null) {
-                    return new TrialExecutionResult<>(executedActions, effectiveSteps, finalFailure, true);
+                    return new TrialExecutionResult<>(executedActions, effectiveSteps,
+                            finalFailure.withLastCandidateIndex(executedActions.size() - 1), true, false);
                 }
             }
-            return new TrialExecutionResult<>(executedActions, effectiveSteps, null, false);
+            return new TrialExecutionResult<>(executedActions, effectiveSteps, null, false, false);
+        } catch (FactoryGenerationException fge) {
+            SequenceShrinker.ReplayResult failure = classifyThrowable(
+                    StatefulFailureReport.FailurePhase.SUT_EXECUTION,
+                    "FACTORY_GENERATE:" + fge.factoryName,
+                    fge.getCause(),
+                    recordedSteps);
+            return new TrialExecutionResult<>(executedActions, effectiveSteps, failure, false, true);
         } catch (StepVerificationException sve) {
             SequenceShrinker.ReplayResult failure = SequenceShrinker.ReplayResult.failed(
                     sve.phase, sve.key, sve.getMessage(), new ArrayList<>(recordedSteps), sve.getCause());
-            return new TrialExecutionResult<>(executedActions, effectiveSteps, failure, false);
+            return new TrialExecutionResult<>(executedActions, effectiveSteps, failure, false, false);
         } catch (VirtualMachineError vme) {
             throw vme;
         } catch (Throwable t) {
             SequenceShrinker.ReplayResult failure = classifyThrowable(
                     StatefulFailureReport.FailurePhase.SUT_EXECUTION, "TRIAL_BOOTSTRAP", t, recordedSteps);
-            return new TrialExecutionResult<>(executedActions, effectiveSteps, failure, false);
+            return new TrialExecutionResult<>(executedActions, effectiveSteps, failure, false, false);
         }
     }
 
@@ -223,23 +243,29 @@ public final class StatefulPropertyEngine<S extends AutoCloseable, M extends Sha
                                                           List<StatefulAction<S, M>> actions,
                                                           boolean includeFinalColdReload) {
         List<RecordedStep> recordedSteps = new ArrayList<>(actions.size());
+        int effectiveSteps = 0;
         try (S sut = harness.createSut(trialSeed, config)) {
             M model = harness.createInitialModel(sut);
-            for (StatefulAction<S, M> action : actions) {
+            for (int idx = 0; idx < actions.size(); idx++) {
+                StatefulAction<S, M> action = actions.get(idx);
                 if (!action.canApply(model)) {
                     // 候选序列依赖已被删除的前置状态，不满足前置条件则判定为未复现
                     return SequenceShrinker.ReplayResult.passed(recordedSteps);
                 }
                 StepExecutionOutcome stepOutcome = executeAndVerifyOneStep(
                         sut, model, action, recordedSteps.size() + 1, recordedSteps);
+                if (stepOutcome.skipped) {
+                    continue;
+                }
+                effectiveSteps++;
                 if (stepOutcome.failure != null) {
-                    return stepOutcome.failure;
+                    return stepOutcome.failure.withLastCandidateIndex(idx);
                 }
             }
-            if (includeFinalColdReload && !actions.isEmpty()) {
+            if (includeFinalColdReload && effectiveSteps > 0) {
                 SequenceShrinker.ReplayResult finalFailure = runFinalColdReloadCheck(sut, model, recordedSteps);
                 if (finalFailure != null) {
-                    return finalFailure;
+                    return finalFailure.withLastCandidateIndex(actions.size() - 1);
                 }
             }
             return SequenceShrinker.ReplayResult.passed(recordedSteps);
@@ -258,19 +284,30 @@ public final class StatefulPropertyEngine<S extends AutoCloseable, M extends Sha
         for (int attempt = 0; attempt < MAX_GENERATION_ATTEMPTS_PER_STEP; attempt++) {
             StatefulActionFactory.WeightedEntry<S, M> picked = rng.weightedPick(
                     entries, StatefulActionFactory.WeightedEntry::getWeight);
-            StatefulAction<S, M> action = picked.getFactory().generate(rng, model);
+            StatefulAction<S, M> action = generateSafely(picked, rng, model);
             if (action != null && action.canApply(model)) {
                 return action;
             }
         }
         // 回退确定性遍历所有入口避免偶发前置条件未命中
         for (StatefulActionFactory.WeightedEntry<S, M> entry : entries) {
-            StatefulAction<S, M> action = entry.getFactory().generate(rng, model);
+            StatefulAction<S, M> action = generateSafely(entry, rng, model);
             if (action != null && action.canApply(model)) {
                 return action;
             }
         }
         return null;
+    }
+
+    private StatefulAction<S, M> generateSafely(StatefulActionFactory.WeightedEntry<S, M> entry,
+                                                DeterministicRng rng, M model) {
+        try {
+            return entry.getFactory().generate(rng, model);
+        } catch (VirtualMachineError vme) {
+            throw vme;
+        } catch (Throwable t) {
+            throw new FactoryGenerationException(entry.getName(), t);
+        }
     }
 
     private StepExecutionOutcome executeAndVerifyOneStep(S sut, M model,
@@ -473,15 +510,28 @@ public final class StatefulPropertyEngine<S extends AutoCloseable, M extends Sha
         final int effectiveSteps;
         final SequenceShrinker.ReplayResult failure;
         final boolean failedOnFinalColdReload;
+        final boolean skipShrink;
 
         TrialExecutionResult(List<StatefulAction<S, M>> executedActions,
                              int effectiveSteps,
                              SequenceShrinker.ReplayResult failure,
-                             boolean failedOnFinalColdReload) {
+                             boolean failedOnFinalColdReload,
+                             boolean skipShrink) {
             this.executedActions = executedActions;
             this.effectiveSteps = effectiveSteps;
             this.failure = failure;
             this.failedOnFinalColdReload = failedOnFinalColdReload;
+            this.skipShrink = skipShrink;
+        }
+    }
+
+    private static final class FactoryGenerationException extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+        final String factoryName;
+
+        FactoryGenerationException(String factoryName, Throwable cause) {
+            super(cause);
+            this.factoryName = factoryName;
         }
     }
 
