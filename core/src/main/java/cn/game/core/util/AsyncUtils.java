@@ -117,7 +117,7 @@ public class AsyncUtils {
 				logger.error("异步 awaitWithException 透传架构不变量违背 code={}", invariant.getInvariantCode(), e);
 				throw invariant;
 			}
-			logger.warn("异步 awaitWithException 执行失败，原样抛出", e);
+			// 非不变量业务异常按改造前契约原样透传，交由外层 await() 或调用方统一记录，避免生产态双份全堆栈日志放大
 			throw e;
 		} catch (RuntimeException e) {
 			ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(e);
@@ -125,7 +125,6 @@ public class AsyncUtils {
 				logger.error("异步 awaitWithException 运行时异常透传架构不变量违背 code={}", invariant.getInvariantCode(), e);
 				throw invariant;
 			}
-			logger.warn("异步 awaitWithException 抛出运行时异常，原样抛出", e);
 			throw e;
 		}
 	}
@@ -208,7 +207,7 @@ public class AsyncUtils {
 				logger.error("异步 join 透传架构不变量违背 code={}", invariant.getInvariantCode(), t);
 				throw invariant;
 			}
-			logger.warn("异步 join 失败，原样抛出", t);
+			// 非不变量异常按改造前契约原样抛出，避免与调用方重复打栈
 			throw t;
 		}
 	}

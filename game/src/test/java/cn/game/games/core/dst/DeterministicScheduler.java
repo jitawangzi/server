@@ -295,6 +295,40 @@ public final class DeterministicScheduler implements AsyncSimulationHook {
 	}
 
 	/**
+	 * 查看队首最多 {@code limit} 条未取消事件标签，辅助虚拟死锁与步数/时间超限诊断。
+	 *
+	 * @param limit 最多采样条数
+	 * @return 队首待执行事件摘要
+	 */
+	private String sampleHeadEvents(int limit) {
+		discardCancelledHead();
+		if (queue.isEmpty() || limit <= 0) {
+			return "[]";
+		}
+		java.util.List<ScheduledEvent> copy = new java.util.ArrayList<>();
+		for (ScheduledEvent ev : queue) {
+			if (!ev.cancelled.get()) {
+				copy.add(ev);
+			}
+		}
+		java.util.Collections.sort(copy);
+		StringBuilder sb = new StringBuilder("[");
+		int count = Math.min(limit, copy.size());
+		for (int i = 0; i < count; i++) {
+			if (i > 0) {
+				sb.append(", ");
+			}
+			ScheduledEvent ev = copy.get(i);
+			sb.append(ev.label).append('@').append(ev.executeAtMs);
+		}
+		if (copy.size() > count) {
+			sb.append(", ...+").append(copy.size() - count);
+		}
+		sb.append(']');
+		return sb.toString();
+	}
+
+	/**
 	 * 执行单个最早到期的离散事件，并同步推进虚拟时钟与安全边界检查。
 	 *
 	 * @return {@code true} 表示成功执行一个事件，{@code false} 表示事件队列已空
@@ -311,7 +345,7 @@ public final class DeterministicScheduler implements AsyncSimulationHook {
 					seed,
 					clock.nowMillis(),
 					stepsExecuted,
-					"nextEvent=" + head.label + ", maxSteps=" + maxSteps);
+					"nextEvents=" + sampleHeadEvents(5) + ", maxSteps=" + maxSteps);
 		}
 		ScheduledEvent next = queue.poll();
 		advanceClockWithLimit(next.executeAtMs, next.label);
@@ -410,7 +444,16 @@ public final class DeterministicScheduler implements AsyncSimulationHook {
 		while (!future.isComplete()) {
 			long nextAt = peekNextEventTimeMs();
 			if (nextAt < 0L || nextAt > deadline) {
-				if (deadline > clock.nowMillis() && deadline < Long.MAX_VALUE) {
+				if (deadline == Long.MAX_VALUE) {
+					// 饱和至 Long.MAX_VALUE 表示实质无界等待，事件队列耗尽且 Future 未完成时判定为虚拟死锁而非伪超时
+					throw new DeterministicDeadlockException(
+							"VIRTUAL_DEADLOCK",
+							seed,
+							clock.nowMillis(),
+							stepsExecuted,
+							"awaitWithException(saturated deadline) with no pending events, head=" + sampleHeadEvents(5));
+				}
+				if (deadline > clock.nowMillis()) {
 					advanceClockWithLimit(deadline, "awaitTimeout");
 				}
 				trace.record("SCHEDULER", "AWAIT_TIMEOUT", "timeoutMs=" + timeoutMs);
@@ -488,14 +531,29 @@ public final class DeterministicScheduler implements AsyncSimulationHook {
 		if (targetMs <= current) {
 			return;
 		}
-		long elapsed = targetMs - startVirtualMillis;
+		long elapsed;
+		try {
+			elapsed = Math.subtractExact(targetMs, startVirtualMillis);
+		} catch (ArithmeticException overflow) {
+			log.warn("DST 虚拟时间跨度计算溢出 targetMs={} startVirtualMillis={}", targetMs, startVirtualMillis, overflow);
+			throw new DeterministicDeadlockException(
+					"MAX_VIRTUAL_TIME_EXCEEDED",
+					seed,
+					current,
+					stepsExecuted,
+					"targetMs=" + targetMs + ", startMs=" + startVirtualMillis
+							+ ", maxVirtualMillis=" + maxVirtualMillis + ", label=" + label
+							+ ", nextEvents=" + sampleHeadEvents(5));
+		}
 		if (elapsed > maxVirtualMillis) {
 			throw new DeterministicDeadlockException(
 					"MAX_VIRTUAL_TIME_EXCEEDED",
 					seed,
 					current,
 					stepsExecuted,
-					"targetMs=" + targetMs + ", elapsedMs=" + elapsed + ", maxVirtualMillis=" + maxVirtualMillis + ", label=" + label);
+					"targetMs=" + targetMs + ", elapsedMs=" + elapsed
+							+ ", maxVirtualMillis=" + maxVirtualMillis + ", label=" + label
+							+ ", nextEvents=" + sampleHeadEvents(5));
 		}
 		clock.advanceTo(targetMs);
 	}

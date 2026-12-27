@@ -485,6 +485,7 @@ public final class PlayerSaveCoordinator {
             lane.active = null;
             stranded.addAll(lane.queue);
             lane.queue.clear();
+            refreshRisk(id, lane);
             return lane;
         });
         if (!matched.get()) {
@@ -495,6 +496,18 @@ public final class PlayerSaveCoordinator {
         for (Job queued : stranded) {
             queued.cancelTimer.run();
             queued.waiter.tryFail(invariant);
+        }
+    }
+    /** 仅限非生产同包 DST 仿真桥接在多节点断电冷启时精准清退崩溃节点归属玩家的易失通道（零反射）。 */
+    void evictLanesForTest(java.util.Collection<Long> playerIds) {
+        DstNonProdGuard.requireNonProduction("PlayerSaveCoordinator#evictLanesForTest");
+        if (playerIds == null || playerIds.isEmpty()) {
+            return;
+        }
+        for (Long pid : playerIds) {
+            if (pid != null) {
+                lanes.remove(pid);
+            }
         }
     }
     /** @param id 玩家 @param job 本次请求 @param result 实际终态，先预留并启动后继再通知等待者 */

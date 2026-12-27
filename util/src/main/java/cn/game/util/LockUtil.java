@@ -99,7 +99,8 @@ public class LockUtil {
 		}
 		RLock lock = initLock(locks);
 		try {
-			boolean tryLock = lock.tryLock(waitTime, leaseTime, TimeUnit.SECONDS);
+			TimeUnit effectiveUnit = unit != null ? unit : TimeUnit.SECONDS;
+			boolean tryLock = lock.tryLock(waitTime, leaseTime, effectiveUnit);
 			if (tryLock) {
 				return lock;
 			}

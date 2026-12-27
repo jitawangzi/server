@@ -3,6 +3,7 @@ package cn.game.games.net.game.helper;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -14,6 +15,11 @@ import org.slf4j.LoggerFactory;
 
 import cn.game.games.cache.entity.PlayerData;
 import cn.game.games.core.dst.concurrency.ConcurrencyModelCheckHarness;
+import cn.game.games.core.guard.mutation.InJvmMutationEngine;
+import cn.game.games.core.guard.mutation.MutationGateConfig;
+import cn.game.games.core.guard.mutation.MutationGateReport;
+import cn.game.games.core.guard.mutation.MutationOperator;
+import cn.game.games.core.guard.mutation.VerificationProbe;
 import io.vertx.core.Future;
 import io.vertx.core.Promise;
 
@@ -307,8 +313,8 @@ public final class PlayerSaveCoordinatorConcurrencySpec {
 			return interleavingReport;
 		}
 
-		// 第二轨：真实 4 线程同步屏障并发验证生产 PlayerSaveCoordinator（阻塞等待 UNKNOWN 终态确立，零跳过窗口）
-		return ConcurrencyModelCheckHarness.runRealMultithreadBarrierCheck(
+		// 第二轨：真实 4 平台线程同步屏障并发验证生产 PlayerSaveCoordinator（阻塞等待 UNKNOWN 终态确立，零跳过窗口）
+		ConcurrencyModelCheckHarness.CheckReport mtReport = ConcurrencyModelCheckHarness.runRealMultithreadBarrierCheck(
 				"PlayerSaveCoordinator(Production-RealMT)",
 				200,
 				4,
@@ -451,6 +457,184 @@ public final class PlayerSaveCoordinatorConcurrencySpec {
 						return null;
 					});
 				});
+		if (!mtReport.passed()) {
+			return mtReport;
+		}
+
+		// 第三轨：JDK 25 虚拟线程屏障 + Wing-Gong 线性一致性历史检验（120 轮）
+		return verifyVirtualThreadLinearizability(120);
+	}
+
+	/** 顺序线性一致性参考状态 */
+	private record SaveSeqState(boolean registered, boolean dirty, boolean unknown) {
+	}
+
+	private static String awaitSubmitFailureCode(PlayerSaveCoordinator.Submission sub, long pid) throws Exception {
+		try {
+			sub.result().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
+			return "COMMITTED";
+		} catch (java.util.concurrent.ExecutionException ex) {
+			log.warn("虚拟线程线性一致性 submit(UNKNOWN) 按预期失败返回 pid={}", pid, ex);
+			Throwable cause = ex.getCause();
+			return cause instanceof PlayerSaveCoordinator.SaveFailure sf ? sf.code : cause.getClass().getSimpleName();
+		}
+	}
+
+	/**
+	 * 在 JDK 25 虚拟线程上并发执行生产 {@link PlayerSaveCoordinator} 关键状态转移并运行 Wing-Gong 线性一致性历史检验。
+	 *
+	 * @param rounds 并发轮次数
+	 * @return 线性一致性校验报告
+	 */
+	public static ConcurrencyModelCheckHarness.CheckReport verifyVirtualThreadLinearizability(int rounds) {
+		return ConcurrencyModelCheckHarness.runVirtualThreadBarrierCheck(
+				"PlayerSaveCoordinator(Production-VirtualThread-Linearizability)",
+				rounds,
+				round -> {
+					long pid = 70_000L + round;
+					Object owner = new Object();
+					PlayerSaveCoordinator coord = new PlayerSaveCoordinator(
+							16,
+							30_000L,
+							(data, insert) -> Future.succeededFuture(new PlayerSaveCoordinator.WriteResult(
+									PlayerSaveCoordinator.Outcome.UNKNOWN, new RuntimeException("vt-unknown"))),
+							(action, delayMillis) -> () -> {
+							},
+							() -> 10_000L,
+							PlayerSaveCoordinator.RiskPolicy.defaults(),
+							sample -> {
+							},
+							Runnable::run);
+					coord.register(pid, owner, () -> {
+					});
+					ConcurrencyModelCheckHarness.LinearizabilityHistory history =
+							new ConcurrencyModelCheckHarness.LinearizabilityHistory();
+					List<Callable<String>> workers = new ArrayList<>();
+
+					for (int m = 0; m < 2; m++) {
+						workers.add(() -> {
+							long inv = history.markInvoke();
+							String res;
+							try (PlayerSaveCoordinator.Mutation ignored = coord.beginMutation(pid, owner)) {
+								res = "OK";
+							} catch (PlayerSaveCoordinator.SaveFailure sf) {
+								log.warn("虚拟线程线性一致性 beginMutation 命中保护 pid={} code={}", pid, sf.code, sf);
+								res = sf.code;
+							}
+							history.recordReturn("BEGIN_MUTATION", inv, res);
+							return null;
+						});
+					}
+					workers.add(() -> {
+						long inv = history.markInvoke();
+						boolean released = coord.release(pid, owner, () -> true);
+						history.recordReturn("RELEASE", inv, released ? "RELEASED" : "KEPT");
+						return null;
+					});
+					workers.add(() -> {
+						PlayerData pd = new PlayerData();
+						pd.setPlayerId(pid);
+						pd.setName("UNKNOWN");
+						long inv1 = history.markInvoke();
+						PlayerSaveCoordinator.Submission sub1 = coord.submit(owner, pd, false);
+						String res1 = awaitSubmitFailureCode(sub1, pid);
+						history.recordReturn("SUBMIT_UNKNOWN", inv1, res1);
+
+						// 确立 UNKNOWN 后再次提交，验证严格线性返回 UNKNOWN_BLOCKED
+						PlayerData pd2 = new PlayerData();
+						pd2.setPlayerId(pid);
+						pd2.setName("UNKNOWN");
+						long inv2 = history.markInvoke();
+						PlayerSaveCoordinator.Submission sub2 = coord.submit(owner, pd2, false);
+						String res2 = awaitSubmitFailureCode(sub2, pid);
+						history.recordReturn("SUBMIT_UNKNOWN", inv2, res2);
+						return null;
+					});
+
+					return new ConcurrencyModelCheckHarness.ConcurrentRound(workers, () -> ConcurrencyModelCheckHarness.verifyLinearizability(
+							history.snapshot(),
+							new SaveSeqState(true, false, false),
+							(state, ev) -> switch (ev.opName()) {
+								case "BEGIN_MUTATION" -> {
+									if (!state.registered()) {
+										yield "PLAYER_NOT_REGISTERED".equals(ev.result()) ? state : null;
+									}
+									if (state.unknown()) {
+										yield "WRITE_PROTECTED".equals(ev.result()) ? state : null;
+									}
+									yield "OK".equals(ev.result()) ? new SaveSeqState(true, true, false) : null;
+								}
+								case "RELEASE" -> {
+									boolean canRelease = state.registered() && !state.dirty() && !state.unknown();
+									if (canRelease) {
+										yield "RELEASED".equals(ev.result()) ? new SaveSeqState(false, false, false) : null;
+									}
+									yield "KEPT".equals(ev.result()) ? state : null;
+								}
+								case "SUBMIT_UNKNOWN" -> {
+									if (state.unknown()) {
+										yield "UNKNOWN_BLOCKED".equals(ev.result()) ? state : null;
+									}
+									yield "UNKNOWN".equals(ev.result()) ? new SaveSeqState(true, true, true) : null;
+								}
+								default -> null;
+							},
+							ConcurrencyModelCheckHarness.DEFAULT_MAX_LINEARIZATION_NODES));
+				});
+	}
+
+	/**
+	 * 复用第二阶段 JDK 25 {@link InJvmMutationEngine} 对真实生产类 {@link PlayerSaveCoordinator} 实施内存字节码热变异负例校准，
+	 * 证明并发线性一致性与状态机探针能够真实杀死生产代码变异体，彻底消除纯玩具类“测试剧场”。
+	 *
+	 * @return 生产字节码变异校准报告（{@code passed == true} 表示至少杀死 1 个真实生产变异体且原版字节码 100% 恢复）
+	 */
+	public static ConcurrencyModelCheckHarness.CheckReport verifyProductionBytecodeMutationCalibration() {
+		log.info("开始执行 PlayerSaveCoordinator 生产类真实字节码热变异负例校准...");
+		VerificationProbe probe = new VerificationProbe() {
+			@Override
+			public String getProbeName() {
+				return "PlayerSaveCoordinator-ProductionMutationProbe";
+			}
+
+			@Override
+			public ProbeExecutionResult execute() {
+				ConcurrencyModelCheckHarness.CheckReport notWritten = verifyNotWrittenRecoverability();
+				if (!notWritten.passed()) {
+					return ProbeExecutionResult.failure(1, notWritten.targetName(), new AssertionError(notWritten.diagnosticSummary()));
+				}
+				ConcurrencyModelCheckHarness.CheckReport vt = verifyVirtualThreadLinearizability(25);
+				if (!vt.passed()) {
+					return ProbeExecutionResult.failure(2, vt.targetName(), new AssertionError(vt.diagnosticSummary() + " | " + vt.counterexampleTrace()));
+				}
+				return ProbeExecutionResult.success(2);
+			}
+		};
+
+		MutationGateConfig config = new MutationGateConfig(
+				List.of(PlayerSaveCoordinator.class),
+				probe,
+				Set.of("beginMutation", "release", "submit"),
+				Set.of(MutationOperator.NEGATE_CONDITIONALS, MutationOperator.RETURN_VALUES),
+				0.25,
+				false,
+				5_000L,
+				6,
+				true);
+		MutationGateReport report = InJvmMutationEngine.execute(config);
+		boolean caught = report.getTotalMutants() > 0 && report.getKilledCount() >= 1 && report.isBytecodeRestoredCleanly();
+		String summary = "PlayerSaveCoordinator production bytecode mutation calibration: total=" + report.getTotalMutants()
+				+ ", killed=" + report.getKilledCount()
+				+ ", score=" + String.format(java.util.Locale.ROOT, "%.2f", report.getMutationScore())
+				+ ", restored=" + report.isBytecodeRestoredCleanly();
+		return new ConcurrencyModelCheckHarness.CheckReport(
+				"PlayerSaveCoordinator(ProductionBytecodeMutation)",
+				ConcurrencyModelCheckHarness.activeEngineMode(),
+				caught,
+				0L,
+				report.getTotalMutants(),
+				summary,
+				caught ? summary : report.formatCleanRoomDiagnosticReport());
 	}
 
 	private static ConcurrencyModelCheckHarness.CheckReport verifyNotWrittenRecoverability() {

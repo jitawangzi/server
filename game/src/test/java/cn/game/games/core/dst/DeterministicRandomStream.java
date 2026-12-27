@@ -70,7 +70,11 @@ public final class DeterministicRandomStream {
 		if (minInclusive == maxInclusive) {
 			return minInclusive;
 		}
-		return minInclusive + random.nextInt(maxInclusive - minInclusive + 1);
+		if (minInclusive == Integer.MIN_VALUE && maxInclusive == Integer.MAX_VALUE) {
+			return random.nextInt();
+		}
+		long range = (long) maxInclusive - (long) minInclusive + 1L;
+		return (int) (minInclusive + random.nextLong(range));
 	}
 
 	/**
@@ -98,6 +102,9 @@ public final class DeterministicRandomStream {
 	 * @return 是否命中
 	 */
 	public boolean chance(double probability) {
+		if (Double.isNaN(probability)) {
+			throw new IllegalArgumentException("probability must not be NaN");
+		}
 		if (probability <= 0.0) {
 			return false;
 		}

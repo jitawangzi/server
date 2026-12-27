@@ -81,7 +81,7 @@ public final class SimTraceRecorder {
 	}
 
 	/**
-	 * 计算全轨迹的确定性 SHA-256 十六进制摘要。
+	 * 计算全轨迹的确定性 SHA-256 十六进制摘要（每字段写入 4 字节大端长度前缀，根除换行符或分隔符注入碰撞）。
 	 *
 	 * @return 64 位小写十六进制 SHA-256 摘要
 	 */
@@ -89,8 +89,11 @@ public final class SimTraceRecorder {
 		try {
 			MessageDigest md = MessageDigest.getInstance("SHA-256");
 			for (SimTraceEvent event : events) {
-				md.update(event.toCanonicalLine().getBytes(StandardCharsets.UTF_8));
-				md.update((byte) '\n');
+				updateLong(md, event.seq());
+				updateLong(md, event.virtualTimeMs());
+				updateLengthPrefixedString(md, event.nodeId());
+				updateLengthPrefixedString(md, event.category());
+				updateLengthPrefixedString(md, event.detail());
 			}
 			byte[] digest = md.digest();
 			StringBuilder sb = new StringBuilder(digest.length * 2);
@@ -103,6 +106,25 @@ public final class SimTraceRecorder {
 			log.error("计算 DST 轨迹 SHA-256 摘要失败，JVM 缺少标准摘要算法", e);
 			throw new IllegalStateException("SHA-256 algorithm unavailable", e);
 		}
+	}
+
+	private static void updateLong(MessageDigest md, long value) {
+		byte[] buf = new byte[8];
+		for (int i = 7; i >= 0; i--) {
+			buf[i] = (byte) (value & 0xFFL);
+			value >>>= 8;
+		}
+		md.update(buf);
+	}
+
+	private static void updateLengthPrefixedString(MessageDigest md, String value) {
+		byte[] bytes = (value == null ? "" : value).getBytes(StandardCharsets.UTF_8);
+		int len = bytes.length;
+		md.update((byte) ((len >>> 24) & 0xFF));
+		md.update((byte) ((len >>> 16) & 0xFF));
+		md.update((byte) ((len >>> 8) & 0xFF));
+		md.update((byte) (len & 0xFF));
+		md.update(bytes);
 	}
 
 	/**

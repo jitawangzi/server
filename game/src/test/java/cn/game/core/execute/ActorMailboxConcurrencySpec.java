@@ -2,6 +2,7 @@ package cn.game.core.execute;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -12,6 +13,11 @@ import org.slf4j.LoggerFactory;
 
 import cn.game.core.execute.error.ErrorHandler;
 import cn.game.games.core.dst.concurrency.ConcurrencyModelCheckHarness;
+import cn.game.games.core.guard.mutation.InJvmMutationEngine;
+import cn.game.games.core.guard.mutation.MutationGateConfig;
+import cn.game.games.core.guard.mutation.MutationGateReport;
+import cn.game.games.core.guard.mutation.MutationOperator;
+import cn.game.games.core.guard.mutation.VerificationProbe;
 import io.vertx.core.Promise;
 
 /**
@@ -315,8 +321,8 @@ public final class ActorMailboxConcurrencySpec {
 			return interleavingReport;
 		}
 
-		// 第二轨：真实 4 线程同步屏障并发验证生产 ActorMailbox（含延迟重试交接与退役后状态核验）
-		return ConcurrencyModelCheckHarness.runRealMultithreadBarrierCheck(
+		// 第二轨：真实 4 平台线程同步屏障并发验证生产 ActorMailbox（含延迟重试交接与退役后状态核验）
+		ConcurrencyModelCheckHarness.CheckReport mtReport = ConcurrencyModelCheckHarness.runRealMultithreadBarrierCheck(
 				"ActorMailbox(Production-RealMT)",
 				200,
 				4,
@@ -411,6 +417,177 @@ public final class ActorMailboxConcurrencySpec {
 						return null;
 					});
 				});
+		if (!mtReport.passed()) {
+			return mtReport;
+		}
+
+		// 第三轨：JDK 25 虚拟线程屏障 + Wing-Gong 线性一致性历史检验（120 轮）
+		return verifyVirtualThreadLinearizability(120);
+	}
+
+	/** 顺序线性一致性参考状态 */
+	private record MailboxSeqState(int queueSize, boolean processing, boolean retired, int capacity) {
+	}
+
+	/**
+	 * 在 JDK 25 虚拟线程上并发执行生产 {@link ActorMailbox} 原子操作并运行 Wing-Gong 线性一致性历史校验。
+	 *
+	 * @param rounds 并发轮次数
+	 * @return 线性一致性校验报告
+	 */
+	public static ConcurrencyModelCheckHarness.CheckReport verifyVirtualThreadLinearizability(int rounds) {
+		return ConcurrencyModelCheckHarness.runVirtualThreadBarrierCheck(
+				"ActorMailbox(Production-VirtualThread-Linearizability)",
+				rounds,
+				round -> {
+					int capacity = 2;
+					ActorMailbox mailbox = new ActorMailbox(3000L + round, capacity, () -> 1_000L);
+					ConcurrencyModelCheckHarness.LinearizabilityHistory history =
+							new ConcurrencyModelCheckHarness.LinearizabilityHistory();
+					List<Callable<String>> workers = new ArrayList<>();
+
+					for (int p = 0; p < 2; p++) {
+						workers.add(() -> {
+							long inv = history.markInvoke();
+							boolean offered = mailbox.offerTask(new TaskWrapper<>(NOOP_TASK, Promise.promise()));
+							history.recordReturn("OFFER", inv, String.valueOf(offered));
+							return null;
+						});
+					}
+					workers.add(() -> {
+						long inv = history.markInvoke();
+						boolean retired = mailbox.retireIfIdle(5_000L, -1L);
+						history.recordReturn("RETIRE", inv, String.valueOf(retired));
+						return null;
+					});
+					for (int c = 0; c < 2; c++) {
+						workers.add(() -> {
+							long invAcq = history.markInvoke();
+							boolean acquired = mailbox.compareAndSetProcessing(false, true);
+							history.recordReturn("ACQUIRE", invAcq, String.valueOf(acquired));
+							if (acquired) {
+								long invRel = history.markInvoke();
+								boolean released = mailbox.compareAndSetProcessing(true, false);
+								history.recordReturn("RELEASE", invRel, String.valueOf(released));
+							}
+							return null;
+						});
+					}
+
+					return new ConcurrencyModelCheckHarness.ConcurrentRound(workers, () -> ConcurrencyModelCheckHarness.verifyLinearizability(
+							history.snapshot(),
+							new MailboxSeqState(0, false, false, capacity),
+							(state, ev) -> {
+								boolean actual = Boolean.parseBoolean(ev.result());
+								return switch (ev.opName()) {
+									case "OFFER" -> {
+										boolean expected = !state.retired() && state.queueSize() < state.capacity();
+										if (actual != expected) {
+											yield null;
+										}
+										yield expected
+												? new MailboxSeqState(state.queueSize() + 1, state.processing(), state.retired(), state.capacity())
+												: state;
+									}
+									case "ACQUIRE" -> {
+										boolean expected = !state.retired() && !state.processing();
+										if (actual != expected) {
+											yield null;
+										}
+										yield expected
+												? new MailboxSeqState(state.queueSize(), true, state.retired(), state.capacity())
+												: state;
+									}
+									case "RELEASE" -> {
+										boolean expected = !state.retired() && state.processing();
+										if (actual != expected) {
+											yield null;
+										}
+										yield expected
+												? new MailboxSeqState(state.queueSize(), false, state.retired(), state.capacity())
+												: state;
+									}
+									case "RETIRE" -> {
+										boolean expected = !state.retired() && !state.processing() && state.queueSize() == 0;
+										if (actual != expected) {
+											yield null;
+										}
+										yield expected
+												? new MailboxSeqState(state.queueSize(), state.processing(), true, state.capacity())
+												: state;
+									}
+									default -> null;
+								};
+							},
+							ConcurrencyModelCheckHarness.DEFAULT_MAX_LINEARIZATION_NODES));
+				});
+	}
+
+	/**
+	 * 复用第二阶段 JDK 25 {@link InJvmMutationEngine} 对真实生产类 {@link ActorMailbox} 实施内存字节码热变异负例校准，
+	 * 证明并发线性一致性与状态机探针能够真实杀死生产代码变异体，彻底消除纯玩具类“测试剧场”。
+	 *
+	 * @return 生产字节码变异校准报告（{@code passed == true} 表示至少杀死 1 个真实生产变异体且原版字节码 100% 恢复）
+	 */
+	public static ConcurrencyModelCheckHarness.CheckReport verifyProductionBytecodeMutationCalibration() {
+		log.info("开始执行 ActorMailbox 生产类真实字节码热变异负例校准...");
+		VerificationProbe probe = new VerificationProbe() {
+			@Override
+			public String getProbeName() {
+				return "ActorMailbox-ProductionMutationProbe";
+			}
+
+			@Override
+			public ProbeExecutionResult execute() {
+				ConcurrencyModelCheckHarness.CheckReport vt = verifyVirtualThreadLinearizability(25);
+				if (!vt.passed()) {
+					return ProbeExecutionResult.failure(1, vt.targetName(), new AssertionError(vt.diagnosticSummary() + " | " + vt.counterexampleTrace()));
+				}
+				// 补充消费权代次推进、不可重入与退役后拒绝快速校验，覆盖 enterProcessing/finishProcessing
+				ActorMailbox mb = new ActorMailbox(9901L, 4, () -> 1_000L);
+				if (!mb.offerTask(new TaskWrapper<>(NOOP_TASK, Promise.promise()))) {
+					return ProbeExecutionResult.failure(2, "offerTask", new AssertionError("offerTask failed on fresh mailbox"));
+				}
+				if (!mb.compareAndSetProcessing(false, true)) {
+					return ProbeExecutionResult.failure(2, "casProcessing", new AssertionError("casProcessing failed"));
+				}
+				long gen = mb.processingGeneration();
+				if (!mb.enterProcessing(gen) || mb.enterProcessing(gen)) {
+					return ProbeExecutionResult.failure(2, "enterProcessing", new AssertionError("enterProcessing mutual exclusion broken"));
+				}
+				mb.pollTask();
+				long next = mb.finishProcessing(gen, false);
+				if (next != 0L || mb.isProcessing() || !mb.retireIfIdle(5_000L, -1L) || mb.offerTask(new TaskWrapper<>(NOOP_TASK, Promise.promise()))) {
+					return ProbeExecutionResult.failure(2, "finishOrRetire", new AssertionError("finish/retire contract broken"));
+				}
+				return ProbeExecutionResult.success(2);
+			}
+		};
+
+		MutationGateConfig config = new MutationGateConfig(
+				List.of(ActorMailbox.class),
+				probe,
+				Set.of("offerTask", "compareAndSetProcessing", "enterProcessing", "finishProcessing", "retireIfIdle"),
+				Set.of(MutationOperator.NEGATE_CONDITIONALS, MutationOperator.RETURN_VALUES),
+				0.25,
+				false,
+				5_000L,
+				6,
+				true);
+		MutationGateReport report = InJvmMutationEngine.execute(config);
+		boolean caught = report.getTotalMutants() > 0 && report.getKilledCount() >= 1 && report.isBytecodeRestoredCleanly();
+		String summary = "ActorMailbox production bytecode mutation calibration: total=" + report.getTotalMutants()
+				+ ", killed=" + report.getKilledCount()
+				+ ", score=" + String.format(java.util.Locale.ROOT, "%.2f", report.getMutationScore())
+				+ ", restored=" + report.isBytecodeRestoredCleanly();
+		return new ConcurrencyModelCheckHarness.CheckReport(
+				"ActorMailbox(ProductionBytecodeMutation)",
+				ConcurrencyModelCheckHarness.activeEngineMode(),
+				caught,
+				0L,
+				report.getTotalMutants(),
+				summary,
+				caught ? summary : report.formatCleanRoomDiagnosticReport());
 	}
 
 	/**

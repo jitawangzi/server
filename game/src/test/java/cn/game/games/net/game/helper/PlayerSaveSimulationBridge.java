@@ -1,14 +1,13 @@
 package cn.game.games.net.game.helper;
 
-import java.lang.reflect.Field;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
@@ -26,9 +25,10 @@ import io.vertx.core.Promise;
 
 /**
  * {@link PlayerSaveCoordinator} 同包确定性仿真桥接器。
- * 位于 {@code cn.game.games.net.game.helper} 包内直接访问 8 参包私有构造重载、{@code Writer}、{@code Timer}
- * 与 {@code WriteResult}，实现零反射生产 API、零虚拟线程逃逸与零 {@code PaymentCapacityMonitor} 噪音；
- * 按节点隔离跟踪在途保存句柄、排队排空闸门与归属玩家集合，彻底杜绝断电后排队快照级联复活以及多节点 {@code Lane} 串扰。
+ * 位于 {@code cn.game.games.net.game.helper} 包内直接访问 8 参包私有构造重载、{@code evictLanesForTest}、
+ * {@code Writer}、{@code Timer} 与 {@code WriteResult}，实现零反射生产 API、零虚拟线程逃逸与零
+ * {@code PaymentCapacityMonitor} 噪音；通过 {@code playerId -> currentNodeId} 单一归属映射与按崩溃玩家集合
+ * 限定的排空闸门，彻底杜绝多节点玩家迁移后旧节点崩溃误清退存活节点 {@code Lane} 及排队快照复活提交。
  */
 public final class PlayerSaveSimulationBridge {
 
@@ -65,12 +65,14 @@ public final class PlayerSaveSimulationBridge {
 	private final Supplier<String> currentNodeIdSupplier;
 	/** 按节点 ID 隔离的在途保存任务列表 */
 	private final Map<String, List<PendingSaveTask>> pendingByNode = new LinkedHashMap<>();
-	/** 按节点 ID 登记归属玩家集合（用于多节点并存时精准清退崩溃节点玩家的易失 Lane） */
-	private final Map<String, Set<Long>> playersByNode = new LinkedHashMap<>();
+	/** 玩家当前唯一归属节点映射（玩家跨服迁移至新节点后自动覆盖旧归属，防止旧节点崩溃误伤新节点） */
+	private final Map<Long, String> currentNodeByPlayer = new LinkedHashMap<>();
 	/** 按节点 ID 递增的冷启动代次 */
 	private final Map<String, Integer> nodeEpochs = new LinkedHashMap<>();
-	/** 当前正处于断电排空重置阶段的节点 ID（阻断 finish 同步级联启动排队任务复活提交） */
+	/** 当前正处于断电排空重置阶段的节点 ID（配合崩溃玩家集合阻断级联复活） */
 	private String activeResettingNode;
+	/** 当前正处于断电排空重置阶段的目标玩家集合（绝不误拒存活节点的同步回调保存） */
+	private Set<Long> activeResettingPlayers = Collections.emptySet();
 	/** 可选的同步写入期一次性注入异常（用于测试 start 同步路径透传 ArchitectureInvariantError） */
 	private final AtomicReference<Throwable> nextSyncThrow = new AtomicReference<>();
 	/** 可选的异步写入期一次性注入失败异常（用于测试 onComplete 异步路径透传 ArchitectureInvariantError） */
@@ -121,9 +123,9 @@ public final class PlayerSaveSimulationBridge {
 	/**
 	 * 模拟指定节点断电冷启动：
 	 * <ul>
-	 *   <li>开启重置排空闸门并递增该节点代次，取消全部在途排期句柄并同步将排队中的后续任务以 {@code NOT_WRITTEN} 排空（零暂存、零重排、零复活）；</li>
-	 *   <li>若集群中无其他存活节点在途主表保存，重建全新协调器实例；</li>
-	 *   <li>若存在其他存活节点在途主表保存，仅精准清退崩溃节点归属玩家的易失 {@code Lane}，确保存活节点毫发无损且崩溃节点冷启后可凭新权威对象正常提交。</li>
+	 *   <li>收集当前仍归属崩溃节点的玩家集合与在途保存任务（已迁移至其他存活节点的玩家不受影响）；</li>
+	 *   <li>按崩溃玩家集合开启精准排空闸门，取消在途排期句柄并同步将排队后续任务以 {@code NOT_WRITTEN} 排空（零复活、零误伤他节点）；</li>
+	 *   <li>若无其他存活节点在途主表保存且无他节点归属玩家，重建全新协调器实例；否则通过零反射 {@code evictLanesForTest} 精准清退崩溃节点玩家 {@code Lane}。</li>
 	 * </ul>
 	 *
 	 * @param nodeId 发生断电崩溃的节点 ID
@@ -133,18 +135,32 @@ public final class PlayerSaveSimulationBridge {
 		int nextEpoch = nodeEpochs.getOrDefault(normalizedNode, 1) + 1;
 		nodeEpochs.put(normalizedNode, nextEpoch);
 
-		Set<Long> crashedPlayers = playersByNode.remove(normalizedNode);
+		Set<Long> crashedPlayers = new LinkedHashSet<>();
+		for (Map.Entry<Long, String> entry : new ArrayList<>(currentNodeByPlayer.entrySet())) {
+			if (normalizedNode.equals(entry.getValue())) {
+				crashedPlayers.add(entry.getKey());
+				currentNodeByPlayer.remove(entry.getKey());
+			}
+		}
+
 		List<PendingSaveTask> cancelled = pendingByNode.remove(normalizedNode);
+		if (cancelled != null) {
+			for (PendingSaveTask task : cancelled) {
+				// 仅当该玩家未迁移至其他存活节点时纳入清退集合
+				String ownerNode = currentNodeByPlayer.get(task.playerId);
+				if (ownerNode == null || normalizedNode.equals(ownerNode)) {
+					crashedPlayers.add(task.playerId);
+				}
+			}
+		}
 
 		String previousResetting = this.activeResettingNode;
+		Set<Long> previousPlayers = this.activeResettingPlayers;
 		this.activeResettingNode = normalizedNode;
+		this.activeResettingPlayers = crashedPlayers;
 		try {
 			if (cancelled != null) {
 				for (PendingSaveTask task : cancelled) {
-					if (crashedPlayers == null) {
-						crashedPlayers = new LinkedHashSet<>();
-					}
-					crashedPlayers.add(task.playerId);
 					if (task.cancelHandle != null) {
 						try {
 							task.cancelHandle.run();
@@ -163,14 +179,17 @@ public final class PlayerSaveSimulationBridge {
 			}
 		} finally {
 			this.activeResettingNode = previousResetting;
+			this.activeResettingPlayers = previousPlayers;
 		}
 
-		// 检查其余存活节点是否存在在途主表保存（显式跳过已崩溃的 normalizedNode）
-		boolean hasOtherActiveNodes = false;
-		for (Map.Entry<String, List<PendingSaveTask>> entry : pendingByNode.entrySet()) {
-			if (!normalizedNode.equals(entry.getKey()) && !entry.getValue().isEmpty()) {
-				hasOtherActiveNodes = true;
-				break;
+		// 检查其余存活节点是否存在在途主表保存或已归属玩家
+		boolean hasOtherActiveNodes = !currentNodeByPlayer.isEmpty();
+		if (!hasOtherActiveNodes) {
+			for (Map.Entry<String, List<PendingSaveTask>> entry : pendingByNode.entrySet()) {
+				if (!normalizedNode.equals(entry.getKey()) && !entry.getValue().isEmpty()) {
+					hasOtherActiveNodes = true;
+					break;
+				}
 			}
 		}
 		if (!hasOtherActiveNodes) {
@@ -182,26 +201,9 @@ public final class PlayerSaveSimulationBridge {
 			if (wasInstalled) {
 				install();
 			}
-		} else if (crashedPlayers != null && !crashedPlayers.isEmpty()) {
-			// 多节点并存场景：精准清退崩溃节点归属玩家的易失 Lane，保持存活节点的在途主表保存不受任何影响
-			evictLanesForPlayers(this.coordinator, crashedPlayers);
-		}
-	}
-
-	@SuppressWarnings("unchecked")
-	private void evictLanesForPlayers(PlayerSaveCoordinator targetCoordinator, Set<Long> playerIds) {
-		try {
-			Field lanesField = PlayerSaveCoordinator.class.getDeclaredField("lanes");
-			lanesField.setAccessible(true);
-			ConcurrentHashMap<Long, ?> lanesMap = (ConcurrentHashMap<Long, ?>) lanesField.get(targetCoordinator);
-			if (lanesMap != null) {
-				for (Long pid : playerIds) {
-					lanesMap.remove(pid);
-				}
-			}
-		} catch (Exception e) {
-			log.error("多节点冷启清退崩溃节点玩家 Lane 失败 playerIds={}", playerIds, e);
-			throw new IllegalStateException("Failed to evict crashed node lanes in DST bridge", e);
+		} else if (!crashedPlayers.isEmpty()) {
+			// 多节点并存场景：通过同包零反射入口精准清退崩溃节点当前归属玩家的易失 Lane，保持存活节点不受影响
+			this.coordinator.evictLanesForTest(crashedPlayers);
 		}
 	}
 
@@ -260,8 +262,12 @@ public final class PlayerSaveSimulationBridge {
 	}
 
 	private Future<PlayerSaveCoordinator.WriteResult> writeToSimulatedDb(PlayerData data, boolean insert) {
-		// 若当前正处于节点断电排空阶段（finish 同步级联拉起 lane.queue 中的排队快照），立即按 NOT_WRITTEN 丢弃，绝不暂存或重排
-		if (activeResettingNode != null) {
+		long playerId = data.getPlayerId();
+		String nodeId = normalizeNode(currentNodeIdSupplier.get());
+
+		// 仅拦截崩溃节点归属玩家的排队级联保存（绝不误伤排空回调中触发的其他存活节点玩家保存）
+		if (activeResettingNode != null
+				&& (activeResettingPlayers.contains(playerId) || activeResettingNode.equals(nodeId))) {
 			return Future.succeededFuture(new PlayerSaveCoordinator.WriteResult(
 					PlayerSaveCoordinator.Outcome.NOT_WRITTEN,
 					new SimulatedDB.SimulatedPowerLossException(activeResettingNode, PowerLossCutPoint.BEFORE_MAIN_SAVE)));
@@ -278,10 +284,8 @@ public final class PlayerSaveSimulationBridge {
 			throw new RuntimeException(syncErr);
 		}
 
-		String nodeId = normalizeNode(currentNodeIdSupplier.get());
-		long playerId = data.getPlayerId();
 		int capturedEpoch = nodeEpochs.getOrDefault(nodeId, 1);
-		playersByNode.computeIfAbsent(nodeId, k -> new LinkedHashSet<>()).add(playerId);
+		currentNodeByPlayer.put(playerId, nodeId);
 
 		Throwable asyncErr = nextAsyncFailure.getAndSet(null);
 		if (asyncErr != null) {

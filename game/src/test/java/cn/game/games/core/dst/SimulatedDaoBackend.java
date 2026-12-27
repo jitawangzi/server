@@ -274,11 +274,9 @@ public final class SimulatedDaoBackend implements DaoSimulationHook {
 		}
 		for (DbTask task : tasks) {
 			if (task == null) {
-				results.add(null);
 				continue;
 			}
-			Object arg = task.getArg();
-			Object[] args = arg == null ? new Object[0] : new Object[] { arg };
+			Object[] args = new Object[] { task.getArg() };
 			results.add(invokeMapperInternal(nodeId, task.getMapper(), task.getMethod(), args));
 		}
 		return results;
@@ -286,36 +284,50 @@ public final class SimulatedDaoBackend implements DaoSimulationHook {
 
 	@Override
 	public Future<Object> insertBatch(Class<?> mapper, List<? extends DbEntity> list) {
-		if (list == null || list.isEmpty()) {
-			return Future.succeededFuture(0);
-		}
-		Map<Long, List<DbEntity>> grouped = new LinkedHashMap<>();
-		for (DbEntity entity : list) {
-			long ownerId = DAO.resolveOwnerId(entity);
-			grouped.computeIfAbsent(ownerId, k -> new ArrayList<>()).add(entity);
-		}
-		List<Future<Object>> futures = new ArrayList<>(grouped.size());
-		for (Map.Entry<Long, List<DbEntity>> entry : grouped.entrySet()) {
-			futures.add(executeAsync(entry.getKey(), mapper, "insertBatch", entry.getValue()));
-		}
-		return Future.all(futures).map(cf -> list.size());
+		return executeBatchInternal(mapper, "insertBatch", list);
 	}
 
 	@Override
 	public Future<Object> deleteBatch(Class<?> mapper, List<? extends DbEntity> list) {
+		return executeBatchInternal(mapper, "deleteBatch", list);
+	}
+
+	private Future<Object> executeBatchInternal(Class<?> mapper, String methodName, List<? extends DbEntity> list) {
 		if (list == null || list.isEmpty()) {
-			return Future.succeededFuture(0);
+			return Future.succeededFuture(null);
 		}
 		Map<Long, List<DbEntity>> grouped = new LinkedHashMap<>();
 		for (DbEntity entity : list) {
+			if (entity == null) {
+				continue;
+			}
 			long ownerId = DAO.resolveOwnerId(entity);
 			grouped.computeIfAbsent(ownerId, k -> new ArrayList<>()).add(entity);
 		}
+		if (grouped.isEmpty()) {
+			return Future.succeededFuture(null);
+		}
+		if (grouped.size() == 1) {
+			Map.Entry<Long, List<DbEntity>> only = grouped.entrySet().iterator().next();
+			return executeAsync(only.getKey(), mapper, methodName, only.getValue());
+		}
 		List<Future<Object>> futures = new ArrayList<>(grouped.size());
 		for (Map.Entry<Long, List<DbEntity>> entry : grouped.entrySet()) {
-			futures.add(executeAsync(entry.getKey(), mapper, "deleteBatch", entry.getValue()));
+			futures.add(executeAsync(entry.getKey(), mapper, methodName, entry.getValue()));
 		}
-		return Future.all(futures).map(cf -> list.size());
+		return Future.all(futures).map(composite -> {
+			int totalRows = 0;
+			boolean allNumeric = true;
+			for (int i = 0; i < composite.size(); i++) {
+				Object val = composite.resultAt(i);
+				if (val instanceof Number num) {
+					totalRows += num.intValue();
+				} else {
+					allNumeric = false;
+				}
+			}
+			return allNumeric ? totalRows : null;
+		});
 	}
 
 	@Override

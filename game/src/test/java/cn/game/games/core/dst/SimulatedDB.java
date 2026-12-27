@@ -1,6 +1,7 @@
 package cn.game.games.core.dst;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -121,10 +122,10 @@ public final class SimulatedDB {
 	 * @param cutPoint 目标副作用切点
 	 */
 	public void armPowerLoss(String nodeId, PowerLossCutPoint cutPoint) {
-		Objects.requireNonNull(nodeId, "nodeId must not be null");
 		Objects.requireNonNull(cutPoint, "cutPoint must not be null");
-		armedCutPoints.put(nodeId, cutPoint);
-		trace.record(nodeId, "ARM_POWER_LOSS", "cutPoint=" + cutPoint.name());
+		String normalized = normalizeNodeId(nodeId);
+		armedCutPoints.put(normalized, cutPoint);
+		trace.record(normalized, "ARM_POWER_LOSS", "cutPoint=" + cutPoint.name());
 	}
 
 	/**
@@ -133,7 +134,7 @@ public final class SimulatedDB {
 	 * @param nodeId 节点 ID
 	 */
 	public void disarmPowerLoss(String nodeId) {
-		armedCutPoints.remove(nodeId);
+		armedCutPoints.remove(normalizeNodeId(nodeId));
 	}
 
 	/**
@@ -143,15 +144,16 @@ public final class SimulatedDB {
 	 * @param cutPoint 当前副作用切点
 	 */
 	public void checkCutPoint(String nodeId, PowerLossCutPoint cutPoint) {
-		if (nodeId == null || cutPoint == null) {
+		if (cutPoint == null) {
 			return;
 		}
-		PowerLossCutPoint armed = armedCutPoints.get(nodeId);
+		String normalized = normalizeNodeId(nodeId);
+		PowerLossCutPoint armed = armedCutPoints.get(normalized);
 		if (armed == cutPoint) {
-			armedCutPoints.remove(nodeId);
-			discardUncommittedForNode(nodeId);
-			trace.record(nodeId, "POWER_LOSS_CUTPOINT", "triggered=" + cutPoint.name());
-			throw new SimulatedPowerLossException(nodeId, cutPoint);
+			armedCutPoints.remove(normalized);
+			discardUncommittedForNode(normalized);
+			trace.record(normalized, "POWER_LOSS_CUTPOINT", "triggered=" + cutPoint.name());
+			throw new SimulatedPowerLossException(normalized, cutPoint);
 		}
 	}
 
@@ -190,23 +192,32 @@ public final class SimulatedDB {
 	}
 
 	/**
-	 * 将已暂存封存的主表压缩字节原子提交至持久区，避免延迟窗口二次压缩可变引用。
+	 * 将已暂存封存的主表压缩字节原子提交至持久区，避免延迟窗口二次压缩可变引用；
+	 * 默认强制校验该节点对应玩家的暂存条目依然存在且字节匹配，防止断电丢弃后旧回调持字节副本复活提交。
 	 *
 	 * @param nodeId 节点 ID
 	 * @param playerId 玩家 ID
 	 * @param stagedBytes 已封存压缩字节
+	 * @throws IllegalStateException 若对应暂存记录已被断电丢弃或不匹配
 	 */
 	public void commitStagedMainBytes(String nodeId, long playerId, byte[] stagedBytes) {
 		rejectSandboxPlayerId(playerId);
 		String normalizedNode = normalizeNodeId(nodeId);
-		committedMainSnapshots.put(playerId, stagedBytes == null ? null : stagedBytes.clone());
 		Map<Long, byte[]> staged = stagedMainSnapshots.get(normalizedNode);
-		if (staged != null) {
-			staged.remove(playerId);
-			if (staged.isEmpty()) {
-				stagedMainSnapshots.remove(normalizedNode);
-			}
+		if (staged == null || !staged.containsKey(playerId)) {
+			throw new IllegalStateException("DST_STAGED_MAIN_DISCARDED: no active staged snapshot for node="
+					+ normalizedNode + ", playerId=" + playerId);
 		}
+		byte[] expected = staged.get(playerId);
+		if (!Arrays.equals(expected, stagedBytes)) {
+			throw new IllegalStateException("DST_STAGED_MAIN_MISMATCH: staged bytes superseded or corrupted for node="
+					+ normalizedNode + ", playerId=" + playerId);
+		}
+		staged.remove(playerId);
+		if (staged.isEmpty()) {
+			stagedMainSnapshots.remove(normalizedNode);
+		}
+		committedMainSnapshots.put(playerId, stagedBytes == null ? null : stagedBytes.clone());
 		mainCommitCount++;
 		trace.record(normalizedNode, "DB_COMMIT_MAIN",
 				"playerId=" + playerId + ",bytes=" + (stagedBytes == null ? 0 : stagedBytes.length));
@@ -221,7 +232,7 @@ public final class SimulatedDB {
 	public void commitMainSnapshot(String nodeId, PlayerData data) {
 		Objects.requireNonNull(data, "PlayerData must not be null");
 		rejectSandboxPlayerId(data.getPlayerId());
-		byte[] compressed = CborSnappyUtil.compress(data);
+		byte[] compressed = stageMainSnapshot(nodeId, data);
 		commitStagedMainBytes(nodeId, data.getPlayerId(), compressed);
 	}
 

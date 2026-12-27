@@ -12,6 +12,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -21,27 +23,31 @@ import org.slf4j.LoggerFactory;
 import cn.game.core.guard.ArchitectureInvariantError;
 
 /**
- * JDK 25 共享内存并发组件确定性交错模型检查器（等价替代上游不兼容 JDK 25 的 JetBrains Lincheck）。
+ * JDK 25 共享内存并发组件三轨检验工具（因上游 JetBrains Lincheck 不兼容 JDK 25 classfile 69 而采用的诚实替代方案）。
  * <p>
  * 实测兼容诊断（已在本机 JDK 25.0.5.0.2 / classfile major version 69 实证）：
  * {@code org.jetbrains.kotlinx:lincheck-jvm:2.38} 内嵌 {@code org.ow2.asm:asm:9.6}，在转换 classfile 69 字节码时抛出
  * {@code java.lang.IllegalArgumentException: Unsupported class file major version 69 at org.objectweb.asm.ClassReader.<init>(ClassReader.java:200)}，
  * 导致 {@code LincheckClassFileTransformer} 跳过插桩并令故意竞态反例产生假绿灯。
- * 因此按 {@code DC-06}/{@code EX-05} 移除上游不兼容依赖，本检查器提供双轨确定性并发检验：
+ * 本工具不宣称具备 Lincheck 的全字节码 JMM 状态空间穷举能力，而是提供三轨可复现的诚实并发校验：
  * <ul>
- *   <li><b>有界种子确定性微步交错抽样</b>：按单一 64 位种子探索多逻辑线程在每个共享状态读/写切点处的交错序列，并对照不变量预言机逐步证伪，违背时立即输出最小反例交错前缀与复现种子；</li>
- *   <li><b>真实多线程并发屏障压测</b>：在真实 JVM 并发线程上以 {@link CountDownLatch} 同步起跑多轮交错驱动生产真实类，校验全局不变量与线性一致性结果。</li>
+ *   <li><b>有界种子确定性微步交错抽样</b>：按单一 64 位种子探索多逻辑线程在切点处的交错序列，违背时立即输出精确微步前缀与复现种子；</li>
+ *   <li><b>真实平台线程 + JDK 25 虚拟线程（{@code Thread.ofVirtual()}）同步屏障与 Wing-Gong 线性一致性历史检验</b>：在真实物理并发上采集调用/返回时间戳区间并回溯验证实时偏序下的合法串行线性化点；</li>
+ *   <li><b>生产类真实字节码热变异负例校准</b>（配合 {@code InJvmMutationEngine}）：直接变异真实生产类字节码验证并发测试套件的真实杀死率，消除玩具类“测试剧场”。</li>
  * </ul>
  */
 public final class ConcurrencyModelCheckHarness {
 
 	private static final Logger log = LoggerFactory.getLogger(ConcurrencyModelCheckHarness.class);
 
-	/** 并发模型检查实际运行引擎模式 */
+	/** 线性一致性历史回溯默认最大搜索节点上限（防止极端大历史组合爆炸） */
+	public static final int DEFAULT_MAX_LINEARIZATION_NODES = 20_000;
+
+	/** 并发检查实际运行引擎模式 */
 	public enum EngineMode {
 		/** JetBrains Lincheck（当前 JDK 25 classfile 69 下上游不兼容，未启用） */
 		LINCHECK,
-		/** JDK 25 原生确定性交错 + 线性一致性预言机检查器 */
+		/** JDK 25 微步交错抽样 + 虚拟/平台线程线性一致性历史检验 + 生产字节码热变异校准 */
 		JDK25_DETERMINISTIC_INTERLEAVING
 	}
 
@@ -49,7 +55,8 @@ public final class ConcurrencyModelCheckHarness {
 	public static final String LINCHECK_JDK25_DIAGNOSTIC =
 			"org.jetbrains.kotlinx:lincheck-jvm:2.38 bundles asm-9.6 and fails with "
 					+ "IllegalArgumentException: Unsupported class file major version 69 on JDK 25 (25.0.5.0.2), "
-					+ "silently skipping classfile-69 instrumentation; switched to JDK25_DETERMINISTIC_INTERLEAVING.";
+					+ "silently skipping classfile-69 instrumentation; switched to JDK25_DETERMINISTIC_INTERLEAVING "
+					+ "(micro-step sampling + platform/virtual-thread Wing-Gong linearizability history check + InJvmMutationEngine production bytecode calibration).";
 
 	/**
 	 * 单个逻辑线程在交错场景中的微步序列定义。
@@ -74,7 +81,90 @@ public final class ConcurrencyModelCheckHarness {
 	}
 
 	/**
-	 * 模型检查执行结果报告。
+	 * 单次并发操作的调用/返回区间事件（供 Wing-Gong 线性一致性历史检验使用）。
+	 *
+	 * @param opId 操作唯一递增编号
+	 * @param threadName 执行线程名
+	 * @param opName 操作名
+	 * @param invokeSeq 进入操作前采集的单调序号
+	 * @param returnSeq 操作返回后采集的单调序号（必严格大于 {@code invokeSeq}）
+	 * @param result 观测到的返回值或异常代码摘要
+	 */
+	public record HistoryEvent(
+			int opId,
+			String threadName,
+			String opName,
+			long invokeSeq,
+			long returnSeq,
+			String result) {
+	}
+
+	/**
+	 * 纯函数式顺序规约步进预言机：给定当前参考模型状态与一次历史事件，
+	 * 若在该状态下执行该操作能够合法产出 {@code event.result()}，返回迁移后的新状态；否则返回 {@code null}。
+	 *
+	 * @param <S> 不可变参考模型状态类型
+	 */
+	@FunctionalInterface
+	public interface SequentialStepOracle<S> {
+		/**
+		 * 尝试在顺序模型上单步线性化指定历史事件。
+		 *
+		 * @param state 当前顺序模型状态
+		 * @param event 待线性化的历史事件
+		 * @return 合法迁移后的下一状态；不可匹配时返回 {@code null}
+		 */
+		S tryStep(S state, HistoryEvent event);
+	}
+
+	/**
+	 * 线程安全的并发调用/返回区间历史记录器。
+	 */
+	public static final class LinearizabilityHistory {
+		private final AtomicLong seq = new AtomicLong(0L);
+		private final AtomicInteger opIds = new AtomicInteger(0);
+		private final List<HistoryEvent> events = Collections.synchronizedList(new ArrayList<>());
+
+		/**
+		 * 在调用受测并发操作前调用，返回本次操作的进入序号。
+		 *
+		 * @return 单调递增的进入序号
+		 */
+		public long markInvoke() {
+			return seq.incrementAndGet();
+		}
+
+		/**
+		 * 在受测并发操作返回后调用，登记完整的调用/返回区间与观测结果。
+		 *
+		 * @param opName 操作名称
+		 * @param invokeSeq {@link #markInvoke()} 返回的进入序号
+		 * @param result 返回值或错误码摘要
+		 */
+		public void recordReturn(String opName, long invokeSeq, String result) {
+			long returnSeq = seq.incrementAndGet();
+			int id = opIds.incrementAndGet();
+			String tName = Thread.currentThread().getName();
+			if (tName == null || tName.isBlank()) {
+				tName = "vt-" + Thread.currentThread().threadId();
+			}
+			events.add(new HistoryEvent(id, tName, opName, invokeSeq, returnSeq, result));
+		}
+
+		/**
+		 * 返回当前历史事件的不可变快照列表。
+		 *
+		 * @return 历史事件快照
+		 */
+		public List<HistoryEvent> snapshot() {
+			synchronized (events) {
+				return List.copyOf(events);
+			}
+		}
+	}
+
+	/**
+	 * 并发检查执行结果报告。
 	 *
 	 * @param targetName 受测目标名称
 	 * @param engineMode 实际执行引擎模式
@@ -98,7 +188,7 @@ public final class ConcurrencyModelCheckHarness {
 	}
 
 	/**
-	 * 返回当前生效的并发模型检查引擎模式。
+	 * 返回当前生效的并发检查引擎模式。
 	 *
 	 * @return {@link EngineMode#JDK25_DETERMINISTIC_INTERLEAVING}
 	 */
@@ -107,7 +197,113 @@ public final class ConcurrencyModelCheckHarness {
 	}
 
 	/**
-	 * 对受测并发模型执行有界种子确定性微步交错探索：
+	 * 基于 Wing-Gong 实时偏序回溯算法，校验并发历史事件集合是否存在至少一条满足实时先后关系（若 {@code A.returnSeq < B.invokeSeq} 则 {@code A} 必须先于 {@code B}）
+	 * 且符合顺序参考模型规约的合法线性化序列。
+	 *
+	 * @param events 本轮采集到的全部调用/返回历史事件
+	 * @param initialState 顺序参考模型初始状态
+	 * @param oracle 顺序规约单步预言机
+	 * @param maxSearchNodes 最大回溯搜索节点数上限
+	 * @param <S> 不可变参考模型状态类型
+	 * @return 若存在合法线性化则返回 {@code null}；否则返回含完整历史区间的违背诊断字符串
+	 */
+	public static <S> String verifyLinearizability(
+			List<HistoryEvent> events,
+			S initialState,
+			SequentialStepOracle<S> oracle,
+			int maxSearchNodes) {
+		Objects.requireNonNull(events, "events must not be null");
+		Objects.requireNonNull(oracle, "oracle must not be null");
+		if (maxSearchNodes <= 0) {
+			throw new IllegalArgumentException("maxSearchNodes must be > 0, actual=" + maxSearchNodes);
+		}
+		if (events.isEmpty()) {
+			return null;
+		}
+		int n = events.size();
+		for (HistoryEvent e : events) {
+			if (e.invokeSeq() >= e.returnSeq()) {
+				return "MALFORMED_HISTORY_INTERVAL event=" + e;
+			}
+		}
+		boolean[] used = new boolean[n];
+		int[] budget = new int[] { maxSearchNodes };
+		boolean linearizable = searchLinearization(events, used, 0, initialState, oracle, budget);
+		if (linearizable) {
+			return null;
+		}
+		StringBuilder sb = new StringBuilder();
+		if (budget[0] <= 0) {
+			sb.append("LINEARIZABILITY_SEARCH_BUDGET_EXCEEDED(").append(maxSearchNodes).append("): ");
+		} else {
+			sb.append("NON_LINEARIZABLE_HISTORY(ops=").append(n).append("): ");
+		}
+		for (int i = 0; i < n; i++) {
+			if (i > 0) {
+				sb.append("; ");
+			}
+			HistoryEvent e = events.get(i);
+			sb.append('#').append(e.opId()).append('[')
+					.append(e.invokeSeq()).append("..").append(e.returnSeq()).append("] ")
+					.append(e.opName()).append("->").append(e.result());
+		}
+		return sb.toString();
+	}
+
+	private static <S> boolean searchLinearization(
+			List<HistoryEvent> events,
+			boolean[] used,
+			int depth,
+			S currentState,
+			SequentialStepOracle<S> oracle,
+			int[] remainingBudget) {
+		int n = events.size();
+		if (depth == n) {
+			return true;
+		}
+		if (remainingBudget[0] <= 0) {
+			return false;
+		}
+		remainingBudget[0]--;
+
+		// 找出当前未线性化集合中所有最小元（不存在未线性化的其他操作 x 满足 x.returnSeq < candidate.invokeSeq）
+		long minReturnAmongUnused = Long.MAX_VALUE;
+		for (int i = 0; i < n; i++) {
+			if (!used[i]) {
+				long ret = events.get(i).returnSeq();
+				if (ret < minReturnAmongUnused) {
+					minReturnAmongUnused = ret;
+				}
+			}
+		}
+
+		for (int i = 0; i < n; i++) {
+			if (used[i]) {
+				continue;
+			}
+			HistoryEvent candidate = events.get(i);
+			// 若 candidate 在某个未线性化操作返回之后才开始调用，则它不可能是下一个线性化点
+			if (candidate.invokeSeq() > minReturnAmongUnused) {
+				continue;
+			}
+			S nextState = oracle.tryStep(currentState, candidate);
+			if (nextState == null) {
+				continue;
+			}
+			used[i] = true;
+			if (searchLinearization(events, used, depth + 1, nextState, oracle, remainingBudget)) {
+				return true;
+			}
+			used[i] = false;
+			if (remainingBudget[0] <= 0) {
+				return false;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * 对受测并发模型执行有界种子确定性微步交错抽样：
 	 * 在多个种子下按随机交错次序驱动多逻辑线程的微步序列（覆盖读-切-写竞态窗口），每走完一步即由不变量预言机裁决。
 	 *
 	 * @param targetName 受测组件名称
@@ -117,7 +313,7 @@ public final class ConcurrencyModelCheckHarness {
 	 * @param programsFactory 为每个受测实例生成多逻辑线程微步程序列表的工厂
 	 * @param invariantOracle 不变量与终态预言机；返回 {@code null} 或空串表示通过，非空字符串表示违背原因
 	 * @param <T> 受测目标类型
-	 * @return 模型检查结果报告（违背时包含复现种子与精确微步交错轨迹）
+	 * @return 检查结果报告（违背时包含复现种子与精确微步交错轨迹）
 	 */
 	public static <T> CheckReport exploreDeterministicInterleavings(
 			String targetName,
@@ -169,15 +365,15 @@ public final class ConcurrencyModelCheckHarness {
 						throw vmErr;
 					}
 					log.warn("确定性交错执行抛出异常 target={} seed={} thread={} step={}", targetName, seed, prog.name(), stepIdx, t);
-					trace.add("T" + chosen + "(" + prog.name() + ")#" + stepIdx + " THREW " + t.getClass().getSimpleName() + ": " + t.getMessage());
-					String reportTrace = formatCounterexample(targetName, seed, "EXCEPTION: " + t, trace);
+					trace.add("T" + chosen + "(" + prog.name() + ")#" + stepIdx + " THREW " + formatThrowable(t));
+					String reportTrace = formatCounterexample(targetName, seed, "EXCEPTION: " + formatThrowable(t), trace);
 					return new CheckReport(
 							targetName,
 							EngineMode.JDK25_DETERMINISTIC_INTERLEAVING,
 							false,
 							seed,
 							i + 1,
-							"Exception in schedule seed=" + seed + ": " + t.getClass().getSimpleName(),
+							"Exception in schedule seed=" + seed + ": " + formatThrowable(t),
 							reportTrace);
 				}
 				trace.add("T" + chosen + "(" + prog.name() + ")#" + stepIdx + " -> " + stepLabel);
@@ -185,7 +381,7 @@ public final class ConcurrencyModelCheckHarness {
 				String midViolation = invariantOracle.apply(target);
 				if (midViolation != null && !midViolation.isBlank()) {
 					String reportTrace = formatCounterexample(targetName, seed, midViolation, trace);
-					log.warn("确定性交错模型检查捕获并发违背 target={} seed={} violation={}", targetName, seed, midViolation);
+					log.warn("确定性交错抽样捕获并发违背 target={} seed={} violation={}", targetName, seed, midViolation);
 					return new CheckReport(
 							targetName,
 							EngineMode.JDK25_DETERMINISTIC_INTERLEAVING,
@@ -200,7 +396,7 @@ public final class ConcurrencyModelCheckHarness {
 			String finalViolation = invariantOracle.apply(target);
 			if (finalViolation != null && !finalViolation.isBlank()) {
 				String reportTrace = formatCounterexample(targetName, seed, finalViolation, trace);
-				log.warn("确定性交错模型检查终态预言机捕获违背 target={} seed={} violation={}", targetName, seed, finalViolation);
+				log.warn("确定性交错终态预言机捕获违背 target={} seed={} violation={}", targetName, seed, finalViolation);
 				return new CheckReport(
 						targetName,
 						EngineMode.JDK25_DETERMINISTIC_INTERLEAVING,
@@ -226,7 +422,7 @@ public final class ConcurrencyModelCheckHarness {
 	}
 
 	/**
-	 * 在真实 JVM 多线程上通过同步起跑屏障执行多轮并发操作，验证真实生产类在物理并发交错下的线程安全与线性一致性不变量。
+	 * 在真实 JVM 平台线程池上通过同步起跑屏障执行多轮并发操作，验证真实生产类在物理并发交错下的线程安全与线性一致性不变量。
 	 *
 	 * @param targetName 受测组件名称
 	 * @param rounds 并发轮次（必须 {@code > 0}）
@@ -239,14 +435,42 @@ public final class ConcurrencyModelCheckHarness {
 			int rounds,
 			int workerCount,
 			Function<Integer, ConcurrentRound> roundFactory) {
-		Objects.requireNonNull(roundFactory, "roundFactory must not be null");
-		if (rounds <= 0) {
-			throw new IllegalArgumentException("rounds must be > 0, actual=" + rounds);
-		}
 		if (workerCount <= 0) {
 			throw new IllegalArgumentException("workerCount must be > 0, actual=" + workerCount);
 		}
 		ExecutorService pool = Executors.newFixedThreadPool(workerCount);
+		return runBarrierCheckInternal(targetName, rounds, workerCount, "platform", pool, roundFactory);
+	}
+
+	/**
+	 * 在 JDK 25 虚拟线程（{@link Executors#newVirtualThreadPerTaskExecutor()}）上通过同步起跑屏障执行多轮并发操作，
+	 * 贴合游戏服真实虚拟线程邮箱与保存调度拓扑，并可配合 {@link LinearizabilityHistory} 执行 Wing-Gong 线性一致性校验。
+	 *
+	 * @param targetName 受测组件名称
+	 * @param rounds 并发轮次（必须 {@code > 0}）
+	 * @param roundFactory 每轮生成并发任务列表与终态/线性一致性校验器的工厂
+	 * @return 并发检查报告
+	 */
+	public static CheckReport runVirtualThreadBarrierCheck(
+			String targetName,
+			int rounds,
+			Function<Integer, ConcurrentRound> roundFactory) {
+		ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor();
+		return runBarrierCheckInternal(targetName, rounds, Integer.MAX_VALUE, "virtual", pool, roundFactory);
+	}
+
+	private static CheckReport runBarrierCheckInternal(
+			String targetName,
+			int rounds,
+			int maxWorkers,
+			String threadKind,
+			ExecutorService pool,
+			Function<Integer, ConcurrentRound> roundFactory) {
+		Objects.requireNonNull(roundFactory, "roundFactory must not be null");
+		if (rounds <= 0) {
+			pool.shutdownNow();
+			throw new IllegalArgumentException("rounds must be > 0, actual=" + rounds);
+		}
 		int currentRound = 0;
 		List<Future<String>> activeFutures = Collections.emptyList();
 		try {
@@ -254,8 +478,8 @@ public final class ConcurrencyModelCheckHarness {
 				currentRound = round;
 				ConcurrentRound spec = roundFactory.apply(round);
 				List<Callable<String>> workers = spec.workers();
-				if (workers.isEmpty() || workers.size() > workerCount) {
-					throw new IllegalArgumentException("workers.size() must be in [1, " + workerCount + "], actual=" + workers.size());
+				if (workers.isEmpty() || workers.size() > maxWorkers) {
+					throw new IllegalArgumentException("workers.size() must be in [1, " + maxWorkers + "], actual=" + workers.size());
 				}
 				CountDownLatch ready = new CountDownLatch(workers.size());
 				CountDownLatch start = new CountDownLatch(1);
@@ -271,7 +495,8 @@ public final class ConcurrencyModelCheckHarness {
 				if (!ready.await(5, TimeUnit.SECONDS)) {
 					cancelAll(futures);
 					return new CheckReport(targetName, EngineMode.JDK25_DETERMINISTIC_INTERLEAVING,
-							false, round, round + 1, "Workers failed to reach start barrier", "round=" + round);
+							false, round, round + 1,
+							"Workers(" + threadKind + ") failed to reach start barrier", "round=" + round);
 				}
 				start.countDown();
 				for (Future<String> future : futures) {
@@ -280,18 +505,18 @@ public final class ConcurrencyModelCheckHarness {
 						cancelAll(futures);
 						return new CheckReport(targetName, EngineMode.JDK25_DETERMINISTIC_INTERLEAVING,
 								false, round, round + 1, workerViolation,
-								"round=" + round + " workerViolation=" + workerViolation);
+								"round=" + round + " threadKind=" + threadKind + " workerViolation=" + workerViolation);
 					}
 				}
 				String postViolation = spec.postRoundVerifier().get();
 				if (postViolation != null && !postViolation.isBlank()) {
 					return new CheckReport(targetName, EngineMode.JDK25_DETERMINISTIC_INTERLEAVING,
 							false, round, round + 1, postViolation,
-							"round=" + round + " postViolation=" + postViolation);
+							"round=" + round + " threadKind=" + threadKind + " postViolation=" + postViolation);
 				}
 			}
 			String summary = "target=" + targetName + ", engine=" + EngineMode.JDK25_DETERMINISTIC_INTERLEAVING
-					+ ", realMtRounds=" + rounds + ", workers=" + workerCount;
+					+ ", threadKind=" + threadKind + ", rounds=" + rounds;
 			log.info("CONCURRENCY_MT_BARRIER_PASS {}", summary);
 			return new CheckReport(targetName, EngineMode.JDK25_DETERMINISTIC_INTERLEAVING,
 					true, -1L, rounds, summary, "");
@@ -300,41 +525,51 @@ public final class ConcurrencyModelCheckHarness {
 			Throwable cause = e.getCause() != null ? e.getCause() : e;
 			ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(cause);
 			if (invariant != null) {
-				log.error("真实多线程屏障透传架构不变量违背 target={} round={} code={}",
-						targetName, currentRound, invariant.getInvariantCode(), invariant);
+				log.error("并发屏障({})透传架构不变量违背 target={} round={} code={}",
+						threadKind, targetName, currentRound, invariant.getInvariantCode(), invariant);
 				throw invariant;
 			}
-			log.error("真实多线程并发屏障工作线程抛出异常 target={} round={}", targetName, currentRound, cause);
+			log.error("并发屏障({})工作线程抛出异常 target={} round={}", threadKind, targetName, currentRound, cause);
 			return new CheckReport(targetName, EngineMode.JDK25_DETERMINISTIC_INTERLEAVING,
 					false, currentRound, currentRound + 1,
-					"WorkerExecutionException at round=" + currentRound + ": " + cause.getClass().getSimpleName(),
-					"round=" + currentRound + " cause=" + cause);
+					"WorkerExecutionException(" + threadKind + ") at round=" + currentRound + ": " + formatThrowable(cause),
+					"round=" + currentRound + " cause=" + formatThrowable(cause));
 		} catch (InterruptedException e) {
 			cancelAll(activeFutures);
 			Thread.currentThread().interrupt();
-			log.warn("真实多线程并发屏障检查被中断 target={} round={}", targetName, currentRound, e);
+			log.warn("并发屏障({})检查被中断 target={} round={}", threadKind, targetName, currentRound, e);
 			return new CheckReport(targetName, EngineMode.JDK25_DETERMINISTIC_INTERLEAVING,
 					false, currentRound, currentRound + 1,
-					"Interrupted at round=" + currentRound,
-					"round=" + currentRound + " cause=" + e);
+					"Interrupted(" + threadKind + ") at round=" + currentRound,
+					"round=" + currentRound + " cause=" + formatThrowable(e));
 		} catch (Exception e) {
 			cancelAll(activeFutures);
-			log.error("真实多线程并发屏障检查捕获异常 target={} round={}", targetName, currentRound, e);
+			log.error("并发屏障({})检查捕获异常 target={} round={}", threadKind, targetName, currentRound, e);
 			return new CheckReport(targetName, EngineMode.JDK25_DETERMINISTIC_INTERLEAVING,
 					false, currentRound, currentRound + 1,
-					"Exception at round=" + currentRound + ": " + e.getMessage(),
-					"round=" + currentRound + " cause=" + e);
+					"Exception(" + threadKind + ") at round=" + currentRound + ": " + formatThrowable(e),
+					"round=" + currentRound + " cause=" + formatThrowable(e));
 		} finally {
 			pool.shutdownNow();
 			try {
 				if (!pool.awaitTermination(3, TimeUnit.SECONDS)) {
-					log.warn("并发屏障线程池在 3 秒内未完全退出 target={}", targetName);
+					log.warn("并发屏障({})线程池在 3 秒内未完全退出 target={}", threadKind, targetName);
 				}
 			} catch (InterruptedException e) {
 				Thread.currentThread().interrupt();
-				log.warn("等待并发屏障线程池退出时被中断 target={}", targetName, e);
+				log.warn("等待并发屏障({})线程池退出时被中断 target={}", threadKind, targetName, e);
 			}
 		}
+	}
+
+	private static String formatThrowable(Throwable t) {
+		if (t == null) {
+			return "unknown";
+		}
+		String msg = t.getMessage();
+		return (msg == null || msg.isBlank())
+				? t.getClass().getSimpleName()
+				: (t.getClass().getSimpleName() + ": " + msg);
 	}
 
 	private static void cancelAll(List<Future<String>> futures) {
@@ -346,10 +581,10 @@ public final class ConcurrencyModelCheckHarness {
 	}
 
 	/**
-	 * 单轮真实多线程并发测试定义。
+	 * 单轮真实多线程/虚拟线程并发测试定义。
 	 *
 	 * @param workers 各线程并发执行体列表（返回 null/空串表示无违背）
-	 * @param postRoundVerifier 全部线程汇聚后的终态线性一致性预言机
+	 * @param postRoundVerifier 全部线程汇聚后的终态与线性一致性预言机
 	 */
 	public record ConcurrentRound(List<Callable<String>> workers, Supplier<String> postRoundVerifier) {
 		public ConcurrentRound {

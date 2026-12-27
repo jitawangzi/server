@@ -2,6 +2,7 @@ package cn.game.games.core.dst;
 
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -9,6 +10,10 @@ import java.util.Set;
  * 所有延迟、乱序、分区、{@code COMMITTED_BUT_TIMEOUT} 与异步重入概率均由当前仿真种子确定性驱动。
  */
 public final class SimChaosPolicy {
+
+	/** 结构化单向网络分区边键（根除字符串拼接分隔符碰撞） */
+	private record LinkKey(String from, String to) {
+	}
 
 	/** RPC 最小虚拟网络延迟（毫秒） */
 	private final int minRpcDelayMs;
@@ -30,8 +35,8 @@ public final class SimChaosPolicy {
 	private final double awaitBackgroundSaveProbability;
 	/** 异步等待挂起窗口注入断线重登事件概率 */
 	private final double awaitDisconnectReloginProbability;
-	/** 单向网络分区边集合（格式：{@code fromNodeId->toNodeId}） */
-	private final Set<String> partitionedLinks;
+	/** 单向网络分区边集合 */
+	private final Set<LinkKey> partitionedLinks;
 
 	private SimChaosPolicy(Builder builder) {
 		this.minRpcDelayMs = builder.minRpcDelayMs;
@@ -166,7 +171,14 @@ public final class SimChaosPolicy {
 		if (fromNodeId == null || toNodeId == null) {
 			return false;
 		}
-		return partitionedLinks.contains(fromNodeId + "->" + toNodeId);
+		return partitionedLinks.contains(new LinkKey(fromNodeId, toNodeId));
+	}
+
+	private static double validateProbability(String name, double p) {
+		if (Double.isNaN(p) || p < 0.0 || p > 1.0) {
+			throw new IllegalArgumentException(name + " must be in [0.0, 1.0], actual=" + p);
+		}
+		return p;
 	}
 
 	/** 混沌策略构造器。 */
@@ -192,7 +204,7 @@ public final class SimChaosPolicy {
 		/** 待配置的挂起窗口断线重登概率 */
 		private double awaitDisconnectReloginProbability = 0.0;
 		/** 待配置的单向网络分区边集合 */
-		private final Set<String> partitionedLinks = new HashSet<>();
+		private final Set<LinkKey> partitionedLinks = new HashSet<>();
 
 		/**
 		 * 设置 RPC 虚拟延迟区间（毫秒）。
@@ -217,7 +229,7 @@ public final class SimChaosPolicy {
 		 * @return 当前构造器
 		 */
 		public Builder rpcReorderProbability(double p) {
-			this.rpcReorderProbability = p;
+			this.rpcReorderProbability = validateProbability("rpcReorderProbability", p);
 			return this;
 		}
 
@@ -228,7 +240,7 @@ public final class SimChaosPolicy {
 		 * @return 当前构造器
 		 */
 		public Builder rpcCommittedButTimeoutProbability(double p) {
-			this.rpcCommittedButTimeoutProbability = p;
+			this.rpcCommittedButTimeoutProbability = validateProbability("rpcCommittedButTimeoutProbability", p);
 			return this;
 		}
 
@@ -239,7 +251,7 @@ public final class SimChaosPolicy {
 		 * @return 当前构造器
 		 */
 		public Builder rpcDropProbability(double p) {
-			this.rpcDropProbability = p;
+			this.rpcDropProbability = validateProbability("rpcDropProbability", p);
 			return this;
 		}
 
@@ -250,7 +262,7 @@ public final class SimChaosPolicy {
 		 * @return 当前构造器
 		 */
 		public Builder awaitReentrancyProbability(double p) {
-			this.awaitReentrancyProbability = p;
+			this.awaitReentrancyProbability = validateProbability("awaitReentrancyProbability", p);
 			return this;
 		}
 
@@ -261,7 +273,7 @@ public final class SimChaosPolicy {
 		 * @return 当前构造器
 		 */
 		public Builder awaitMidnightProbability(double p) {
-			this.awaitMidnightProbability = p;
+			this.awaitMidnightProbability = validateProbability("awaitMidnightProbability", p);
 			return this;
 		}
 
@@ -272,7 +284,7 @@ public final class SimChaosPolicy {
 		 * @return 当前构造器
 		 */
 		public Builder awaitBusinessDay5Probability(double p) {
-			this.awaitBusinessDay5Probability = p;
+			this.awaitBusinessDay5Probability = validateProbability("awaitBusinessDay5Probability", p);
 			return this;
 		}
 
@@ -283,7 +295,7 @@ public final class SimChaosPolicy {
 		 * @return 当前构造器
 		 */
 		public Builder awaitBackgroundSaveProbability(double p) {
-			this.awaitBackgroundSaveProbability = p;
+			this.awaitBackgroundSaveProbability = validateProbability("awaitBackgroundSaveProbability", p);
 			return this;
 		}
 
@@ -294,7 +306,7 @@ public final class SimChaosPolicy {
 		 * @return 当前构造器
 		 */
 		public Builder awaitDisconnectReloginProbability(double p) {
-			this.awaitDisconnectReloginProbability = p;
+			this.awaitDisconnectReloginProbability = validateProbability("awaitDisconnectReloginProbability", p);
 			return this;
 		}
 
@@ -306,7 +318,9 @@ public final class SimChaosPolicy {
 		 * @return 当前构造器
 		 */
 		public Builder partitionOneWay(String fromNodeId, String toNodeId) {
-			this.partitionedLinks.add(fromNodeId + "->" + toNodeId);
+			Objects.requireNonNull(fromNodeId, "fromNodeId must not be null");
+			Objects.requireNonNull(toNodeId, "toNodeId must not be null");
+			this.partitionedLinks.add(new LinkKey(fromNodeId, toNodeId));
 			return this;
 		}
 

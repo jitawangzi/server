@@ -33,6 +33,8 @@ public final class DateUtil {
 	private static final AtomicLong offsetMillis = new AtomicLong(0L);
 	/** 非生产确定性仿真固定虚拟时钟源；为 null 时走既有系统时钟加偏移量路径 */
 	private static final AtomicReference<LongSupplier> fixedClockSupplier = new AtomicReference<>();
+	/** 非生产确定性仿真固定时区覆写；为 null 时回退系统默认时区（生产态仅单次 volatile 判空短路） */
+	private static final AtomicReference<ZoneId> fixedZoneId = new AtomicReference<>();
 
 	/**
 	 * 安装非生产确定性固定虚拟时钟（消除物理墙钟自然滴答漂移）。
@@ -60,6 +62,43 @@ public final class DateUtil {
 			return false;
 		}
 		return fixedClockSupplier.compareAndSet(expected, null);
+	}
+
+	/**
+	 * 安装非生产确定性固定时区（消除跨时区 CI 与开发机日界/05:00 业务日漂移）。
+	 *
+	 * @param zone 固定时区
+	 * @throws IllegalStateException 处于受保护运行态或已存在活跃固定时区时抛出
+	 */
+	public static void setFixedZone(ZoneId zone) {
+		DstNonProdGuard.requireNonProduction("DateUtil#setFixedZone");
+		Objects.requireNonNull(zone, "zone must not be null");
+		if (!fixedZoneId.compareAndSet(null, zone)) {
+			throw new IllegalStateException(DstNonProdGuard.CODE_SESSION_ALREADY_ACTIVE + ": DateUtil fixed zone already active");
+		}
+	}
+
+	/**
+	 * 精准 CAS 卸载此前安装的固定时区覆写。
+	 *
+	 * @param expected 预期当前活跃时区实例
+	 * @return {@code true} 表示卸载成功
+	 */
+	public static boolean clearFixedZone(ZoneId expected) {
+		if (expected == null) {
+			return false;
+		}
+		return fixedZoneId.compareAndSet(expected, null);
+	}
+
+	/**
+	 * 获取当前生效时区（非生产仿真未安装固定时区时零开销回退系统默认时区）。
+	 *
+	 * @return 当前生效时区
+	 */
+	public static ZoneId currentZoneId() {
+		ZoneId fixed = fixedZoneId.get();
+		return fixed != null ? fixed : ZoneId.systemDefault();
 	}
 
 	/**
@@ -110,21 +149,21 @@ public final class DateUtil {
 	 * 获取当前虚拟时间对应的 LocalDateTime
 	 */
 	public static LocalDateTime nowDateTime() {
-		return Instant.ofEpochMilli(currentTimeMillis()).atZone(ZoneId.systemDefault()).toLocalDateTime();
+		return Instant.ofEpochMilli(currentTimeMillis()).atZone(currentZoneId()).toLocalDateTime();
 	}
 
 	/**
 	 * 获取当前虚拟时间对应的 LocalDate
 	 */
 	public static LocalDate nowDate() {
-		return Instant.ofEpochMilli(currentTimeMillis()).atZone(ZoneId.systemDefault()).toLocalDate();
+		return Instant.ofEpochMilli(currentTimeMillis()).atZone(currentZoneId()).toLocalDate();
 	}
 
 	/**
 	 * 获取当前虚拟时间对应的 LocalTime
 	 */
 	public static LocalTime nowTime() {
-		return Instant.ofEpochMilli(currentTimeMillis()).atZone(ZoneId.systemDefault()).toLocalTime();
+		return Instant.ofEpochMilli(currentTimeMillis()).atZone(currentZoneId()).toLocalTime();
 	}
 
 	/**
@@ -170,7 +209,7 @@ public final class DateUtil {
 	 */
 	public static Date parseDate(String textDate) {
 		LocalDateTime localDateTime = LocalDateTime.parse(textDate, formatter);
-		Instant instant = localDateTime.atZone(ZoneId.systemDefault()).toInstant();
+		Instant instant = localDateTime.atZone(currentZoneId()).toInstant();
 		return Date.from(instant);
 	}
 
@@ -273,7 +312,7 @@ public final class DateUtil {
 	 */
 	public static long nextDayStartTime(long startTime, int days) {
 		// 使用系统默认时区（北京时间）
-		ZoneId zoneId = ZoneId.systemDefault();
+		ZoneId zoneId = currentZoneId();
 
 		// 转换时间戳为本地时间
 		Instant instant = Instant.ofEpochMilli(startTime);
@@ -312,7 +351,7 @@ public final class DateUtil {
 	 */
 	public static long getTimeBySet(long timer, int hourOffset, int minuteOffset, int secondOffset) {
 		// 先把毫秒时间戳转为 LocalDateTime
-		LocalDateTime dateTime = Instant.ofEpochMilli(timer).atZone(ZoneId.systemDefault()).toLocalDateTime();
+		LocalDateTime dateTime = Instant.ofEpochMilli(timer).atZone(currentZoneId()).toLocalDateTime();
 		// 设置时分秒
 		LocalDateTime newDateTime = dateTime.withHour(hourOffset).withMinute(minuteOffset).withSecond(secondOffset).withNano(0); // 清零纳秒
 		return toEpochMilli(newDateTime);
@@ -387,7 +426,7 @@ public final class DateUtil {
 		LocalDateTime targetWeekStart = now.plusWeeks(offsetWeek)
 				.with(DayOfWeek.MONDAY)
 				.truncatedTo(ChronoUnit.DAYS);
-		return targetWeekStart.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
+		return targetWeekStart.atZone(currentZoneId()).toInstant().toEpochMilli();
 
 	}
 
@@ -561,7 +600,7 @@ public final class DateUtil {
 	 * 将LocalDateTime转换为时间戳
 	 */
 	public static long toEpochMilli(LocalDateTime localDateTime) {
-		return localDateTime.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
+		return localDateTime.atZone(currentZoneId()).toInstant().toEpochMilli();
 	}
 
 	/** 
@@ -570,21 +609,21 @@ public final class DateUtil {
 	 * @return
 	 */
 	public static int toEpochSecond(LocalDateTime localDateTime) {
-		return (int) localDateTime.atZone(ZoneId.systemDefault()).toInstant().getEpochSecond();
+		return (int) localDateTime.atZone(currentZoneId()).toInstant().getEpochSecond();
 	}
 
 	/**
 	 * 将时间戳转换为LocalDate
 	 */
 	public static LocalDate toLocalDate(long timestamp) {
-		return Instant.ofEpochMilli(timestamp).atZone(ZoneId.systemDefault()).toLocalDate();
+		return Instant.ofEpochMilli(timestamp).atZone(currentZoneId()).toLocalDate();
 	}
 
 	/**
 	 * 将时间戳转换为LocalDateTime
 	 */
 	public static LocalDateTime toLocalDateTime(long timestamp) {
-		return Instant.ofEpochMilli(timestamp).atZone(ZoneId.systemDefault()).toLocalDateTime();
+		return Instant.ofEpochMilli(timestamp).atZone(currentZoneId()).toLocalDateTime();
 	}
 
 	private static LocalDateTime toLocalDateTime(Date date) {
@@ -630,7 +669,7 @@ public final class DateUtil {
 		LocalDateTime dateTime = LocalDateTime.now(); // 当前 LocalDateTime
 
 		// 转换为时间戳（毫秒）
-		long timestamp = dateTime.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
+		long timestamp = dateTime.atZone(currentZoneId()).toInstant().toEpochMilli();
 		int nowWeek = DateUtil.getWeek();
 		System.out.println(nowWeek);
 	}

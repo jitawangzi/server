@@ -2,7 +2,7 @@ package cn.game.util.dst;
 
 import java.util.Locale;
 import java.util.Objects;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.BooleanSupplier;
 
 import org.slf4j.Logger;
@@ -11,8 +11,8 @@ import org.slf4j.LoggerFactory;
 /**
  * 确定性仿真（DST）非生产运行态 Fail-Closed 门禁。
  * 位于 {@code util} 模块以严守 {@code util -> core -> game} 单向依赖，
- * 同时通过一次性 CAS 回调与 {@code ServerContext} 联动，确保生产、压测、未配置或非法运行模式下
- * 均严格拒绝激活任何仿真钩子。
+ * 同时通过只增不删的检测回调列表与 {@code ServerContext} 联动（任一回调判定为生产/压测或异常即阻断），
+ * 防止抢先注册空回调屏蔽权威运行模式检查，确保生产、压测、未配置或非法运行模式下均严格拒绝激活任何仿真钩子。
  */
 public final class DstNonProdGuard {
 
@@ -29,21 +29,21 @@ public final class DstNonProdGuard {
 	/** POSIX 规范运行模式环境变量名 */
 	private static final String ENV_SERVER_RUN_MODE = "SERVER_RUN_MODE";
 
-	/** 仅允许由核心启动上下文完成一次性注册的生产/压测态实时检测回调 */
-	private static final AtomicReference<BooleanSupplier> PRODUCTION_CHECKER = new AtomicReference<>();
+	/** 只增不删的生产/压测态实时检测回调列表（任一回调返回 true 即按 Fail-Closed 拒绝） */
+	private static final CopyOnWriteArrayList<BooleanSupplier> PRODUCTION_CHECKERS = new CopyOnWriteArrayList<>();
 
 	private DstNonProdGuard() {
 	}
 
 	/**
-	 * 注册核心运行模式的生产/压测态检测回调（仅首次生效，防止运行时被覆写篡改）。
+	 * 注册核心运行模式的生产/压测态检测回调（只增不删，任一回调判定受保护即阻断，防止抢占覆盖权威检测）。
 	 *
 	 * @param checker 返回 {@code true} 表示当前处于生产/压测或未知非法态，必须禁止 DST
-	 * @return {@code true} 表示本次完成首次注册，{@code false} 表示此前已注册
+	 * @return {@code true} 表示本次成功追加注册，{@code false} 表示同一实例已存在
 	 */
 	public static boolean registerProductionChecker(BooleanSupplier checker) {
 		Objects.requireNonNull(checker, "checker must not be null");
-		return PRODUCTION_CHECKER.compareAndSet(null, checker);
+		return PRODUCTION_CHECKERS.addIfAbsent(checker);
 	}
 
 	/**
@@ -66,8 +66,7 @@ public final class DstNonProdGuard {
 	 * @return {@code true} 表示必须拒绝 DST，{@code false} 表示明确处于非生产测试/开发态
 	 */
 	public static boolean isProductionOrPressure() {
-		BooleanSupplier checker = PRODUCTION_CHECKER.get();
-		if (checker != null) {
+		for (BooleanSupplier checker : PRODUCTION_CHECKERS) {
 			try {
 				if (checker.getAsBoolean()) {
 					return true;

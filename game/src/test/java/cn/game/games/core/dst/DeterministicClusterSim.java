@@ -1,7 +1,6 @@
 package cn.game.games.core.dst;
 
 import java.time.LocalDateTime;
-import java.time.ZoneId;
 import java.util.Objects;
 import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -31,9 +30,9 @@ public final class DeterministicClusterSim implements AutoCloseable {
 
 	private static final Logger log = LoggerFactory.getLogger(DeterministicClusterSim.class);
 
-	/** 默认初始虚拟时间基准（自然日午夜前十秒，便于覆盖跨 00:00 与跨 05:00 边界） */
+	/** 默认初始虚拟时间基准（按固定业务时区取自然日午夜前十秒，彻底消除跨时区 CI 漂移） */
 	public static final long DEFAULT_INITIAL_VIRTUAL_MILLIS = LocalDateTime.of(2026, 1, 15, 23, 59, 50)
-			.atZone(ZoneId.systemDefault())
+			.atZone(DeterministicSimClock.DEFAULT_ZONE_ID)
 			.toInstant()
 			.toEpochMilli();
 
@@ -78,6 +77,8 @@ public final class DeterministicClusterSim implements AutoCloseable {
 	private boolean sessionAcquired;
 	/** DateUtil 固定虚拟时钟是否已安装 */
 	private boolean clockInstalled;
+	/** DateUtil 固定虚拟时区是否已安装 */
+	private boolean zoneInstalled;
 	/** Rnd 受控随机源是否已安装 */
 	private boolean rndInstalled;
 	/** AsyncSimulationHooks 是否已安装 */
@@ -133,16 +134,17 @@ public final class DeterministicClusterSim implements AutoCloseable {
 					maxSteps,
 					maxVirtualMillis);
 			this.db = new SimulatedDB(this.trace);
-			this.lockManager = new SimulatedLockManager(
-					this.scheduler,
-					this.clock,
-					this.rootRandom.derive(SALT_LOCK),
-					this.trace);
 			this.rpcTransport = new DeterministicRpcTransport(
 					this.scheduler,
 					this.rootRandom.derive(SALT_RPC),
 					this.trace,
 					chaosPolicy);
+			this.lockManager = new SimulatedLockManager(
+					this.scheduler,
+					this.clock,
+					this.rootRandom.derive(SALT_LOCK),
+					this.trace,
+					this.rpcTransport::currentCallerServerId);
 			this.daoBackend = new SimulatedDaoBackend(
 					this.scheduler,
 					this.db,
@@ -157,6 +159,9 @@ public final class DeterministicClusterSim implements AutoCloseable {
 
 			DateUtil.setFixedClock(this.clockSupplier);
 			this.clockInstalled = true;
+
+			DateUtil.setFixedZone(this.clock.zoneId());
+			this.zoneInstalled = true;
 
 			Rnd.setControlledRandomSeed(this.rootRandom.derive(SALT_RND).nextLong());
 			this.rndInstalled = true;
@@ -324,17 +329,20 @@ public final class DeterministicClusterSim implements AutoCloseable {
 
 	/**
 	 * 对目标节点执行“拔电源”断电崩溃并冷启动：
-	 * 仅销毁目标节点易失内存、丢弃该节点未提交暂存写、精准取消该节点在途独立表与主表排期句柄，
-	 * 绝不误伤集群中其余存活节点的在途状态，随后递增启动代次并恢复在线。
+	 * 仅销毁目标节点易失内存、丢弃该节点未提交暂存写、精准取消该节点在途独立表/主表/RPC 排期句柄，
+	 * 并在默认模式下释放该崩溃节点持有的分布式锁与排他租约，绝不误伤集群中其余存活节点的在途状态，
+	 * 随后递增启动代次并恢复在线。
 	 *
 	 * @param nodeId 目标节点 ID
 	 */
 	public void crashAndColdBoot(String nodeId) {
 		SimNode target = node(nodeId);
 		target.setOnline(false);
+		rpcTransport.discardPendingForNode(nodeId);
 		db.discardUncommittedForNode(nodeId);
 		daoBackend.discardPendingForNode(nodeId);
 		saveBridge.resetNodeOnColdBoot(nodeId);
+		lockManager.releaseAllLocksForNode(nodeId);
 		target.wipeMemoryAndColdBoot();
 		trace.record(nodeId, "NODE_CRASH_AND_COLD_BOOT", "bootEpoch=" + target.bootEpoch());
 	}
@@ -357,25 +365,25 @@ public final class DeterministicClusterSim implements AutoCloseable {
 	}
 
 	/**
-	 * 瞬移虚拟时钟跨过下一个 {@code 00:00:01} 自然日边界（受最大虚拟跨度上限保护）。
+	 * 推进虚拟时钟跨过下一个 {@code 00:00:01} 自然日边界，并按原始预定时间戳依次排空区间内已排期事件（受最大虚拟跨度上限保护）。
 	 *
 	 * @return 推进后的虚拟毫秒时间
 	 */
 	public long advanceAcrossMidnight() {
 		long next = clock.peekNextMidnightMillis();
-		scheduler.advanceClockSafelyTo(next, "advanceAcrossMidnight");
+		scheduler.drainUntil(next);
 		trace.record("CLOCK", "CROSS_MIDNIGHT", "virtualTimeMs=" + next);
 		return next;
 	}
 
 	/**
-	 * 瞬移虚拟时钟跨过下一个 {@code 05:00:01} 业务日边界（受最大虚拟跨度上限保护）。
+	 * 推进虚拟时钟跨过下一个 {@code 05:00:01} 业务日边界，并按原始预定时间戳依次排空区间内已排期事件（受最大虚拟跨度上限保护）。
 	 *
 	 * @return 推进后的虚拟毫秒时间
 	 */
 	public long advanceAcrossBusinessDay5() {
 		long next = clock.peekNextBusinessDay5Millis();
-		scheduler.advanceClockSafelyTo(next, "advanceAcrossBusinessDay5");
+		scheduler.drainUntil(next);
 		trace.record("CLOCK", "CROSS_BUSINESS_DAY5", "virtualTimeMs=" + next);
 		return next;
 	}
@@ -528,6 +536,15 @@ public final class DeterministicClusterSim implements AutoCloseable {
 				log.warn("重置 Rnd 受控随机源失败", t);
 			} finally {
 				rndInstalled = false;
+			}
+		}
+		if (zoneInstalled && clock != null) {
+			try {
+				DateUtil.clearFixedZone(clock.zoneId());
+			} catch (Throwable t) {
+				log.warn("卸载 DateUtil 固定虚拟时区失败", t);
+			} finally {
+				zoneInstalled = false;
 			}
 		}
 		if (clockInstalled && clockSupplier != null) {
