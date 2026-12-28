@@ -7,6 +7,7 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.UnsupportedEncodingException;
 import java.net.HttpURLConnection;
+import java.net.URI;
 import java.net.URL;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -65,7 +66,7 @@ public class HttpUtil {
 		InputStream is;
 		StringBuilder builder = new StringBuilder();
 		try {
-			URL aurl = new URL(url);
+			URL aurl = URI.create(url).toURL();
 			HttpURLConnection connection = (HttpURLConnection) aurl.openConnection();
 			connection.setConnectTimeout(8000);
 			connection.setReadTimeout(8000);
@@ -266,7 +267,7 @@ public class HttpUtil {
 
 		try {
 			// 创建连接
-			URL aurl = new URL(url);
+			URL aurl = URI.create(url).toURL();
 			HttpURLConnection connection = (HttpURLConnection) aurl.openConnection();
 			connection.setDoOutput(true);
 			connection.setDoInput(true);
@@ -310,7 +311,7 @@ public class HttpUtil {
 
 		try {
 			// 创建连接
-			URL aurl = new URL(url);
+			URL aurl = URI.create(url).toURL();
 			HttpURLConnection connection = (HttpURLConnection) aurl.openConnection();
 			connection.setDoOutput(true);
 			connection.setDoInput(true);
@@ -352,7 +353,7 @@ public class HttpUtil {
 		// 打开连接
 		HttpURLConnection connection =null; 
 		try {
-			uri = new URL(url);
+			uri = URI.create(url).toURL();
 			connection = (HttpURLConnection) uri.openConnection();
 			// 设置请求方法为POST
 			connection.setRequestMethod("POST");

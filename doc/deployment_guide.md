@@ -30,7 +30,7 @@
 
 | 组件 / 服务 | 最新路径 / 端口 | 说明 |
 | :--- | :--- | :--- |
-| **JDK 版本** | **JDK 25** (`D:\Java\jdk-25.0.5.0.2`) | 默认环境变量可保留其他版本，启动脚本内未设置 `JAVA_HOME` 时自动回退 JDK 25 |
+| **JDK 版本** | **JDK 25** (`D:\Java\jdk-25.0.5.0.2`) | 默认环境变量可保留其他版本；支持 `JDK25_HOME` 覆盖，启动脚本会校验主版本为 JDK 25 |
 | **Maven** | `D:\maven` | 阿里云镜像，本地仓库 `D:\maven\repository` |
 | **MySQL** | **MySQL 8.0** (`127.0.0.1:3306`) | 用户名/密码：`root` / `root` |
 | **中间件根目录** | `D:\work-all\game\app` | 包含 apollo, redis, zkui, zookeeper |
@@ -130,7 +130,7 @@ Vert.x 客户端在 ZK 的根命名空间为 `io.vertx`。已初始化 `game_tes
 ```cmd
 mvn package -DskipTests
 ```
-全工程 6 个子模块（`util`、`protocol`、`core`、`game`、`login`、`simulationclient`）编译成功，并将所有依赖 jar 包自动复制到各模块 `target/lib/` 目录下。
+全工程 7 个子模块（`hotupdate-agent`、`util`、`protocol`、`core`、`game`、`login`、`simulationclient`）编译成功，并将所有依赖 jar 包自动复制到各模块 `target/lib/` 目录下。
 
 ---
 
@@ -144,6 +144,7 @@ mvn package -DskipTests
 -Dapollo.cluster=SYQ
 -Ddev_meta=http://test:9888
 -DdefaultNetworkIp=127.0.0.1
+--enable-native-access=ALL-UNNAMED
 --add-opens=java.base/java.lang=ALL-UNNAMED
 --add-opens=java.base/java.util=ALL-UNNAMED
 -Dio.netty.tryReflectionSetAccessible=true

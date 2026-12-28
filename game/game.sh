@@ -2,8 +2,31 @@
 # Server Name
 ServerName="GameServer"
 
-#java home directory
-#JAVA_HOME="/server/java/jdk-21.0.2"
+#java home directory (JDK 25 required; prefer JDK25_HOME / JAVA_HOME / /server/jdk25 / PATH)
+resolve_java25() {
+    local candidate=""
+    if [ -n "${JDK25_HOME:-}" ] && [ -x "${JDK25_HOME}/bin/java" ]; then
+        candidate="${JDK25_HOME}/bin/java"
+    elif [ -n "${JAVA_HOME:-}" ] && [ -x "${JAVA_HOME}/bin/java" ]; then
+        candidate="${JAVA_HOME}/bin/java"
+    elif [ -x "/server/jdk25/bin/java" ]; then
+        candidate="/server/jdk25/bin/java"
+    elif command -v java >/dev/null 2>&1; then
+        candidate="$(command -v java)"
+    else
+        echo "[ERROR] 未找到可用的 JDK 25（请设置 JDK25_HOME 或 JAVA_HOME）" >&2
+        exit 1
+    fi
+    local ver_str major
+    ver_str="$("$candidate" -version 2>&1 | awk -F '"' '/version/ {print $2; exit}')"
+    major="${ver_str%%.*}"
+    major="${major%%[-_+]*}"
+    if [ "$major" != "25" ]; then
+        echo "[ERROR] 需要 JDK 25，但 ${candidate} 版本为 ${ver_str:-unknown}" >&2
+        exit 1
+    fi
+    JAVA_BIN="$candidate"
+}
 
 #jvm arguments
 
@@ -14,13 +37,13 @@ JVM_ARGS="-XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=oom.dump
 -XX:MaxDirectMemorySize=256m
 -XX:+UseG1GC 
 -XX:+UseCompressedOops 
--XX:+UseCompressedClassPointers
 -XX:+SegmentedCodeCache 
 -verbose:gc
 -XX:+PrintCommandLineFlags
 -XX:+ExplicitGCInvokesConcurrent
 -Djava.security.egd=file:/dev/./urandom
 -Xlog:gc*,safepoint:logs/gc.log:time,uptime:filecount=100,filesize=50M
+--enable-native-access=ALL-UNNAMED
 --add-opens java.base/java.lang=ALL-UNNAMED
 --add-opens java.base/java.util=ALL-UNNAMED -Dio.netty.tryReflectionSetAccessible=true"
 
@@ -41,10 +64,10 @@ MAIN_CLASS=cn.game.games.net.game.GameServer
 APP_ARGS="hc_game_1"
 
 start() {
+        resolve_java25
         echo "begin start ${ServerName} server...."
 		echo ${APP_ARGS}
- #       nohup ${JAVA_HOME}/bin/java ${DEBUG} ${PROFILER} ${JVM_ARGS} ${JPROFILER} ${RUN_MODULE} ${LOG_PATH} ${PROPERTY} ${APOLLO_ARGS} ${APP_CLASSPATH} ${MAIN_CLASS} ${APP_ARGS} > out.log &
-        nohup ${JAVA_HOME}/bin/java ${DEBUG} ${PROFILER} ${JVM_ARGS} ${JPROFILER} ${RUN_MODULE} ${LOG_PATH} ${PROPERTY} ${APOLLO_ARGS} ${APP_CLASSPATH} ${MAIN_CLASS} ${APP_ARGS} >/dev/null 2>logs/out.log &
+        nohup "${JAVA_BIN}" ${DEBUG} ${PROFILER} ${JVM_ARGS} ${JPROFILER} ${RUN_MODULE} ${LOG_PATH} ${PROPERTY} ${APOLLO_ARGS} ${APP_CLASSPATH} ${MAIN_CLASS} ${APP_ARGS} >/dev/null 2>logs/out.log &
         echo $!>${ServerName}.server
         return
         }

@@ -4,7 +4,7 @@ import java.util.List;
 
 import org.springframework.stereotype.Component;
 
-import com.alibaba.druid.util.StringUtils;
+import org.apache.commons.lang3.StringUtils;
 import com.google.protobuf.Message;
 
 import cn.game.protocol.protobuf.BaseMsg.EquipPartInfo;

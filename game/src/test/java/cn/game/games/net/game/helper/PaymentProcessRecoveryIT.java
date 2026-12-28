@@ -160,7 +160,8 @@ class PaymentProcessRecoveryIT {
         void start(String role, String gate) throws Exception {
             Files.deleteIfExists(directory.resolve(role + "-ready.json"));
             String classpath = System.getProperty("surefire.test.class.path", System.getProperty("java.class.path"));
-            var args = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", "java.exe").toString(),
+            String javaBinary = System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("win") ? "java.exe" : "java";
+            var args = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", javaBinary).toString(),
                     "-Xmx512m", "-Dio.netty.tryReflectionSetAccessible=true", "--add-opens=java.base/java.lang=ALL-UNNAMED",
                     "-cp", classpath, PaymentProcessNode.class.getName(), directory.toString(), role, gate));
             Process process = new ProcessBuilder(args).redirectErrorStream(true)

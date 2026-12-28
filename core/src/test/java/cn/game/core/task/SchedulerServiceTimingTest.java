@@ -36,6 +36,41 @@ class SchedulerServiceTimingTest {
         assertSubmittedDelay(Duration.ZERO, 500_001, TimeUnit.NANOSECONDS);
     }
 
+    /** scheduleAtFixedRate(initialDelay, period) 同样绕过墙钟偏移并保留纳秒精度。 */
+    @Test
+    void fixedRateWithInitialDelayIgnoresWallClockAndKeepsPrecision() {
+        for (Duration offset : List.of(Duration.ofHours(1), Duration.ofHours(-1))) {
+            RecordingScheduler scheduler = new RecordingScheduler();
+            scheduler.setClock(Clock.offset(Clock.systemUTC(), offset));
+            SchedulerService service = new SchedulerService(scheduler);
+            try {
+                ScheduledFuture<?> future = service.scheduleAtFixedRate(() -> { }, 500_001L, 750_002L, TimeUnit.NANOSECONDS);
+                Assertions.assertEquals(500_001L, scheduler.recording.fixedRateInitialDelayNanos,
+                        "fixedRate 初始延迟应保留纳秒精度且不受墙钟偏移影响");
+                Assertions.assertEquals(750_002L, scheduler.recording.fixedRatePeriodNanos,
+                        "fixedRate 周期应保留纳秒精度");
+                Assertions.assertTrue(future.cancel(false));
+            } finally {
+                scheduler.recording.shutdownNow();
+                service.shutdown();
+            }
+        }
+    }
+
+    /** shutdown(long) 不修改共享 ThreadPoolTaskScheduler 状态，且 <=0 立即停止、>0 优雅停机。 */
+    @Test
+    void shutdownWithTimeoutDoesNotMutateSchedulerConfig() {
+        ThreadPoolTaskScheduler immediateScheduler = new ThreadPoolTaskScheduler();
+        SchedulerService immediateService = new SchedulerService(immediateScheduler);
+        immediateService.shutdown(0L);
+        Assertions.assertTrue(immediateScheduler.getScheduledExecutor().isShutdown());
+
+        ThreadPoolTaskScheduler gracefulScheduler = new ThreadPoolTaskScheduler();
+        SchedulerService gracefulService = new SchedulerService(gracefulScheduler);
+        gracefulService.shutdown(2L);
+        Assertions.assertTrue(gracefulScheduler.getScheduledExecutor().isShutdown());
+    }
+
     /** 真实线程池重复使用同一服务，逐次验证单调时间下不早于要求的延迟。 */
     @Test
     void realSchedulerDoesNotFireEarlyAcrossReuse() throws Exception {
@@ -128,6 +163,8 @@ class SchedulerServiceTimingTest {
     private static final class RecordingExecutor extends ScheduledThreadPoolExecutor {
         /** 最后一次入队的原始相对延迟，单位为纳秒。 */
         private long delayNanos;
+        private long fixedRateInitialDelayNanos;
+        private long fixedRatePeriodNanos;
 
         /** 创建用例独占的单线程执行器。 */
         private RecordingExecutor() { super(1, Executors.defaultThreadFactory()); }
@@ -136,6 +173,13 @@ class SchedulerServiceTimingTest {
         public ScheduledFuture<?> schedule(Runnable command, long delay, TimeUnit unit) {
             delayNanos = unit.toNanos(delay);
             return super.schedule(command, 1, TimeUnit.DAYS);
+        }
+
+        @Override
+        public ScheduledFuture<?> scheduleAtFixedRate(Runnable command, long initialDelay, long period, TimeUnit unit) {
+            fixedRateInitialDelayNanos = unit.toNanos(initialDelay);
+            fixedRatePeriodNanos = unit.toNanos(period);
+            return super.scheduleAtFixedRate(command, 1, 1, TimeUnit.DAYS);
         }
     }
 }

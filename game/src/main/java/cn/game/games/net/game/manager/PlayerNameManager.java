@@ -18,7 +18,7 @@ import org.redisson.api.RSet;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import com.alibaba.druid.util.StringUtils;
+import org.apache.commons.lang3.StringUtils;
 
 import cn.game.core.cache.CacheType;
 import cn.game.core.util.AsyncUtils;
