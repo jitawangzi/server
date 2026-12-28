@@ -39,6 +39,7 @@ target
 .github/hooks/ai-sop.json
 .github/hook-wrapper.ps1
 .pi
+.ai-sop
 .ai-stack
 .ai-specs
 .ai-sop-staging
