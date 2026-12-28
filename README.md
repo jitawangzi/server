@@ -75,7 +75,7 @@ server/                           # [宿主主仓 server.git]
 | **`.ai-stack/`** | Java 游戏服通用编码/架构/缺陷规则、双轨验收方法论与 JVM 测试门禁 | 任何本服私有类名、包名或端口 | AI 编排与审核 |
 | **`.ai-workspace/context/`** | **AI 开发知识唯一真源（SSOT）**：架构与并发红线、模块全景地图、业务实战配方、协议/配表/测试/排障规范与工具链 | 历史改造流水账、一次性需求细节、人类环境安装图文教程 | **AI 为主**（人类研发可查） |
 | **`.ai-specs/`** | 具体业务功能与长期专项的需求规则、设计契约、测试计划、任务留痕与跨任务 Findings | 跨模块通用的架构规范或公共框架用法（成熟后沉淀回 `context/`） | AI（改该功能时）+ 人工审阅 |
-| **`doc/`** | **人类运维/部署手册与历史专项技术档案**（本地部署、GM 热修热更、支付加固技术档案、新人图文手册；`doc/01`、`doc/02` 作为人类阶段性全景汇读本） | 日常编码规范、新增模块 API 配方（一律收敛到 `.ai-workspace/context/`，不再双边同步） | **人类研发 / 运维为主**（AI 仅做部署/运维/专项时按需查阅） |
+| **`doc/`** | **人类运维/部署手册与历史专项技术档案**（本地部署、GM 热修热更、支付加固技术档案、新人图文手册；`doc/01`、`doc/02`、`doc/03` 作为人类阶段性全景汇读与代码质量专题） | 日常编码规范、新增模块 API 配方（一律收敛到 `.ai-workspace/context/`，不再双边同步） | **人类研发 / 运维为主**（AI 仅做部署/运维/专项时按需查阅） |
 
 ### 3.1 我是 AI Agent（冷启动阅读顺序）
 1. **流程入口与红线**：先遵循 [AGENTS.md](AGENTS.md)（Antigravity 同步看 [ANTIGRAVITY.md](ANTIGRAVITY.md)，Claude Code 同步看 [CLAUDE.md](CLAUDE.md)）。
@@ -89,6 +89,7 @@ server/                           # [宿主主仓 server.git]
 |---|---|
 | 了解系统拓扑、节点职责、邮箱线程、存储与容错边界（人类阶段性汇读本） | [doc/01_系统架构设计全景文档.md](doc/01_系统架构设计全景文档.md) |
 | 了解研发流程与工程规范全景（人类阶段性汇读本；AI 开发细则以 `context/` 为准） | [doc/02_开发流程与研发规范手册.md](doc/02_开发流程与研发规范手册.md) |
+| 了解代码质量保障全景（T4 双轨验收资产、零缺陷四阶段质量铁笼、17 项缺陷模式与工程护栏） | [doc/03_代码质量保障体系专题文档.md](doc/03_代码质量保障体系专题文档.md) |
 | 搭建 Windows 本地环境（MySQL/Redis/ZK/Apollo）、启停服务与 GM 控制台（`18080`） | [doc/deployment_guide.md](doc/deployment_guide.md) |
 | 查看 `gm-console` 一/二/三期在线修数、隔离补丁与 JVM 代码热更新功能边界与使用指南 | [doc/gm-hot-repair-and-hotupdate.md](doc/gm-hot-repair-and-hotupdate.md) |
 | 了解 Java 游戏服分层压测（L1~L4）、云 DB/Redis 客户端侧观测与 AI 协同性能调优方法论 | [doc/server-loadtest-and-perf-methodology.md](doc/server-loadtest-and-perf-methodology.md) |
