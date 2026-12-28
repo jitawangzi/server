@@ -4,6 +4,7 @@ import java.lang.reflect.Array;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.EnumMap;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -38,6 +39,8 @@ public final class StatefulPropertyEngine<S extends AutoCloseable, M extends Sha
     private static final int MAX_GENERATION_ATTEMPTS_PER_STEP = 16;
     /** 试验与坍缩重放统一使用的清理期失败键名（避免键名不一致阻断坍缩） */
     private static final String SUT_CLEANUP_KEY = "SUT_CLEANUP";
+    /** 试验与坍缩重放统一使用的启动兜底失败键名 */
+    private static final String SUT_BOOTSTRAP_KEY = "SUT_BOOTSTRAP";
 
     /**
      * 试验生命周期适配契约：创建干净的 {@code (SUT, MODEL)}、提取真实系统状态快照与执行终态冷重载验证。
@@ -252,7 +255,7 @@ public final class StatefulPropertyEngine<S extends AutoCloseable, M extends Sha
             throw vme;
         } catch (Throwable t) {
             SequenceShrinker.ReplayResult failure = classifyThrowable(
-                    StatefulFailureReport.FailurePhase.SUT_EXECUTION, "TRIAL_BOOTSTRAP", t, recordedSteps);
+                    StatefulFailureReport.FailurePhase.SUT_EXECUTION, SUT_BOOTSTRAP_KEY, t, recordedSteps);
             result = new TrialExecutionResult<>(executedActions, effectiveSteps, failure, false, false);
         } finally {
             if (sut != null && result != null) {
@@ -310,7 +313,7 @@ public final class StatefulPropertyEngine<S extends AutoCloseable, M extends Sha
             }
             throw vme;
         } catch (Throwable t) {
-            result = classifyThrowable(StatefulFailureReport.FailurePhase.SUT_EXECUTION, "REPLAY_BOOTSTRAP", t, recordedSteps);
+            result = classifyThrowable(StatefulFailureReport.FailurePhase.SUT_EXECUTION, SUT_BOOTSTRAP_KEY, t, recordedSteps);
         } finally {
             if (sut != null && result != null) {
                 result = closeSutAndMergeReplayResult(sut, result, recordedSteps, actions.size());
@@ -489,13 +492,13 @@ public final class StatefulPropertyEngine<S extends AutoCloseable, M extends Sha
 
     private void verifyParityAndInvariants(S sut, M model, List<RecordedStep> recordedSteps, boolean initial) {
         if (config.isVerifyStateParityEveryStep() || initial) {
-            String diffKey = "STATE_PARITY";
+            String[] diffKeyHolder = new String[] { "STATE_PARITY" };
             try {
                 Map<String, Object> expected = model.snapshotState();
                 Map<String, Object> actual = harness.extractSutState(sut);
-                diffKey = computeStateDiffKey("STATE_PARITY", expected, actual);
-                assertStateMapsEqual(expected, actual,
-                        (initial ? "初始状态" : "步骤 #" + recordedSteps.size()) + " 真实系统状态与极简影子参考模型不一致");
+                assertStateMapsEqualSinglePass("STATE_PARITY", expected, actual,
+                        (initial ? "初始状态" : "步骤 #" + recordedSteps.size()) + " 真实系统状态与极简影子参考模型不一致",
+                        diffKeyHolder);
             } catch (VirtualMachineError vme) {
                 throw vme;
             } catch (Throwable t) {
@@ -509,7 +512,7 @@ public final class StatefulPropertyEngine<S extends AutoCloseable, M extends Sha
                 }
                 throw new StepVerificationException(
                         StatefulFailureReport.FailurePhase.STATE_PARITY,
-                        diffKey,
+                        diffKeyHolder[0],
                         t.getMessage(),
                         t);
             }
@@ -550,17 +553,18 @@ public final class StatefulPropertyEngine<S extends AutoCloseable, M extends Sha
                     "FINAL_COLD_RELOAD:RELOAD", t, recordedSteps);
         }
 
-        String finalDiffKey = "FINAL_COLD_RELOAD:STATE_PARITY";
+        String[] finalDiffKeyHolder = new String[] { "FINAL_COLD_RELOAD:STATE_PARITY" };
         try {
             Map<String, Object> expected = model.snapshotState();
             Map<String, Object> actual = harness.extractSutState(sut);
-            finalDiffKey = computeStateDiffKey("FINAL_COLD_RELOAD:STATE_PARITY", expected, actual);
-            assertStateMapsEqual(expected, actual, "试验收尾冷重载后真实系统状态与极简影子参考模型不一致");
+            assertStateMapsEqualSinglePass("FINAL_COLD_RELOAD:STATE_PARITY", expected, actual,
+                    "试验收尾冷重载后真实系统状态与极简影子参考模型不一致",
+                    finalDiffKeyHolder);
         } catch (VirtualMachineError vme) {
             throw vme;
         } catch (Throwable t) {
             return classifyThrowable(StatefulFailureReport.FailurePhase.FINAL_COLD_RELOAD,
-                    finalDiffKey, t, recordedSteps);
+                    finalDiffKeyHolder[0], t, recordedSteps);
         }
 
         for (ShadowInvariant<S, M> invariant : invariants) {
@@ -576,119 +580,177 @@ public final class StatefulPropertyEngine<S extends AutoCloseable, M extends Sha
         return null;
     }
 
-    private static String computeStateDiffKey(String prefix, Map<String, Object> expected, Map<String, Object> actual) {
+    /**
+     * 单遍深度比对期望与实际状态快照（带环引用保护、数组深度等价与防碰撞差异键转义），
+     * 消除双遍递归开销与自引用快照导致的 {@code StackOverflowError}。
+     * <p>
+     * 约定：快照值支持标量、数组、{@code Map} 与 {@code List}（嵌套 {@code Set} 元素按标准集合语义比对）。
+     * </p>
+     */
+    private static void assertStateMapsEqualSinglePass(String prefix,
+                                                       Map<String, Object> expected,
+                                                       Map<String, Object> actual,
+                                                       String contextMessage,
+                                                       String[] diffKeyHolder) {
         if (expected == null || actual == null) {
-            return prefix + ":NULL_SNAPSHOT";
+            diffKeyHolder[0] = prefix + ":NULL_SNAPSHOT";
+            Assertions.assertNotNull(expected, contextMessage + "（影子模型 snapshotState 返回 null）");
+            Assertions.assertNotNull(actual, contextMessage + "（真实系统 extractSutState 返回 null）");
+            return;
         }
         Set<String> diffKeys = new TreeSet<>();
+        IdentityHashMap<Object, IdentityHashMap<Object, Boolean>> activePairs = new IdentityHashMap<>();
         for (Map.Entry<String, Object> e : expected.entrySet()) {
             String k = e.getKey();
-            if (!actual.containsKey(k) || !deepValuesEqual(e.getValue(), actual.get(k))) {
-                diffKeys.add(String.valueOf(k));
+            if (!actual.containsKey(k) || !deepValuesEqual(e.getValue(), actual.get(k), activePairs)) {
+                diffKeys.add(escapeDiffKey(k));
             }
         }
         for (String k : actual.keySet()) {
             if (!expected.containsKey(k)) {
-                diffKeys.add(String.valueOf(k));
+                diffKeys.add(escapeDiffKey(k));
             }
         }
-        return diffKeys.isEmpty() ? prefix : prefix + ":" + String.join(",", diffKeys);
-    }
-
-    private static void assertStateMapsEqual(Map<String, Object> expected, Map<String, Object> actual, String contextMessage) {
-        Assertions.assertNotNull(expected, contextMessage + "（影子模型 snapshotState 返回 null）");
-        Assertions.assertNotNull(actual, contextMessage + "（真实系统 extractSutState 返回 null）");
-        if (deepValuesEqual(expected, actual)) {
+        if (diffKeys.isEmpty()) {
             return;
         }
-        Assertions.fail(contextMessage + " ==> expected: <" + formatValue(expected) + "> but was: <" + formatValue(actual) + ">");
+        diffKeyHolder[0] = prefix + ":" + String.join(",", diffKeys);
+        Assertions.fail(contextMessage
+                + " ==> expected: <" + formatValue(expected, new IdentityHashMap<>())
+                + "> but was: <" + formatValue(actual, new IdentityHashMap<>()) + ">");
     }
 
-    private static boolean deepValuesEqual(Object a, Object b) {
+    private static String escapeDiffKey(String key) {
+        if (key == null) {
+            return "<null>";
+        }
+        return key.replace("\\", "\\\\").replace(",", "\\,");
+    }
+
+    private static boolean deepValuesEqual(Object a, Object b,
+                                           IdentityHashMap<Object, IdentityHashMap<Object, Boolean>> activePairs) {
         if (a == b) {
             return true;
         }
         if (a == null || b == null) {
             return false;
         }
-        if (a.getClass().isArray() && b.getClass().isArray()) {
-            if (a.getClass().getComponentType() != b.getClass().getComponentType()) {
+        boolean containerA = a.getClass().isArray() || a instanceof Map<?, ?> || a instanceof List<?>;
+        boolean containerB = b.getClass().isArray() || b instanceof Map<?, ?> || b instanceof List<?>;
+        if (!containerA || !containerB) {
+            if (containerA || containerB) {
                 return false;
             }
-            int len = Array.getLength(a);
-            if (len != Array.getLength(b)) {
-                return false;
-            }
-            for (int i = 0; i < len; i++) {
-                if (!deepValuesEqual(Array.get(a, i), Array.get(b, i))) {
-                    return false;
-                }
-            }
+            return Objects.equals(a, b);
+        }
+
+        IdentityHashMap<Object, Boolean> paired = activePairs.get(a);
+        if (paired != null && paired.containsKey(b)) {
+            // 正在比对中的共归纳环回边，避免无限递归 StackOverflowError
             return true;
         }
-        if (a instanceof Map<?, ?> ma && b instanceof Map<?, ?> mb) {
-            if (ma.size() != mb.size()) {
-                return false;
-            }
-            for (Map.Entry<?, ?> e : ma.entrySet()) {
-                if (!mb.containsKey(e.getKey()) || !deepValuesEqual(e.getValue(), mb.get(e.getKey()))) {
+        if (paired == null) {
+            paired = new IdentityHashMap<>();
+            activePairs.put(a, paired);
+        }
+        paired.put(b, Boolean.TRUE);
+        try {
+            if (a.getClass().isArray() && b.getClass().isArray()) {
+                if (a.getClass().getComponentType() != b.getClass().getComponentType()) {
                     return false;
                 }
-            }
-            return true;
-        }
-        if (a instanceof List<?> la && b instanceof List<?> lb) {
-            if (la.size() != lb.size()) {
-                return false;
-            }
-            for (int i = 0; i < la.size(); i++) {
-                if (!deepValuesEqual(la.get(i), lb.get(i))) {
+                int len = Array.getLength(a);
+                if (len != Array.getLength(b)) {
                     return false;
                 }
+                for (int i = 0; i < len; i++) {
+                    if (!deepValuesEqual(Array.get(a, i), Array.get(b, i), activePairs)) {
+                        return false;
+                    }
+                }
+                return true;
             }
-            return true;
+            if (a instanceof Map<?, ?> ma && b instanceof Map<?, ?> mb) {
+                if (ma.size() != mb.size()) {
+                    return false;
+                }
+                for (Map.Entry<?, ?> e : ma.entrySet()) {
+                    if (!mb.containsKey(e.getKey()) || !deepValuesEqual(e.getValue(), mb.get(e.getKey()), activePairs)) {
+                        return false;
+                    }
+                }
+                return true;
+            }
+            if (a instanceof List<?> la && b instanceof List<?> lb) {
+                if (la.size() != lb.size()) {
+                    return false;
+                }
+                for (int i = 0; i < la.size(); i++) {
+                    if (!deepValuesEqual(la.get(i), lb.get(i), activePairs)) {
+                        return false;
+                    }
+                }
+                return true;
+            }
+            return false;
+        } finally {
+            paired.remove(b);
+            if (paired.isEmpty()) {
+                activePairs.remove(a);
+            }
         }
-        return Objects.equals(a, b);
     }
 
-    private static String formatValue(Object v) {
+    private static String formatValue(Object v, IdentityHashMap<Object, Boolean> visiting) {
         if (v == null) {
             return "null";
         }
-        if (v.getClass().isArray()) {
-            int len = Array.getLength(v);
-            StringBuilder sb = new StringBuilder("[");
-            for (int i = 0; i < len; i++) {
-                if (i > 0) {
-                    sb.append(", ");
-                }
-                sb.append(formatValue(Array.get(v, i)));
-            }
-            return sb.append(']').toString();
+        boolean isContainer = v.getClass().isArray() || v instanceof Map<?, ?> || v instanceof List<?>;
+        if (!isContainer) {
+            return String.valueOf(v);
         }
-        if (v instanceof Map<?, ?> m) {
-            StringBuilder sb = new StringBuilder("{");
-            boolean first = true;
-            for (Map.Entry<?, ?> e : m.entrySet()) {
-                if (!first) {
-                    sb.append(", ");
-                }
-                first = false;
-                sb.append(e.getKey()).append('=').append(formatValue(e.getValue()));
-            }
-            return sb.append('}').toString();
+        if (visiting.containsKey(v)) {
+            return "<cycle>";
         }
-        if (v instanceof List<?> l) {
-            StringBuilder sb = new StringBuilder("[");
-            for (int i = 0; i < l.size(); i++) {
-                if (i > 0) {
-                    sb.append(", ");
+        visiting.put(v, Boolean.TRUE);
+        try {
+            if (v.getClass().isArray()) {
+                int len = Array.getLength(v);
+                StringBuilder sb = new StringBuilder("[");
+                for (int i = 0; i < len; i++) {
+                    if (i > 0) {
+                        sb.append(", ");
+                    }
+                    sb.append(formatValue(Array.get(v, i), visiting));
                 }
-                sb.append(formatValue(l.get(i)));
+                return sb.append(']').toString();
             }
-            return sb.append(']').toString();
+            if (v instanceof Map<?, ?> m) {
+                StringBuilder sb = new StringBuilder("{");
+                boolean first = true;
+                for (Map.Entry<?, ?> e : m.entrySet()) {
+                    if (!first) {
+                        sb.append(", ");
+                    }
+                    first = false;
+                    sb.append(e.getKey()).append('=').append(formatValue(e.getValue(), visiting));
+                }
+                return sb.append('}').toString();
+            }
+            if (v instanceof List<?> l) {
+                StringBuilder sb = new StringBuilder("[");
+                for (int i = 0; i < l.size(); i++) {
+                    if (i > 0) {
+                        sb.append(", ");
+                    }
+                    sb.append(formatValue(l.get(i), visiting));
+                }
+                return sb.append(']').toString();
+            }
+            return String.valueOf(v);
+        } finally {
+            visiting.remove(v);
         }
-        return String.valueOf(v);
     }
 
     private static SequenceShrinker.ReplayResult classifyThrowable(StatefulFailureReport.FailurePhase defaultPhase,

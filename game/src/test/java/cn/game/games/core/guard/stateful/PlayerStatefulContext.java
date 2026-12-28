@@ -5,10 +5,12 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Date;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -71,6 +73,9 @@ public final class PlayerStatefulContext implements AutoCloseable {
      * 防止 JUnit 5 并行执行时不同试验互相污染全局时钟/随机流或互毁同 ID 沙盒玩家（同线程重入安全）。
      */
     private static final ReentrantLock GLOBAL_STATE_LOCK = new ReentrantLock();
+
+    /** 记录当前线程内正在活跃占用的沙盒玩家 ID，禁止同线程对同一 playerId 嵌套构造导致外层活跃玩家被销毁 */
+    private static final ThreadLocal<Set<Long>> ACTIVE_THREAD_PLAYER_IDS = ThreadLocal.withInitial(HashSet::new);
 
     /**
      * 最近一次捕获的业务协议请求快照（深拷贝不可变载荷，供“连续重发上一条协议”恶魔动作原样重放）。
@@ -219,7 +224,13 @@ public final class PlayerStatefulContext implements AutoCloseable {
         GLOBAL_STATE_LOCK.lock();
         boolean lockTransferred = false;
         boolean globalStateMutated = false;
+        boolean playerIdClaimed = false;
         try {
+            if (ACTIVE_THREAD_PLAYER_IDS.get().contains(this.playerId)) {
+                throw new IllegalStateException(
+                        "NESTED_SAME_PLAYER_ID_FORBIDDEN: 严禁在同一线程内对相同沙盒 playerId=" + this.playerId
+                                + " 嵌套构造 PlayerStatefulContext，否则会销毁外层活跃沙盒玩家");
+            }
             this.previousMuted = SandboxExecutionGuard.isSandboxThreadMuted();
             this.previousTimeOffsetMillis = DateUtil.getTimeOffsetMillis();
             this.previousRndStatus = Rnd.getControlledRandomStatus();
@@ -244,8 +255,13 @@ public final class PlayerStatefulContext implements AutoCloseable {
 
             // 3. 创建全新单次初始化沙盒玩家（避免 SandboxExecutionGuard 重复调用 initPlayerModule 导致 eventBus 残留幽灵模块）
             this.currentPlayer = createCleanSandboxPlayer(this.playerId, moduleId);
+            ACTIVE_THREAD_PLAYER_IDS.get().add(this.playerId);
+            playerIdClaimed = true;
             lockTransferred = true;
         } catch (Throwable t) {
+            if (playerIdClaimed) {
+                releaseActiveThreadPlayerId(this.playerId);
+            }
             if (globalStateMutated) {
                 try {
                     restoreGlobalState();
@@ -692,13 +708,14 @@ public final class PlayerStatefulContext implements AutoCloseable {
                 throw t;
             }
 
-            // 严格对齐生产冷加载后置钩子（PlayerHelper.applyPlayerModuleFromDb single==true）：
-            // 按 getModuleSorted() 确定性顺序仅对非独立表（走 CBOR 聚合表）模块触发 initFromDbAfter()
+            // P1-1: 本沙盒冷重载对全部模块（含独立表模块）均走 CBOR 往返反序列化而非生产 loadFromDb(listIterator)
+            // （生产 loadFromDb 内部自行调用 initFromDbAfter），因此必须按 getModuleSorted() 对全部模块调用 initFromDbAfter()
+            // 以恢复 MailModule.notice / BattleModule.battlesMap[*].player 等瞬态字段
             MailboxExecutionScope.runWithExemption(ExemptionReason.INIT_AND_LOAD, () -> {
                 List<BasePlayerModule> loadedModules = reloaded.getModuleSorted();
                 if (loadedModules != null) {
                     for (BasePlayerModule m : loadedModules) {
-                        if (m != null && !m.alwaysStoreDataInStandaloneTable()) {
+                        if (m != null) {
                             invokeInitFromDbAfter(m, isStrictModule(m));
                         }
                     }
@@ -833,6 +850,7 @@ public final class PlayerStatefulContext implements AutoCloseable {
                     releaseFailure = restoreErr;
                 }
             } finally {
+                releaseActiveThreadPlayerId(this.playerId);
                 if (GLOBAL_STATE_LOCK.isHeldByCurrentThread()) {
                     GLOBAL_STATE_LOCK.unlock();
                 }
@@ -850,6 +868,14 @@ public final class PlayerStatefulContext implements AutoCloseable {
                 throw re;
             }
             throw new IllegalStateException("释放状态机测试沙盒玩家失败 playerId=" + playerId, releaseFailure);
+        }
+    }
+
+    private static void releaseActiveThreadPlayerId(long pid) {
+        Set<Long> set = ACTIVE_THREAD_PLAYER_IDS.get();
+        set.remove(pid);
+        if (set.isEmpty()) {
+            ACTIVE_THREAD_PLAYER_IDS.remove();
         }
     }
 
@@ -942,7 +968,7 @@ public final class PlayerStatefulContext implements AutoCloseable {
                         List<BasePlayerModule> loadedModules = player.getModuleSorted();
                         if (loadedModules != null) {
                             for (BasePlayerModule m : loadedModules) {
-                                if (m != null && !m.alwaysStoreDataInStandaloneTable()) {
+                                if (m != null) {
                                     invokeInitFromDbAfter(m, false);
                                 }
                             }
@@ -989,15 +1015,27 @@ public final class PlayerStatefulContext implements AutoCloseable {
             return false;
         }
         Set<Throwable> seen = Collections.newSetFromMap(new IdentityHashMap<>());
-        Throwable cur = t;
-        while (cur != null && seen.add(cur)) {
+        ArrayDeque<Throwable> queue = new ArrayDeque<>();
+        queue.add(t);
+        while (!queue.isEmpty()) {
+            Throwable cur = queue.poll();
+            if (cur == null || !seen.add(cur)) {
+                continue;
+            }
             for (StackTraceElement frame : cur.getStackTrace()) {
-                String clsName = frame.getClassName();
-                if (matchesAnyStrictClass(clsName)) {
+                if (matchesAnyStrictClass(frame.getClassName())) {
                     return true;
                 }
             }
-            cur = cur.getCause();
+            for (Throwable sup : cur.getSuppressed()) {
+                if (sup != null && !seen.contains(sup)) {
+                    queue.add(sup);
+                }
+            }
+            Throwable cause = cur.getCause();
+            if (cause != null && !seen.contains(cause)) {
+                queue.add(cause);
+            }
         }
         return false;
     }
@@ -1016,6 +1054,25 @@ public final class PlayerStatefulContext implements AutoCloseable {
             String helperName = helperCls.getName();
             if (helperName.equals(clsName) || clsName.startsWith(helperName + "$")) {
                 return true;
+            }
+        }
+        if (clsName.startsWith("cn.game.")) {
+            int dollarIdx = clsName.indexOf('$');
+            String outerName = dollarIdx > 0 ? clsName.substring(0, dollarIdx) : clsName;
+            try {
+                Class<?> frameClass = Class.forName(outerName, false, PlayerStatefulContext.class.getClassLoader());
+                for (Class<? extends BasePlayerModule> strictCls : strictModuleClasses) {
+                    if (strictCls.isAssignableFrom(frameClass)) {
+                        return true;
+                    }
+                }
+                for (Class<?> helperCls : strictHelperClasses) {
+                    if (helperCls.isAssignableFrom(frameClass)) {
+                        return true;
+                    }
+                }
+            } catch (Throwable ignored) {
+                // 动态生成类或不可加载类跳过子类检查
             }
         }
         return false;

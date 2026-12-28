@@ -299,7 +299,12 @@ public final class SequenceShrinker {
 
         List<StatefulAction<S, M>> bestActions = materialize(initialActions, bestIndices);
 
-        // 阶段 4：动作参数坍缩（跳过自环候选、命中后继续向更简参数收敛，若缩短序列则补跑一次逆向单删精简）
+        // 阶段 4：动作参数坍缩（跳过自环与重复候选、继承 Stage 1~3 已评估集合避免 postImproved 重复评估，命中后继续收敛并二次精简）
+        Set<List<StatefulAction<S, M>>> stage4Evaluated = new HashSet<>(evaluatedIndices.size() + 16);
+        for (List<Integer> priorIndices : evaluatedIndices) {
+            stage4Evaluated.add(List.copyOf(materialize(initialActions, priorIndices)));
+        }
+        stage4Evaluated.add(List.copyOf(bestActions));
         boolean stage4Shortened = false;
         for (int i = 0; i < bestActions.size() && evaluations < maxAttempts; i++) {
             StatefulAction<S, M> initialAtPos = bestActions.get(i);
@@ -317,11 +322,15 @@ public final class SequenceShrinker {
                 }
                 List<StatefulAction<S, M>> mutated = new ArrayList<>(bestActions);
                 mutated.set(i, simpler);
+                if (!stage4Evaluated.add(List.copyOf(mutated))) {
+                    continue;
+                }
                 ReplayResult r = evaluator.evaluate(mutated);
                 evaluations++;
                 if (r.matchesFailureClass(initialFailure)) {
                     int prevSize = bestActions.size();
                     bestActions = trimToActualSteps(mutated, r);
+                    stage4Evaluated.add(List.copyOf(bestActions));
                     bestFailure = r;
                     if (bestActions.size() < prevSize) {
                         stage4Shortened = true;
@@ -338,13 +347,14 @@ public final class SequenceShrinker {
                     List<StatefulAction<S, M>> withoutOne = new ArrayList<>(bestActions.size() - 1);
                     withoutOne.addAll(bestActions.subList(0, i));
                     withoutOne.addAll(bestActions.subList(i + 1, bestActions.size()));
-                    if (withoutOne.isEmpty()) {
+                    if (withoutOne.isEmpty() || !stage4Evaluated.add(List.copyOf(withoutOne))) {
                         continue;
                     }
                     ReplayResult r = evaluator.evaluate(withoutOne);
                     evaluations++;
                     if (r.matchesFailureClass(initialFailure)) {
                         bestActions = trimToActualSteps(withoutOne, r);
+                        stage4Evaluated.add(List.copyOf(bestActions));
                         bestFailure = r;
                         postImproved = true;
                         break;

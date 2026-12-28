@@ -104,6 +104,9 @@ public final class DeterministicRng {
      * @return 是否命中
      */
     public boolean nextChance(double probability) {
+        if (Double.isNaN(probability)) {
+            throw new IllegalArgumentException("probability must not be NaN");
+        }
         if (probability <= 0.0) {
             return false;
         }

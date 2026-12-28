@@ -61,15 +61,16 @@ import cn.game.util.Rnd;
 /**
  * 第三阶段零缺陷质量铁笼平台核心门禁测试套件（Profile: {@code stateful-pbt}）。
  * <p>
- * 覆盖七大验证靶点：
+ * 覆盖八大验证靶点：
  * <ol>
  *   <li>{@code TC-SPT-01}：深层多步组合缺陷捕获、Delta-Debugging 自动路径坍缩（30~40 步压缩至 {@code <= 4} 步）及 64 位种子 100% 确定性重放；</li>
  *   <li>{@code TC-SPT-02}：五类游戏服经典复杂状态 Bug（{@code transient} 漏存、00:00/05:00 口径混用、懒重置缺失、边界毫秒差一、协议连续重发双领）100% 自动拦截；</li>
  *   <li>{@code TC-SPT-03}：真实宿主 {@link Player} CBOR+Snappy 冷重载替换实例与断线重登生命周期验证；</li>
  *   <li>{@code TC-SPT-04}：真实宿主商店模块（{@link ShopHandler} / {@link ShopModule} {@code 0x15}）极简影子模型长序列轰炸实战（含余额不足拦截与奖励物品增量守恒）；</li>
- *   <li>{@code TC-SPT-05}：与第二阶段 {@link InJvmMutationEngine} 内存热变异门禁协同验证（0 高危存活）；</li>
- *   <li>{@code TC-SPT-06}：{@code PRODUCTION}/{@code PRESSURE} Fail-Closed 阻断、零有效动作防假绿与失败后全局时钟/随机/玩家零残留验证；</li>
- *   <li>{@code TC-SPT-07}：首轮对抗审计全量加固回归（坍缩防失败类漂移、重放防错位与深拷贝、构造失败零泄漏、冷重载/重登异常透传、引擎细粒度归因/跳过步数/VME/权重归一化/RunConfig fail-fast）。</li>
+ *   <li>{@code TC-SPT-05}：与第二阶段 {@link InJvmMutationEngine} 内存热变异门禁协同验证（{@code 37/37} 全杀、0 关键存活、0 超时）；</li>
+ *   <li>{@code TC-SPT-06}：{@code PRODUCTION}/{@code PRESSURE} Fail-Closed 阻断、零有效动作防假绿与失败后全局时钟/随机/静音/玩家零残留验证；</li>
+ *   <li>{@code TC-SPT-07}：首轮/二轮对抗审计全量加固回归（坍缩防失败类漂移、重放防错位与深拷贝、构造失败零泄漏、冷重载/重登异常透传、引擎细粒度归因/跳过步数/VME/权重归一化/RunConfig fail-fast）；</li>
+ *   <li>{@code TC-SPT-08}：{@code EX-04} 架构守卫穿透与坍缩保真、第三/四/五轮对抗审计全量加固回归（含独立表冷重载、循环快照保护、Stage 4 去重与二次精简、{@code GLOBAL_STATE_LOCK} 确定性串行、严格模块 {@code suppressed}/子类穿透等）。</li>
  * </ol>
  * </p>
  *
@@ -88,6 +89,7 @@ public class StatefulPropertyPlatformTest {
     private static final long GIFT_INITIAL_DIAMONDS = 10_000L;
 
     private String savedRunModeProp;
+    private String savedEnforcementProp;
     private RunMode savedRunMode;
 
     @BeforeAll
@@ -100,6 +102,7 @@ public class StatefulPropertyPlatformTest {
     @BeforeEach
     public void setUp() {
         savedRunModeProp = System.getProperty(ServerContext.SERVER_RUN_MODE);
+        savedEnforcementProp = System.getProperty(GuardEnforcementMode.PROP_GLOBAL_ENFORCEMENT);
         savedRunMode = ServerContext.getInstance().getRunMode();
         System.clearProperty(GuardEnforcementMode.PROP_GLOBAL_ENFORCEMENT);
         System.setProperty(ServerContext.SERVER_RUN_MODE, RunMode.TEST.name());
@@ -112,6 +115,11 @@ public class StatefulPropertyPlatformTest {
     public void tearDown() {
         DateUtil.resetTimeOffset();
         Rnd.resetControlledRandom();
+        if (savedEnforcementProp == null) {
+            System.clearProperty(GuardEnforcementMode.PROP_GLOBAL_ENFORCEMENT);
+        } else {
+            System.setProperty(GuardEnforcementMode.PROP_GLOBAL_ENFORCEMENT, savedEnforcementProp);
+        }
         if (savedRunMode != null) {
             System.setProperty(ServerContext.SERVER_RUN_MODE, savedRunMode.name());
             ServerContext.getInstance().setRunMode();
@@ -374,6 +382,8 @@ public class StatefulPropertyPlatformTest {
                     "TC-SPT-04 必须实际触发真实商店货币不足（resource_not_enough）拦截校验");
             Assertions.assertTrue(shopRunner.getSuccessfulPurchases() > 0,
                     "TC-SPT-04 必须实际完成真实商店购买与奖励物品增量核对");
+        } else if (shopCfg.getExplicitTrialSeed() == null) {
+            log.warn("TC-SPT-04 外部覆写 tries={} (<10)，跳过多组恶魔动作统计覆盖率断言", shopCfg.getTries());
         }
     }
 
@@ -395,9 +405,11 @@ public class StatefulPropertyPlatformTest {
         MutationGateReport report = InJvmMutationEngine.execute(config);
         log.info("TC-SPT-05 二三阶段协同变异门禁报告:\n{}", report.formatCleanRoomDiagnosticReport());
 
-        Assertions.assertTrue(report.getTotalMutants() >= 33,
-                "SampleStatefulGiftModule 全类须扫描出 >= 33 个有效变异点（与 06_design_contract.md 基线对齐），实际: "
+        Assertions.assertTrue(report.getTotalMutants() >= 37,
+                "SampleStatefulGiftModule 全类须扫描出 >= 37 个有效变异点（含 resetIfBusinessDayChanged 周期重置点），实际: "
                         + report.getTotalMutants());
+        Assertions.assertEquals(0, report.getTimedOutCount(),
+                "TC-SPT-05 不允许靠超时掩盖真实杀死率，实际 timedOut=" + report.getTimedOutCount());
         report.assertGatePassed();
     }
 
@@ -995,44 +1007,62 @@ public class StatefulPropertyPlatformTest {
         Assertions.assertEquals(1, closeOnlyErr.getReport().getShrunkStepCount(),
                 "Round4 P2-3: 主试验与重放统一使用 SUT_CLEANUP 键名，清理失败须可正常坍缩至 1 步");
 
-        // 4. P1-2: PlayerStatefulTestBase 须带 @Isolated 注解，且跨线程 PlayerStatefulContext 互斥串行不重叠
+        // 4. P1-2 & Round5 P2-5: PlayerStatefulTestBase 须带 @Isolated 注解，且跨线程 PlayerStatefulContext 确定性阻塞串行（不依赖 sleep 竞态）
         Assertions.assertTrue(PlayerStatefulTestBase.class.isAnnotationPresent(Isolated.class),
                 "P1-2: PlayerStatefulTestBase 必须标注 @Isolated 防止并行测试污染全局时钟/随机流");
         CountDownLatch holderEntered = new CountDownLatch(1);
+        CountDownLatch t2Started = new CountDownLatch(1);
         CountDownLatch releaseHolder = new CountDownLatch(1);
-        AtomicBoolean secondEnteredWhileFirstAlive = new AtomicBoolean(false);
-        AtomicBoolean firstAlive = new AtomicBoolean(false);
+        AtomicInteger activeContexts = new AtomicInteger(0);
+        AtomicInteger maxConcurrent = new AtomicInteger(0);
+        java.util.concurrent.atomic.AtomicReference<Thread> t2ThreadRef = new java.util.concurrent.atomic.AtomicReference<>();
         ExecutorService pool = Executors.newFixedThreadPool(2);
         try {
             Future<?> t1 = pool.submit(() -> {
                 try (PlayerStatefulContext c1 = new PlayerStatefulContext(
                         900_000_000_691L, 0, 111L, StatefulRunConfig.DEFAULT_BASE_CLOCK_EPOCH_MILLIS)) {
-                    firstAlive.set(true);
+                    int nowActive = activeContexts.incrementAndGet();
+                    maxConcurrent.accumulateAndGet(nowActive, Math::max);
                     holderEntered.countDown();
                     try {
                         releaseHolder.await(5, TimeUnit.SECONDS);
                     } catch (InterruptedException ie) {
                         Thread.currentThread().interrupt();
                     } finally {
-                        firstAlive.set(false);
+                        activeContexts.decrementAndGet();
                     }
                 }
             });
             Assertions.assertTrue(holderEntered.await(5, TimeUnit.SECONDS));
             Future<?> t2 = pool.submit(() -> {
+                t2ThreadRef.set(Thread.currentThread());
+                t2Started.countDown();
                 try (PlayerStatefulContext c2 = new PlayerStatefulContext(
                         900_000_000_692L, 0, 222L, StatefulRunConfig.DEFAULT_BASE_CLOCK_EPOCH_MILLIS)) {
-                    if (firstAlive.get()) {
-                        secondEnteredWhileFirstAlive.set(true);
-                    }
+                    int nowActive = activeContexts.incrementAndGet();
+                    maxConcurrent.accumulateAndGet(nowActive, Math::max);
+                    activeContexts.decrementAndGet();
                 }
             });
-            Thread.sleep(60L);
+            Assertions.assertTrue(t2Started.await(5, TimeUnit.SECONDS));
+            // 确定性轮询等待 t2 真正在 GLOBAL_STATE_LOCK 上阻塞（WAITING/BLOCKED）后再放行 t1
+            long waitDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+            boolean observedWaiting = false;
+            while (System.nanoTime() < waitDeadline) {
+                Thread.State st = t2ThreadRef.get().getState();
+                if (st == Thread.State.WAITING || st == Thread.State.BLOCKED) {
+                    observedWaiting = true;
+                    break;
+                }
+                Thread.onSpinWait();
+            }
+            Assertions.assertTrue(observedWaiting, "Round5 P2-5: t2 必须在 GLOBAL_STATE_LOCK 上确定性阻塞等待 t1 释放");
+            Assertions.assertEquals(1, activeContexts.get(), "t2 阻塞期间只允许 1 个活跃上下文");
             releaseHolder.countDown();
             t1.get(10, TimeUnit.SECONDS);
             t2.get(10, TimeUnit.SECONDS);
-            Assertions.assertFalse(secondEnteredWhileFirstAlive.get(),
-                    "P1-2: GLOBAL_STATE_LOCK 必须串行化跨线程 PlayerStatefulContext 生命周期");
+            Assertions.assertEquals(1, maxConcurrent.get(),
+                    "P1-2: GLOBAL_STATE_LOCK 必须保证跨线程 PlayerStatefulContext 最大并发度严格为 1");
         } finally {
             pool.shutdownNow();
         }
@@ -1160,12 +1190,15 @@ public class StatefulPropertyPlatformTest {
         Assertions.assertEquals(0, replayFinalReloadCount.get(),
                 "P2-9: replayCandidate 有效步数为 0 时必须跳过收尾 performFinalColdReload");
 
-        // 10. Round4 P1-2: SampleStatefulGiftModule 与 BuggyStatefulGiftModule 发奖乘法溢出须在扣钻前抛错，严禁破坏原子性
+        // 10. Round4 P1-2 & Round5 P2-9.4: SampleStatefulGiftModule 与 BuggyStatefulGiftModule 发奖乘法溢出须在扣钻前抛错，严禁破坏原子性
         try (PlayerStatefulContext atomicCtx = new PlayerStatefulContext(
                 900_000_000_696L, 0, 666L, StatefulRunConfig.DEFAULT_BASE_CLOCK_EPOCH_MILLIS)) {
             SampleStatefulGiftModule cleanMod = atomicCtx.registerExtraModule("atomic_gift", new SampleStatefulGiftModule());
+            BuggyStatefulGiftModule buggyMod = atomicCtx.registerExtraModule("atomic_buggy_gift", new BuggyStatefulGiftModule());
             atomicCtx.runInMailbox(p -> {
-                cleanMod.configure(atomicCtx.currentVirtualTimeMillis() + DateUtil.DAY_MILLIS);
+                long endMs = atomicCtx.currentVirtualTimeMillis() + DateUtil.DAY_MILLIS;
+                cleanMod.configure(endMs);
+                buggyMod.configureWithBug(endMs, BuggyStatefulGiftModule.BugMode.REPLAY_DOUBLE_CLAIM);
                 long beforeDiamonds = p.getCurrencyModule().getCount(Asset.diamond.ID);
                 if (beforeDiamonds < 1_000L) {
                     PlayerHelper.addResources(p, Asset.diamond.ID, 1_000, OpType.GM);
@@ -1175,8 +1208,14 @@ public class StatefulPropertyPlatformTest {
                 Assertions.assertThrows(ArithmeticException.class,
                         () -> cleanMod.buyGift(p, 2, 100, Integer.MAX_VALUE, 5));
                 Assertions.assertEquals(expectedDiamonds, p.getCurrencyModule().getCount(Asset.diamond.ID),
-                        "Round4 P1-2: 发奖乘法溢出时不得已扣除玩家钻石");
+                        "Round4 P1-2: SampleStatefulGiftModule 发奖乘法溢出时不得已扣除玩家钻石");
                 Assertions.assertEquals(0, cleanMod.getDailyBoughtCount());
+
+                Assertions.assertThrows(ArithmeticException.class,
+                        () -> buggyMod.buyGift(p, 2, 100, Integer.MAX_VALUE, 5));
+                Assertions.assertEquals(expectedDiamonds, p.getCurrencyModule().getCount(Asset.diamond.ID),
+                        "Round5 P2-9.4: BuggyStatefulGiftModule 发奖乘法溢出时同样不得扣除玩家钻石");
+                Assertions.assertEquals(0, buggyMod.getDailyBoughtCount());
             });
         }
 
@@ -1221,7 +1260,7 @@ public class StatefulPropertyPlatformTest {
         Assertions.assertEquals(0, duplicateEvals.get(),
                 "Round4 P2-4: SequenceShrinker Stage 1~3 必须零重复评估候选序列");
 
-        // 12. Round4 P2-5 & P3-15: STATE_PARITY 按差异字段键细分防漂移，且数组值按内容深度比对
+        // 12. Round4 P2-5 & P3-15 & Round5 P2-1/P2-9.5: STATE_PARITY 深度比对数组/类型、自引用快照环保护与坍缩防跨字段漂移
         StatefulActionFactory.ActionRegistry<AutoCloseable, ShadowModel> arrReg =
                 new StatefulActionFactory.ActionRegistry<>();
         arrReg.registerBusiness("ArrStep", 1.0, (rng, m) -> new StatefulAction<>() {
@@ -1247,7 +1286,8 @@ public class StatefulPropertyPlatformTest {
         Assertions.assertEquals(1, arrPassEngine.run().getTrialsExecuted(),
                 "Round4 P3-15: Map 内同内容数组必须深度等价通过而非按引用误报");
 
-        StatefulPropertyEngine<AutoCloseable, ShadowModel> arrFailEngine = new StatefulPropertyEngine<>(
+        // 12b. 不同原始数组元素类型（int[] vs long[]）必须报 STATE_PARITY:arr
+        StatefulPropertyEngine<AutoCloseable, ShadowModel> arrTypeDiffEngine = new StatefulPropertyEngine<>(
                 StatefulRunConfig.builder().tries(1).stepRange(1, 1).maxShrinkAttempts(0)
                         .verifyFinalColdReload(false).honorSystemPropertyOverrides(false).build(),
                 new StatefulPropertyEngine.TrialHarness<>() {
@@ -1256,46 +1296,189 @@ public class StatefulPropertyPlatformTest {
                         return () -> Map.of("arr", new int[] { 1, 2 }, "gold", 10);
                     }
                     @Override public Map<String, Object> extractSutState(AutoCloseable sut) {
-                        return Map.of("arr", new int[] { 1, 9 }, "gold", 10);
+                        return Map.of("arr", new long[] { 1L, 2L }, "gold", 10);
                     }
                 },
                 arrReg, List.of());
         StatefulPropertyAssertionError arrDiffErr =
-                Assertions.assertThrows(StatefulPropertyAssertionError.class, arrFailEngine::run);
+                Assertions.assertThrows(StatefulPropertyAssertionError.class, arrTypeDiffEngine::run);
         Assertions.assertEquals("STATE_PARITY:arr", arrDiffErr.getReport().getFailureKey(),
-                "Round4 P2-5: STATE_PARITY failureKey 必须精确锁定差异字段键");
+                "Round5 P2-9.5: int[] vs long[] 必须精确识别为 STATE_PARITY:arr");
 
-        // 13. Round4 P2-9: isThrownFromStrictModule 支持嵌套类（$）与伴生 Helper 注册
+        // 12c. Round5 P2-1: 自引用循环快照不得触发 StackOverflowError，必须正常产出 StatefulFailureReport 与 <cycle>
+        StatefulPropertyEngine<AutoCloseable, ShadowModel> cyclicSnapEngine = new StatefulPropertyEngine<>(
+                StatefulRunConfig.builder().tries(1).stepRange(1, 1).maxShrinkAttempts(0)
+                        .verifyFinalColdReload(false).honorSystemPropertyOverrides(false).build(),
+                new StatefulPropertyEngine.TrialHarness<>() {
+                    @Override public AutoCloseable createSut(long s, StatefulRunConfig c) { return () -> { }; }
+                    @Override public ShadowModel createInitialModel(AutoCloseable sut) {
+                        return () -> {
+                            Map<String, Object> m = new LinkedHashMap<>();
+                            m.put("x", 1);
+                            m.put("self", m);
+                            return m;
+                        };
+                    }
+                    @Override public Map<String, Object> extractSutState(AutoCloseable sut) {
+                        Map<String, Object> m = new LinkedHashMap<>();
+                        m.put("x", 2);
+                        m.put("self", m);
+                        return m;
+                    }
+                },
+                arrReg, List.of());
+        StatefulPropertyAssertionError cyclicSnapErr =
+                Assertions.assertThrows(StatefulPropertyAssertionError.class, cyclicSnapEngine::run);
+        Assertions.assertEquals("STATE_PARITY:self,x", cyclicSnapErr.getReport().getFailureKey());
+        Assertions.assertTrue(cyclicSnapErr.getReport().getFailureMessage().contains("<cycle>"),
+                "Round5 P2-1: 自引用快照失败报告必须输出 <cycle> 且不抛 StackOverflowError");
+
+        // 12d. Round5 P2-9.5: 坍缩期间禁止从 STATE_PARITY:gold 漂移到 STATE_PARITY:exp
+        AtomicBoolean goldModeArmed = new AtomicBoolean(false);
+        AtomicBoolean triggerParity = new AtomicBoolean(false);
+        StatefulActionFactory.ActionRegistry<AutoCloseable, ShadowModel> parityFieldReg =
+                new StatefulActionFactory.ActionRegistry<>();
+        parityFieldReg.registerBusiness("ArmGold", 10.0, (rng, m) -> goldModeArmed.get() ? null : new StatefulAction<>() {
+            @Override public String name() { return "ArmGold"; }
+            @Override public ActionKind kind() { return ActionKind.BUSINESS; }
+            @Override public String describe() { return "ArmGold"; }
+            @Override public ActionOutcome applyToSut(AutoCloseable sut) {
+                goldModeArmed.set(true);
+                return ActionOutcome.ok("arm");
+            }
+            @Override public void applyToModelAndVerifyOutcome(ShadowModel model, ActionOutcome sutOutcome) { }
+        });
+        parityFieldReg.registerBusiness("TriggerParity", 3.0, (rng, m) -> !goldModeArmed.get() ? null : new StatefulAction<>() {
+            @Override public String name() { return "TriggerParity"; }
+            @Override public ActionKind kind() { return ActionKind.BUSINESS; }
+            @Override public String describe() { return "TriggerParity"; }
+            @Override public ActionOutcome applyToSut(AutoCloseable sut) {
+                triggerParity.set(true);
+                return ActionOutcome.ok("trig");
+            }
+            @Override public void applyToModelAndVerifyOutcome(ShadowModel model, ActionOutcome sutOutcome) { }
+        });
+        StatefulPropertyEngine<AutoCloseable, ShadowModel> parityFieldEngine = new StatefulPropertyEngine<>(
+                StatefulRunConfig.builder().tries(10).stepRange(4, 6).masterSeed(2026122905L)
+                        .maxShrinkAttempts(50).verifyFinalColdReload(false).honorSystemPropertyOverrides(false).build(),
+                new StatefulPropertyEngine.TrialHarness<>() {
+                    @Override public AutoCloseable createSut(long s, StatefulRunConfig c) {
+                        goldModeArmed.set(false);
+                        triggerParity.set(false);
+                        return () -> { };
+                    }
+                    @Override public ShadowModel createInitialModel(AutoCloseable sut) {
+                        return () -> Map.of("gold", 100, "exp", 50);
+                    }
+                    @Override public Map<String, Object> extractSutState(AutoCloseable sut) {
+                        if (!triggerParity.get()) {
+                            return Map.of("gold", 100, "exp", 50);
+                        }
+                        return goldModeArmed.get()
+                                ? Map.of("gold", 999, "exp", 50)
+                                : Map.of("gold", 100, "exp", 888);
+                    }
+                },
+                parityFieldReg, List.of());
+        StatefulPropertyAssertionError parityFieldErr =
+                Assertions.assertThrows(StatefulPropertyAssertionError.class, parityFieldEngine::run);
+        Assertions.assertEquals("STATE_PARITY:gold", parityFieldErr.getReport().getFailureKey());
+        Assertions.assertEquals(2, parityFieldErr.getReport().getShrunkStepCount(),
+                "Round5 P2-9.5: 删除 ArmGold 会漂移到 STATE_PARITY:exp，坍缩器必须保留 [ArmGold, TriggerParity]");
+
+        // 13. Round4 P2-9 & Round5 P2-2/P3-7/P3-8: isThrownFromStrictModule 支持 suppressed、strictModuleClasses 嵌套类/子类，且禁止同线程同 playerId 嵌套
         try (PlayerStatefulContext strictCtx = new PlayerStatefulContext(
                 900_000_000_697L, 0, 777L, StatefulRunConfig.DEFAULT_BASE_CLOCK_EPOCH_MILLIS)) {
             strictCtx.registerStrictHelperClass(StrictHelperProbe.class);
-            Throwable fromNested = StrictHelperProbe.NestedEmitter.makeThrowable();
-            Assertions.assertTrue(strictCtx.isThrownFromStrictModule(fromNested),
-                    "Round4 P2-9: 严格模块或伴生 Helper 的嵌套类异常必须被识别并透传");
+            strictCtx.registerStrictTargetModule(SampleStatefulGiftModule.class);
+
+            Throwable fromNestedHelper = StrictHelperProbe.NestedEmitter.makeThrowable();
+            Assertions.assertTrue(strictCtx.isThrownFromStrictModule(fromNestedHelper),
+                    "Round4 P2-9: 伴生 Helper 的嵌套类异常必须被识别并透传");
+
+            // Round5 P2-2: 挂在 getSuppressed() 链中的严格类异常必须被识别
+            RuntimeException outerWrapper = new RuntimeException("outer_non_strict");
+            outerWrapper.setStackTrace(new StackTraceElement[] {
+                    new StackTraceElement("java.lang.Object", "wait", "Object.java", 1)
+            });
+            outerWrapper.addSuppressed(fromNestedHelper);
+            Assertions.assertTrue(strictCtx.isThrownFromStrictModule(outerWrapper),
+                    "Round5 P2-2: 挂在 suppressed 上的严格类异常必须被 ArrayDeque 遍历识别");
+
+            // Round5 P3-7/P3-8: strictModuleClasses 匹配子类（BuggyStatefulGiftModule extends SampleStatefulGiftModule）与嵌套类
+            RuntimeException fromSubclass = new RuntimeException("sub_boom");
+            fromSubclass.setStackTrace(new StackTraceElement[] {
+                    new StackTraceElement(BuggyStatefulGiftModule.class.getName(), "buyGift", "BuggyStatefulGiftModule.java", 50)
+            });
+            Assertions.assertTrue(strictCtx.isThrownFromStrictModule(fromSubclass),
+                    "Round5 P3-7: 注册基类模块时子类栈帧同样必须识别为严格模块异常");
+            RuntimeException fromStrictModuleNested = new RuntimeException("nested_mod_boom");
+            fromStrictModuleNested.setStackTrace(new StackTraceElement[] {
+                    new StackTraceElement(SampleStatefulGiftModule.class.getName() + "$1", "run", "SampleStatefulGiftModule.java", 10)
+            });
+            Assertions.assertTrue(strictCtx.isThrownFromStrictModule(fromStrictModuleNested),
+                    "Round5 P3-8: strictModuleClasses 的嵌套类栈帧必须识别为严格模块异常");
+
+            // Round5 P3-7: 同线程对相同 playerId 嵌套构造 PlayerStatefulContext 必须 fail-fast 防自毁外层玩家
+            IllegalStateException nestedSameIdEx = Assertions.assertThrows(IllegalStateException.class,
+                    () -> new PlayerStatefulContext(900_000_000_697L, 0, 778L, StatefulRunConfig.DEFAULT_BASE_CLOCK_EPOCH_MILLIS));
+            Assertions.assertTrue(nestedSameIdEx.getMessage().contains("NESTED_SAME_PLAYER_ID_FORBIDDEN"));
+            Assertions.assertNotNull(PlayerManager.getInstance().getPlayer(900_000_000_697L),
+                    "同线程同 ID 嵌套 fail-fast 后外层活跃沙盒玩家必须完好无损");
         }
 
-        // 14. Round4 P3-13: SequenceShrinker Stage 4 跳过自环并持续收敛通过 [5, 2, 1] 至最简参数 1
+        // 14. Round4 P3-13 & Round5 P2-9.2/P3-2: Stage 4 重复候选去重、持续收敛至 Param(1)，且缩短后触发 postImproved 二次逆向单删
         StatefulAction<StringBuilder, SimpleCounterModel> paramAct5 = new ParamShrinkAction(5);
         StatefulAction<StringBuilder, SimpleCounterModel> paramAct2 = new ParamShrinkAction(2);
         StatefulAction<StringBuilder, SimpleCounterModel> paramAct1 = new ParamShrinkAction(1);
         StatefulAction<StringBuilder, SimpleCounterModel> paramRoot = new ParamShrinkAction(10) {
             @Override public List<StatefulAction<StringBuilder, SimpleCounterModel>> shrinkCandidates() {
-                return List.of(this, paramAct5, paramAct2, paramAct1);
+                // 故意包含自环与重复候选 [this, 5, 2, 5, 2, 1] 检验 Stage 4 去重
+                return List.of(this, paramAct5, paramAct2, paramAct5, paramAct2, paramAct1);
             }
         };
-        SequenceShrinker.ReplayResult paramBase = SequenceShrinker.ReplayResult.failed(
-                StatefulFailureReport.FailurePhase.OUTCOME_MISMATCH, "Param", "fail",
-                List.of(new RecordedStep(1, "Param", ActionKind.BUSINESS, "Param(10)", "ok", Map.of())),
-                new AssertionError("fail"), 0);
-        SequenceShrinker.ShrinkResult<StringBuilder, SimpleCounterModel> paramShrunk = SequenceShrinker.shrink(
-                List.of(paramRoot), paramBase, 20, cand -> SequenceShrinker.ReplayResult.failed(
-                        StatefulFailureReport.FailurePhase.OUTCOME_MISMATCH, "Param", "fail",
-                        List.of(new RecordedStep(1, "Param", ActionKind.BUSINESS, cand.get(0).describe(), "ok", Map.of())),
-                        new AssertionError("fail"), 0));
-        Assertions.assertEquals("Param(1)", paramShrunk.getMinimalActions().get(0).describe(),
-                "Round4 P3-13: Stage 4 命中首个候选后必须继续向更简候选收敛至 Param(1)");
+        List<StatefulAction<StringBuilder, SimpleCounterModel>> stage4Multi = List.of(
+                simpleAction("PrepOnlyFor10", s -> s.append("P")),
+                paramRoot,
+                simpleAction("Trailing", s -> s.append("T")));
+        java.util.Set<List<String>> stage4Seen = new java.util.HashSet<>();
+        AtomicInteger stage4Dupes = new AtomicInteger();
+        SequenceShrinker.CandidateEvaluator<StringBuilder, SimpleCounterModel> stage4Eval = cand -> {
+            List<String> key = cand.stream().map(StatefulAction::describe).toList();
+            if (!stage4Seen.add(key)) {
+                stage4Dupes.incrementAndGet();
+            }
+            boolean hasPrep = cand.stream().anyMatch(a -> "PrepOnlyFor10".equals(a.name()));
+            for (int i = 0; i < cand.size(); i++) {
+                String desc = cand.get(i).describe();
+                if ("Param(10)".equals(desc) && hasPrep && i + 1 < cand.size()) {
+                    return SequenceShrinker.ReplayResult.failed(
+                            StatefulFailureReport.FailurePhase.OUTCOME_MISMATCH, "Param", "fail",
+                            List.of(new RecordedStep(1, "Param", ActionKind.BUSINESS, desc, "ok", Map.of())),
+                            new AssertionError("fail"), cand.size() - 1);
+                }
+                if ("Param(5)".equals(desc) || "Param(2)".equals(desc) || "Param(1)".equals(desc)) {
+                    // 参数简化后不再需要 PrepOnlyFor10 与 Trailing，在位置 i 直接触发失败（触发缩短 + postImproved 删掉 PrepOnlyFor10）
+                    return SequenceShrinker.ReplayResult.failed(
+                            StatefulFailureReport.FailurePhase.OUTCOME_MISMATCH, "Param", "fail",
+                            List.of(new RecordedStep(1, "Param", ActionKind.BUSINESS, desc, "ok", Map.of())),
+                            new AssertionError("fail"), i);
+                }
+            }
+            return SequenceShrinker.ReplayResult.passed(List.of());
+        };
+        SequenceShrinker.ReplayResult stage4Init = stage4Eval.evaluate(stage4Multi);
+        stage4Seen.clear();
+        stage4Dupes.set(0);
+        SequenceShrinker.ShrinkResult<StringBuilder, SimpleCounterModel> paramShrunk =
+                SequenceShrinker.shrink(stage4Multi, stage4Init, 40, stage4Eval);
+        Assertions.assertEquals(List.of("Param(1)"),
+                paramShrunk.getMinimalActions().stream().map(StatefulAction::describe).toList(),
+                "Round5 P2-9.2: Stage 4 缩短后 postImproved 必须删掉冗余的 PrepOnlyFor10，最终仅剩 [Param(1)]");
+        Assertions.assertEquals(0, stage4Dupes.get(),
+                "Round5 P3-2: Stage 4 与 postImproved 必须零重复评估候选序列");
 
-        // 15. Round4 P3-17: DeterministicRng.weightedPick 单遍提取权重并对 NaN/Infinity fail-fast
+        // 15. Round4 P3-17 & Round5 P3-3/P3-8: weightedPick 单遍提取与全类非法权重 fail-fast、nextChance(NaN) fail-fast
         DeterministicRng pickRng = new DeterministicRng(2026122817L);
         AtomicInteger extractorCalls = new AtomicInteger();
         pickRng.weightedPick(List.of("X", "Y", "Z"), item -> {
@@ -1308,6 +1491,115 @@ public class StatefulPropertyPlatformTest {
                 () -> pickRng.weightedPick(List.of("A", "B"), s -> "A".equals(s) ? Double.NaN : 1.0));
         Assertions.assertThrows(IllegalArgumentException.class,
                 () -> pickRng.weightedPick(List.of("A", "B"), s -> "A".equals(s) ? Double.POSITIVE_INFINITY : 1.0));
+        Assertions.assertThrows(IllegalArgumentException.class,
+                () -> pickRng.weightedPick(List.of("A", "B"), s -> "A".equals(s) ? Double.NEGATIVE_INFINITY : 1.0));
+        Assertions.assertThrows(IllegalArgumentException.class,
+                () -> pickRng.weightedPick(List.of("A", "B"), s -> -1.0));
+        Assertions.assertThrows(IllegalArgumentException.class,
+                () -> pickRng.weightedPick(List.of("A", "B"), s -> 0.0));
+        Assertions.assertThrows(IllegalArgumentException.class,
+                () -> pickRng.nextChance(Double.NaN),
+                "Round5 P3-3: DeterministicRng.nextChance(Double.NaN) 必须 fail-fast");
+
+        // 16. Round5 P1-1 & P2-9.1: 独立表模块（BattleModule）经 CBOR 冷重载后仍须执行 initFromDbAfter() 恢复 transient player 引用
+        try (PlayerStatefulContext standaloneCtx = new PlayerStatefulContext(
+                900_000_000_698L, 0, 888L, StatefulRunConfig.DEFAULT_BASE_CLOCK_EPOCH_MILLIS)) {
+            standaloneCtx.runInMailbox(p -> {
+                cn.game.games.net.game.module.battle.BattleModule bm = p.getModule(cn.game.games.net.game.module.battle.BattleModule.class);
+                Assertions.assertNotNull(bm);
+                Assertions.assertTrue(bm.alwaysStoreDataInStandaloneTable(), "BattleModule 须为独立表模块");
+                bm.handleEvent(new cn.game.games.core.event.PlayerEvent(
+                        cn.game.games.core.event.EventTypeEnum.PLAYER_CREATE));
+            });
+            Player reloaded = standaloneCtx.flushAndColdReload();
+            standaloneCtx.runInMailbox(p -> {
+                cn.game.games.net.game.module.battle.BattleModule bm = p.getModule(cn.game.games.net.game.module.battle.BattleModule.class);
+                cn.game.games.net.game.module.battle.IBattleHandler handler =
+                        bm.getBattle(cn.game.protocol.manual.DungeonTypeEnum.BattleChapter.getId());
+                Assertions.assertNotNull(handler, "冷重载后 BattleChapter 战斗处理器须存在");
+                try {
+                    java.lang.reflect.Field pf = cn.game.games.net.game.module.battle.IBattleHandler.class.getDeclaredField("player");
+                    pf.setAccessible(true);
+                    Assertions.assertSame(reloaded, pf.get(handler),
+                            "Round5 P1-1: CBOR 冷重载后必须执行 BattleModule.initFromDbAfter() 将 IBattleHandler.player 恢复为新 Player 实例");
+                } catch (ReflectiveOperationException e) {
+                    throw new AssertionError("检查 IBattleHandler.player 失败", e);
+                }
+            });
+        }
+
+        // 17. Round5 P2-9.3: replayCandidate 必须执行循环前初始基线核验（与 runSingleTrial 对称）
+        AtomicInteger baselineCheckCount = new AtomicInteger();
+        AtomicBoolean failInitialOnReplayOnly = new AtomicBoolean(false);
+        StatefulActionFactory.ActionRegistry<AutoCloseable, SimpleCounterModel> replayBaselineReg =
+                new StatefulActionFactory.ActionRegistry<>();
+        replayBaselineReg.registerBusiness("StepThenFail", 1.0, (rng, m) -> new StatefulAction<>() {
+            @Override public String name() { return "StepThenFail"; }
+            @Override public ActionKind kind() { return ActionKind.BUSINESS; }
+            @Override public String describe() { return "StepThenFail"; }
+            @Override public ActionOutcome applyToSut(AutoCloseable sut) {
+                failInitialOnReplayOnly.set(true);
+                return ActionOutcome.ofErrorCode(9, "fail");
+            }
+            @Override public void applyToModelAndVerifyOutcome(SimpleCounterModel model, ActionOutcome sutOutcome) {
+                Assertions.assertEquals(0, sutOutcome.getErrorCode());
+            }
+        });
+        StatefulPropertyEngine<AutoCloseable, SimpleCounterModel> replayBaselineEngine = new StatefulPropertyEngine<>(
+                StatefulRunConfig.builder().tries(1).stepRange(1, 1).maxShrinkAttempts(5)
+                        .verifyFinalColdReload(false).honorSystemPropertyOverrides(false).build(),
+                new StatefulPropertyEngine.TrialHarness<>() {
+                    @Override public AutoCloseable createSut(long s, StatefulRunConfig c) { return () -> { }; }
+                    @Override public SimpleCounterModel createInitialModel(AutoCloseable sut) { return new SimpleCounterModel(0); }
+                    @Override public Map<String, Object> extractSutState(AutoCloseable sut) {
+                        baselineCheckCount.incrementAndGet();
+                        return Map.of("v", failInitialOnReplayOnly.get() ? 999 : 0);
+                    }
+                },
+                replayBaselineReg, List.of());
+        Assertions.assertThrows(StatefulPropertyAssertionError.class, replayBaselineEngine::run);
+        Assertions.assertTrue(baselineCheckCount.get() >= 2,
+                "Round5 P2-9.3: replayCandidate 必须在步骤循环前执行初始基线 extractSutState 核验，实际调用次数=" + baselineCheckCount.get());
+
+        // 18. Round5 P2-9.6: 坍缩结果中含 SKIPPED 步骤时 shrunkStepCount 必须严格等于 minimalSteps.size()
+        AtomicBoolean inShrinkReplay = new AtomicBoolean(false);
+        AtomicInteger stepExecCounter = new AtomicInteger(0);
+        StatefulActionFactory.ActionRegistry<AutoCloseable, SimpleCounterModel> skipCountReg =
+                new StatefulActionFactory.ActionRegistry<>();
+        skipCountReg.registerBusiness("SkipOnReplay", 1.0, (rng, m) -> new StatefulAction<>() {
+            @Override public String name() { return "SkipOnReplay"; }
+            @Override public ActionKind kind() { return ActionKind.BUSINESS; }
+            @Override public String describe() { return "SkipOnReplay"; }
+            @Override public ActionOutcome applyToSut(AutoCloseable sut) {
+                int c = stepExecCounter.incrementAndGet();
+                if (inShrinkReplay.get() && c == 1) {
+                    return ActionOutcome.skipped("skipped_on_replay");
+                }
+                return ActionOutcome.ok("ok");
+            }
+            @Override public void applyToModelAndVerifyOutcome(SimpleCounterModel model, ActionOutcome sutOutcome) {
+                if (stepExecCounter.get() >= 2) {
+                    inShrinkReplay.set(true);
+                    Assertions.fail("boom_step2");
+                }
+            }
+        });
+        StatefulPropertyEngine<AutoCloseable, SimpleCounterModel> skipCountEngine = new StatefulPropertyEngine<>(
+                StatefulRunConfig.builder().tries(1).stepRange(2, 2).maxShrinkAttempts(1)
+                        .verifyFinalColdReload(false).honorSystemPropertyOverrides(false).build(),
+                new StatefulPropertyEngine.TrialHarness<>() {
+                    @Override public AutoCloseable createSut(long s, StatefulRunConfig c) {
+                        stepExecCounter.set(0);
+                        return () -> { };
+                    }
+                    @Override public SimpleCounterModel createInitialModel(AutoCloseable sut) { return new SimpleCounterModel(0); }
+                    @Override public Map<String, Object> extractSutState(AutoCloseable sut) { return Map.of("v", 0); }
+                },
+                skipCountReg, List.of());
+        StatefulPropertyAssertionError skipCountErr =
+                Assertions.assertThrows(StatefulPropertyAssertionError.class, skipCountEngine::run);
+        Assertions.assertEquals(skipCountErr.getReport().getMinimalSteps().size(), skipCountErr.getReport().getShrunkStepCount(),
+                "Round5 P2-9.6: 含 SKIPPED 步时 shrunkStepCount 必须与 minimalSteps.size() 严格一致");
     }
 
     private static final class StrictHelperProbe {
@@ -1842,6 +2134,8 @@ public class StatefulPropertyPlatformTest {
         private final AtomicInteger successfulPurchases = new AtomicInteger();
 
         StatefulPropertyReport execute(StatefulRunConfig config) {
+            insufficientCurrencyHits.set(0);
+            successfulPurchases.set(0);
             return runStatefulProperty(config);
         }
 
@@ -2212,7 +2506,8 @@ public class StatefulPropertyPlatformTest {
 
             @Override
             public ActionOutcome applyToSut(PlayerStatefulContext sut) {
-                sut.runInMailbox(player -> PlayerHelper.addResources(player, currencyId, (int) refillAmount, OpType.GM));
+                int addAmount = Math.toIntExact(refillAmount);
+                sut.runInMailbox(player -> PlayerHelper.addResources(player, currencyId, addAmount, OpType.GM));
                 return ActionOutcome.ok("refilled=" + refillAmount, refillAmount);
             }
 
