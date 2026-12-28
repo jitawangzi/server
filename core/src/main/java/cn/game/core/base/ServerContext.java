@@ -76,7 +76,7 @@ public class ServerContext {
 			}
 		});
 		if (!registered) {
-			logger().warn("DstNonProdGuard 已预先注册其他运行模式检测回调，ServerContext 回调未覆盖");
+			logger().warn("ServerContext 生产态检测回调已存在于 DstNonProdGuard，跳过重复注册");
 		}
 	}
 	public static final String SERVER_RUN_MODE = "server.run.mode";

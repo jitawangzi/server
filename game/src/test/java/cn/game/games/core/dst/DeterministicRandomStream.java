@@ -102,8 +102,8 @@ public final class DeterministicRandomStream {
 	 * @return 是否命中
 	 */
 	public boolean chance(double probability) {
-		if (Double.isNaN(probability)) {
-			throw new IllegalArgumentException("probability must not be NaN");
+		if (!Double.isFinite(probability)) {
+			throw new IllegalArgumentException("probability must be finite, actual=" + probability);
 		}
 		if (probability <= 0.0) {
 			return false;

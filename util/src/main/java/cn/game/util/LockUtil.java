@@ -224,8 +224,7 @@ public class LockUtil {
 			return;
 		}
 
-		String[] locks = getLockKey(keys);
-		RLock lock = initLock(locks);
+		RLock lock = initLock(keys);
 		long threadId = Thread.currentThread().getId();
 		RFuture<Boolean> future = lock.tryLockAsync(waitTime, leaseTime, TimeUnit.SECONDS);
 		future.onComplete((res, e) -> {
@@ -234,7 +233,9 @@ public class LockUtil {
 					log.error("", e);
 				}
 				if (res == null || res == false) {
-					failAction.accept(null);
+					if (failAction != null) {
+						failAction.accept(null);
+					}
 				} else {
 					RedisUtil.getAndWaitAsyncBatch(action, keys);
 				}
@@ -244,7 +245,7 @@ public class LockUtil {
 				if (res != null && res == true) {
 					lock.unlockAsync(threadId).onComplete((r, ee) -> {
 						if (ee != null) {
-							log.warn("unlock error,locks {} ", locks, ee);
+							log.warn("unlock error,locks {} ", Arrays.toString(keys), ee);
 						}
 					});
 				}

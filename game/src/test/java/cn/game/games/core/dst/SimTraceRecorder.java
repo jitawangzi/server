@@ -148,9 +148,19 @@ public final class SimTraceRecorder {
 		sb.append("replayCommand=pwsh -NoProfile -File ./.ai-workspace/scripts/run-dst-gate.ps1 -Seed ")
 				.append(seed).append('\n');
 		sb.append("timeline(").append(events.size()).append(" events):\n");
-		int start = Math.max(0, events.size() - 40);
-		for (int i = start; i < events.size(); i++) {
-			sb.append("  ").append(events.get(i).toCanonicalLine()).append('\n');
+		int total = events.size();
+		if (total <= 50) {
+			for (int i = 0; i < total; i++) {
+				sb.append("  ").append(events.get(i).toCanonicalLine()).append('\n');
+			}
+		} else {
+			for (int i = 0; i < 10; i++) {
+				sb.append("  ").append(events.get(i).toCanonicalLine()).append('\n');
+			}
+			sb.append("  ... omitted ").append(total - 50).append(" events ...\n");
+			for (int i = total - 40; i < total; i++) {
+				sb.append("  ").append(events.get(i).toCanonicalLine()).append('\n');
+			}
 		}
 		return sb.toString();
 	}

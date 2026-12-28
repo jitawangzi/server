@@ -87,8 +87,8 @@ public final class PlayerSaveCoordinator {
                     return () -> scheduled.cancel(false);
                 }, () -> timeOrigin + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - nanoOrigin));
     }
-    /** 非生产确定性仿真覆写实例；生产与压测态恒为 null */
-    private static final AtomicReference<PlayerSaveCoordinator> SIMULATION_OVERRIDE = new AtomicReference<>();
+    /** 非生产确定性仿真覆写实例或按节点分流提供者；生产与压测态恒为 null */
+    private static final AtomicReference<Object> SIMULATION_OVERRIDE = new AtomicReference<>();
 
     /**
      * 安装非生产确定性仿真保存协调器覆写（生产/压测态硬拒绝，且禁止嵌套覆盖）。
@@ -117,10 +117,34 @@ public final class PlayerSaveCoordinator {
         return SIMULATION_OVERRIDE.compareAndSet(expected, null);
     }
 
+    /** 同包 DST 多节点仿真按当前节点返回物理隔离协调器实例的覆写入口（零生产 public API 扩容）。 */
+    static void installSimulationOverrideProvider(java.util.function.Supplier<PlayerSaveCoordinator> provider) {
+        DstNonProdGuard.requireNonProduction("PlayerSaveCoordinator#installSimulationOverrideProvider");
+        Objects.requireNonNull(provider, "provider must not be null");
+        if (!SIMULATION_OVERRIDE.compareAndSet(null, provider)) {
+            throw new IllegalStateException(DstNonProdGuard.CODE_SESSION_ALREADY_ACTIVE + ": PlayerSaveCoordinator simulation override already active");
+        }
+    }
+
+    /** 精准 CAS 卸载同包多节点仿真协调器提供者。 */
+    static boolean uninstallSimulationOverrideProvider(java.util.function.Supplier<PlayerSaveCoordinator> expected) {
+        if (expected == null) {
+            return false;
+        }
+        return SIMULATION_OVERRIDE.compareAndSet(expected, null);
+    }
+
     /** @return 进程内统一通道，不能以新实例绕过 UNKNOWN */
+    @SuppressWarnings("unchecked")
     public static PlayerSaveCoordinator shared() {
-        PlayerSaveCoordinator override = SIMULATION_OVERRIDE.get();
-        return override != null ? override : Shared.instance;
+        Object override = SIMULATION_OVERRIDE.get();
+        if (override == null) {
+            return Shared.instance;
+        }
+        if (override instanceof PlayerSaveCoordinator direct) {
+            return direct;
+        }
+        return ((java.util.function.Supplier<PlayerSaveCoordinator>) override).get();
     }
     /** 实际事务结果；NOT_WRITTEN 必须有未写入证明，任何不明异常使用 UNKNOWN。 */
     enum Outcome { COMMITTED, NOT_WRITTEN, UNKNOWN }
@@ -491,10 +515,10 @@ public final class PlayerSaveCoordinator {
         if (!matched.get()) {
             return;
         }
-        job.cancelTimer.run();
+        cancelTimerSafely(id, job);
         job.waiter.tryFail(invariant);
         for (Job queued : stranded) {
-            queued.cancelTimer.run();
+            cancelTimerSafely(id, queued);
             queued.waiter.tryFail(invariant);
         }
     }
@@ -510,41 +534,55 @@ public final class PlayerSaveCoordinator {
             }
         }
     }
+    /** 保护性取消等待计时器，防止计时器异常阻断保存终态回执通知。 */
+    private static void cancelTimerSafely(long playerId, Job job) {
+        try {
+            Runnable cancel = job.cancelTimer;
+            if (cancel != null) {
+                cancel.run();
+            }
+        } catch (RuntimeException e) {
+            log.warn("取消保存等待计时器异常 playerId={} generation={}", playerId, job.generation, e);
+        }
+    }
     /** @param id 玩家 @param job 本次请求 @param result 实际终态，先预留并启动后继再通知等待者 */
     private void finish(long id, Job job, WriteResult result) {
-        ArchitectureInvariantError invariant = result != null ? ArchitectureInvariantError.findInChain(result.cause()) : null;
+        final WriteResult effectiveResult = (result != null && result.outcome() != null)
+                ? result
+                : new WriteResult(Outcome.UNKNOWN, new NullPointerException("Writer returned null WriteResult or outcome"));
+        ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(effectiveResult.cause());
         if (invariant != null) {
             log.error("保存结果透传架构不变量违背 playerId={} generation={} code={}",
                     id, job.generation, invariant.getInvariantCode(), invariant);
             abortOnInvariantError(id, job, invariant);
             return;
         }
-        if (result.outcome() != Outcome.COMMITTED && PlayerDataSnapshot.durablePayment(job.data) != null) {
-            freezePayment(id, null, result.cause());
+        if (effectiveResult.outcome() != Outcome.COMMITTED && PlayerDataSnapshot.durablePayment(job.data) != null) {
+            freezePayment(id, null, effectiveResult.cause());
         }
         AtomicReference<Job> next = new AtomicReference<>();
         AtomicReference<Receipt> receipt = new AtomicReference<>();
         lanes.computeIfPresent(id, (key, lane) -> {
             if (lane.active != job || lane.unknown) { return lane; }
             lane.terminalSequence++;
-            if (result.outcome() == Outcome.COMMITTED) { receipt.set(confirm(id, lane, job)); }
-            else { failed(lane, result.cause(), result.outcome() == Outcome.NOT_WRITTEN); }
-            if (result.outcome() == Outcome.UNKNOWN) { lane.unknown = true; }
+            if (effectiveResult.outcome() == Outcome.COMMITTED) { receipt.set(confirm(id, lane, job)); }
+            else { failed(lane, effectiveResult.cause(), effectiveResult.outcome() == Outcome.NOT_WRITTEN); }
+            if (effectiveResult.outcome() == Outcome.UNKNOWN) { lane.unknown = true; }
             else { lane.active = lane.paymentFrozen ? null : lane.queue.pollFirst(); next.set(lane.active); }
             refreshRisk(id, lane);
             return lane;
         });
         // 无论后继任务 start 是否同步抛出架构不变量违背，均必须先完成当前 job 的计时器取消与回执通知
         Runnable notify = () -> {
-            if (result.outcome() == Outcome.COMMITTED) {
+            if (effectiveResult.outcome() == Outcome.COMMITTED) {
                 // 先完成回执，再以有界出口发布；指标、日志或注入观察者均不能延迟已提交的结果。
                 job.waiter.tryComplete(receipt.get());
                 if (receipt.get() != null && notifier == null) {
                     PaymentCapacityMonitor.publish(PlayerDataSnapshot.capacity(job.data), capacityObserver);
                 }
             } else {
-                log.warn("玩家保存未确认 playerId={} generation={} outcome={}", id, job.generation, result.outcome(), result.cause());
-                job.waiter.tryFail(new SaveFailure(result.outcome().name(), id, job.generation, result.cause()));
+                log.warn("玩家保存未确认 playerId={} generation={} outcome={}", id, job.generation, effectiveResult.outcome(), effectiveResult.cause());
+                job.waiter.tryFail(new SaveFailure(effectiveResult.outcome().name(), id, job.generation, effectiveResult.cause()));
             }
         };
         Throwable nextFailure = null;
@@ -554,7 +592,7 @@ public final class PlayerSaveCoordinator {
             log.error("后继保存任务启动抛出异常，先完成前序回执通知后原样重抛 playerId={} generation={}", id, job.generation, t);
             nextFailure = t;
         }
-        job.cancelTimer.run();
+        cancelTimerSafely(id, job);
         if (notifier != null) { notifier.execute(notify); }
         else { Thread.startVirtualThread(notify); }
         if (nextFailure instanceof Error err) { throw err; }

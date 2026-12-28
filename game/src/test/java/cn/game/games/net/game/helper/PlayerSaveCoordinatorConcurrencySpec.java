@@ -239,10 +239,13 @@ public final class PlayerSaveCoordinatorConcurrencySpec {
 								c -> {
 									Promise<PlayerSaveCoordinator.WriteResult> p = c.inFlightPromise.get();
 									if (p != null) {
-										p.tryComplete(new PlayerSaveCoordinator.WriteResult(
+										boolean completed = p.tryComplete(new PlayerSaveCoordinator.WriteResult(
 												PlayerSaveCoordinator.Outcome.UNKNOWN, new RuntimeException("sim-unknown")));
-										c.unknownObserved.set(true);
-										return "completeInFlight=UNKNOWN";
+										if (completed) {
+											c.unknownObserved.set(true);
+											return "completeInFlight=UNKNOWN";
+										}
+										return "inFlightAlreadyCompleted";
 									}
 									return "noInFlightForUnknown";
 								}
@@ -536,18 +539,28 @@ public final class PlayerSaveCoordinatorConcurrencySpec {
 						pd.setPlayerId(pid);
 						pd.setName("UNKNOWN");
 						long inv1 = history.markInvoke();
-						PlayerSaveCoordinator.Submission sub1 = coord.submit(owner, pd, false);
-						String res1 = awaitSubmitFailureCode(sub1, pid);
+						String res1;
+						try {
+							// 走真实生产 preparing -> submit(capture) 契约，避免已释放通道被无 capture submit 静默复活
+							PlayerSaveCoordinator.Capture cap = coord.preparing(owner, pid);
+							PlayerSaveCoordinator.Submission sub1 = coord.submit(owner, pd, false, cap);
+							res1 = awaitSubmitFailureCode(sub1, pid);
+						} catch (PlayerSaveCoordinator.SaveFailure sf) {
+							log.warn("虚拟线程线性一致性 preparing 命中保护 pid={} code={}", pid, sf.code, sf);
+							res1 = sf.code;
+						}
 						history.recordReturn("SUBMIT_UNKNOWN", inv1, res1);
 
-						// 确立 UNKNOWN 后再次提交，验证严格线性返回 UNKNOWN_BLOCKED
-						PlayerData pd2 = new PlayerData();
-						pd2.setPlayerId(pid);
-						pd2.setName("UNKNOWN");
-						long inv2 = history.markInvoke();
-						PlayerSaveCoordinator.Submission sub2 = coord.submit(owner, pd2, false);
-						String res2 = awaitSubmitFailureCode(sub2, pid);
-						history.recordReturn("SUBMIT_UNKNOWN", inv2, res2);
+						if ("UNKNOWN".equals(res1)) {
+							// 确立 UNKNOWN 后再次提交，验证严格线性返回 UNKNOWN_BLOCKED
+							PlayerData pd2 = new PlayerData();
+							pd2.setPlayerId(pid);
+							pd2.setName("UNKNOWN");
+							long inv2 = history.markInvoke();
+							PlayerSaveCoordinator.Submission sub2 = coord.submit(owner, pd2, false);
+							String res2 = awaitSubmitFailureCode(sub2, pid);
+							history.recordReturn("SUBMIT_UNKNOWN", inv2, res2);
+						}
 						return null;
 					});
 
@@ -572,6 +585,9 @@ public final class PlayerSaveCoordinatorConcurrencySpec {
 									yield "KEPT".equals(ev.result()) ? state : null;
 								}
 								case "SUBMIT_UNKNOWN" -> {
+									if (!state.registered()) {
+										yield "PLAYER_NOT_REGISTERED".equals(ev.result()) ? state : null;
+									}
 									if (state.unknown()) {
 										yield "UNKNOWN_BLOCKED".equals(ev.result()) ? state : null;
 									}
@@ -599,15 +615,24 @@ public final class PlayerSaveCoordinatorConcurrencySpec {
 
 			@Override
 			public ProbeExecutionResult execute() {
-				ConcurrencyModelCheckHarness.CheckReport notWritten = verifyNotWrittenRecoverability();
-				if (!notWritten.passed()) {
-					return ProbeExecutionResult.failure(1, notWritten.targetName(), new AssertionError(notWritten.diagnosticSummary()));
+				try {
+					ConcurrencyModelCheckHarness.CheckReport notWritten = verifyNotWrittenRecoverability();
+					if (!notWritten.passed()) {
+						return ProbeExecutionResult.failure(1, notWritten.targetName(), new AssertionError(notWritten.diagnosticSummary()));
+					}
+					ConcurrencyModelCheckHarness.CheckReport vt = verifyVirtualThreadLinearizability(25);
+					if (!vt.passed()) {
+						return ProbeExecutionResult.failure(2, vt.targetName(), new AssertionError(vt.diagnosticSummary() + " | " + vt.counterexampleTrace()));
+					}
+					return ProbeExecutionResult.success(2);
+				} catch (LinkageError | OutOfMemoryError fatal) {
+					log.error("PlayerSaveCoordinator 变异探针遇到 JVM 致命错误", fatal);
+					throw fatal;
+				} catch (Throwable killed) {
+					// 生产字节码被变异后抛出的 NPE/ISE 等运行时异常属于有效杀死信号，封装为探针失败交由 InJvmMutationEngine 计入 KILLED
+					log.warn("PlayerSaveCoordinator 变异探针捕获预期变异异常（计为 KILLED）", killed);
+					return ProbeExecutionResult.failure(1, "PlayerSaveCoordinator-MutantException", killed);
 				}
-				ConcurrencyModelCheckHarness.CheckReport vt = verifyVirtualThreadLinearizability(25);
-				if (!vt.passed()) {
-					return ProbeExecutionResult.failure(2, vt.targetName(), new AssertionError(vt.diagnosticSummary() + " | " + vt.counterexampleTrace()));
-				}
-				return ProbeExecutionResult.success(2);
 			}
 		};
 
@@ -616,16 +641,17 @@ public final class PlayerSaveCoordinatorConcurrencySpec {
 				probe,
 				Set.of("beginMutation", "release", "submit"),
 				Set.of(MutationOperator.NEGATE_CONDITIONALS, MutationOperator.RETURN_VALUES),
-				0.25,
+				0.50,
 				false,
 				5_000L,
 				6,
 				true);
 		MutationGateReport report = InJvmMutationEngine.execute(config);
-		boolean caught = report.getTotalMutants() > 0 && report.getKilledCount() >= 1 && report.isBytecodeRestoredCleanly();
+		boolean caught = report.isGatePassed();
 		String summary = "PlayerSaveCoordinator production bytecode mutation calibration: total=" + report.getTotalMutants()
 				+ ", killed=" + report.getKilledCount()
 				+ ", score=" + String.format(java.util.Locale.ROOT, "%.2f", report.getMutationScore())
+				+ ", timedOutOk=" + report.isTimedOutRatioOk()
 				+ ", restored=" + report.isBytecodeRestoredCleanly();
 		return new ConcurrencyModelCheckHarness.CheckReport(
 				"PlayerSaveCoordinator(ProductionBytecodeMutation)",
@@ -686,9 +712,44 @@ public final class PlayerSaveCoordinatorConcurrencySpec {
 					"Subsequent COMMIT after NOT_WRITTEN must succeed with higher generation",
 					String.valueOf(okSub.result().cause()));
 		}
+
+		// P2-1: 验证 Writer 返回 Future.succeededFuture(null) 时归一化为 UNKNOWN 且绝不抛 NPE 永久卡死通道
+		long nullPid = 55_556L;
+		Object nullOwner = new Object();
+		PlayerSaveCoordinator nullCoord = new PlayerSaveCoordinator(
+				8,
+				30_000L,
+				(data, insert) -> Future.succeededFuture(null),
+				(action, delayMillis) -> () -> {
+				},
+				() -> 10_000L,
+				PlayerSaveCoordinator.RiskPolicy.defaults(),
+				sample -> {
+				},
+				Runnable::run);
+		nullCoord.register(nullPid, nullOwner, () -> {
+		});
+		PlayerData nullSnap = new PlayerData();
+		nullSnap.setPlayerId(nullPid);
+		PlayerSaveCoordinator.Submission nullSub = nullCoord.submit(nullOwner, nullSnap, true);
+		if (!nullSub.result().failed()
+				|| !(nullSub.result().cause() instanceof PlayerSaveCoordinator.SaveFailure nsf)
+				|| !"UNKNOWN".equals(nsf.code)) {
+			return new ConcurrencyModelCheckHarness.CheckReport("PlayerSaveCoordinator(NULL_RESULT)",
+					ConcurrencyModelCheckHarness.activeEngineMode(), false, -1L, 1,
+					"Null WriteResult must normalize to SaveFailure(UNKNOWN) without wedging lane",
+					String.valueOf(nullSub.result().cause()));
+		}
+		PlayerSaveCoordinator.Status nullStatus = nullCoord.status(nullPid);
+		if (nullStatus == null || !"UNKNOWN".equals(nullStatus.state())) {
+			return new ConcurrencyModelCheckHarness.CheckReport("PlayerSaveCoordinator(NULL_RESULT)",
+					ConcurrencyModelCheckHarness.activeEngineMode(), false, -1L, 1,
+					"Null WriteResult must transition lane cleanly to UNKNOWN", String.valueOf(nullStatus));
+		}
+
 		return new ConcurrencyModelCheckHarness.CheckReport("PlayerSaveCoordinator(NOT_WRITTEN)",
 				ConcurrencyModelCheckHarness.activeEngineMode(), true, -1L, 1,
-				"NOT_WRITTEN recoverability verified", "");
+				"NOT_WRITTEN recoverability and null-result UNKNOWN normalization verified", "");
 	}
 
 	private static void assertUnknownBlockedFailure(

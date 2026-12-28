@@ -111,6 +111,15 @@ public final class DateUtil {
 	}
 
 	/**
+	 * 只读查询当前是否激活了确定性固定虚拟时区（生产态无异常安全返回 {@code false}）。
+	 *
+	 * @return {@code true} 表示已启用固定虚拟时区
+	 */
+	public static boolean isFixedZoneActive() {
+		return fixedZoneId.get() != null;
+	}
+
+	/**
 	 * 获取当前虚拟时钟相对于系统物理时钟的毫秒偏移量
 	 *
 	 * @return 毫秒偏移量

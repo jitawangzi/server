@@ -116,8 +116,8 @@ public final class DeterministicSimClock {
 	 */
 	public synchronized long peekNextBusinessDay5Millis() {
 		LocalDateTime now = Instant.ofEpochMilli(currentMillis).atZone(zoneId).toLocalDateTime();
-		LocalDate targetDate = now.getHour() < 5 ? now.toLocalDate() : now.toLocalDate().plusDays(1);
-		LocalDateTime nextBusiness = targetDate.atTime(5, 0, 1);
+		LocalDateTime today5 = now.toLocalDate().atTime(5, 0, 1);
+		LocalDateTime nextBusiness = now.isBefore(today5) ? today5 : today5.plusDays(1);
 		long target = nextBusiness.atZone(zoneId).toInstant().toEpochMilli();
 		return Math.max(DeterministicScheduler.saturatedAdd(currentMillis, 1L), target);
 	}

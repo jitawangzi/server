@@ -335,8 +335,10 @@ public final class ActorMailboxConcurrencySpec {
 
 					workers.add(() -> {
 						for (int k = 0; k < 10; k++) {
+							// 必须在 offerTask 前采样 retiredFlag，避免 offerTask 先成功随后被消费并退役造成假阳性
+							boolean wasRetiredBeforeOffer = retiredFlag.get();
 							boolean offered = mailbox.offerTask(new TaskWrapper<>(NOOP_TASK, Promise.promise()));
-							if (retiredFlag.get() && offered) {
+							if (wasRetiredBeforeOffer && offered) {
 								return "MT_OFFER_AFTER_RETIRE";
 							}
 						}
@@ -426,11 +428,12 @@ public final class ActorMailboxConcurrencySpec {
 	}
 
 	/** 顺序线性一致性参考状态 */
-	private record MailboxSeqState(int queueSize, boolean processing, boolean retired, int capacity) {
+	private record MailboxSeqState(int queueSize, boolean processing, boolean retired, int capacity, boolean idleEligible) {
 	}
 
 	/**
 	 * 在 JDK 25 虚拟线程上并发执行生产 {@link ActorMailbox} 原子操作并运行 Wing-Gong 线性一致性历史校验。
+	 * 同时覆盖容量满拒绝（3 生产者 vs 容量 2）、并发双退役互斥与空闲门槛 {@code idleTimeoutMs >= 0} 边界。
 	 *
 	 * @param rounds 并发轮次数
 	 * @return 线性一致性校验报告
@@ -441,27 +444,40 @@ public final class ActorMailboxConcurrencySpec {
 				rounds,
 				round -> {
 					int capacity = 2;
+					// 轮次分两类：偶数轮为 7 虚拟线程全重叠并发风暴（容量满 + 并发消费 + 并发退役）；
+					// 奇数轮为两阶段并发（阶段一双虚拟线程并发竞态退役，阶段二并发 OFFER/ACQUIRE），消除重叠掩盖让 retireIfIdle 变异 100% 确定性杀死
+					boolean twoPhaseRetireRound = (round % 2 == 1);
+					boolean idleEligible = !twoPhaseRetireRound || (round % 4 == 1);
+					long retireNow = idleEligible ? 5_000L : 1_500L;
+					long retireIdleTimeout = idleEligible ? 0L : 5_000L;
 					ActorMailbox mailbox = new ActorMailbox(3000L + round, capacity, () -> 1_000L);
 					ConcurrencyModelCheckHarness.LinearizabilityHistory history =
 							new ConcurrencyModelCheckHarness.LinearizabilityHistory();
 					List<Callable<String>> workers = new ArrayList<>();
 
-					for (int p = 0; p < 2; p++) {
+					if (twoPhaseRetireRound) {
+						java.util.concurrent.CountDownLatch phase1Done = new java.util.concurrent.CountDownLatch(2);
+						for (int r = 0; r < 2; r++) {
+							workers.add(() -> {
+								try {
+									long inv = history.markInvoke();
+									boolean retired = mailbox.retireIfIdle(retireNow, retireIdleTimeout);
+									history.recordReturn("RETIRE", inv, String.valueOf(retired));
+								} finally {
+									phase1Done.countDown();
+								}
+								return null;
+							});
+						}
 						workers.add(() -> {
+							phase1Done.await();
 							long inv = history.markInvoke();
 							boolean offered = mailbox.offerTask(new TaskWrapper<>(NOOP_TASK, Promise.promise()));
 							history.recordReturn("OFFER", inv, String.valueOf(offered));
 							return null;
 						});
-					}
-					workers.add(() -> {
-						long inv = history.markInvoke();
-						boolean retired = mailbox.retireIfIdle(5_000L, -1L);
-						history.recordReturn("RETIRE", inv, String.valueOf(retired));
-						return null;
-					});
-					for (int c = 0; c < 2; c++) {
 						workers.add(() -> {
+							phase1Done.await();
 							long invAcq = history.markInvoke();
 							boolean acquired = mailbox.compareAndSetProcessing(false, true);
 							history.recordReturn("ACQUIRE", invAcq, String.valueOf(acquired));
@@ -472,11 +488,41 @@ public final class ActorMailboxConcurrencySpec {
 							}
 							return null;
 						});
+					} else {
+						for (int p = 0; p < 3; p++) {
+							workers.add(() -> {
+								long inv = history.markInvoke();
+								boolean offered = mailbox.offerTask(new TaskWrapper<>(NOOP_TASK, Promise.promise()));
+								history.recordReturn("OFFER", inv, String.valueOf(offered));
+								return null;
+							});
+						}
+						for (int r = 0; r < 2; r++) {
+							workers.add(() -> {
+								long inv = history.markInvoke();
+								boolean retired = mailbox.retireIfIdle(retireNow, retireIdleTimeout);
+								history.recordReturn("RETIRE", inv, String.valueOf(retired));
+								return null;
+							});
+						}
+						for (int c = 0; c < 2; c++) {
+							workers.add(() -> {
+								long invAcq = history.markInvoke();
+								boolean acquired = mailbox.compareAndSetProcessing(false, true);
+								history.recordReturn("ACQUIRE", invAcq, String.valueOf(acquired));
+								if (acquired) {
+									long invRel = history.markInvoke();
+									boolean released = mailbox.compareAndSetProcessing(true, false);
+									history.recordReturn("RELEASE", invRel, String.valueOf(released));
+								}
+								return null;
+							});
+						}
 					}
 
 					return new ConcurrencyModelCheckHarness.ConcurrentRound(workers, () -> ConcurrencyModelCheckHarness.verifyLinearizability(
 							history.snapshot(),
-							new MailboxSeqState(0, false, false, capacity),
+							new MailboxSeqState(0, false, false, capacity, idleEligible),
 							(state, ev) -> {
 								boolean actual = Boolean.parseBoolean(ev.result());
 								return switch (ev.opName()) {
@@ -486,7 +532,7 @@ public final class ActorMailboxConcurrencySpec {
 											yield null;
 										}
 										yield expected
-												? new MailboxSeqState(state.queueSize() + 1, state.processing(), state.retired(), state.capacity())
+												? new MailboxSeqState(state.queueSize() + 1, state.processing(), state.retired(), state.capacity(), state.idleEligible())
 												: state;
 									}
 									case "ACQUIRE" -> {
@@ -495,7 +541,7 @@ public final class ActorMailboxConcurrencySpec {
 											yield null;
 										}
 										yield expected
-												? new MailboxSeqState(state.queueSize(), true, state.retired(), state.capacity())
+												? new MailboxSeqState(state.queueSize(), true, state.retired(), state.capacity(), state.idleEligible())
 												: state;
 									}
 									case "RELEASE" -> {
@@ -504,16 +550,16 @@ public final class ActorMailboxConcurrencySpec {
 											yield null;
 										}
 										yield expected
-												? new MailboxSeqState(state.queueSize(), false, state.retired(), state.capacity())
+												? new MailboxSeqState(state.queueSize(), false, state.retired(), state.capacity(), state.idleEligible())
 												: state;
 									}
 									case "RETIRE" -> {
-										boolean expected = !state.retired() && !state.processing() && state.queueSize() == 0;
+										boolean expected = state.idleEligible() && !state.retired() && !state.processing() && state.queueSize() == 0;
 										if (actual != expected) {
 											yield null;
 										}
 										yield expected
-												? new MailboxSeqState(state.queueSize(), state.processing(), true, state.capacity())
+												? new MailboxSeqState(state.queueSize(), state.processing(), true, state.capacity(), state.idleEligible())
 												: state;
 									}
 									default -> null;
@@ -524,70 +570,129 @@ public final class ActorMailboxConcurrencySpec {
 	}
 
 	/**
-	 * 复用第二阶段 JDK 25 {@link InJvmMutationEngine} 对真实生产类 {@link ActorMailbox} 实施内存字节码热变异负例校准，
-	 * 证明并发线性一致性与状态机探针能够真实杀死生产代码变异体，彻底消除纯玩具类“测试剧场”。
+	 * 复用第二阶段 JDK 25 {@link InJvmMutationEngine} 对真实生产类 {@link ActorMailbox} 的并发原子方法
+	 * （{@code offerTask}/{@code compareAndSetProcessing}/{@code retireIfIdle}）实施纯并发线性一致性热变异负例校准，
+	 * 严格以 {@link MutationGateReport#isGatePassed()}（涵盖杀死率阈值、超时占比上限与字节码 100% 恢复）作为裁决门禁，
+	 * 绝不混入单线程顺序断言掩盖并发探针退化。
 	 *
-	 * @return 生产字节码变异校准报告（{@code passed == true} 表示至少杀死 1 个真实生产变异体且原版字节码 100% 恢复）
+	 * @return 生产并发方法字节码变异校准报告
 	 */
 	public static ConcurrencyModelCheckHarness.CheckReport verifyProductionBytecodeMutationCalibration() {
-		log.info("开始执行 ActorMailbox 生产类真实字节码热变异负例校准...");
-		VerificationProbe probe = new VerificationProbe() {
+		log.info("开始执行 ActorMailbox 生产类并发原子方法真实字节码热变异负例校准...");
+		VerificationProbe concurrentProbe = new VerificationProbe() {
 			@Override
 			public String getProbeName() {
-				return "ActorMailbox-ProductionMutationProbe";
+				return "ActorMailbox-ConcurrentLinearizabilityMutationProbe";
 			}
 
 			@Override
 			public ProbeExecutionResult execute() {
-				ConcurrencyModelCheckHarness.CheckReport vt = verifyVirtualThreadLinearizability(25);
-				if (!vt.passed()) {
-					return ProbeExecutionResult.failure(1, vt.targetName(), new AssertionError(vt.diagnosticSummary() + " | " + vt.counterexampleTrace()));
+				try {
+					ConcurrencyModelCheckHarness.CheckReport vt = verifyVirtualThreadLinearizability(50);
+					if (!vt.passed()) {
+						return ProbeExecutionResult.failure(1, vt.targetName(),
+								new AssertionError(vt.diagnosticSummary() + " | " + vt.counterexampleTrace()));
+					}
+					return ProbeExecutionResult.success(1);
+				} catch (LinkageError | OutOfMemoryError fatal) {
+					log.error("ActorMailbox 并发变异探针遇到 JVM 致命错误", fatal);
+					throw fatal;
+				} catch (Throwable killed) {
+					log.warn("ActorMailbox 并发变异探针捕获预期变异异常（计为 KILLED）", killed);
+					return ProbeExecutionResult.failure(1, "ActorMailbox-ConcurrentMutantException", killed);
 				}
-				// 补充消费权代次推进、不可重入与退役后拒绝快速校验，覆盖 enterProcessing/finishProcessing
-				ActorMailbox mb = new ActorMailbox(9901L, 4, () -> 1_000L);
-				if (!mb.offerTask(new TaskWrapper<>(NOOP_TASK, Promise.promise()))) {
-					return ProbeExecutionResult.failure(2, "offerTask", new AssertionError("offerTask failed on fresh mailbox"));
-				}
-				if (!mb.compareAndSetProcessing(false, true)) {
-					return ProbeExecutionResult.failure(2, "casProcessing", new AssertionError("casProcessing failed"));
-				}
-				long gen = mb.processingGeneration();
-				if (!mb.enterProcessing(gen) || mb.enterProcessing(gen)) {
-					return ProbeExecutionResult.failure(2, "enterProcessing", new AssertionError("enterProcessing mutual exclusion broken"));
-				}
-				mb.pollTask();
-				long next = mb.finishProcessing(gen, false);
-				if (next != 0L || mb.isProcessing() || !mb.retireIfIdle(5_000L, -1L) || mb.offerTask(new TaskWrapper<>(NOOP_TASK, Promise.promise()))) {
-					return ProbeExecutionResult.failure(2, "finishOrRetire", new AssertionError("finish/retire contract broken"));
-				}
-				return ProbeExecutionResult.success(2);
 			}
 		};
 
-		MutationGateConfig config = new MutationGateConfig(
+		MutationGateConfig concurrentConfig = new MutationGateConfig(
 				List.of(ActorMailbox.class),
-				probe,
-				Set.of("offerTask", "compareAndSetProcessing", "enterProcessing", "finishProcessing", "retireIfIdle"),
+				concurrentProbe,
+				Set.of("offerTask", "compareAndSetProcessing", "retireIfIdle"),
 				Set.of(MutationOperator.NEGATE_CONDITIONALS, MutationOperator.RETURN_VALUES),
-				0.25,
+				0.50,
 				false,
 				5_000L,
 				6,
 				true);
-		MutationGateReport report = InJvmMutationEngine.execute(config);
-		boolean caught = report.getTotalMutants() > 0 && report.getKilledCount() >= 1 && report.isBytecodeRestoredCleanly();
-		String summary = "ActorMailbox production bytecode mutation calibration: total=" + report.getTotalMutants()
-				+ ", killed=" + report.getKilledCount()
-				+ ", score=" + String.format(java.util.Locale.ROOT, "%.2f", report.getMutationScore())
-				+ ", restored=" + report.isBytecodeRestoredCleanly();
+		MutationGateReport concurrentReport = InJvmMutationEngine.execute(concurrentConfig);
+		if (!concurrentReport.isGatePassed()) {
+			return new ConcurrencyModelCheckHarness.CheckReport(
+					"ActorMailbox(ProductionConcurrentBytecodeMutation)",
+					ConcurrencyModelCheckHarness.activeEngineMode(),
+					false,
+					0L,
+					concurrentReport.getTotalMutants(),
+					"ActorMailbox concurrent mutation gate failed: " + concurrentReport.getFailureReasons(),
+					concurrentReport.formatCleanRoomDiagnosticReport());
+		}
+
+		// 独立校验消费权代次生命周期方法（enterProcessing / finishProcessing），与并发探针解耦互不掩盖
+		VerificationProbe lifecycleProbe = new VerificationProbe() {
+			@Override
+			public String getProbeName() {
+				return "ActorMailbox-GenerationLifecycleMutationProbe";
+			}
+
+			@Override
+			public ProbeExecutionResult execute() {
+				try {
+					ActorMailbox mb = new ActorMailbox(9901L, 4, () -> 1_000L);
+					if (!mb.offerTask(new TaskWrapper<>(NOOP_TASK, Promise.promise()))) {
+						return ProbeExecutionResult.failure(1, "offerTask", new AssertionError("offerTask failed on fresh mailbox"));
+					}
+					if (!mb.compareAndSetProcessing(false, true)) {
+						return ProbeExecutionResult.failure(1, "casProcessing", new AssertionError("casProcessing failed"));
+					}
+					long gen = mb.processingGeneration();
+					if (!mb.enterProcessing(gen) || mb.enterProcessing(gen)) {
+						return ProbeExecutionResult.failure(1, "enterProcessing", new AssertionError("enterProcessing mutual exclusion broken"));
+					}
+					long handoff = mb.finishProcessing(gen, true);
+					if (handoff <= gen || mb.enterProcessing(gen) || !mb.enterProcessing(handoff)) {
+						return ProbeExecutionResult.failure(1, "delayedHandoff", new AssertionError("delayed handoff generation contract broken"));
+					}
+					mb.pollTask();
+					long endGen = mb.finishProcessing(handoff, false);
+					if (endGen != 0L || mb.isProcessing()) {
+						return ProbeExecutionResult.failure(1, "finishProcessing", new AssertionError("finishProcessing release contract broken"));
+					}
+					return ProbeExecutionResult.success(1);
+				} catch (LinkageError | OutOfMemoryError fatal) {
+					log.error("ActorMailbox 生命周期变异探针遇到 JVM 致命错误", fatal);
+					throw fatal;
+				} catch (Throwable killed) {
+					log.warn("ActorMailbox 生命周期变异探针捕获预期变异异常（计为 KILLED）", killed);
+					return ProbeExecutionResult.failure(1, "ActorMailbox-LifecycleMutantException", killed);
+				}
+			}
+		};
+
+		MutationGateConfig lifecycleConfig = new MutationGateConfig(
+				List.of(ActorMailbox.class),
+				lifecycleProbe,
+				Set.of("enterProcessing", "finishProcessing"),
+				Set.of(MutationOperator.NEGATE_CONDITIONALS, MutationOperator.RETURN_VALUES),
+				0.50,
+				false,
+				5_000L,
+				6,
+				true);
+		MutationGateReport lifecycleReport = InJvmMutationEngine.execute(lifecycleConfig);
+		boolean passed = concurrentReport.isGatePassed() && lifecycleReport.isGatePassed();
+		String summary = "ActorMailbox production mutation calibration: concurrent="
+				+ concurrentReport.getKilledCount() + "/" + concurrentReport.getTotalMutants()
+				+ "(" + String.format(java.util.Locale.ROOT, "%.2f", concurrentReport.getMutationScore()) + ")"
+				+ ", lifecycle=" + lifecycleReport.getKilledCount() + "/" + lifecycleReport.getTotalMutants()
+				+ "(" + String.format(java.util.Locale.ROOT, "%.2f", lifecycleReport.getMutationScore()) + ")"
+				+ ", restored=" + (concurrentReport.isBytecodeRestoredCleanly() && lifecycleReport.isBytecodeRestoredCleanly());
 		return new ConcurrencyModelCheckHarness.CheckReport(
 				"ActorMailbox(ProductionBytecodeMutation)",
 				ConcurrencyModelCheckHarness.activeEngineMode(),
-				caught,
+				passed,
 				0L,
-				report.getTotalMutants(),
+				concurrentReport.getTotalMutants() + lifecycleReport.getTotalMutants(),
 				summary,
-				caught ? summary : report.formatCleanRoomDiagnosticReport());
+				passed ? summary : lifecycleReport.formatCleanRoomDiagnosticReport());
 	}
 
 	/**

@@ -112,6 +112,9 @@ public final class DeterministicClusterSim implements AutoCloseable {
 		if (DateUtil.isFixedClockActive()) {
 			throw new IllegalStateException(DstNonProdGuard.CODE_SESSION_ALREADY_ACTIVE + ": DateUtil fixed clock already active");
 		}
+		if (DateUtil.isFixedZoneActive()) {
+			throw new IllegalStateException(DstNonProdGuard.CODE_SESSION_ALREADY_ACTIVE + ": DateUtil fixed zone already active");
+		}
 		if (Rnd.isControlledRandomEnabled()) {
 			throw new IllegalStateException(DstNonProdGuard.CODE_SESSION_ALREADY_ACTIVE + ": Rnd controlled random already active");
 		}
@@ -338,11 +341,13 @@ public final class DeterministicClusterSim implements AutoCloseable {
 	public void crashAndColdBoot(String nodeId) {
 		SimNode target = node(nodeId);
 		target.setOnline(false);
-		rpcTransport.discardPendingForNode(nodeId);
+		// 先完成纯状态销毁与锁释放（推进节点代次并取消崩溃节点在途等锁任务），再触发同步失败回调，
+		// 防止存活节点在回调中立即重试/抢锁时观测到脏暂存写或崩溃节点尚未释放的旧锁
 		db.discardUncommittedForNode(nodeId);
+		lockManager.releaseAllLocksForNode(nodeId);
+		rpcTransport.discardPendingForNode(nodeId);
 		daoBackend.discardPendingForNode(nodeId);
 		saveBridge.resetNodeOnColdBoot(nodeId);
-		lockManager.releaseAllLocksForNode(nodeId);
 		target.wipeMemoryAndColdBoot();
 		trace.record(nodeId, "NODE_CRASH_AND_COLD_BOOT", "bootEpoch=" + target.bootEpoch());
 	}

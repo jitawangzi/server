@@ -500,12 +500,18 @@ public final class SimulatedDaoBackend implements DaoSimulationHook {
 				return null;
 			}
 			if ("insertBatch".equals(method) && args[0] instanceof List<?> batch) {
+				int inserted = 0;
 				for (Object item : batch) {
 					if (item instanceof DbEntity entity) {
-						db.putStandaloneRow(tableKey, resolveRowKey(entity), entity);
+						String key = resolveRowKey(entity);
+						if (db.getStandaloneRow(tableKey, key) != null) {
+							throw new IllegalStateException("DST_DAO_DUPLICATE_PRIMARY_KEY table=" + tableKey + " key=" + key);
+						}
+						db.putStandaloneRow(tableKey, key, entity);
+						inserted++;
 					}
 				}
-				return (T) Integer.valueOf(batch.size());
+				return (T) Integer.valueOf(inserted);
 			}
 			if ("deleteBatch".equals(method) && args[0] instanceof List<?> batch) {
 				int count = 0;
@@ -524,6 +530,20 @@ public final class SimulatedDaoBackend implements DaoSimulationHook {
 				if (isDeleteMethod(method)) {
 					return (T) Integer.valueOf(db.deleteStandaloneRow(tableKey, rowKey) ? 1 : 0);
 				}
+				if (isPureInsertMethod(method)) {
+					if (db.getStandaloneRow(tableKey, rowKey) != null) {
+						throw new IllegalStateException("DST_DAO_DUPLICATE_PRIMARY_KEY table=" + tableKey + " key=" + rowKey);
+					}
+					db.putStandaloneRow(tableKey, rowKey, entity);
+					return (T) Integer.valueOf(1);
+				}
+				if (isUpdateMethod(method)) {
+					if (db.getStandaloneRow(tableKey, rowKey) == null) {
+						return (T) Integer.valueOf(0);
+					}
+					db.putStandaloneRow(tableKey, rowKey, entity);
+					return (T) Integer.valueOf(1);
+				}
 				db.putStandaloneRow(tableKey, rowKey, entity);
 				return (T) Integer.valueOf(1);
 			}
@@ -534,12 +554,36 @@ public final class SimulatedDaoBackend implements DaoSimulationHook {
 			if (isDeleteMethod(method)) {
 				return (T) Integer.valueOf(db.deleteStandaloneRow(tableKey, compositeKey) ? 1 : 0);
 			}
+			if (isWriteOp) {
+				throw new UnsupportedOperationException(
+						"DST_DAO_UNSUPPORTED_NON_ENTITY_WRITE mapper=" + tableKey + " method=" + method
+								+ " (register custom SimulatedMapperHandler via SimulatedDB#registerMapperHandler)");
+			}
 			return null;
 		} finally {
 			if (isWriteOp) {
 				db.completeStagedStandaloneOp(normalizedNode, stagedOpKey);
 			}
 		}
+	}
+
+	private static boolean isPureInsertMethod(String method) {
+		if (method == null) {
+			return false;
+		}
+		String lower = method.toLowerCase(java.util.Locale.ROOT);
+		return lower.startsWith("insert")
+				&& !lower.contains("orupdate")
+				&& !lower.contains("upsert")
+				&& !lower.contains("duplicate");
+	}
+
+	private static boolean isUpdateMethod(String method) {
+		if (method == null) {
+			return false;
+		}
+		String lower = method.toLowerCase(java.util.Locale.ROOT);
+		return lower.startsWith("update");
 	}
 
 	private static boolean isDeleteMethod(String method) {
@@ -559,7 +603,12 @@ public final class SimulatedDaoBackend implements DaoSimulationHook {
 		if (pk != null) {
 			return String.valueOf(pk);
 		}
-		return String.valueOf(DAO.resolveOwnerId(entity));
+		long ownerId = DAO.resolveOwnerId(entity);
+		if (ownerId == 0L) {
+			throw new IllegalArgumentException(
+					"DST_DAO_MISSING_ROW_KEY: DbEntity primaryKey() is null and ownerId is 0 for " + entity.getClass().getName());
+		}
+		return String.valueOf(ownerId);
 	}
 
 	private String formatKeyArgs(Object[] args) {

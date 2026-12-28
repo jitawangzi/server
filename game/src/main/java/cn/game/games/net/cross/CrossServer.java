@@ -13,6 +13,8 @@ import cn.game.core.base.ActiveServerListManager;
 import cn.game.core.base.ServerContext;
 import cn.game.core.cache.id.DistributedObjectType;
 import cn.game.core.cache.id.IdCache;
+import cn.game.core.dst.RpcSimulationHook;
+import cn.game.core.dst.RpcSimulationHooks;
 import cn.game.core.id.IdUtil;
 import cn.game.core.leader.LeaderStateListener;
 import cn.game.core.net.process.Processor;
@@ -356,7 +358,12 @@ public class CrossServer {
 	 * @return
 	 */
 	public CrossServerInterface getCrossServerInterface(DistributedObjectType objectType, long targetId) {
-
+		RpcSimulationHook dst = RpcSimulationHooks.current();
+		if (dst != null) {
+			String simServerId = dst.resolveObjectServerId(objectType, targetId);
+			CallType callType = StringUtils.isEmpty(simServerId) ? CallType.LoadBalancer : CallType.PointToPoint;
+			return dst.resolveProxy(CrossServerInterface.class, callType, simServerId, ServerType.Cross, targetId);
+		}
 		String serverId = IdCache.getManager(objectType).getServerId(targetId);
 		if (StringUtils.isEmpty(serverId) || serverId.equals(ServerContext.getInstance().getServerId())) {
 			// 对象不在线，或者在当前服务器，直接由当前服务器处理

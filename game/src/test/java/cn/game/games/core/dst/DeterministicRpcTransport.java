@@ -366,9 +366,8 @@ public final class DeterministicRpcTransport implements RpcSimulationHook {
 		boolean returnsFuture = Future.class.isAssignableFrom(method.getReturnType());
 		Promise<Object> promise = Promise.promise();
 		int expectedBootEpoch = target.bootEpoch();
-		Object[] isolatedArgs = deepCopyArgs(args);
 
-		// 先判定物理分区/离线，避免在已不可达链路上错误消费定点故障队列或污染乱序指标
+		// 先判定物理分区/离线，避免在已不可达链路上提前深拷贝入参、错误消费定点故障队列或污染乱序指标
 		boolean hardPartitionOrOffline = chaosPolicy.isPartitioned(callerId, target.nodeId()) || !target.isOnline();
 		ChaosFaultKind forced = hardPartitionOrOffline ? null : forcedFaultQueue.pollFirst();
 		boolean partitioned = hardPartitionOrOffline
@@ -387,6 +386,7 @@ public final class DeterministicRpcTransport implements RpcSimulationHook {
 			trackPendingRpc(callerId, target.nodeId(), method.getName(), cancel, promise);
 			return finishReturn(returnsFuture, promise, method, cancel);
 		}
+		Object[] isolatedArgs = deepCopyArgs(args);
 
 		boolean reorder = forced == ChaosFaultKind.RPC_REORDER
 				|| (forced == null && random.chance(chaosPolicy.rpcReorderProbability()));
@@ -431,6 +431,11 @@ public final class DeterministicRpcTransport implements RpcSimulationHook {
 				if (remoteResult instanceof Future<?> remoteFuture) {
 					// 必须等待远端异步提交完成，并在其失败链携带架构不变量错误时原样透传绝不吞没
 					remoteFuture.onComplete(ar -> {
+						if (!target.isOnline() || target.bootEpoch() != expectedBootEpoch) {
+							promise.tryFail(new TimeoutException("DST_RPC_TARGET_EPOCH_MISMATCH from=" + callerId
+									+ " to=" + target.nodeId() + " method=" + method.getName()));
+							return;
+						}
 						if (ar.failed()) {
 							Throwable cause = ar.cause();
 							ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(cause);
@@ -473,6 +478,11 @@ public final class DeterministicRpcTransport implements RpcSimulationHook {
 				Object result = invokeOnTargetNode(target, serviceImpl, method, isolatedArgs);
 				if (result instanceof Future<?> remoteFuture) {
 					remoteFuture.onComplete(ar -> {
+						if (!target.isOnline() || target.bootEpoch() != expectedBootEpoch) {
+							promise.tryFail(new TimeoutException("DST_RPC_TARGET_EPOCH_MISMATCH from=" + callerId
+									+ " to=" + target.nodeId() + " method=" + method.getName()));
+							return;
+						}
 						if (ar.succeeded()) {
 							promise.tryComplete(deepCopyValue(ar.result()));
 						} else {
@@ -584,8 +594,8 @@ public final class DeterministicRpcTransport implements RpcSimulationHook {
 					return ois.readObject();
 				}
 			} catch (Exception e) {
-				log.warn("DST 跨节点 RPC 序列化深拷贝回退原引用 type={}", value.getClass().getName(), e);
-				return value;
+				log.error("DST 跨节点 RPC 序列化深拷贝失败（Fail-Closed 拒绝共享可变引用） type={}", value.getClass().getName(), e);
+				throw new IllegalStateException("DST_RPC_DEEP_COPY_FAILED type=" + value.getClass().getName(), e);
 			}
 		}
 		return value;
@@ -686,7 +696,10 @@ public final class DeterministicRpcTransport implements RpcSimulationHook {
 				.method(ElementMatchers.isPublic()
 						.and(ElementMatchers.not(ElementMatchers.isStatic()))
 						.and(ElementMatchers.not(ElementMatchers.isFinal()))
-						.and(ElementMatchers.not(ElementMatchers.isDeclaredBy(Object.class)))
+						.and(ElementMatchers.not(ElementMatchers.isDeclaredBy(Object.class))
+								.or(ElementMatchers.named("hashCode").and(ElementMatchers.takesArguments(0)))
+								.or(ElementMatchers.named("equals").and(ElementMatchers.takesArguments(Object.class)))
+								.or(ElementMatchers.named("toString").and(ElementMatchers.takesArguments(0))))
 						.and(ElementMatchers.not(ElementMatchers.isDeclaredBy(DstProxyHandlerHolder.class)))
 						.and(ElementMatchers.not(ElementMatchers.isSynthetic()))
 						.and(ElementMatchers.not(ElementMatchers.isBridge())))

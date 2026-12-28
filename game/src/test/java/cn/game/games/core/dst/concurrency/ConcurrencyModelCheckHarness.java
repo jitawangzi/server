@@ -228,7 +228,8 @@ public final class ConcurrencyModelCheckHarness {
 		}
 		boolean[] used = new boolean[n];
 		int[] budget = new int[] { maxSearchNodes };
-		boolean linearizable = searchLinearization(events, used, 0, initialState, oracle, budget);
+		java.util.Set<Object> visitedDeadStates = new java.util.HashSet<>();
+		boolean linearizable = searchLinearization(events, used, 0L, 0, initialState, oracle, budget, visitedDeadStates);
 		if (linearizable) {
 			return null;
 		}
@@ -250,16 +251,26 @@ public final class ConcurrencyModelCheckHarness {
 		return sb.toString();
 	}
 
+	private record MemoKey<S>(Object maskKey, S state) {
+	}
+
 	private static <S> boolean searchLinearization(
 			List<HistoryEvent> events,
 			boolean[] used,
+			long usedMask,
 			int depth,
 			S currentState,
 			SequentialStepOracle<S> oracle,
-			int[] remainingBudget) {
+			int[] remainingBudget,
+			java.util.Set<Object> visitedDeadStates) {
 		int n = events.size();
 		if (depth == n) {
 			return true;
+		}
+		Object maskKey = n <= 64 ? Long.valueOf(usedMask) : java.util.Arrays.hashCode(used);
+		MemoKey<S> memo = new MemoKey<>(maskKey, currentState);
+		if (visitedDeadStates.contains(memo)) {
+			return false;
 		}
 		if (remainingBudget[0] <= 0) {
 			return false;
@@ -291,7 +302,8 @@ public final class ConcurrencyModelCheckHarness {
 				continue;
 			}
 			used[i] = true;
-			if (searchLinearization(events, used, depth + 1, nextState, oracle, remainingBudget)) {
+			long nextMask = n <= 64 ? (usedMask | (1L << i)) : 0L;
+			if (searchLinearization(events, used, nextMask, depth + 1, nextState, oracle, remainingBudget, visitedDeadStates)) {
 				return true;
 			}
 			used[i] = false;
@@ -299,6 +311,7 @@ public final class ConcurrencyModelCheckHarness {
 				return false;
 			}
 		}
+		visitedDeadStates.add(memo);
 		return false;
 	}
 
@@ -485,10 +498,14 @@ public final class ConcurrencyModelCheckHarness {
 				CountDownLatch start = new CountDownLatch(1);
 				List<Future<String>> futures = new ArrayList<>(workers.size());
 				activeFutures = futures;
+				final int yieldRound = round;
 				for (Callable<String> worker : workers) {
 					futures.add(pool.submit(() -> {
 						ready.countDown();
 						start.await();
+						if ((yieldRound & 1) == 1) {
+							Thread.yield();
+						}
 						return worker.call();
 					}));
 				}
