@@ -250,6 +250,12 @@ public final class PlayerStatefulContext implements AutoCloseable {
                                 + "请先调用 Rnd.resetControlledRandom() 或改用 SEED 模式后再构造 PlayerStatefulContext");
             }
 
+            RunMode runMode = ServerContext.getInstance().getRunMode();
+            if (runMode == RunMode.PRODUCTION || runMode == RunMode.PRESSURE) {
+                throw new IllegalStateException(
+                        "PRODUCTION_MODE_FORBIDDEN: " + runMode + " 模式下严禁创建沙盒测试角色");
+            }
+
             // 1. 锚定虚拟时钟与可控随机源，保证试验起点完全确定
             globalStateMutated = true;
             this.virtualClockMillis = baseClockEpochMillis;

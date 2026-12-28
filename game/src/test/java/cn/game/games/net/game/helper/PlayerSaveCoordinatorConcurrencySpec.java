@@ -1089,6 +1089,57 @@ public final class PlayerSaveCoordinatorConcurrencySpec {
 					"freshSucceeded=" + freshSub.result().succeeded() + ",st3=" + st3);
 		}
 
+		// 场景 4：freezePayment 传入错误 owner 时绝不得冻结通道（杀死 lambda$freezePayment$0 owner 校验变异），
+		// 且普通非 durablePayment 保存返回 NOT_WRITTEN 时必须记录 failures 并继续启动排队后继任务（杀死 lambda$finish$0 后继推进变异）
+		long pid4 = 55_604L;
+		Object owner4 = new Object();
+		Object wrongOwner4 = new Object();
+		Promise<PlayerSaveCoordinator.WriteResult> firstWrite4 = Promise.promise();
+		Promise<PlayerSaveCoordinator.WriteResult> secondWrite4 = Promise.promise();
+		AtomicInteger writerStarts4 = new AtomicInteger(0);
+		PlayerSaveCoordinator coord4 = new PlayerSaveCoordinator(
+				8,
+				30_000L,
+				(data, insert) -> writerStarts4.getAndIncrement() == 0 ? firstWrite4.future() : secondWrite4.future(),
+				(action, delayMillis) -> () -> {
+				},
+				() -> 10_000L,
+				PlayerSaveCoordinator.RiskPolicy.defaults(),
+				sample -> {
+				},
+				Runnable::run);
+		coord4.register(pid4, owner4, () -> {
+		});
+		coord4.freezePayment(pid4, wrongOwner4, new RuntimeException("wrong-owner-freeze"));
+		PlayerSaveCoordinator.Status afterWrongFreeze = coord4.status(pid4);
+		if (afterWrongFreeze == null || afterWrongFreeze.writeProtected()) {
+			return new ConcurrencyModelCheckHarness.CheckReport("PlayerSaveCoordinator(WRONG_OWNER_FREEZE)",
+					ConcurrencyModelCheckHarness.activeEngineMode(), false, -1L, 1,
+					"freezePayment with wrong owner must not freeze lane", String.valueOf(afterWrongFreeze));
+		}
+		PlayerData normalData1 = new PlayerData();
+		normalData1.setPlayerId(pid4);
+		PlayerData normalData2 = new PlayerData();
+		normalData2.setPlayerId(pid4);
+		PlayerSaveCoordinator.Submission nSub1 = coord4.submit(owner4, normalData1, false, coord4.preparing(owner4, pid4));
+		PlayerSaveCoordinator.Submission nSub2 = coord4.submit(owner4, normalData2, false, coord4.preparing(owner4, pid4));
+		firstWrite4.tryComplete(new PlayerSaveCoordinator.WriteResult(
+				PlayerSaveCoordinator.Outcome.NOT_WRITTEN, new RuntimeException("normal-not-written")));
+		PlayerSaveCoordinator.Status midStatus4 = coord4.status(pid4);
+		if (!nSub1.result().failed() || writerStarts4.get() != 2
+				|| midStatus4 == null || midStatus4.consecutiveFailures() < 1 || midStatus4.retryAt() <= 0L) {
+			return new ConcurrencyModelCheckHarness.CheckReport("PlayerSaveCoordinator(NORMAL_FINISH_NEXT)",
+					ConcurrencyModelCheckHarness.activeEngineMode(), false, -1L, 1,
+					"Normal NOT_WRITTEN finish must record failure and advance queued successor",
+					"writerStarts=" + writerStarts4.get() + ",status=" + midStatus4);
+		}
+		secondWrite4.tryComplete(new PlayerSaveCoordinator.WriteResult(PlayerSaveCoordinator.Outcome.COMMITTED, null));
+		if (!nSub2.result().succeeded()) {
+			return new ConcurrencyModelCheckHarness.CheckReport("PlayerSaveCoordinator(NORMAL_FINISH_NEXT)",
+					ConcurrencyModelCheckHarness.activeEngineMode(), false, -1L, 1,
+					"Queued successor after normal NOT_WRITTEN must commit cleanly", String.valueOf(nSub2.result().cause()));
+		}
+
 		return new ConcurrencyModelCheckHarness.CheckReport("PlayerSaveCoordinator(DURABLE_FINISH)",
 				ConcurrencyModelCheckHarness.activeEngineMode(), true, -1L, 3,
 				"durablePayment finish inline freeze (NOT_WRITTEN/UNKNOWN) and stale callback guard verified", "");
