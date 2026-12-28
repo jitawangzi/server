@@ -216,7 +216,7 @@ public class KryoUtils {
 		try {
 			Output output = new Output(32, -1);
 			kryo.writeObject(output, obj);
-			return output.getBuffer();
+			return output.toBytes();
 		} finally {
 			releaseStandardKryo(kryo);
 		}
@@ -227,7 +227,7 @@ public class KryoUtils {
 		try {
 			Output output = new Output(32, -1);
 			kryo.writeClassAndObject(output, obj);
-			return output.getBuffer();
+			return output.toBytes();
 		} finally {
 			releaseStandardKryo(kryo);
 		}
@@ -238,7 +238,7 @@ public class KryoUtils {
 		try {
 			Output output = new Output(32, -1);
 			kryo.writeClassAndObject(output, obj);
-			return output.getBuffer();
+			return output.toBytes();
 		} finally {
 			releaseVersionedKryo(kryo);
 		}
@@ -285,7 +285,7 @@ public class KryoUtils {
 		try {
 			Output output = new Output(32, -1);
 			kryo.writeObject(output, obj);
-			return output.getBuffer();
+			return output.toBytes();
 		} finally {
 			releaseVersionedKryo(kryo);
 		}

@@ -74,6 +74,7 @@ public class HotRepairSourceCompilerTest {
 				"mem-compile-01.jar", List.of(src), Map.of("default", safePanel));
 		Assertions.assertTrue(res.ok(), res.message());
 		Assertions.assertTrue(res.compilerOptions().contains("-proc:none"), "必须强制启用 -proc:none 禁用注解处理器");
+		Assertions.assertTrue(res.compilerOptions().contains("-parameters"), "必须透传 -parameters 保留方法参数名元数据");
 		Assertions.assertTrue(res.compilerOptions().contains("--release") && res.compilerOptions().contains("25"));
 		Assertions.assertEquals(64, res.sha256().length());
 		Assertions.assertTrue(res.jarBytes().length > 0);
@@ -128,5 +129,94 @@ public class HotRepairSourceCompilerTest {
 		CompileResult disabledRes = compiler.compileToMemoryJar("disabled.jar", List.of(badPkgSrc), null);
 		Assertions.assertFalse(disabledRes.ok());
 		Assertions.assertEquals("SOURCE_COMPILE_DISABLED", disabledRes.errorCode());
+	}
+
+	@Test
+	@DisplayName("4. 支持 JDK 25 新语法（JEP 513 灵活构造器体）通过 AST 安全扫描与内存编译")
+	public void testJdk25FlexibleConstructorBodyCompiles() {
+		String jdk25Src = """
+				package cn.game.games.net.game.gm.repair.patch.impl;
+
+				import java.util.List;
+				import java.util.Map;
+				import cn.game.games.cache.entity.Player;
+				import cn.game.games.net.game.gm.repair.patch.HotRepairPatch;
+
+				public class Jdk25SyntaxPatch implements HotRepairPatch {
+				    private final int validatedBase;
+				    public Jdk25SyntaxPatch() {
+				        int base = 10;
+				        if (base < 0) {
+				            throw new IllegalArgumentException("invalid");
+				        }
+				        this.validatedBase = base;
+				        super();
+				    }
+				    @Override public String repairId() { return "patchJdk25Syntax"; }
+				    @Override public String description() { return "JDK25 语法测试"; }
+				    @Override public List<String> requiredParams() { return List.of(); }
+				    @Override public List<String> optionalParams() { return List.of(); }
+				    @Override public List<String> affectedModules() { return List.of("PlayerData"); }
+				    @Override public String apply(Player player, Map<String, Object> params) {
+				        return "base=" + validatedBase;
+				    }
+				}
+				""";
+		HotRepairSourceCompiler compiler = new HotRepairSourceCompiler();
+		CompileResult res = compiler.compileToMemoryJar("jdk25-syntax.jar", List.of(jdk25Src), null);
+		Assertions.assertTrue(res.ok(), res.message());
+		Assertions.assertEquals(List.of("cn.game.games.net.game.gm.repair.patch.impl.Jdk25SyntaxPatch"), res.spiClasses());
+	}
+
+	@Test
+	@DisplayName("5. 编译线程阻塞超时后返回 COMPILE_TIMEOUT 并中断虚拟线程")
+	public void testCompileTimeoutInterruptsWorker() throws Exception {
+		java.util.concurrent.CountDownLatch workerInterrupted = new java.util.concurrent.CountDownLatch(1);
+		javax.tools.JavaCompiler hangingCompiler = (javax.tools.JavaCompiler) java.lang.reflect.Proxy.newProxyInstance(
+				javax.tools.JavaCompiler.class.getClassLoader(),
+				new Class<?>[] { javax.tools.JavaCompiler.class },
+				(proxy, method, args) -> {
+					if ("getStandardFileManager".equals(method.getName())) {
+						return javax.tools.ToolProvider.getSystemJavaCompiler().getStandardFileManager(null, null, null);
+					}
+					if ("getTask".equals(method.getName())) {
+						return (javax.tools.JavaCompiler.CompilationTask) java.lang.reflect.Proxy.newProxyInstance(
+								javax.tools.JavaCompiler.CompilationTask.class.getClassLoader(),
+								new Class<?>[] { javax.tools.JavaCompiler.CompilationTask.class },
+								(tp, tm, ta) -> {
+									if ("call".equals(tm.getName())) {
+										try {
+											Thread.sleep(10_000L);
+										} catch (InterruptedException ie) {
+											workerInterrupted.countDown();
+											Thread.currentThread().interrupt();
+										}
+										return Boolean.FALSE;
+									}
+									return null;
+								});
+					}
+					return null;
+				});
+		String src = """
+				package cn.game.games.net.game.gm.repair.patch.impl;
+				import java.util.*;
+				import cn.game.games.cache.entity.Player;
+				import cn.game.games.net.game.gm.repair.patch.HotRepairPatch;
+				public class SlowCompilePatch implements HotRepairPatch {
+				    public String repairId() { return "slow"; }
+				    public String description() { return "slow"; }
+				    public List<String> requiredParams() { return List.of(); }
+				    public List<String> optionalParams() { return List.of(); }
+				    public List<String> affectedModules() { return List.of("PlayerData"); }
+				    public String apply(Player p, Map<String, Object> params) { return "ok"; }
+				}
+				""";
+		HotRepairSourceCompiler compiler = new HotRepairSourceCompiler(() -> hangingCompiler, 150L);
+		CompileResult res = compiler.compileToMemoryJar("slow.jar", List.of(src), null);
+		Assertions.assertFalse(res.ok());
+		Assertions.assertEquals(HotRepairSourceCompiler.ERR_COMPILE_TIMEOUT, res.errorCode());
+		Assertions.assertTrue(workerInterrupted.await(3, java.util.concurrent.TimeUnit.SECONDS),
+				"编译超时后必须中断后台虚拟线程");
 	}
 }

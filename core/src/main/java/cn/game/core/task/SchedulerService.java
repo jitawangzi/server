@@ -1,7 +1,7 @@
 package cn.game.core.task;
 
 import java.time.Duration;
-import java.time.Instant;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 
@@ -54,6 +54,7 @@ public class SchedulerService {
 
 	private static final SchedulerService INSTANCE = new SchedulerService();
 	private final ThreadPoolTaskScheduler taskScheduler;
+	private final Object shutdownLock = new Object();
 
 	private SchedulerService() {
 		this(new ThreadPoolTaskScheduler());
@@ -130,10 +131,10 @@ public class SchedulerService {
 	 * @return ScheduledFuture<?> 可用于控制任务的执行
 	 */
 	public ScheduledFuture<?> scheduleAtFixedRate(Runnable task, long initialDelay, long period, TimeUnit timeUnit) {
-		return taskScheduler.scheduleAtFixedRate(
-				new ErrorHandlingRunnable(task, null),
-				Instant.now().plusMillis(timeUnit.toMillis(initialDelay)),
-				toDuration(period, timeUnit));
+		// 使用单调时钟执行器避免墙钟跳变与毫秒截断，同时保留外层 SCHEDULE_ERROR_HANDLER 异常处理语义
+		return taskScheduler.getScheduledExecutor().scheduleAtFixedRate(
+				TaskUtils.decorateTaskWithErrorHandler(new ErrorHandlingRunnable(task, null), SCHEDULE_ERROR_HANDLER, true),
+				initialDelay, period, timeUnit);
 	}
 
 	/**
@@ -166,7 +167,9 @@ public class SchedulerService {
 
 	// 关闭调度器
 	public void shutdown() {
-		taskScheduler.shutdown();
+		synchronized (shutdownLock) {
+			taskScheduler.shutdown();
+		}
 	}
 
 	/**
@@ -175,14 +178,24 @@ public class SchedulerService {
 	 * @param timeoutSeconds 最大等待秒数（<=0 时立即停止等待，防止挤占停服刷盘窗口）
 	 */
 	public void shutdown(long timeoutSeconds) {
-		if (timeoutSeconds <= 0L) {
-			taskScheduler.setWaitForTasksToCompleteOnShutdown(false);
-			taskScheduler.setAwaitTerminationSeconds(0);
-		} else {
-			taskScheduler.setWaitForTasksToCompleteOnShutdown(true);
-			taskScheduler.setAwaitTerminationSeconds((int) Math.min(timeoutSeconds, 60L));
+		synchronized (shutdownLock) {
+			ScheduledExecutorService executor = taskScheduler.getScheduledExecutor();
+			if (timeoutSeconds <= 0L) {
+				executor.shutdownNow();
+				return;
+			}
+			long boundedSeconds = Math.min(timeoutSeconds, 60L);
+			executor.shutdown();
+			try {
+				if (!executor.awaitTermination(boundedSeconds, TimeUnit.SECONDS)) {
+					log.warn("SchedulerService timed out waiting {}s for scheduled tasks, forcing shutdownNow", boundedSeconds);
+					executor.shutdownNow();
+				}
+			} catch (InterruptedException e) {
+				executor.shutdownNow();
+				Thread.currentThread().interrupt();
+			}
 		}
-		taskScheduler.shutdown();
 	}
 
 	/** 
@@ -196,7 +209,7 @@ public class SchedulerService {
 	}
 
 	private Duration toDuration(long time, TimeUnit timeUnit) {
-		return Duration.ofMillis(timeUnit.toMillis(time));
+		return Duration.ofNanos(timeUnit.toNanos(time));
 	}
 	private class ErrorHandlingRunnable implements Runnable {
 		private final Runnable task;

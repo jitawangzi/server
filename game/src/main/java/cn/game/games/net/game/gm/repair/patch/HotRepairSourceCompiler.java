@@ -21,6 +21,9 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.Supplier;
 import java.util.jar.JarEntry;
 import java.util.jar.JarOutputStream;
@@ -66,25 +69,35 @@ import net.bytebuddy.jar.asm.Opcodes;
 public class HotRepairSourceCompiler {
 
 	public static final String ERR_COMPILER_UNAVAILABLE = "JDK_COMPILER_UNAVAILABLE";
+	public static final String ERR_COMPILE_TIMEOUT = "COMPILE_TIMEOUT";
+	public static final long DEFAULT_COMPILE_TIMEOUT_MS = 30_000L;
+	public static final String PROP_COMPILE_TIMEOUT_MS = "gm.repair.sourceCompileTimeoutMs";
 	private static final String HOT_REPAIR_PATCH_INTERNAL =
 			HotRepairPatch.class.getName().replace('.', '/');
 
 	public static final List<String> MANDATORY_COMPILER_FLAGS = List.of(
 			"-proc:none",
 			"--release", "25",
+			"-parameters",
 			"-encoding", "UTF-8",
 			"-g:lines,vars,source");
 
 	private static volatile HotRepairSourceCompiler instance;
 
 	private final Supplier<JavaCompiler> compilerSupplier;
+	private final long compileTimeoutMs;
 
 	public HotRepairSourceCompiler() {
-		this(ToolProvider::getSystemJavaCompiler);
+		this(ToolProvider::getSystemJavaCompiler, 0L);
 	}
 
 	public HotRepairSourceCompiler(Supplier<JavaCompiler> compilerSupplier) {
+		this(compilerSupplier, 0L);
+	}
+
+	public HotRepairSourceCompiler(Supplier<JavaCompiler> compilerSupplier, long compileTimeoutMs) {
 		this.compilerSupplier = compilerSupplier != null ? compilerSupplier : ToolProvider::getSystemJavaCompiler;
+		this.compileTimeoutMs = compileTimeoutMs;
 	}
 
 	public static HotRepairSourceCompiler getInstance() {
@@ -153,8 +166,9 @@ public class HotRepairSourceCompiler {
 					Collections.emptyList());
 		}
 
+		long timeoutMs = resolveCompileTimeoutMs();
 		CompletableFuture<CompileResult> cf = new CompletableFuture<>();
-		Thread.ofVirtual()
+		Thread worker = Thread.ofVirtual()
 				.name("ops-patch-source-compile")
 				.start(() -> {
 					try {
@@ -169,7 +183,42 @@ public class HotRepairSourceCompiler {
 								Collections.emptyList()));
 					}
 				});
-		return cf.join();
+		try {
+			return cf.get(timeoutMs, TimeUnit.MILLISECONDS);
+		} catch (TimeoutException te) {
+			worker.interrupt();
+			return CompileResult.fail(ERR_COMPILE_TIMEOUT,
+					"JDK 25 在线编译超时（超过 " + timeoutMs + "ms），已尝试中断编译线程",
+					Collections.emptyList());
+		} catch (InterruptedException ie) {
+			worker.interrupt();
+			Thread.currentThread().interrupt();
+			return CompileResult.fail("COMPILE_INTERRUPTED",
+					"JDK 25 在线编译等待被中断",
+					Collections.emptyList());
+		} catch (ExecutionException ee) {
+			Throwable cause = ee.getCause() != null ? ee.getCause() : ee;
+			return CompileResult.fail("COMPILE_EXCEPTION",
+					"在线编译异常: " + cause.getClass().getSimpleName() + ": " + cause.getMessage(),
+					Collections.emptyList());
+		}
+	}
+
+	private long resolveCompileTimeoutMs() {
+		if (compileTimeoutMs > 0L) {
+			return compileTimeoutMs;
+		}
+		String prop = System.getProperty(PROP_COMPILE_TIMEOUT_MS);
+		if (prop != null && !prop.isBlank()) {
+			try {
+				long parsed = Long.parseLong(prop.trim());
+				if (parsed > 0L) {
+					return parsed;
+				}
+			} catch (NumberFormatException ignored) {
+			}
+		}
+		return DEFAULT_COMPILE_TIMEOUT_MS;
 	}
 
 	private CompileResult doCompileInternal(

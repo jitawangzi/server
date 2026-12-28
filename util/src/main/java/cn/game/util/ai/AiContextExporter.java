@@ -1,11 +1,15 @@
 package cn.game.util.ai;
 
-import com.github.javaparser.StaticJavaParser;
+import com.github.javaparser.JavaParser;
+import com.github.javaparser.ParseResult;
+import com.github.javaparser.ParserConfiguration;
 import com.github.javaparser.ParserConfiguration.LanguageLevel;
 import com.github.javaparser.ast.CompilationUnit;
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration;
 import com.github.javaparser.ast.body.MethodDeclaration;
 import com.github.javaparser.javadoc.Javadoc;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -21,6 +25,7 @@ import java.util.stream.Stream;
 
 public class AiContextExporter {
 
+    private static final Logger log = LoggerFactory.getLogger(AiContextExporter.class);
     private static final String ANNOTATION_NAME = "AiExport";
     
     // 全局输出流，默认为控制台
@@ -118,9 +123,14 @@ public class AiContextExporter {
 
     private static void processFile(File file) {
         try {
-    		// 首先设置语言级别
-    		StaticJavaParser.getConfiguration().setLanguageLevel(LanguageLevel.JAVA_17);
-            CompilationUnit cu = StaticJavaParser.parse(file);
+            ParserConfiguration config = new ParserConfiguration()
+                    .setLanguageLevel(LanguageLevel.BLEEDING_EDGE);
+            ParseResult<CompilationUnit> parseResult = new JavaParser(config).parse(file);
+            if (!parseResult.isSuccessful() || parseResult.getResult().isEmpty()) {
+                log.warn("Failed to parse file: {} -> {}", file.getAbsolutePath(), parseResult.getProblems());
+                return;
+            }
+            CompilationUnit cu = parseResult.getResult().get();
             cu.findAll(ClassOrInterfaceDeclaration.class).forEach(clazz -> {
                 boolean isClassAnnotated = clazz.isAnnotationPresent(ANNOTATION_NAME);
                 boolean hasMethodAnnotated = clazz.getMethods().stream()

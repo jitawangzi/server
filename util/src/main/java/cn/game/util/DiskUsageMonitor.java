@@ -51,7 +51,7 @@ public class DiskUsageMonitor {
 	private double getDiskUsageViaIostat() {
 	    try {
 	        // 使用短时间窗口（1秒）以获取较实时的数据
-	        Process process = Runtime.getRuntime().exec("iostat -dx 1 2");
+	        Process process = Runtime.getRuntime().exec(new String[] { "iostat", "-dx", "1", "2" });
 	        BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()));
 	        String line;
 	        double maxUtilization = 0.0;

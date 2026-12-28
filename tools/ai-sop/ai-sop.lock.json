@@ -1,7 +1,7 @@
 {
   "schemaVersion": "1.0",
   "sourceUrl": "https://github.com/jitawangzi/agent-sop.git",
-  "commit": "819f9678f9e04452a5a97d303158991531f953fe",
+  "commit": "a2bb31fd647e90cb1088ad345f42fa4eca74d431",
   "manifest": {
     "path": "distribution/project-manifest.json",
     "blobSha256": "1869506920ba8736d3c744d59d96f1e51c0f4fc51cb7714f501382294108fa99"

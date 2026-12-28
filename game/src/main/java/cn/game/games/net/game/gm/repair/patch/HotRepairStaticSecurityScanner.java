@@ -37,7 +37,7 @@ import net.bytebuddy.jar.asm.Opcodes;
 import net.bytebuddy.jar.asm.Type;
 
 /**
- * 热补丁 AST（JavaParser 3.25.10）+ 字节码（ByteBuddy ASM9）双重静态安全扫描器（零新增第三方依赖）。
+ * 热补丁 AST（JavaParser）+ 字节码（ByteBuddy ASM9）双重静态安全扫描器（零新增第三方依赖）。
  * <p>
  * 全路径零旁路：同时守护在线源码编译、HTTP 预编译 JAR 上传及既有本地 {@code patchDir} 磁盘加载三条入口。
  * <ul>

@@ -813,9 +813,11 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 	}
 
 	private static boolean isFrameworkGuardOrLoggerOwner(String owner) {
-		// 显式排除测试域 mutation/cleanroom 自身样本夹具（如 SampleQuotaGiftModule），避免前缀误伤周期重置变异点
+		// 显式排除测试域 mutation/cleanroom 自身样本夹具及 stateful 双样本夹具，避免前缀误伤周期重置变异点，同时保持 stateful 引擎基础设施受保护
 		if (owner.startsWith("cn/game/games/core/guard/mutation/")
-				|| owner.startsWith("cn/game/games/core/guard/cleanroom/")) {
+				|| owner.startsWith("cn/game/games/core/guard/cleanroom/")
+				|| "cn/game/games/core/guard/stateful/SampleStatefulGiftModule".equals(owner)
+				|| "cn/game/games/core/guard/stateful/BuggyStatefulGiftModule".equals(owner)) {
 			return false;
 		}
 		return owner.startsWith("cn/game/core/guard/")
@@ -1016,18 +1018,36 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 				|| lower.startsWith("resetdaily")
 				|| lower.startsWith("resetweekly")
 				|| lower.startsWith("resetcycle")
+				|| lower.startsWith("resetif")
 				|| lower.startsWith("checkreset")
 				|| lower.startsWith("lazyreset")
 				|| lower.startsWith("refreshday")
+				|| lower.startsWith("refreshfiveday")
+				|| lower.startsWith("refreshweek")
+				|| lower.startsWith("refreshmonth")
+				|| lower.startsWith("refreshbytype")
+				|| lower.startsWith("refreshshopbyrefreshtype")
+				|| lower.startsWith("refreshshopitembuycount")
+				|| lower.startsWith("dailyreset")
+				|| lower.startsWith("weeklyreset")
+				|| lower.startsWith("monthlyreset")
 				|| "newday".equals(lower)
 				|| "newday5".equals(lower)
 				|| "onnewday".equals(lower)
-				|| "onnewday5".equals(lower);
+				|| "onnewday5".equals(lower)
+				|| ("reset".equals(lower) && isDomainResetOwner(owner));
 		if (!isCycleResetName) {
 			return false;
 		}
 		String retDesc = MethodTypeDesc.ofDescriptor(desc).returnType().descriptorString();
 		return "V".equals(retDesc) || "Z".equals(retDesc);
+	}
+
+	private static boolean isDomainResetOwner(String owner) {
+		if (owner == null || !owner.startsWith("cn/game/games/")) {
+			return false;
+		}
+		return owner.endsWith("Module") || owner.endsWith("ActivityManager");
 	}
 
 	/**
