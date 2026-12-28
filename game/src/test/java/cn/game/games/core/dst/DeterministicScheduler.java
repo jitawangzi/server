@@ -436,7 +436,9 @@ public final class DeterministicScheduler implements AsyncSimulationHook {
 		if (future.isComplete()) {
 			return extractFutureResult(future);
 		}
-		long timeoutMs = unit == null ? Math.max(0L, timeout) : unit.toMillis(Math.max(0L, timeout));
+		long rawTimeoutMs = unit == null ? Math.max(0L, timeout) : unit.toMillis(Math.max(0L, timeout));
+		// 亚毫秒正超时（如 500 MICROSECONDS）向上取整为 1ms，避免静默截断为 0ms 导致立即超时
+		long timeoutMs = (timeout > 0L && rawTimeoutMs == 0L) ? 1L : rawTimeoutMs;
 		long deadline = saturatedAdd(clock.nowMillis(), timeoutMs);
 
 		triggerAwaitChaos("awaitWithException", timeoutMs);

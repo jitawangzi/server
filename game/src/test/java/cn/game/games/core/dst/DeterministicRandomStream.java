@@ -34,7 +34,7 @@ public final class DeterministicRandomStream {
 	}
 
 	/**
-	 * 按固定盐值派生独立子随机流。
+	 * 按固定盐值派生独立子随机流（纯确定性函数 {@code mix64(rootSeed ^ salt)}：相同 {@code salt} 必然返回等价随机流，调用方不同领域应传入互异盐值）。
 	 *
 	 * @param salt 子流领域盐值
 	 * @return 独立子随机流

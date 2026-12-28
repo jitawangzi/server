@@ -64,10 +64,10 @@ public final class PlayerSaveSimulationBridge {
 	private boolean installed;
 	/** 虚拟落盘延迟毫秒数（用于拉长异步写窗口覆盖在途断电场景） */
 	private long writeDelayMs;
-	/** 按节点递增的启动代次（仅用于拦截旧节点在途/排队写入复活提交） */
-	private final Map<String, Integer> nodeEpochs = new HashMap<>();
-	/** 按节点追踪尚未落盘完成的在途主表保存任务句柄 */
-	private final Map<String, List<PendingSaveTask>> pendingByNode = new HashMap<>();
+	/** 按节点递增的启动代次（线程安全，防止多节点并发/异步回调下读写竞态） */
+	private final Map<String, Integer> nodeEpochs = new ConcurrentHashMap<>();
+	/** 按节点追踪尚未落盘完成的在途主表保存任务句柄（线程安全） */
+	private final Map<String, java.util.concurrent.CopyOnWriteArrayList<PendingSaveTask>> pendingByNode = new ConcurrentHashMap<>();
 	/** 下一次同步写入口注入的一次性异常（用于测试同步架构不变量透传） */
 	private final AtomicReference<Throwable> nextSyncThrow = new AtomicReference<>();
 	/** 下一次异步写结果注入的一次性失败原因（用于测试异步架构不变量透传） */
@@ -308,9 +308,9 @@ public final class PlayerSaveSimulationBridge {
 			Runnable cancelHandle,
 			Promise<PlayerSaveCoordinator.WriteResult> promise) {
 		PendingSaveTask task = new PendingSaveTask(playerId, cancelHandle, promise);
-		pendingByNode.computeIfAbsent(nodeId, k -> new ArrayList<>()).add(task);
+		pendingByNode.computeIfAbsent(nodeId, k -> new java.util.concurrent.CopyOnWriteArrayList<>()).add(task);
 		promise.future().onComplete(ar -> {
-			List<PendingSaveTask> current = pendingByNode.get(nodeId);
+			java.util.concurrent.CopyOnWriteArrayList<PendingSaveTask> current = pendingByNode.get(nodeId);
 			if (current != null) {
 				current.remove(task);
 				if (current.isEmpty()) {

@@ -17,10 +17,23 @@ import org.junit.jupiter.api.Test;
  */
 public class RndControlledRandomTest {
 
+	private String savedRunMode;
+
 	@BeforeEach
+	public void setUp() {
+		savedRunMode = System.getProperty("server.run.mode");
+		System.setProperty("server.run.mode", "TEST");
+		Rnd.resetControlledRandom();
+	}
+
 	@AfterEach
 	public void tearDown() {
 		Rnd.resetControlledRandom();
+		if (savedRunMode == null) {
+			System.clearProperty("server.run.mode");
+		} else {
+			System.setProperty("server.run.mode", savedRunMode);
+		}
 	}
 
 	@Test
@@ -119,5 +132,15 @@ public class RndControlledRandomTest {
 		Assertions.assertTrue(depletedVal2 >= 0 && depletedVal2 < 50);
 		int depletedVal3 = Rnd.nextInt(30, 40);
 		Assertions.assertTrue(depletedVal3 >= 30 && depletedVal3 < 40);
+
+		// 7. 验证生产模式下禁止篡改全局受控随机源（Fail-Closed），但 resetControlledRandom 保持安全清理
+		System.setProperty("server.run.mode", "PRODUCTION");
+		try {
+			Assertions.assertThrows(IllegalStateException.class, () -> Rnd.setControlledRandomSeed(1L));
+			Assertions.assertThrows(IllegalStateException.class, () -> Rnd.setControlledRandomSequence(List.of(1), null, null));
+			Assertions.assertDoesNotThrow(Rnd::resetControlledRandom);
+		} finally {
+			System.setProperty("server.run.mode", "TEST");
+		}
 	}
 }

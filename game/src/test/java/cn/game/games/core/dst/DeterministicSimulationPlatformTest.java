@@ -625,6 +625,97 @@ public class DeterministicSimulationPlatformTest {
 			Assertions.assertTrue(callbackObservedCleanState.get(),
 					"P1-2: crashAndColdBoot 同步失败回调触发时必须已清空易失内存、递增 bootEpoch、移除旧协调器且节点保持离线");
 			Assertions.assertTrue(sim.node("GameServer-2").isOnline(), "P1-2: 崩溃回调排空后目标节点应恢复在线");
+
+			// R4 P1-2: 调用方节点崩溃必须立即失败化其发出的在途 RPC 并阻断僵尸回调（同时健康远端仍可正常完成执行）
+			AtomicBoolean zombieCallbackInvoked = new AtomicBoolean(false);
+			AtomicBoolean callerCrashFailedImmediately = new AtomicBoolean(false);
+			sim.db().initCrossAccount(77771L, 0L);
+			sim.node("CrossServer-1").registerService(CrossTransferRpc.class, createCrossTransferImpl(sim.db()));
+			sim.callAsNode("GameServer-1", () -> {
+				CrossTransferRpc rpc = RpcFactory.getImpl(
+						CrossTransferRpc.class, null, CallType.PointToPoint, "CrossServer-1", ServerType.Cross, 77771L);
+				rpc.creditIdempotent("r4-caller-crash-tx", 77771L, 88L).onComplete(ar -> {
+					if (ar.succeeded()) {
+						zombieCallbackInvoked.set(true);
+					} else if (ar.cause() instanceof TimeoutException te && te.getMessage().contains("DST_RPC_CALLER_CRASHED")) {
+						callerCrashFailedImmediately.set(true);
+					}
+				});
+				return null;
+			});
+			sim.crashAndColdBoot("GameServer-1");
+			Assertions.assertTrue(callerCrashFailedImmediately.get(),
+					"R4 P1-2: 调用方崩溃时其发出的在途 RPC 承诺必须立即以 DST_RPC_CALLER_CRASHED 失败");
+			sim.advanceVirtualMillis(100L);
+			sim.drainAll();
+			Assertions.assertFalse(zombieCallbackInvoked.get(),
+					"R4 P1-2: 调用方崩溃冷启后绝不得向旧回调投递成功响应");
+			Assertions.assertTrue(sim.db().isCrossTxCommitted("r4-caller-crash-tx"),
+					"R4 P1-2: 已入网的健康远端执行应真实提交，还原分布式调用方崩溃远端已入账语义");
+
+			// R4 P1-3: N1 有限租期加锁 -> N2 重入 Watchdog -> N1 崩溃(releaseLocksOnNodeCrash=false) -> N2 解锁，剩余仅崩溃节点 N1 必须 30s 过期不永久泄漏
+			sim.lockManager().setReleaseLocksOnNodeCrash(false);
+			try {
+				sim.runAsNode("GameServer-1", () -> Assertions.assertNotNull(
+						LockUtil.tryLockSync(0L, 10L, TimeUnit.SECONDS, "dst:r4:reentrant:watchdog")));
+				sim.runAsNode("GameServer-2", () -> Assertions.assertNotNull(
+						LockUtil.tryLockNoExpiredNoWaitSync("dst:r4:reentrant:watchdog")));
+				sim.crashAndColdBoot("GameServer-1");
+				sim.runAsNode("GameServer-2", () -> LockUtil.initLock("dst:r4:reentrant:watchdog").unlock());
+				Assertions.assertTrue(sim.lockManager().isKeyLocked("dst:r4:reentrant:watchdog"),
+						"R4 P1-3: N2 解锁瞬间剩余已崩溃节点 N1 尚未满 30s Watchdog TTL");
+				sim.advanceVirtualMillis(30_000L);
+				Assertions.assertFalse(sim.lockManager().isKeyLocked("dst:r4:reentrant:watchdog"),
+						"R4 P1-3: N2 解锁 30s 后仅剩已崩溃节点 N1 持有的 Watchdog 锁必须自动过期，绝不永久泄漏");
+			} finally {
+				sim.lockManager().setReleaseLocksOnNodeCrash(true);
+			}
+
+			// R4 P2-5: SimulatedDaoBackend 异步回调必须恢复发起时的 actorId 上下文
+			AtomicLong daoObservedActorId = new AtomicLong(-1L);
+			AtomicReference<Future<Long>> actorCheckFutureRef = new AtomicReference<>();
+			DeterministicScheduler.runAsActor(4242L, () -> actorCheckFutureRef.set(
+					DAO.execute(4242L, () -> {
+						long cur = DeterministicScheduler.currentActorId();
+						daoObservedActorId.set(cur);
+						return cur;
+					})));
+			Assertions.assertEquals(4242L, AsyncUtils.join(actorCheckFutureRef.get()),
+					"R4 P2-5: DAO 异步回调必须恢复发起时的 DeterministicScheduler.currentActorId()");
+			Assertions.assertEquals(4242L, daoObservedActorId.get());
+
+			// R4 P2-7: insertBatch/deleteBatch 拒绝非 null 且非 DbEntity 元素
+			List<Object> badBatch = new ArrayList<>();
+			badBatch.add("not-a-db-entity");
+			Assertions.assertThrows(IllegalArgumentException.class,
+					() -> AsyncUtils.join(DAO.execute(TestOrderMapper.class, "insertBatch", badBatch)),
+					"R4 P2-7: insertBatch 遇到非 DbEntity 元素必须抛出 IllegalArgumentException");
+			Assertions.assertThrows(IllegalArgumentException.class,
+					() -> AsyncUtils.join(DAO.execute(TestOrderMapper.class, "deleteBatch", badBatch)),
+					"R4 P2-7: deleteBatch 遇到非 DbEntity 元素必须抛出 IllegalArgumentException");
+
+			// R4 P3-3 & P3-4: advanceVirtualMillis 拒绝负数；awaitWithException 亚毫秒正超时向上取整 1ms
+			Assertions.assertThrows(IllegalArgumentException.class, () -> sim.advanceVirtualMillis(-1L),
+					"R4 P3-3: advanceVirtualMillis 必须拒绝负增量");
+			long beforeSubMsAwait = DateUtil.currentTimeMillis();
+			Assertions.assertThrows(TimeoutException.class,
+					() -> AsyncUtils.awaitWithException(Promise.<String>promise().future(), 500L, TimeUnit.MICROSECONDS));
+			Assertions.assertEquals(1L, DateUtil.currentTimeMillis() - beforeSubMsAwait,
+					"R4 P3-4: 500us 亚毫秒正超时必须向上取整为 1ms，绝不静默截断为 0ms");
+		}
+		// R4 P2-1: SimChaosPolicy 配置 awaitMidnightProbability=1.0 时无需手动安装 injector 即可自动触发跨日
+		long beforeDefaultMidnight = LocalDateTime.of(2026, 4, 1, 23, 59, 55)
+				.atZone(DeterministicSimClock.DEFAULT_ZONE_ID).toInstant().toEpochMilli();
+		try (DeterministicClusterSim clockSim = DeterministicClusterSim.open(
+				19999L,
+				beforeDefaultMidnight,
+				SimChaosPolicy.builder().awaitMidnightProbability(1.0).build())) {
+			int dayBefore = DateUtil.getDay();
+			Promise<String> pending = Promise.promise();
+			clockSim.scheduler().scheduleAfter(5L, "complete", () -> pending.tryComplete("ok"));
+			Assertions.assertEquals("ok", AsyncUtils.await(pending.future()));
+			Assertions.assertNotEquals(dayBefore, DateUtil.getDay(),
+					"R4 P2-1: 未显式注册自定义 AwaitChaosInjector 时，默认纯时钟混沌注入器必须自动推进跨日");
 		}
 		Assertions.assertEquals(ZoneId.systemDefault(), DateUtil.currentZoneId(), "关闭仿真后 DateUtil 时区必须恢复系统默认");
 	}
@@ -907,7 +998,7 @@ public class DeterministicSimulationPlatformTest {
 
 		// 验证自然日与 05:00 业务日在虚拟时钟跃迁下严格区分
 		long beforeMidnight = LocalDateTime.of(2026, 2, 10, 23, 59, 55)
-				.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
+				.atZone(DeterministicSimClock.DEFAULT_ZONE_ID).toInstant().toEpochMilli();
 		try (DeterministicClusterSim daySim = DeterministicClusterSim.open(77L, beforeMidnight, SimChaosPolicy.clean())) {
 			int nat0 = DateUtil.getDay();
 			int biz0 = DateUtil.getDayCustom();
@@ -970,7 +1061,7 @@ public class DeterministicSimulationPlatformTest {
 
 	private String runShopSuspensionScenario(long seed, boolean buggyMode, boolean useLockSuspend, int[] chaosHits) {
 		long startTime = LocalDateTime.of(2026, 3, 1, 23, 59, 55)
-				.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
+				.atZone(DeterministicSimClock.DEFAULT_ZONE_ID).toInstant().toEpochMilli();
 		SimChaosPolicy policy = SimChaosPolicy.builder()
 				.awaitReentrancyProbability(0.65)
 				.awaitMidnightProbability(0.35)
@@ -1657,16 +1748,16 @@ public class DeterministicSimulationPlatformTest {
 				return null;
 			});
 
-			// F-14: discardUncommittedForNode 清空暂存后，旧调用持克隆字节调用 commitStagedMainBytes 必须被拒绝
+			// F-14 & R4 P2-6: discardUncommittedForNode 清空暂存后，旧调用持 stageToken 与克隆字节调用 commitStagedMainBytes 必须被拒绝
 			PlayerData staleSnap = new PlayerData();
 			staleSnap.setPlayerId(migratedPid);
 			staleSnap.setExp(9999);
 			staleSnap.setName("stale-resurrect");
-			byte[] stagedBytes = sim.db().stageMainSnapshot("GameServer-1", staleSnap);
+			SimulatedDB.StagedMainSnapshot stagedSnap = sim.db().stageMainSnapshotWithToken("GameServer-1", staleSnap);
 			sim.db().discardUncommittedForNode("GameServer-1");
 			Assertions.assertThrows(IllegalStateException.class,
-					() -> sim.db().commitStagedMainBytes("GameServer-1", migratedPid, stagedBytes),
-					"F-14: 已丢弃的未提交暂存字节绝不得被旧调用复活提交");
+					() -> sim.db().commitStagedMainBytes("GameServer-1", migratedPid, stagedSnap.stageToken(), stagedSnap.bytes()),
+					"F-14/P2-6: 已丢弃的未提交暂存字节绝不得被旧调用复活提交");
 			Assertions.assertEquals(200, sim.db().loadCommittedMainSnapshot(migratedPid).getExp());
 		}
 	}
@@ -1998,6 +2089,7 @@ public class DeterministicSimulationPlatformTest {
 				}
 
 				assertForbiddenInProd(() -> DateUtil.setFixedClock(() -> 1L), forbiddenMode + ":DateUtil");
+				assertForbiddenInProd(() -> Rnd.setControlledRandomSeed(1L), forbiddenMode + ":RndSeed");
 				assertForbiddenInProd(() -> AsyncSimulationHooks.install(new DeterministicScheduler(
 						1L, new DeterministicSimClock(1L), new DeterministicRandomStream(1L),
 						new SimTraceRecorder(1L, new DeterministicSimClock(1L)))), forbiddenMode + ":Async");
@@ -2006,6 +2098,12 @@ public class DeterministicSimulationPlatformTest {
 				assertForbiddenInProd(() -> DaoSimulationHooks.install(createDummyDaoHook()), forbiddenMode + ":Dao");
 				assertForbiddenInProd(() -> PlayerSaveCoordinator.installSimulationOverride(PlayerSaveCoordinator.shared()),
 						forbiddenMode + ":PlayerSave");
+				assertForbiddenInProd(() -> {
+					DeterministicSimClock dummyClock = new DeterministicSimClock(1L);
+					SimTraceRecorder dummyTrace = new SimTraceRecorder(1L, dummyClock);
+					DeterministicScheduler dummySched = new DeterministicScheduler(1L, dummyClock, new DeterministicRandomStream(1L), dummyTrace);
+					new cn.game.games.net.game.helper.PlayerSaveSimulationBridge(dummySched, dummyClock, new SimulatedDB(dummyTrace), () -> "GameServer-1").install();
+				}, forbiddenMode + ":PlayerSaveProvider");
 				assertForbiddenInProd(() -> {
 					try (DeterministicClusterSim sim = DeterministicClusterSim.open(1L)) {
 						Assertions.fail("受保护模式不应打开仿真集群: " + sim.seed());

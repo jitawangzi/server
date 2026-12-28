@@ -174,22 +174,24 @@ public final class SimulatedDaoBackend implements DaoSimulationHook {
 	@Override
 	public <T> Future<T> executeAsync(long ownerId, Class<?> mapperClass, String method, Object... args) {
 		String capturedNode = currentNodeId();
+		long capturedActorId = DeterministicScheduler.currentActorId();
 		Promise<T> promise = Promise.promise();
-		enqueueTask(capturedNode, ownerId, "dao." + (mapperClass == null ? "null" : mapperClass.getSimpleName()) + "." + method, promise, () -> {
-			try {
-				T result = invokeMapperInternal(capturedNode, mapperClass, method, args);
-				promise.tryComplete(result);
-			} catch (Throwable t) {
-				ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(t);
-				if (invariant != null) {
-					log.error("DST DAO 异步执行透传架构不变量违背 code={}", invariant.getInvariantCode(), invariant);
-					promise.tryFail(invariant);
-					throw invariant;
-				}
-				log.warn("DST DAO 异步执行失败 mapper={} method={}", mapperClass, method, t);
-				promise.tryFail(t);
-			}
-		});
+		enqueueTask(capturedNode, ownerId, "dao." + (mapperClass == null ? "null" : mapperClass.getSimpleName()) + "." + method, promise, () ->
+				DeterministicScheduler.runAsActor(capturedActorId, () -> {
+					try {
+						T result = invokeMapperInternal(capturedNode, mapperClass, method, args);
+						promise.tryComplete(result);
+					} catch (Throwable t) {
+						ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(t);
+						if (invariant != null) {
+							log.error("DST DAO 异步执行透传架构不变量违背 code={}", invariant.getInvariantCode(), invariant);
+							promise.tryFail(invariant);
+							throw invariant;
+						}
+						log.warn("DST DAO 异步执行失败 mapper={} method={}", mapperClass, method, t);
+						promise.tryFail(t);
+					}
+				}));
 		return promise.future();
 	}
 
@@ -201,22 +203,24 @@ public final class SimulatedDaoBackend implements DaoSimulationHook {
 	@Override
 	public <T> Future<T> executeCallableAsync(long ownerId, Callable<T> blockingCode) {
 		String capturedNode = currentNodeId();
+		long capturedActorId = DeterministicScheduler.currentActorId();
 		Promise<T> promise = Promise.promise();
-		enqueueTask(capturedNode, ownerId, "dao.callable", promise, () -> {
-			try {
-				T result = blockingCode == null ? null : blockingCode.call();
-				promise.tryComplete(result);
-			} catch (Throwable t) {
-				ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(t);
-				if (invariant != null) {
-					log.error("DST DAO Callable 异步透传架构不变量违背 code={}", invariant.getInvariantCode(), invariant);
-					promise.tryFail(invariant);
-					throw invariant;
-				}
-				log.warn("DST DAO Callable 异步失败", t);
-				promise.tryFail(t);
-			}
-		});
+		enqueueTask(capturedNode, ownerId, "dao.callable", promise, () ->
+				DeterministicScheduler.runAsActor(capturedActorId, () -> {
+					try {
+						T result = blockingCode == null ? null : blockingCode.call();
+						promise.tryComplete(result);
+					} catch (Throwable t) {
+						ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(t);
+						if (invariant != null) {
+							log.error("DST DAO Callable 异步透传架构不变量违背 code={}", invariant.getInvariantCode(), invariant);
+							promise.tryFail(invariant);
+							throw invariant;
+						}
+						log.warn("DST DAO Callable 异步失败", t);
+						promise.tryFail(t);
+					}
+				}));
 		return promise.future();
 	}
 
@@ -504,13 +508,17 @@ public final class SimulatedDaoBackend implements DaoSimulationHook {
 				List<Map.Entry<String, DbEntity>> stagedRows = new ArrayList<>(batch.size());
 				java.util.Set<String> seenKeys = new java.util.HashSet<>();
 				for (Object item : batch) {
-					if (item instanceof DbEntity entity) {
-						String key = resolveRowKey(entity);
-						if (!seenKeys.add(key) || db.getStandaloneRow(tableKey, key) != null) {
-							throw new IllegalStateException("DST_DAO_DUPLICATE_PRIMARY_KEY table=" + tableKey + " key=" + key);
-						}
-						stagedRows.add(Map.entry(key, entity));
+					if (item == null) {
+						continue;
 					}
+					if (!(item instanceof DbEntity entity)) {
+						throw new IllegalArgumentException("DST_DAO_INVALID_BATCH_ELEMENT expected DbEntity, actual=" + item.getClass().getName());
+					}
+					String key = resolveRowKey(entity);
+					if (!seenKeys.add(key) || db.getStandaloneRow(tableKey, key) != null) {
+						throw new IllegalStateException("DST_DAO_DUPLICATE_PRIMARY_KEY table=" + tableKey + " key=" + key);
+					}
+					stagedRows.add(Map.entry(key, entity));
 				}
 				for (Map.Entry<String, DbEntity> entry : stagedRows) {
 					db.putStandaloneRow(tableKey, entry.getKey(), entry.getValue());
@@ -520,7 +528,13 @@ public final class SimulatedDaoBackend implements DaoSimulationHook {
 			if ("deleteBatch".equals(method) && args[0] instanceof List<?> batch) {
 				int count = 0;
 				for (Object item : batch) {
-					if (item instanceof DbEntity entity && db.deleteStandaloneRow(tableKey, resolveRowKey(entity))) {
+					if (item == null) {
+						continue;
+					}
+					if (!(item instanceof DbEntity entity)) {
+						throw new IllegalArgumentException("DST_DAO_INVALID_BATCH_ELEMENT expected DbEntity, actual=" + item.getClass().getName());
+					}
+					if (db.deleteStandaloneRow(tableKey, resolveRowKey(entity))) {
 						count++;
 					}
 				}

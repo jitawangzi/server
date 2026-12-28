@@ -62,6 +62,8 @@ public final class SimulatedLockManager implements LockSimulationHook {
 		private final long ownerActorId;
 		/** 按逻辑节点隔离的重入持锁计数（nodeId -> holdCount） */
 		private final Map<String, Integer> holdsByNode = new LinkedHashMap<>();
+		/** 在 releaseLocksOnNodeCrash=false 模式下已发生断电崩溃的持锁节点集合 */
+		private final Set<String> crashedNodes = new java.util.HashSet<>();
 		/** 全部节点合计的重入计数 */
 		private int totalHoldCount;
 		/** 虚拟时钟租约到期毫秒时间戳（{@link Long#MAX_VALUE} 表示 Watchdog 自动续期中） */
@@ -78,6 +80,7 @@ public final class SimulatedLockManager implements LockSimulationHook {
 
 		private void addHold(String nodeId) {
 			holdsByNode.merge(nodeId, 1, Integer::sum);
+			crashedNodes.remove(nodeId);
 			totalHoldCount++;
 		}
 
@@ -85,8 +88,14 @@ public final class SimulatedLockManager implements LockSimulationHook {
 			return holdsByNode.containsKey(nodeId);
 		}
 
-		private boolean isSolelyHeldByNode(String nodeId) {
-			return holdsByNode.size() == 1 && holdsByNode.containsKey(nodeId);
+		private void markNodeCrashed(String nodeId) {
+			if (holdsByNode.containsKey(nodeId)) {
+				crashedNodes.add(nodeId);
+			}
+		}
+
+		private boolean allRemainingHoldersCrashed() {
+			return !holdsByNode.isEmpty() && crashedNodes.containsAll(holdsByNode.keySet());
 		}
 
 		private boolean decrementOne(String preferredNodeId) {
@@ -97,6 +106,7 @@ public final class SimulatedLockManager implements LockSimulationHook {
 				int next = holdsByNode.get(targetNode) - 1;
 				if (next <= 0) {
 					holdsByNode.remove(targetNode);
+					crashedNodes.remove(targetNode);
 				} else {
 					holdsByNode.put(targetNode, next);
 				}
@@ -106,6 +116,7 @@ public final class SimulatedLockManager implements LockSimulationHook {
 		}
 
 		private int removeNodeHolds(String nodeId) {
+			crashedNodes.remove(nodeId);
 			Integer removed = holdsByNode.remove(nodeId);
 			if (removed == null || removed <= 0) {
 				return 0;
@@ -591,17 +602,20 @@ public final class SimulatedLockManager implements LockSimulationHook {
 			}
 			releasedBuckets = heldBuckets.size();
 		} else {
-			// Watchdog 失活语义：崩溃节点停止续期，独占的无限租约锁与排他桶降级为 now + DEFAULT_LEASE_MS (30s) 到期
+			// Watchdog 失活语义：记录该崩溃节点；当锁剩余全部持有节点均已崩溃时将无限租约降级为 now + DEFAULT_LEASE_MS (30s) 到期
 			long watchdogExpiryAt = DeterministicScheduler.saturatedAdd(clock.nowMillis(), DEFAULT_LEASE_MS);
 			List<Runnable> orderedReschedules = new ArrayList<>();
 			Set<Runnable> seenReschedules = Collections.newSetFromMap(new IdentityHashMap<>());
 			for (LockState state : locks.values()) {
-				if (state.isSolelyHeldByNode(normalizedNode) && state.expiresAtMs == Long.MAX_VALUE) {
-					state.expiresAtMs = watchdogExpiryAt;
-					downgradedWatchdogs++;
-					for (Runnable wakeup : state.releaseListeners) {
-						if (seenReschedules.add(wakeup)) {
-							orderedReschedules.add(wakeup);
+				if (state.hasNode(normalizedNode)) {
+					state.markNodeCrashed(normalizedNode);
+					if (state.allRemainingHoldersCrashed() && state.expiresAtMs == Long.MAX_VALUE) {
+						state.expiresAtMs = watchdogExpiryAt;
+						downgradedWatchdogs++;
+						for (Runnable wakeup : state.releaseListeners) {
+							if (seenReschedules.add(wakeup)) {
+								orderedReschedules.add(wakeup);
+							}
 						}
 					}
 				}
@@ -1057,13 +1071,22 @@ public final class SimulatedLockManager implements LockSimulationHook {
 				}
 				state.releaseListeners.clear();
 				releasedAny = true;
+			} else if (state.allRemainingHoldersCrashed() && state.expiresAtMs == Long.MAX_VALUE) {
+				// P1-3: 存活节点解锁后若仅剩已崩溃节点持有 Watchdog 无限期锁，立即降级为 30s 默认租约防永久泄漏
+				state.expiresAtMs = DeterministicScheduler.saturatedAdd(clock.nowMillis(), DEFAULT_LEASE_MS);
+				trace.record("LOCK", "WATCHDOG_DOWNGRADED_AFTER_SURVIVOR_UNLOCK", "key=" + key + ",expiresAt=" + state.expiresAtMs);
+				for (Runnable wakeup : state.releaseListeners) {
+					if (seenWakeups.add(wakeup)) {
+						orderedWakeups.add(wakeup);
+					}
+				}
 			}
 		}
 		if (releasedAny) {
 			trace.record("LOCK", "LOCK_RELEASED", "keys=" + keys + ",owner=" + ownerId + ",force=" + force);
-			for (Runnable wakeup : orderedWakeups) {
-				scheduler.enqueueImmediate("lock.wakeup", wakeup);
-			}
+		}
+		for (Runnable wakeup : orderedWakeups) {
+			scheduler.enqueueImmediate("lock.wakeup", wakeup);
 		}
 		return releasedAny;
 	}

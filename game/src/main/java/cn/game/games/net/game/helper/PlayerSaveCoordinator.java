@@ -545,21 +545,38 @@ public final class PlayerSaveCoordinator {
             abortOnInvariantError(id, job, invariant);
             return;
         }
-        if (effectiveResult.outcome() != Outcome.COMMITTED && PlayerDataSnapshot.durablePayment(job.data) != null) {
-            freezePayment(id, null, effectiveResult.cause());
-        }
         AtomicReference<Job> next = new AtomicReference<>();
         AtomicReference<Receipt> receipt = new AtomicReference<>();
+        List<Job> paymentFrozenRejected = new ArrayList<>();
+        boolean[] paymentFrozenTriggered = new boolean[1];
         lanes.computeIfPresent(id, (key, lane) -> {
             if (lane.active != job || lane.unknown) { return lane; }
             lane.terminalSequence++;
             if (effectiveResult.outcome() == Outcome.COMMITTED) { receipt.set(confirm(id, lane, job)); }
-            else { failed(lane, effectiveResult.cause(), effectiveResult.outcome() == Outcome.NOT_WRITTEN); }
+            else {
+                failed(lane, effectiveResult.cause(), effectiveResult.outcome() == Outcome.NOT_WRITTEN);
+                if (PlayerDataSnapshot.durablePayment(job.data) != null) {
+                    lane.paymentFrozen = true;
+                    lane.protectedWrite = true;
+                    lane.automaticBlocked = true;
+                    lane.failure = "PAYMENT_FROZEN";
+                    paymentFrozenRejected.addAll(lane.queue);
+                    lane.queue.clear();
+                    paymentFrozenTriggered[0] = true;
+                }
+            }
             if (effectiveResult.outcome() == Outcome.UNKNOWN) { lane.unknown = true; }
             else { lane.active = lane.paymentFrozen ? null : lane.queue.pollFirst(); next.set(lane.active); }
             refreshRisk(id, lane);
             return lane;
         });
+        if (paymentFrozenTriggered[0]) {
+            for (Job queued : paymentFrozenRejected) {
+                cancelTimerSafely(id, queued);
+                queued.waiter.tryFail(new SaveFailure("PAYMENT_FROZEN", id, queued.generation, effectiveResult.cause()));
+            }
+            log.warn("支付未确认，冻结原玩家后续修改和保存 playerId={}", id, effectiveResult.cause());
+        }
         // 无论后继任务 start 是否同步抛出架构不变量违背，均必须先完成当前 job 的计时器取消与回执通知
         Runnable notify = () -> {
             if (effectiveResult.outcome() == Outcome.COMMITTED) {
@@ -932,7 +949,8 @@ public final class PlayerSaveCoordinator {
             return lane;
         });
         for (Job job : rejected) {
-            job.cancelTimer.run(); job.waiter.tryFail(new SaveFailure("PAYMENT_FROZEN", id, job.generation, cause));
+            cancelTimerSafely(id, job);
+            job.waiter.tryFail(new SaveFailure("PAYMENT_FROZEN", id, job.generation, cause));
         }
         log.warn("支付未确认，冻结原玩家后续修改和保存 playerId={}", id, cause);
     }

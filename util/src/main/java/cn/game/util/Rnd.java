@@ -16,6 +16,7 @@ import java.util.Map;
 import java.util.function.Function;
 
 import cn.game.util.ai.annotation.AiExport;
+import cn.game.util.dst.DstNonProdGuard;
 
 
 /**
@@ -205,6 +206,7 @@ public final class Rnd {
 	 * @param seed 确定性随机数种子
 	 */
 	public static void setControlledRandomSeed(long seed) {
+		DstNonProdGuard.requireNonProduction("Rnd#setControlledRandomSeed");
 		customRandom = new ControlledRandom(seed);
 	}
 
@@ -217,6 +219,7 @@ public final class Rnd {
 	 * @throws IllegalArgumentException 当intValues与doubleValues均为空，或doubleValues越界时抛出
 	 */
 	public static void setControlledRandomSequence(List<Integer> intValues, List<Double> doubleValues, Long fallbackSeed) {
+		DstNonProdGuard.requireNonProduction("Rnd#setControlledRandomSequence");
 		boolean hasInts = intValues != null && !intValues.isEmpty();
 		boolean hasDoubles = doubleValues != null && !doubleValues.isEmpty();
 		if (!hasInts && !hasDoubles) {

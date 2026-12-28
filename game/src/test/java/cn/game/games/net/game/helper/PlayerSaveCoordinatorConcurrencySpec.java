@@ -7,6 +7,7 @@ import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -809,9 +810,49 @@ public final class PlayerSaveCoordinatorConcurrencySpec {
 					"Null WriteResult must transition lane cleanly to UNKNOWN", String.valueOf(nullStatus));
 		}
 
+		// R4 P2-9: 验证 freezePayment 遇到首个排队任务的 cancelTimer 抛出 RuntimeException 时，绝不阻断后续排队任务收到 PAYMENT_FROZEN
+		long fpPid = 55_557L;
+		Object fpOwner = new Object();
+		Promise<PlayerSaveCoordinator.WriteResult> fpActivePromise = Promise.promise();
+		AtomicInteger cancelCount = new AtomicInteger(0);
+		PlayerSaveCoordinator fpCoord = new PlayerSaveCoordinator(
+				8,
+				30_000L,
+				(data, insert) -> fpActivePromise.future(),
+				(action, delayMillis) -> () -> {
+					if (cancelCount.incrementAndGet() == 1) {
+						throw new RuntimeException("simulated-cancel-timer-failure");
+					}
+				},
+				() -> 10_000L,
+				PlayerSaveCoordinator.RiskPolicy.defaults(),
+				sample -> {
+				},
+				Runnable::run);
+		fpCoord.register(fpPid, fpOwner, () -> {
+		});
+		PlayerData fpData1 = new PlayerData();
+		fpData1.setPlayerId(fpPid);
+		PlayerData fpData2 = new PlayerData();
+		fpData2.setPlayerId(fpPid);
+		PlayerData fpData3 = new PlayerData();
+		fpData3.setPlayerId(fpPid);
+		fpCoord.submit(fpOwner, fpData1, true);
+		PlayerSaveCoordinator.Submission fpQueued1 = fpCoord.submit(fpOwner, fpData2, false);
+		PlayerSaveCoordinator.Submission fpQueued2 = fpCoord.submit(fpOwner, fpData3, false);
+		fpCoord.freezePayment(fpPid, fpOwner, new RuntimeException("payment-freeze-test"));
+		if (!fpQueued1.result().failed() || !fpQueued2.result().failed()
+				|| !(fpQueued2.result().cause() instanceof PlayerSaveCoordinator.SaveFailure q2sf)
+				|| !"PAYMENT_FROZEN".equals(q2sf.code)) {
+			return new ConcurrencyModelCheckHarness.CheckReport("PlayerSaveCoordinator(FREEZE_PAYMENT_TIMER)",
+					ConcurrencyModelCheckHarness.activeEngineMode(), false, -1L, 1,
+					"R4 P2-9: freezePayment must fail all queued jobs even when first cancelTimer throws",
+					"q1Failed=" + fpQueued1.result().failed() + ",q2Cause=" + fpQueued2.result().cause());
+		}
+
 		return new ConcurrencyModelCheckHarness.CheckReport("PlayerSaveCoordinator(NOT_WRITTEN)",
 				ConcurrencyModelCheckHarness.activeEngineMode(), true, -1L, 1,
-				"NOT_WRITTEN recoverability and null-result UNKNOWN normalization verified", "");
+				"NOT_WRITTEN recoverability, null-result UNKNOWN normalization and freezePayment timer safety verified", "");
 	}
 
 	private static void assertUnknownBlockedFailure(

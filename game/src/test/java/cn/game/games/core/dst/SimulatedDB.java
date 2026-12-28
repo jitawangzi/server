@@ -227,23 +227,6 @@ public final class SimulatedDB {
 	 * @throws IllegalStateException 若对应暂存记录已被丢弃、令牌已变更或字节不匹配
 	 */
 	public void commitStagedMainBytes(String nodeId, long playerId, long expectedStageToken, byte[] stagedBytes) {
-		commitStagedMainBytesInternal(nodeId, playerId, Long.valueOf(expectedStageToken), stagedBytes);
-	}
-
-	/**
-	 * 将已暂存封存的主表压缩字节原子提交至持久区，避免延迟窗口二次压缩可变引用；
-	 * 默认强制校验该节点对应玩家的暂存条目依然存在且字节匹配，防止断电丢弃后旧回调持字节副本复活提交。
-	 *
-	 * @param nodeId 节点 ID
-	 * @param playerId 玩家 ID
-	 * @param stagedBytes 已封存压缩字节
-	 * @throws IllegalStateException 若对应暂存记录已被断电丢弃或不匹配
-	 */
-	public void commitStagedMainBytes(String nodeId, long playerId, byte[] stagedBytes) {
-		commitStagedMainBytesInternal(nodeId, playerId, null, stagedBytes);
-	}
-
-	private void commitStagedMainBytesInternal(String nodeId, long playerId, Long expectedStageToken, byte[] stagedBytes) {
 		rejectSandboxPlayerId(playerId);
 		String normalizedNode = normalizeNodeId(nodeId);
 		Map<Long, StagedMainEntry> staged = stagedMainSnapshots.get(normalizedNode);
@@ -252,7 +235,7 @@ public final class SimulatedDB {
 					+ normalizedNode + ", playerId=" + playerId);
 		}
 		StagedMainEntry entry = staged.get(playerId);
-		if (expectedStageToken != null && entry.stageToken() != expectedStageToken.longValue()) {
+		if (entry.stageToken() != expectedStageToken) {
 			throw new IllegalStateException("DST_STAGED_MAIN_TOKEN_MISMATCH: expectedToken=" + expectedStageToken
 					+ ", actualToken=" + entry.stageToken() + ", node=" + normalizedNode + ", playerId=" + playerId);
 		}

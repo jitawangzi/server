@@ -160,6 +160,8 @@ public final class DeterministicClusterSim implements AutoCloseable {
 					this.db,
 					this.rpcTransport::currentCallerServerId);
 
+			installDefaultAwaitClockChaosIfConfigured(chaosPolicy);
+
 			DateUtil.setFixedClock(this.clockSupplier);
 			this.clockInstalled = true;
 
@@ -364,12 +366,51 @@ public final class DeterministicClusterSim implements AutoCloseable {
 	}
 
 	/**
-	 * 推进虚拟时钟指定毫秒并执行区间内的排期事件（采用防溢出饱和加法）。
+	 * 为配置了 {@code await*Probability > 0} 的 {@link SimChaosPolicy} 安装默认纯时钟挂起混沌注入器：
+	 * <ul>
+	 *   <li>自动按概率在挂起窗口注入 {@link #advanceAcrossMidnight()} 与 {@link #advanceAcrossBusinessDay5()}；</li>
+	 *   <li>若配置了依赖具体业务状态的 {@code awaitReentrancy/awaitBackgroundSave/awaitDisconnectRelogin > 0} 但未覆盖自定义注入器，
+	 *       首次挂起时记一次 {@code warn} 告警防止静默失效；</li>
+	 *   <li>调用方显式执行 {@code scheduler().setAwaitChaosInjector(...)} 时直接覆盖本默认注入器。</li>
+	 * </ul>
+	 */
+	private void installDefaultAwaitClockChaosIfConfigured(SimChaosPolicy policy) {
+		if (policy == null) {
+			return;
+		}
+		boolean hasClockChaos = policy.awaitMidnightProbability() > 0.0 || policy.awaitBusinessDay5Probability() > 0.0;
+		boolean hasBusinessChaos = policy.awaitReentrancyProbability() > 0.0
+				|| policy.awaitBackgroundSaveProbability() > 0.0
+				|| policy.awaitDisconnectReloginProbability() > 0.0;
+		if (!hasClockChaos && !hasBusinessChaos) {
+			return;
+		}
+		DeterministicRandomStream awaitRng = this.rootRandom.derive(0xA4A1_7C05L);
+		java.util.concurrent.atomic.AtomicBoolean warnedBusiness = new java.util.concurrent.atomic.AtomicBoolean(false);
+		this.scheduler.setAwaitChaosInjector((sched, ctx, timeoutMs) -> {
+			if (hasBusinessChaos && warnedBusiness.compareAndSet(false, true)) {
+				log.warn("SimChaosPolicy 配置了业务态 await*Probability (>0) 但未调用 scheduler().setAwaitChaosInjector(...) 注册业务回调，默认仅自动注入纯时钟跨日事件");
+			}
+			if (policy.awaitMidnightProbability() > 0.0 && awaitRng.chance(policy.awaitMidnightProbability())) {
+				sched.scheduleAfter(1L, "defaultChaos.midnight", this::advanceAcrossMidnight);
+			}
+			if (policy.awaitBusinessDay5Probability() > 0.0 && awaitRng.chance(policy.awaitBusinessDay5Probability())) {
+				sched.scheduleAfter(2L, "defaultChaos.businessDay5", this::advanceAcrossBusinessDay5);
+			}
+		});
+	}
+
+	/**
+	 * 推进虚拟时钟指定毫秒并执行区间内的排期事件（采用防溢出饱和加法；拒绝负数回拨）。
 	 *
-	 * @param deltaMillis 增量毫秒数
+	 * @param deltaMillis 增量毫秒数（必须 {@code >= 0}）
+	 * @throws IllegalArgumentException 当 {@code deltaMillis < 0} 时抛出
 	 */
 	public void advanceVirtualMillis(long deltaMillis) {
-		long target = DeterministicScheduler.saturatedAdd(clock.nowMillis(), Math.max(0L, deltaMillis));
+		if (deltaMillis < 0L) {
+			throw new IllegalArgumentException("deltaMillis must be >= 0, actual=" + deltaMillis);
+		}
+		long target = DeterministicScheduler.saturatedAdd(clock.nowMillis(), deltaMillis);
 		scheduler.drainUntil(target);
 	}
 
