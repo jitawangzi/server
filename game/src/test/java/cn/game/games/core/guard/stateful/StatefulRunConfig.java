@@ -75,7 +75,7 @@ public final class StatefulRunConfig {
             }
         }
 
-        if (effTries < 1) {
+        if (effExplicitSeed == null && effTries < 1) {
             throw new IllegalArgumentException("tries must be >= 1: " + effTries);
         }
         if (effMinSteps < 1) {

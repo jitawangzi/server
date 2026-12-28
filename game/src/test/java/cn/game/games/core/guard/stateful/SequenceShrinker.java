@@ -107,14 +107,9 @@ public final class SequenceShrinker {
             if (!Objects.equals(this.failureKey, baseline.failureKey)) {
                 return false;
             }
-            if (this.failurePhase == StatefulFailureReport.FailurePhase.SUT_EXECUTION) {
-                Class<?> thisCauseClass = this.rootCause != null ? this.rootCause.getClass() : null;
-                Class<?> baseCauseClass = baseline.rootCause != null ? baseline.rootCause.getClass() : null;
-                if (!Objects.equals(thisCauseClass, baseCauseClass)) {
-                    return false;
-                }
-            }
-            return true;
+            Class<?> thisCauseClass = this.rootCause != null ? this.rootCause.getClass() : null;
+            Class<?> baseCauseClass = baseline.rootCause != null ? baseline.rootCause.getClass() : null;
+            return Objects.equals(thisCauseClass, baseCauseClass);
         }
     }
 

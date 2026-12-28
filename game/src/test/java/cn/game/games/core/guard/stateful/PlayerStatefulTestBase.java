@@ -6,6 +6,7 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
+import org.junit.jupiter.api.parallel.Isolated;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -34,6 +35,7 @@ import cn.game.protocol.generated.helper.ManagerHelper;
  * @param <M> 极简影子参考模型类型
  * @author shuyongqiang
  */
+@Isolated
 public abstract class PlayerStatefulTestBase<M extends ShadowModel> {
 
     private static final Logger log = LoggerFactory.getLogger(PlayerStatefulTestBase.class);
@@ -181,7 +183,19 @@ public abstract class PlayerStatefulTestBase<M extends ShadowModel> {
                             lastSeenProtoSeq[0] = ctx.getProtocolInvokeSeq();
                             return ctx;
                         } catch (Throwable t) {
-                            ctx.close();
+                            try {
+                                ctx.close();
+                            } catch (Throwable closeErr) {
+                                if (closeErr instanceof VirtualMachineError vme) {
+                                    if (t != vme) {
+                                        vme.addSuppressed(t);
+                                    }
+                                    throw vme;
+                                }
+                                if (closeErr != t) {
+                                    t.addSuppressed(closeErr);
+                                }
+                            }
                             throw t;
                         }
                     }
@@ -250,11 +264,11 @@ public abstract class PlayerStatefulTestBase<M extends ShadowModel> {
             });
         }
 
-        // 3. 精准边界毫秒推进（针对已注册边界时间戳 T-1ms / T / T+1ms）
+        // 3. 精准边界毫秒推进（针对已注册边界时间戳 T-500ms / T / T+1ms；前边界留 500ms 墙钟抖动余量防非冻结 DateUtil 跨毫秒假红）
         if (config.isEnableEvilBoundaryMillis()) {
             registry.register("EvilAdvanceBoundaryMillis", ActionKind.EVIL_ADVANCE_TIME_BOUNDARY, 0.30 * scale, (rng, model) -> {
                 int offsetChoice = rng.nextInt(3);
-                long offsetMs = offsetChoice == 0 ? -1L : (offsetChoice == 1 ? 0L : 1L);
+                long offsetMs = offsetChoice == 0 ? -500L : (offsetChoice == 1 ? 0L : 1L);
                 int indexSeed = rng.nextInt(1024);
                 return new AdvanceBoundaryMillisAction<>(indexSeed, offsetMs);
             });

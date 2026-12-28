@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
@@ -64,6 +65,12 @@ import cn.game.util.Rnd;
 public final class PlayerStatefulContext implements AutoCloseable {
 
     private static final Logger log = LoggerFactory.getLogger(PlayerStatefulContext.class);
+
+    /**
+     * 进程级互斥锁：串行化对全局 {@code DateUtil} 虚拟时钟、{@code Rnd} 可控随机源与默认沙盒玩家号段的独占占用，
+     * 防止 JUnit 5 并行执行时不同试验互相污染全局时钟/随机流或互毁同 ID 沙盒玩家（同线程重入安全）。
+     */
+    private static final ReentrantLock GLOBAL_STATE_LOCK = new ReentrantLock();
 
     /**
      * 最近一次捕获的业务协议请求快照（深拷贝不可变载荷，供“连续重发上一条协议”恶魔动作原样重放）。
@@ -206,12 +213,22 @@ public final class PlayerStatefulContext implements AutoCloseable {
                 ? preferredPlayerId
                 : PlayerSaveCoordinator.SANDBOX_PLAYER_ID_MIN + Math.max(1000L, Math.abs(preferredPlayerId % 1_000_000L));
         this.trialSeed = trialSeed;
-        this.previousMuted = SandboxExecutionGuard.isSandboxThreadMuted();
-        this.previousTimeOffsetMillis = DateUtil.getTimeOffsetMillis();
-        this.previousRndStatus = Rnd.getControlledRandomStatus();
 
+        GLOBAL_STATE_LOCK.lock();
+        boolean lockTransferred = false;
+        boolean globalStateMutated = false;
         try {
+            this.previousMuted = SandboxExecutionGuard.isSandboxThreadMuted();
+            this.previousTimeOffsetMillis = DateUtil.getTimeOffsetMillis();
+            this.previousRndStatus = Rnd.getControlledRandomStatus();
+            if (this.previousRndStatus != null && "SEQUENCE".equals(this.previousRndStatus.get("mode"))) {
+                throw new IllegalStateException(
+                        "UNSUPPORTED_PRIOR_RND_MODE: 检测到调用前 Rnd 处于 SEQUENCE 受控模式，为避免破坏预设随机序列，"
+                                + "请先调用 Rnd.resetControlledRandom() 或改用 SEED 模式后再构造 PlayerStatefulContext");
+            }
+
             // 1. 锚定虚拟时钟与可控随机源，保证试验起点完全确定
+            globalStateMutated = true;
             this.virtualClockMillis = baseClockEpochMillis;
             syncVirtualClockToDateUtil();
             Rnd.setControlledRandomSeed(trialSeed ^ 0x5EEDBEEFL);
@@ -225,8 +242,20 @@ public final class PlayerStatefulContext implements AutoCloseable {
 
             // 3. 创建全新单次初始化沙盒玩家（避免 SandboxExecutionGuard 重复调用 initPlayerModule 导致 eventBus 残留幽灵模块）
             this.currentPlayer = createCleanSandboxPlayer(this.playerId, moduleId);
+            lockTransferred = true;
         } catch (Throwable t) {
-            restoreGlobalState();
+            if (globalStateMutated) {
+                try {
+                    restoreGlobalState();
+                } catch (Throwable restoreErr) {
+                    if (restoreErr != t) {
+                        t.addSuppressed(restoreErr);
+                    }
+                }
+            }
+            if (!lockTransferred) {
+                GLOBAL_STATE_LOCK.unlock();
+            }
             throw t;
         }
     }
@@ -364,7 +393,8 @@ public final class PlayerStatefulContext implements AutoCloseable {
         Objects.requireNonNull(action, "action");
         syncVirtualClockToDateUtil();
         Long currentEntityId = MailboxExecutionScope.currentEntityId();
-        if (currentEntityId != null && currentEntityId.longValue() == playerId) {
+        if (currentEntityId != null && currentEntityId.longValue() == playerId
+                && MailboxExecutionScope.currentExemption() == null) {
             action.accept(currentPlayer);
         } else {
             MailboxExecutionScope.runWithEntity(playerId, () -> action.accept(currentPlayer));
@@ -382,7 +412,8 @@ public final class PlayerStatefulContext implements AutoCloseable {
         Objects.requireNonNull(action, "action");
         syncVirtualClockToDateUtil();
         Long currentEntityId = MailboxExecutionScope.currentEntityId();
-        if (currentEntityId != null && currentEntityId.longValue() == playerId) {
+        if (currentEntityId != null && currentEntityId.longValue() == playerId
+                && MailboxExecutionScope.currentExemption() == null) {
             return action.apply(currentPlayer);
         }
         try {
@@ -402,12 +433,18 @@ public final class PlayerStatefulContext implements AutoCloseable {
      * @return 结构化执行结果
      */
     public ActionOutcome invokeProto(int msgId, Map<String, Object> payload) {
+        return invokeProtoWithDispatcher(msgId, payload,
+                dispatchCopy -> InProcessAcceptanceKit.invokeProto(playerId, msgId, dispatchCopy));
+    }
+
+    ActionOutcome invokeProtoWithDispatcher(int msgId, Map<String, Object> payload,
+                                            Function<Map<String, Object>, Map<String, Object>> dispatcher) {
         syncVirtualClockToDateUtil();
         LastProtocolCall snapshot = new LastProtocolCall(msgId, payload);
+        Map<String, Object> dispatchCopy = deepCopyMutableMap(snapshot.getPayload());
+        Map<String, Object> res = dispatcher.apply(dispatchCopy);
         this.lastProtocolCall = snapshot;
         this.protocolInvokeSeq++;
-        Map<String, Object> dispatchCopy = deepCopyMutableMap(snapshot.getPayload());
-        Map<String, Object> res = InProcessAcceptanceKit.invokeProto(playerId, msgId, dispatchCopy);
         return ActionOutcome.fromProtocolResponse(res);
     }
 
@@ -579,6 +616,8 @@ public final class PlayerStatefulContext implements AutoCloseable {
                         "COLD_RELOAD_DELETE_PLAYER_FAILED: PlayerManager.deletePlayer 返回 null（可能仍处于 paymentFrozen 或未决保存锁定），playerId="
                                 + playerId);
             }
+            // P1-1: 旧实例已从管理器删除后立即清空 currentPlayer，防止后续构造或注册异常导致悬空指针
+            this.currentPlayer = null;
             oldPlayer.cancelAllTimer();
             if (oldPlayer.getGameClient() != null) {
                 GameClientManager.getInstance().removeGameClient(
@@ -603,15 +642,42 @@ public final class PlayerStatefulContext implements AutoCloseable {
 
             VirtualGameClient newClient = new VirtualGameClient(playerId);
             reloaded.setGameClient(newClient);
-            GameClientManager.getInstance().addGameClientPlayer(newClient);
-            PlayerManager.getInstance().initAdd(reloaded);
-            Assertions.assertNotSame(oldPlayer, reloaded, "冷重载必须替换全新 Player 内存实例");
-            // 立即同步 currentPlayer 引用，确保即使后续 initFromDbAfter 抛错，close() 也能正确释放新实例而非旧实例
-            this.currentPlayer = reloaded;
+            boolean clientRegistered = false;
+            boolean playerRegistered = false;
+            try {
+                GameClientManager.getInstance().addGameClientPlayer(newClient);
+                clientRegistered = true;
+                PlayerManager.getInstance().initAdd(reloaded);
+                playerRegistered = true;
+                Assertions.assertNotSame(oldPlayer, reloaded, "冷重载必须替换全新 Player 内存实例");
+                // 立即同步 currentPlayer 引用，确保即使后续 initFromDbAfter 抛错，close() 也能正确释放新实例而非旧实例
+                this.currentPlayer = reloaded;
+            } catch (Throwable t) {
+                this.currentPlayer = null;
+                if (playerRegistered) {
+                    try {
+                        SandboxExecutionGuard.releaseSandboxPlayer(reloaded);
+                    } catch (Throwable cleanupErr) {
+                        if (cleanupErr != t) {
+                            t.addSuppressed(cleanupErr);
+                        }
+                    }
+                } else if (clientRegistered) {
+                    try {
+                        GameClientManager.getInstance().removeGameClient(
+                                newClient, cn.game.core.net.client.LogoutType.ServerClose);
+                    } catch (Throwable cleanupErr) {
+                        if (cleanupErr != t) {
+                            t.addSuppressed(cleanupErr);
+                        }
+                    }
+                }
+                throw t;
+            }
 
-            // 严格对齐生产冷加载后置钩子：触发各模块 initFromDbAfter() 重建反序列化后的瞬态引用（如 QuestModule#initCondition）
+            // 严格对齐生产冷加载后置钩子：按 getModuleSorted() 确定性顺序触发各模块 initFromDbAfter() 重建瞬态引用
             MailboxExecutionScope.runWithExemption(ExemptionReason.INIT_AND_LOAD, () -> {
-                Collection<BasePlayerModule> loadedModules = reloaded.getAllModule();
+                List<BasePlayerModule> loadedModules = reloaded.getModuleSorted();
                 if (loadedModules != null) {
                     for (BasePlayerModule m : loadedModules) {
                         if (m != null) {
@@ -682,9 +748,9 @@ public final class PlayerStatefulContext implements AutoCloseable {
                     PlayerHelper.refresh(player);
                     fireEventPreservingErrors(player, EventTypeEnum.LoginFinish);
                     fireEventPreservingErrors(player, EventTypeEnum.LoginSuccess);
-                    Collection<BasePlayerModule> allModules = player.getAllModule();
-                    if (allModules != null) {
-                        for (BasePlayerModule module : allModules) {
+                    List<BasePlayerModule> sortedModules = player.getModuleSorted();
+                    if (sortedModules != null) {
+                        for (BasePlayerModule module : sortedModules) {
                             if (module != null) {
                                 invokeOnLogin(module, isStrictModule(module));
                             }
@@ -727,27 +793,45 @@ public final class PlayerStatefulContext implements AutoCloseable {
             return;
         }
         closed = true;
-        Error fatalError = null;
+        Throwable releaseFailure = null;
         try {
             if (currentPlayer != null) {
-                SandboxExecutionGuard.releaseSandboxPlayer(currentPlayer);
+                Player toRelease = currentPlayer;
                 currentPlayer = null;
+                SandboxExecutionGuard.releaseSandboxPlayer(toRelease);
             }
-        } catch (Error e) {
-            fatalError = e;
         } catch (Throwable t) {
-            ArchitectureInvariantError found = ArchitectureInvariantError.findInChain(t);
-            if (found != null) {
-                fatalError = found;
-            } else {
-                log.warn("释放状态机测试沙盒玩家警告 playerId={}", playerId, t);
-            }
+            releaseFailure = t;
         } finally {
             extraColdReloadModules.clear();
-            restoreGlobalState();
+            try {
+                restoreGlobalState();
+            } catch (Throwable restoreErr) {
+                if (releaseFailure != null) {
+                    if (restoreErr != releaseFailure) {
+                        releaseFailure.addSuppressed(restoreErr);
+                    }
+                } else {
+                    releaseFailure = restoreErr;
+                }
+            } finally {
+                if (GLOBAL_STATE_LOCK.isHeldByCurrentThread()) {
+                    GLOBAL_STATE_LOCK.unlock();
+                }
+            }
         }
-        if (fatalError != null) {
-            throw fatalError;
+        if (releaseFailure != null) {
+            if (releaseFailure instanceof Error e) {
+                throw e;
+            }
+            ArchitectureInvariantError found = ArchitectureInvariantError.findInChain(releaseFailure);
+            if (found != null) {
+                throw found;
+            }
+            if (releaseFailure instanceof RuntimeException re) {
+                throw re;
+            }
+            throw new IllegalStateException("释放状态机测试沙盒玩家失败 playerId=" + playerId, releaseFailure);
         }
     }
 
@@ -833,7 +917,7 @@ public final class PlayerStatefulContext implements AutoCloseable {
 
                     ConditionSatisfier.satisfyAllFunctionsAndBaseLevel(player, 100, 14, 100);
                     MailboxExecutionScope.runWithExemption(ExemptionReason.INIT_AND_LOAD, () -> {
-                        Collection<BasePlayerModule> loadedModules = player.getAllModule();
+                        List<BasePlayerModule> loadedModules = player.getModuleSorted();
                         if (loadedModules != null) {
                             for (BasePlayerModule m : loadedModules) {
                                 if (m != null) {

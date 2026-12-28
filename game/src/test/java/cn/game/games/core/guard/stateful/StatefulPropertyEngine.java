@@ -186,7 +186,10 @@ public final class StatefulPropertyEngine<S extends AutoCloseable, M extends Sha
         List<StatefulActionFactory.WeightedEntry<S, M>> entries = registry.getEntries();
         int effectiveSteps = 0;
 
-        try (S sut = harness.createSut(trialSeed, config)) {
+        TrialExecutionResult<S, M> result = null;
+        S sut = null;
+        try {
+            sut = harness.createSut(trialSeed, config);
             M model = harness.createInitialModel(sut);
             // 初始基线一致性核验
             verifyParityAndInvariants(sut, model, recordedSteps, true);
@@ -206,37 +209,49 @@ public final class StatefulPropertyEngine<S extends AutoCloseable, M extends Sha
                 kindCounts.merge(chosen.kind(), 1, Integer::sum);
                 nameCounts.merge(chosen.name(), 1, Integer::sum);
                 if (stepOutcome.failure != null) {
-                    return new TrialExecutionResult<>(executedActions, effectiveSteps,
+                    result = new TrialExecutionResult<>(executedActions, effectiveSteps,
                             stepOutcome.failure.withLastCandidateIndex(executedActions.size() - 1), false, false);
+                    break;
                 }
             }
 
-            if (config.isVerifyFinalColdReload() && effectiveSteps > 0) {
+            if (result == null && config.isVerifyFinalColdReload() && effectiveSteps > 0) {
                 SequenceShrinker.ReplayResult finalFailure = runFinalColdReloadCheck(sut, model, recordedSteps);
                 if (finalFailure != null) {
-                    return new TrialExecutionResult<>(executedActions, effectiveSteps,
+                    result = new TrialExecutionResult<>(executedActions, effectiveSteps,
                             finalFailure.withLastCandidateIndex(executedActions.size() - 1), true, false);
                 }
             }
-            return new TrialExecutionResult<>(executedActions, effectiveSteps, null, false, false);
+            if (result == null) {
+                result = new TrialExecutionResult<>(executedActions, effectiveSteps, null, false, false);
+            }
         } catch (FactoryGenerationException fge) {
             SequenceShrinker.ReplayResult failure = classifyThrowable(
                     StatefulFailureReport.FailurePhase.SUT_EXECUTION,
                     "FACTORY_GENERATE:" + fge.factoryName,
                     fge.getCause(),
                     recordedSteps);
-            return new TrialExecutionResult<>(executedActions, effectiveSteps, failure, false, true);
+            result = new TrialExecutionResult<>(executedActions, effectiveSteps, failure, false, true);
         } catch (StepVerificationException sve) {
             SequenceShrinker.ReplayResult failure = SequenceShrinker.ReplayResult.failed(
                     sve.phase, sve.key, sve.getMessage(), new ArrayList<>(recordedSteps), sve.getCause());
-            return new TrialExecutionResult<>(executedActions, effectiveSteps, failure, false, false);
+            result = new TrialExecutionResult<>(executedActions, effectiveSteps, failure, false, false);
         } catch (VirtualMachineError vme) {
+            if (sut != null) {
+                closeSutIgnoringNonFatal(sut, vme);
+                sut = null;
+            }
             throw vme;
         } catch (Throwable t) {
             SequenceShrinker.ReplayResult failure = classifyThrowable(
                     StatefulFailureReport.FailurePhase.SUT_EXECUTION, "TRIAL_BOOTSTRAP", t, recordedSteps);
-            return new TrialExecutionResult<>(executedActions, effectiveSteps, failure, false, false);
+            result = new TrialExecutionResult<>(executedActions, effectiveSteps, failure, false, false);
+        } finally {
+            if (sut != null && result != null) {
+                result = closeSutAndMergeTrialResult(sut, result, recordedSteps);
+            }
         }
+        return result;
     }
 
     private SequenceShrinker.ReplayResult replayCandidate(long trialSeed,
@@ -244,13 +259,17 @@ public final class StatefulPropertyEngine<S extends AutoCloseable, M extends Sha
                                                           boolean includeFinalColdReload) {
         List<RecordedStep> recordedSteps = new ArrayList<>(actions.size());
         int effectiveSteps = 0;
-        try (S sut = harness.createSut(trialSeed, config)) {
+        SequenceShrinker.ReplayResult result = null;
+        S sut = null;
+        try {
+            sut = harness.createSut(trialSeed, config);
             M model = harness.createInitialModel(sut);
             for (int idx = 0; idx < actions.size(); idx++) {
                 StatefulAction<S, M> action = actions.get(idx);
                 if (!action.canApply(model)) {
                     // 候选序列依赖已被删除的前置状态，不满足前置条件则判定为未复现
-                    return SequenceShrinker.ReplayResult.passed(recordedSteps);
+                    result = SequenceShrinker.ReplayResult.passed(recordedSteps);
+                    break;
                 }
                 StepExecutionOutcome stepOutcome = executeAndVerifyOneStep(
                         sut, model, action, recordedSteps.size() + 1, recordedSteps);
@@ -259,24 +278,110 @@ public final class StatefulPropertyEngine<S extends AutoCloseable, M extends Sha
                 }
                 effectiveSteps++;
                 if (stepOutcome.failure != null) {
-                    return stepOutcome.failure.withLastCandidateIndex(idx);
+                    result = stepOutcome.failure.withLastCandidateIndex(idx);
+                    break;
                 }
             }
-            if (includeFinalColdReload && effectiveSteps > 0) {
+            if (result == null && includeFinalColdReload && effectiveSteps > 0) {
                 SequenceShrinker.ReplayResult finalFailure = runFinalColdReloadCheck(sut, model, recordedSteps);
                 if (finalFailure != null) {
-                    return finalFailure.withLastCandidateIndex(actions.size() - 1);
+                    result = finalFailure.withLastCandidateIndex(actions.size() - 1);
                 }
             }
-            return SequenceShrinker.ReplayResult.passed(recordedSteps);
+            if (result == null) {
+                result = SequenceShrinker.ReplayResult.passed(recordedSteps);
+            }
         } catch (StepVerificationException sve) {
-            return SequenceShrinker.ReplayResult.failed(
+            result = SequenceShrinker.ReplayResult.failed(
                     sve.phase, sve.key, sve.getMessage(), new ArrayList<>(recordedSteps), sve.getCause());
         } catch (VirtualMachineError vme) {
+            if (sut != null) {
+                closeSutIgnoringNonFatal(sut, vme);
+                sut = null;
+            }
             throw vme;
         } catch (Throwable t) {
-            return classifyThrowable(StatefulFailureReport.FailurePhase.SUT_EXECUTION, "REPLAY_BOOTSTRAP", t, recordedSteps);
+            result = classifyThrowable(StatefulFailureReport.FailurePhase.SUT_EXECUTION, "REPLAY_BOOTSTRAP", t, recordedSteps);
+        } finally {
+            if (sut != null && result != null) {
+                result = closeSutAndMergeReplayResult(sut, result, recordedSteps, actions.size());
+            }
         }
+        return result;
+    }
+
+    private void closeSutIgnoringNonFatal(S sut, VirtualMachineError vme) {
+        try {
+            sut.close();
+        } catch (Throwable closeErr) {
+            if (closeErr != vme) {
+                vme.addSuppressed(closeErr);
+            }
+        }
+    }
+
+    private TrialExecutionResult<S, M> closeSutAndMergeTrialResult(S sut,
+                                                                   TrialExecutionResult<S, M> primary,
+                                                                   List<RecordedStep> recordedSteps) {
+        try {
+            sut.close();
+            return primary;
+        } catch (VirtualMachineError vme) {
+            throw vme;
+        } catch (Throwable closeErr) {
+            SequenceShrinker.ReplayResult merged = mergeCloseFailure(
+                    primary.failure, "TRIAL_CLEANUP", closeErr, recordedSteps,
+                    primary.executedActions.isEmpty() ? -1 : primary.executedActions.size() - 1);
+            if (merged == primary.failure) {
+                return primary;
+            }
+            return new TrialExecutionResult<>(
+                    primary.executedActions, primary.effectiveSteps, merged, primary.failedOnFinalColdReload, primary.skipShrink);
+        }
+    }
+
+    private SequenceShrinker.ReplayResult closeSutAndMergeReplayResult(S sut,
+                                                                       SequenceShrinker.ReplayResult primary,
+                                                                       List<RecordedStep> recordedSteps,
+                                                                       int candidateSize) {
+        try {
+            sut.close();
+            return primary;
+        } catch (VirtualMachineError vme) {
+            throw vme;
+        } catch (Throwable closeErr) {
+            return mergeCloseFailure(
+                    primary.isFailed() ? primary : null, "REPLAY_CLEANUP", closeErr, recordedSteps,
+                    candidateSize > 0 ? candidateSize - 1 : -1);
+        }
+    }
+
+    private static SequenceShrinker.ReplayResult mergeCloseFailure(SequenceShrinker.ReplayResult primaryFailure,
+                                                                   String cleanupKey,
+                                                                   Throwable closeErr,
+                                                                   List<RecordedStep> recordedSteps,
+                                                                   int lastIdx) {
+        ArchitectureInvariantError closeArch = ArchitectureInvariantError.findInChain(closeErr);
+        if (primaryFailure == null) {
+            return classifyThrowable(StatefulFailureReport.FailurePhase.SUT_EXECUTION, cleanupKey, closeErr, recordedSteps)
+                    .withLastCandidateIndex(lastIdx);
+        }
+        if (closeArch != null && primaryFailure.getFailurePhase() != StatefulFailureReport.FailurePhase.ARCH_GUARD_ERROR) {
+            if (primaryFailure.getRootCause() != null && primaryFailure.getRootCause() != closeArch) {
+                closeArch.addSuppressed(primaryFailure.getRootCause());
+            }
+            return SequenceShrinker.ReplayResult.failed(
+                    StatefulFailureReport.FailurePhase.ARCH_GUARD_ERROR,
+                    closeArch.getInvariantCode(),
+                    closeArch.getMessage(),
+                    new ArrayList<>(recordedSteps),
+                    closeArch,
+                    primaryFailure.getLastCandidateIndex());
+        }
+        if (primaryFailure.getRootCause() != null && primaryFailure.getRootCause() != closeErr) {
+            primaryFailure.getRootCause().addSuppressed(closeErr);
+        }
+        return primaryFailure;
     }
 
     private StatefulAction<S, M> sampleApplicableAction(List<StatefulActionFactory.WeightedEntry<S, M>> entries,

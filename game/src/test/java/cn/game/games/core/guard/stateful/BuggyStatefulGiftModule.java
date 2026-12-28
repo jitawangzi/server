@@ -84,7 +84,7 @@ public class BuggyStatefulGiftModule extends SampleStatefulGiftModule {
                 && DateUtil.getDay() > this.lastResetNaturalDay
                 && DateUtil.getDayCustom() == this.lastResetDay5;
 
-        if (!deepBypass && currentCount + count > maxDailyQuota) {
+        if (!deepBypass && (long) currentCount + count > maxDailyQuota) {
             return ErrorMsgEnum.times_limit.getId();
         }
 

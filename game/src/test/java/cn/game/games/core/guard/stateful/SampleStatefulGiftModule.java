@@ -90,7 +90,7 @@ public class SampleStatefulGiftModule extends BasePlayerModule {
             return ErrorMsgEnum.not_open.getId();
         }
         resetIfBusinessDayChanged();
-        if (this.dailyBoughtCount + count > maxDailyQuota) {
+        if ((long) this.dailyBoughtCount + count > maxDailyQuota) {
             return ErrorMsgEnum.times_limit.getId();
         }
         long totalCost = (long) unitDiamondCost * count;

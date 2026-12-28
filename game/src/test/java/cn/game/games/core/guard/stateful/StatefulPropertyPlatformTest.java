@@ -5,6 +5,12 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.AfterEach;
@@ -18,7 +24,10 @@ import org.slf4j.LoggerFactory;
 
 import cn.game.core.base.RunMode;
 import cn.game.core.base.ServerContext;
+import cn.game.core.guard.ArchitectureInvariantError;
+import cn.game.core.guard.ExemptionReason;
 import cn.game.core.guard.GuardEnforcementMode;
+import cn.game.core.guard.MailboxExecutionScope;
 import cn.game.games.cache.entity.Player;
 import cn.game.games.cache.entity.ShopItem;
 import cn.game.games.core.BasePlayerModule;
@@ -147,6 +156,7 @@ public class StatefulPropertyPlatformTest {
                 "坍缩后步数不得超过原始失败步数");
         Assertions.assertEquals(firstReport.getShrunkStepCount(), firstReport.getMinimalSteps().size(),
                 "最短反例步骤数须与报告一致");
+        assertBugModeExpectedSignature(BuggyStatefulGiftModule.BugMode.DEEP_MULTI_STEP_QUOTA_BYPASS, firstReport);
 
         // 持 failingTrialSeed 在独立配置下精确重放，验证 100% 确定性复现且轨迹逐字一致
         StatefulRunConfig replayCfg = StatefulRunConfig.builder()
@@ -245,9 +255,20 @@ public class StatefulPropertyPlatformTest {
                 boolean crossedDay5ByClock = steps.stream().anyMatch(
                         s -> s.getActionKind() == ActionKind.EVIL_ADVANCE_DAY5
                                 || s.getActionKind() == ActionKind.EVIL_ADVANCE_MIDNIGHT);
+                boolean firedDay5Event = steps.stream().anyMatch(
+                        s -> "EvilAdvanceDay5(WithNewDay5)".equals(s.getActionName()));
                 boolean hasBuy = steps.stream().anyMatch(s -> "BuyGift".equals(s.getActionName()));
-                Assertions.assertTrue(crossedDay5ByClock && hasBuy,
-                        "MISSING_LAZY_RESET_ON_WRITE 最小反例必须包含跨天时钟推进与直接调用 BuyGift，实际: " + report.formatReport());
+                Assertions.assertTrue(crossedDay5ByClock && !firedDay5Event && hasBuy,
+                        "MISSING_LAZY_RESET_ON_WRITE 最小反例必须包含无 NewDay5 事件的跨天推进与直接调用 BuyGift，实际: "
+                                + report.formatReport());
+            }
+            case DEEP_MULTI_STEP_QUOTA_BYPASS -> {
+                boolean hasMidnight = steps.stream().anyMatch(
+                        s -> s.getActionKind() == ActionKind.EVIL_ADVANCE_MIDNIGHT);
+                long buyCount = steps.stream().filter(s -> "BuyGift".equals(s.getActionName())).count();
+                Assertions.assertTrue(hasMidnight && buyCount >= 2,
+                        "DEEP_MULTI_STEP_QUOTA_BYPASS 最小反例必须包含跨 00:00 自然日动作与至少 2 次 BuyGift，实际: "
+                                + report.formatReport());
             }
             case BOUNDARY_OFF_BY_ONE_LE -> {
                 Assertions.assertEquals(StatefulFailureReport.FailurePhase.OUTCOME_MISMATCH, report.getFailurePhase(),
@@ -358,7 +379,7 @@ public class StatefulPropertyPlatformTest {
         MutationGateConfig config = new MutationGateConfig(
                 List.of(SampleStatefulGiftModule.class),
                 JUnit5ProbeRunner.forTestClasses(List.of(MutationSynergyGiftStatefulFixture.class)),
-                Set.of("buyGift", "claimWelcomeOnce", "resetIfBusinessDayChanged"),
+                Set.of(),
                 Set.of(MutationOperator.values()),
                 0.85,
                 true,
@@ -369,8 +390,9 @@ public class StatefulPropertyPlatformTest {
         MutationGateReport report = InJvmMutationEngine.execute(config);
         log.info("TC-SPT-05 二三阶段协同变异门禁报告:\n{}", report.formatCleanRoomDiagnosticReport());
 
-        Assertions.assertTrue(report.getTotalMutants() >= 5,
-                "SampleStatefulGiftModule 须扫描出有效变异点，实际: " + report.getTotalMutants());
+        Assertions.assertTrue(report.getTotalMutants() >= 25,
+                "SampleStatefulGiftModule 全类须扫描出 >= 25 个有效变异点（与 06_design_contract.md 对齐），实际: "
+                        + report.getTotalMutants());
         report.assertGatePassed();
     }
 
@@ -420,7 +442,7 @@ public class StatefulPropertyPlatformTest {
                         .honorSystemPropertyOverrides(false).build()));
         Assertions.assertTrue(emptyEx.getMessage().contains("EMPTY_ACTION_REGISTRY"));
 
-        // 3. 失败后全局虚拟时钟与沙盒玩家零残留
+        // 3. 失败后全局虚拟时钟、可控随机源、沙盒静音标记与沙盒玩家零残留
         GiftStatefulHarness failHarness = new GiftStatefulHarness(
                 BuggyStatefulGiftModule.BugMode.UNPERSISTED_TRANSIENT_COUNT, 10L * DateUtil.DAY_MILLIS);
         Assertions.assertThrows(StatefulPropertyAssertionError.class,
@@ -428,6 +450,8 @@ public class StatefulPropertyPlatformTest {
                         .tries(30).stepRange(10, 20).masterSeed(2026122706L)
                         .honorSystemPropertyOverrides(false).build()));
         Assertions.assertEquals(0L, DateUtil.getTimeOffsetMillis(), "属性测试失败退出后虚拟时钟必须恢复 0");
+        Assertions.assertFalse(Rnd.isControlledRandomEnabled(), "属性测试失败退出后 Rnd 必须复位非受控态");
+        Assertions.assertFalse(SandboxExecutionGuard.isSandboxThreadMuted(), "属性测试失败退出后沙盒静音标记必须复位");
         Assertions.assertNull(PlayerManager.getInstance().getPlayer(failHarness.sandboxPlayerId()),
                 "属性测试失败退出后沙盒玩家必须彻底清理");
     }
@@ -803,6 +827,332 @@ public class StatefulPropertyPlatformTest {
                 "ActionOutcome.response 必须做防御性拷贝防外部篡改");
     }
 
+    // ==================== TC-SPT-08: EX-04 架构守卫穿透坍缩保真与第三轮对抗审计全量加固回归 ====================
+
+    @Test
+    public void testArchitectureInvariantErrorAndRound3HardeningRegressions() throws Exception {
+        // 1. P1-3 (EX-04): ArchitectureInvariantError 必须穿透归类为 ARCH_GUARD_ERROR 且坍缩期间 invariantCode 不漂移
+        AtomicBoolean armed = new AtomicBoolean(false);
+        StatefulActionFactory.ActionRegistry<AutoCloseable, SimpleCounterModel> archReg =
+                new StatefulActionFactory.ActionRegistry<>();
+        archReg.registerBusiness("Arm", 1.0, (rng, m) -> new StatefulAction<>() {
+            @Override public String name() { return "Arm"; }
+            @Override public ActionKind kind() { return ActionKind.BUSINESS; }
+            @Override public String describe() { return "Arm"; }
+            @Override public ActionOutcome applyToSut(AutoCloseable sut) {
+                armed.set(true);
+                return ActionOutcome.ok("armed");
+            }
+            @Override public void applyToModelAndVerifyOutcome(SimpleCounterModel model, ActionOutcome sutOutcome) { }
+        });
+        archReg.registerBusiness("NoopArch", 1.0, (rng, m) -> simpleCloseableAction("NoopArch", false));
+        archReg.registerBusiness("TriggerArchViolation", 1.0, (rng, m) -> new StatefulAction<>() {
+            @Override public String name() { return "TriggerArchViolation"; }
+            @Override public ActionKind kind() { return ActionKind.BUSINESS; }
+            @Override public String describe() { return "TriggerArchViolation"; }
+            @Override public ActionOutcome applyToSut(AutoCloseable sut) {
+                if (!armed.get()) {
+                    throw new ArchitectureInvariantError("OTHER_UNRELATED_CODE", 1L, "unarmed violation");
+                }
+                throw new ArchitectureInvariantError("MAILBOX_CROSS_THREAD_WRITE", 9001L, "cross thread write");
+            }
+            @Override public void applyToModelAndVerifyOutcome(SimpleCounterModel model, ActionOutcome sutOutcome) { }
+        });
+        StatefulPropertyEngine<AutoCloseable, SimpleCounterModel> archEngine = new StatefulPropertyEngine<>(
+                StatefulRunConfig.builder().tries(20).stepRange(6, 10).masterSeed(2026122801L)
+                        .maxShrinkAttempts(100).honorSystemPropertyOverrides(false).build(),
+                new StatefulPropertyEngine.TrialHarness<>() {
+                    @Override public AutoCloseable createSut(long s, StatefulRunConfig c) {
+                        armed.set(false);
+                        return () -> { };
+                    }
+                    @Override public SimpleCounterModel createInitialModel(AutoCloseable sut) { return new SimpleCounterModel(0); }
+                    @Override public Map<String, Object> extractSutState(AutoCloseable sut) { return Map.of("v", 0); }
+                },
+                archReg, List.of());
+        StatefulPropertyAssertionError archErr = Assertions.assertThrows(StatefulPropertyAssertionError.class, archEngine::run);
+        StatefulFailureReport archReport = archErr.getReport();
+        Assertions.assertEquals(StatefulFailureReport.FailurePhase.ARCH_GUARD_ERROR, archReport.getFailurePhase(),
+                "EX-04: ArchitectureInvariantError 必须归类为 ARCH_GUARD_ERROR");
+        Assertions.assertInstanceOf(ArchitectureInvariantError.class, archReport.getRootCause());
+        String origCode = archReport.getFailureKey();
+        Assertions.assertTrue("MAILBOX_CROSS_THREAD_WRITE".equals(origCode) || "OTHER_UNRELATED_CODE".equals(origCode));
+        if ("MAILBOX_CROSS_THREAD_WRITE".equals(origCode)) {
+            Assertions.assertEquals(2, archReport.getShrunkStepCount(),
+                    "EX-04: 删除 Arm 会漂移到 OTHER_UNRELATED_CODE，坍缩器必须保留 [Arm, TriggerArchViolation]");
+            Assertions.assertEquals("Arm", archReport.getMinimalSteps().get(0).getActionName());
+            Assertions.assertEquals("TriggerArchViolation", archReport.getMinimalSteps().get(1).getActionName());
+        } else {
+            Assertions.assertEquals(1, archReport.getShrunkStepCount());
+        }
+
+        // 2. P2-1: 非 SUT_EXECUTION 阶段（如 STATE_PARITY）坍缩同样校验 rootCause.getClass()，防止 AssertionError 漂移为 NPE
+        List<StatefulAction<StringBuilder, SimpleCounterModel>> parityDrift = List.of(
+                simpleAction("Init", s -> s.append("I")),
+                simpleAction("Noise", s -> { }),
+                simpleAction("Buggy", s -> s.append("B")));
+        SequenceShrinker.CandidateEvaluator<StringBuilder, SimpleCounterModel> parityDriftEval = candidate -> {
+            StringBuilder state = new StringBuilder();
+            List<RecordedStep> rec = new ArrayList<>();
+            for (int i = 0; i < candidate.size(); i++) {
+                StatefulAction<StringBuilder, SimpleCounterModel> act = candidate.get(i);
+                try {
+                    act.applyToSut(state);
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                }
+                rec.add(new RecordedStep(rec.size() + 1, act.name(), act.kind(), act.describe(), "ok", Map.of()));
+                if ("Buggy".equals(act.name())) {
+                    Throwable cause = state.indexOf("I") >= 0
+                            ? new AssertionError("real state parity mismatch")
+                            : new NullPointerException("missing init");
+                    return SequenceShrinker.ReplayResult.failed(
+                            StatefulFailureReport.FailurePhase.STATE_PARITY, "STATE_PARITY",
+                            cause.getMessage(), rec, cause, i);
+                }
+            }
+            return SequenceShrinker.ReplayResult.passed(rec);
+        };
+        SequenceShrinker.ReplayResult parityBase = parityDriftEval.evaluate(parityDrift);
+        SequenceShrinker.ShrinkResult<StringBuilder, SimpleCounterModel> parityShrunk =
+                SequenceShrinker.shrink(parityDrift, parityBase, 50, parityDriftEval);
+        Assertions.assertEquals(2, parityShrunk.getMinimalActions().size(),
+                "P2-1: STATE_PARITY 阶段不得由 AssertionError 漂移为 NullPointerException");
+        Assertions.assertInstanceOf(AssertionError.class, parityShrunk.getConfirmedFailure().getRootCause());
+
+        // 3. P2-2: sut.close() 异常不得覆盖主故障归因，且 ARCH_GUARD_ERROR 与 VirtualMachineError 必须穿透
+        StatefulActionFactory.ActionRegistry<AutoCloseable, SimpleCounterModel> failStepReg =
+                new StatefulActionFactory.ActionRegistry<>();
+        failStepReg.registerBusiness("MismatchStep", 1.0, (rng, m) -> new StatefulAction<>() {
+            @Override public String name() { return "MismatchStep"; }
+            @Override public ActionKind kind() { return ActionKind.BUSINESS; }
+            @Override public String describe() { return "MismatchStep"; }
+            @Override public ActionOutcome applyToSut(AutoCloseable sut) { return ActionOutcome.ofErrorCode(1, "err1"); }
+            @Override public void applyToModelAndVerifyOutcome(SimpleCounterModel model, ActionOutcome sutOutcome) {
+                Assertions.assertEquals(0, sutOutcome.getErrorCode(), "primary mismatch");
+            }
+        });
+        // 3a. 主失败 OUTCOME_MISMATCH + close() 抛普通 RuntimeException -> 保留主失败并挂 suppressed
+        StatefulPropertyEngine<AutoCloseable, SimpleCounterModel> closeMaskEngine = new StatefulPropertyEngine<>(
+                StatefulRunConfig.builder().tries(1).stepRange(1, 1).maxShrinkAttempts(0)
+                        .honorSystemPropertyOverrides(false).build(),
+                new StatefulPropertyEngine.TrialHarness<>() {
+                    @Override public AutoCloseable createSut(long s, StatefulRunConfig c) {
+                        return () -> { throw new IllegalStateException("close_secondary_boom"); };
+                    }
+                    @Override public SimpleCounterModel createInitialModel(AutoCloseable sut) { return new SimpleCounterModel(0); }
+                    @Override public Map<String, Object> extractSutState(AutoCloseable sut) { return Map.of("v", 0); }
+                },
+                failStepReg, List.of());
+        StatefulPropertyAssertionError closeMaskErr =
+                Assertions.assertThrows(StatefulPropertyAssertionError.class, closeMaskEngine::run);
+        Assertions.assertEquals(StatefulFailureReport.FailurePhase.OUTCOME_MISMATCH, closeMaskErr.getReport().getFailurePhase(),
+                "P2-2: close() 普通异常不得覆盖主故障 OUTCOME_MISMATCH");
+        Assertions.assertEquals("MismatchStep", closeMaskErr.getReport().getFailureKey());
+        Assertions.assertEquals(1, closeMaskErr.getReport().getRootCause().getSuppressed().length);
+
+        // 3b. 主失败 OUTCOME_MISMATCH + close() 抛 ArchitectureInvariantError -> 升级暴露 ARCH_GUARD_ERROR
+        StatefulPropertyEngine<AutoCloseable, SimpleCounterModel> closeArchEngine = new StatefulPropertyEngine<>(
+                StatefulRunConfig.builder().tries(1).stepRange(1, 1).maxShrinkAttempts(0)
+                        .honorSystemPropertyOverrides(false).build(),
+                new StatefulPropertyEngine.TrialHarness<>() {
+                    @Override public AutoCloseable createSut(long s, StatefulRunConfig c) {
+                        return () -> { throw new ArchitectureInvariantError("CLOSE_GUARD_BREACH", 42L, "close leak"); };
+                    }
+                    @Override public SimpleCounterModel createInitialModel(AutoCloseable sut) { return new SimpleCounterModel(0); }
+                    @Override public Map<String, Object> extractSutState(AutoCloseable sut) { return Map.of("v", 0); }
+                },
+                failStepReg, List.of());
+        StatefulPropertyAssertionError closeArchErr =
+                Assertions.assertThrows(StatefulPropertyAssertionError.class, closeArchEngine::run);
+        Assertions.assertEquals(StatefulFailureReport.FailurePhase.ARCH_GUARD_ERROR, closeArchErr.getReport().getFailurePhase());
+        Assertions.assertEquals("CLOSE_GUARD_BREACH", closeArchErr.getReport().getFailureKey());
+
+        // 3c. 所有步骤通过 + close() 抛普通异常 -> 归类为 TRIAL_CLEANUP（而非静默绿灯或 TRIAL_BOOTSTRAP）
+        StatefulActionFactory.ActionRegistry<AutoCloseable, SimpleCounterModel> okStepReg =
+                new StatefulActionFactory.ActionRegistry<>();
+        okStepReg.registerBusiness("OkStep", 1.0, (rng, m) -> simpleCloseableAction("OkStep", false));
+        StatefulPropertyEngine<AutoCloseable, SimpleCounterModel> closeOnlyEngine = new StatefulPropertyEngine<>(
+                StatefulRunConfig.builder().tries(1).stepRange(1, 1).maxShrinkAttempts(0)
+                        .verifyFinalColdReload(false).honorSystemPropertyOverrides(false).build(),
+                new StatefulPropertyEngine.TrialHarness<>() {
+                    @Override public AutoCloseable createSut(long s, StatefulRunConfig c) {
+                        return () -> { throw new IllegalStateException("cleanup_failed"); };
+                    }
+                    @Override public SimpleCounterModel createInitialModel(AutoCloseable sut) { return new SimpleCounterModel(0); }
+                    @Override public Map<String, Object> extractSutState(AutoCloseable sut) { return Map.of("v", 0); }
+                },
+                okStepReg, List.of());
+        StatefulPropertyAssertionError closeOnlyErr =
+                Assertions.assertThrows(StatefulPropertyAssertionError.class, closeOnlyEngine::run);
+        Assertions.assertEquals("TRIAL_CLEANUP", closeOnlyErr.getReport().getFailureKey());
+
+        // 4. P1-2: PlayerStatefulTestBase 须带 @Isolated 注解，且跨线程 PlayerStatefulContext 互斥串行不重叠
+        Assertions.assertTrue(PlayerStatefulTestBase.class.isAnnotationPresent(Isolated.class),
+                "P1-2: PlayerStatefulTestBase 必须标注 @Isolated 防止并行测试污染全局时钟/随机流");
+        CountDownLatch holderEntered = new CountDownLatch(1);
+        CountDownLatch releaseHolder = new CountDownLatch(1);
+        AtomicBoolean secondEnteredWhileFirstAlive = new AtomicBoolean(false);
+        AtomicBoolean firstAlive = new AtomicBoolean(false);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> t1 = pool.submit(() -> {
+                try (PlayerStatefulContext c1 = new PlayerStatefulContext(
+                        900_000_000_691L, 0, 111L, StatefulRunConfig.DEFAULT_BASE_CLOCK_EPOCH_MILLIS)) {
+                    firstAlive.set(true);
+                    holderEntered.countDown();
+                    try {
+                        releaseHolder.await(5, TimeUnit.SECONDS);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                    } finally {
+                        firstAlive.set(false);
+                    }
+                }
+            });
+            Assertions.assertTrue(holderEntered.await(5, TimeUnit.SECONDS));
+            Future<?> t2 = pool.submit(() -> {
+                try (PlayerStatefulContext c2 = new PlayerStatefulContext(
+                        900_000_000_692L, 0, 222L, StatefulRunConfig.DEFAULT_BASE_CLOCK_EPOCH_MILLIS)) {
+                    if (firstAlive.get()) {
+                        secondEnteredWhileFirstAlive.set(true);
+                    }
+                }
+            });
+            Thread.sleep(60L);
+            releaseHolder.countDown();
+            t1.get(10, TimeUnit.SECONDS);
+            t2.get(10, TimeUnit.SECONDS);
+            Assertions.assertFalse(secondEnteredWhileFirstAlive.get(),
+                    "P1-2: GLOBAL_STATE_LOCK 必须串行化跨线程 PlayerStatefulContext 生命周期");
+        } finally {
+            pool.shutdownNow();
+        }
+
+        // 5. P2-3 & P2-6 & P2-9: 邮箱快速路径清除外层 ExemptionReason、invokeProto 失败不改写 seq、withEvent=true 跨日与重登异常复位 islogining
+        try (PlayerStatefulContext ctx = new PlayerStatefulContext(
+                900_000_000_693L, 0, 333L, StatefulRunConfig.DEFAULT_BASE_CLOCK_EPOCH_MILLIS)) {
+            // 5a. P2-3: 在同实体 + INIT_AND_LOAD 豁免内调用 runInMailbox/callInMailbox，必须清除外层豁免
+            MailboxExecutionScope.runWithEntity(ctx.getPlayerId(), () ->
+                    MailboxExecutionScope.runWithExemption(ExemptionReason.INIT_AND_LOAD, () -> {
+                        Assertions.assertEquals(ExemptionReason.INIT_AND_LOAD, MailboxExecutionScope.currentExemption());
+                        ctx.runInMailbox(p -> Assertions.assertNull(MailboxExecutionScope.currentExemption(),
+                                "P2-3: runInMailbox 同实体快速路径必须清除外层 ExemptionReason"));
+                        ExemptionReason insideCall = ctx.callInMailbox(p -> MailboxExecutionScope.currentExemption());
+                        Assertions.assertNull(insideCall,
+                                "P2-3: callInMailbox 同实体快速路径必须清除外层 ExemptionReason");
+                    }));
+
+            // 5b. P2-6: invokeProto 抛异常时不得更新 lastProtocolCall 或 protocolInvokeSeq
+            long seqBefore = ctx.getProtocolInvokeSeq();
+            Assertions.assertThrows(IllegalStateException.class, () -> ctx.invokeProtoWithDispatcher(
+                    15000003, Map.of("shopId", 1), copy -> {
+                        throw new IllegalStateException("simulated_dispatch_boom");
+                    }));
+            Assertions.assertEquals(seqBefore, ctx.getProtocolInvokeSeq(),
+                    "P2-6: invokeProto 派发失败不得递增 protocolInvokeSeq");
+            Assertions.assertFalse(ctx.hasLastProtocolCall(),
+                    "P2-6: invokeProto 派发失败不得写入 lastProtocolCall");
+            ActionOutcome okDispatched = ctx.invokeProtoWithDispatcher(
+                    15000003, Map.of("shopId", 1), copy -> Map.of("errorCode", 0));
+            Assertions.assertEquals(0, okDispatched.getErrorCode());
+            Assertions.assertEquals(seqBefore + 1L, ctx.getProtocolInvokeSeq());
+            Assertions.assertTrue(ctx.hasLastProtocolCall());
+
+            // 5c. P2-9: advanceAcrossMidnight(true) 与 advanceAcrossDay5(true) 主动派发事件路径
+            int dayBefore = ctx.callInMailbox(p -> p.getData().getRefreshDay());
+            PlayerStatefulContext.ClockAdvanceResult midEv = ctx.advanceAcrossMidnight(true);
+            Assertions.assertTrue(midEv.isRefreshEventFired());
+            int dayAfter = ctx.callInMailbox(p -> p.getData().getRefreshDay());
+            Assertions.assertEquals(midEv.getNewNaturalDay(), dayAfter);
+            Assertions.assertNotEquals(dayBefore, dayAfter);
+
+            int fiveBefore = ctx.callInMailbox(p -> p.getData().getRefreshFiveDay());
+            PlayerStatefulContext.ClockAdvanceResult day5Ev = ctx.advanceAcrossDay5(true);
+            Assertions.assertTrue(day5Ev.isRefreshEventFired());
+            int fiveAfter = ctx.callInMailbox(p -> p.getData().getRefreshFiveDay());
+            Assertions.assertNotEquals(fiveBefore, fiveAfter);
+
+            // 5d. P2-9: simulateDisconnectAndRelogin 抛异常时 finally 必须复位 islogining=false
+            ctx.registerExtraModule("relogin_fail_extra", new ThrowingLifecycleExtraModule());
+            Assertions.assertThrows(RuntimeException.class, ctx::simulateDisconnectAndRelogin);
+            Assertions.assertFalse(ctx.getPlayer().isIslogining(),
+                    "P2-9: simulateDisconnectAndRelogin 异常后 islogining 必须复位 false");
+        }
+
+        // 6. P2-5: 既有 Rnd SEQUENCE 模式下构造 PlayerStatefulContext 必须显式 fail-fast 且不破坏原 SEQUENCE
+        try {
+            Rnd.setControlledRandomSequence(List.of(42, 99), null, 7L);
+            IllegalStateException seqEx = Assertions.assertThrows(IllegalStateException.class,
+                    () -> new PlayerStatefulContext(900_000_000_694L, 0, 444L, StatefulRunConfig.DEFAULT_BASE_CLOCK_EPOCH_MILLIS));
+            Assertions.assertTrue(seqEx.getMessage().contains("UNSUPPORTED_PRIOR_RND_MODE"));
+            Assertions.assertEquals("SEQUENCE", Rnd.getControlledRandomStatus().get("mode"),
+                    "P2-5: fail-fast 拒绝后不得篡改调用方原有 Rnd SEQUENCE 模式");
+            Assertions.assertEquals(2, Rnd.getControlledRandomStatus().get("remainingInts"));
+        } finally {
+            Rnd.resetControlledRandom();
+        }
+
+        // 7. P3-1: 单种子重放模式下允许 tries=0（tries 被单种子模式强制覆写为 1）
+        try {
+            System.setProperty(StatefulRunConfig.PROP_SEED, "123456789");
+            System.setProperty(StatefulRunConfig.PROP_TRIES, "0");
+            StatefulRunConfig singleSeedCfg = StatefulRunConfig.builder().build();
+            Assertions.assertEquals(1, singleSeedCfg.getTries());
+            Assertions.assertEquals(123456789L, singleSeedCfg.getExplicitTrialSeed());
+        } finally {
+            System.clearProperty(StatefulRunConfig.PROP_SEED);
+            System.clearProperty(StatefulRunConfig.PROP_TRIES);
+        }
+
+        // 8. P3-6: 示例与缺陷模块大数 count 不得 int 相加回绕突破限购上限
+        try (PlayerStatefulContext overflowCtx = new PlayerStatefulContext(
+                900_000_000_695L, 0, 555L, StatefulRunConfig.DEFAULT_BASE_CLOCK_EPOCH_MILLIS)) {
+            SampleStatefulGiftModule mod = overflowCtx.registerExtraModule("overflow_gift", new SampleStatefulGiftModule());
+            overflowCtx.runInMailbox(p -> {
+                mod.configure(overflowCtx.currentVirtualTimeMillis() + DateUtil.DAY_MILLIS);
+                PlayerHelper.addResources(p, Asset.diamond.ID, 10_000, OpType.GM);
+                Assertions.assertEquals(0, mod.buyGift(p, 1, 100, 500, 3));
+                Assertions.assertEquals(ErrorMsgEnum.times_limit.getId(),
+                        mod.buyGift(p, Integer.MAX_VALUE, 100, 500, 3),
+                        "P3-6: dailyBoughtCount + Integer.MAX_VALUE 不得 int 回绕为负而绕过限购");
+            });
+        }
+
+        // 9. P2-9: replayCandidate 全 SKIPPED（0 有效步）时必须跳过 performFinalColdReload
+        AtomicInteger replayFinalReloadCount = new AtomicInteger();
+        AtomicBoolean failOnFirstRun = new AtomicBoolean(true);
+        StatefulActionFactory.ActionRegistry<AutoCloseable, SimpleCounterModel> skipReplayReg =
+                new StatefulActionFactory.ActionRegistry<>();
+        skipReplayReg.registerBusiness("MaybeSkip", 1.0, (rng, m) -> new StatefulAction<>() {
+            @Override public String name() { return "MaybeSkip"; }
+            @Override public ActionKind kind() { return ActionKind.BUSINESS; }
+            @Override public String describe() { return "MaybeSkip"; }
+            @Override public ActionOutcome applyToSut(AutoCloseable sut) {
+                return failOnFirstRun.get() ? ActionOutcome.ok("first") : ActionOutcome.skipped("replay_skipped");
+            }
+            @Override public void applyToModelAndVerifyOutcome(SimpleCounterModel model, ActionOutcome sutOutcome) { }
+        });
+        StatefulPropertyEngine<AutoCloseable, SimpleCounterModel> skipReplayEngine = new StatefulPropertyEngine<>(
+                StatefulRunConfig.builder().tries(1).stepRange(1, 1).maxShrinkAttempts(5)
+                        .verifyFinalColdReload(true).honorSystemPropertyOverrides(false).build(),
+                new StatefulPropertyEngine.TrialHarness<>() {
+                    @Override public AutoCloseable createSut(long s, StatefulRunConfig c) { return () -> { }; }
+                    @Override public SimpleCounterModel createInitialModel(AutoCloseable sut) { return new SimpleCounterModel(0); }
+                    @Override public Map<String, Object> extractSutState(AutoCloseable sut) { return Map.of("v", 0); }
+                    @Override public void performFinalColdReload(AutoCloseable sut, SimpleCounterModel model) {
+                        if (failOnFirstRun.compareAndSet(true, false)) {
+                            throw new IllegalStateException("initial_final_reload_boom");
+                        }
+                        replayFinalReloadCount.incrementAndGet();
+                    }
+                },
+                skipReplayReg, List.of());
+        Assertions.assertThrows(StatefulPropertyAssertionError.class, skipReplayEngine::run);
+        Assertions.assertEquals(0, replayFinalReloadCount.get(),
+                "P2-9: replayCandidate 有效步数为 0 时必须跳过收尾 performFinalColdReload");
+    }
+
     private static final class SimpleCounterModel implements ShadowModel {
         final int v;
         SimpleCounterModel(int v) { this.v = v; }
@@ -925,7 +1275,7 @@ public class StatefulPropertyPlatformTest {
                 return ErrorMsgEnum.not_open.getId();
             }
             lazyResetDay5();
-            if (dailyBoughtCount + count > GIFT_MAX_DAILY_QUOTA) {
+            if ((long) dailyBoughtCount + count > GIFT_MAX_DAILY_QUOTA) {
                 return ErrorMsgEnum.times_limit.getId();
             }
             long cost = (long) GIFT_UNIT_DIAMOND_COST * count;
