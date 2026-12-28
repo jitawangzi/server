@@ -1,7 +1,6 @@
 package cn.game.games.core.guard.stateful;
 
 import java.util.Collections;
-import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
@@ -27,7 +26,7 @@ public final class RecordedStep {
         this.actionDescription = actionDescription != null ? actionDescription : "";
         this.outcomeSummary = outcomeSummary != null ? outcomeSummary : "";
         this.modelSnapshotAfter = modelSnapshotAfter != null
-                ? Collections.unmodifiableMap(new LinkedHashMap<>(modelSnapshotAfter))
+                ? PlayerStatefulContext.deepCopyUnmodifiableMap(modelSnapshotAfter)
                 : Collections.emptyMap();
     }
 

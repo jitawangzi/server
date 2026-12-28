@@ -3,6 +3,7 @@ package cn.game.games.core.guard.stateful;
 import java.lang.reflect.Array;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.EnumMap;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
@@ -168,7 +169,9 @@ public final class StatefulPropertyEngine<S extends AutoCloseable, M extends Sha
                         confirmed.getRecordedSteps(),
                         confirmed.getRootCause(),
                         config.getBaseClockEpochMillis(),
-                        ZoneId.systemDefault().getId());
+                        ZoneId.systemDefault().getId(),
+                        config.getMaxSteps(),
+                        config.getMaxShrinkAttempts());
                 log.error(report.formatReport());
                 throw new StatefulPropertyAssertionError(report);
             }
@@ -435,7 +438,9 @@ public final class StatefulPropertyEngine<S extends AutoCloseable, M extends Sha
         try {
             outcome = action.applyToSut(sut);
             if (outcome == null) {
-                outcome = ActionOutcome.ok("ok");
+                throw new IllegalStateException(
+                        "NULL_ACTION_OUTCOME: StatefulAction.applyToSut 不得返回 null（禁止静默伪造成功结果），action="
+                                + action.name());
             }
         } catch (VirtualMachineError vme) {
             throw vme;
@@ -599,15 +604,18 @@ public final class StatefulPropertyEngine<S extends AutoCloseable, M extends Sha
             return;
         }
         Set<String> diffKeys = new TreeSet<>();
-        IdentityHashMap<Object, IdentityHashMap<Object, Boolean>> activePairs = new IdentityHashMap<>();
+        IdentityHashMap<Object, IdentityHashMap<Object, Integer>> activeDepths = new IdentityHashMap<>();
+        IdentityHashMap<Object, IdentityHashMap<Object, Boolean>> knownEqual = new IdentityHashMap<>();
         for (Map.Entry<String, Object> e : expected.entrySet()) {
             String k = e.getKey();
-            if (!actual.containsKey(k) || !deepValuesEqual(e.getValue(), actual.get(k), activePairs)) {
+            int[] rootMinBackEdge = new int[] { Integer.MAX_VALUE };
+            if (!safeContainsKey(actual, k)
+                    || !deepValuesEqual(e.getValue(), safeGet(actual, k), 0, activeDepths, knownEqual, rootMinBackEdge)) {
                 diffKeys.add(escapeDiffKey(k));
             }
         }
         for (String k : actual.keySet()) {
-            if (!expected.containsKey(k)) {
+            if (!safeContainsKey(expected, k)) {
                 diffKeys.add(escapeDiffKey(k));
             }
         }
@@ -620,15 +628,36 @@ public final class StatefulPropertyEngine<S extends AutoCloseable, M extends Sha
                 + "> but was: <" + formatValue(actual, new IdentityHashMap<>()) + ">");
     }
 
+    private static boolean safeContainsKey(Map<?, ?> map, Object key) {
+        try {
+            return map.containsKey(key);
+        } catch (NullPointerException | ClassCastException ignored) {
+            return false;
+        }
+    }
+
+    private static Object safeGet(Map<?, ?> map, Object key) {
+        try {
+            return map.get(key);
+        } catch (NullPointerException | ClassCastException ignored) {
+            return null;
+        }
+    }
+
     private static String escapeDiffKey(String key) {
         if (key == null) {
             return "<null>";
         }
-        return key.replace("\\", "\\\\").replace(",", "\\,");
+        return key.replace("\\", "\\\\").replace(",", "\\,").replace("<", "\\<");
     }
 
-    private static boolean deepValuesEqual(Object a, Object b,
-                                           IdentityHashMap<Object, IdentityHashMap<Object, Boolean>> activePairs) {
+    private static boolean deepValuesEqual(
+            Object a,
+            Object b,
+            int depth,
+            IdentityHashMap<Object, IdentityHashMap<Object, Integer>> activeDepths,
+            IdentityHashMap<Object, IdentityHashMap<Object, Boolean>> knownEqual,
+            int[] minBackEdgeDepth) {
         if (a == b) {
             return true;
         }
@@ -644,16 +673,27 @@ public final class StatefulPropertyEngine<S extends AutoCloseable, M extends Sha
             return Objects.equals(a, b);
         }
 
-        IdentityHashMap<Object, Boolean> paired = activePairs.get(a);
-        if (paired != null && paired.containsKey(b)) {
-            // 正在比对中的共归纳环回边，避免无限递归 StackOverflowError
+        IdentityHashMap<Object, Boolean> memo = knownEqual.get(a);
+        if (memo != null && Boolean.TRUE.equals(memo.get(b))) {
             return true;
         }
-        if (paired == null) {
-            paired = new IdentityHashMap<>();
-            activePairs.put(a, paired);
+
+        IdentityHashMap<Object, Integer> active = activeDepths.get(a);
+        Integer existingDepth = active != null ? active.get(b) : null;
+        if (existingDepth != null) {
+            // 正在比对中的共归纳环回边，记录依赖的祖先深度，避免缓存尚未闭合的假设
+            if (existingDepth < minBackEdgeDepth[0]) {
+                minBackEdgeDepth[0] = existingDepth;
+            }
+            return true;
         }
-        paired.put(b, Boolean.TRUE);
+        if (active == null) {
+            active = new IdentityHashMap<>();
+            activeDepths.put(a, active);
+        }
+        active.put(b, depth);
+        int[] childMinBackEdge = new int[] { Integer.MAX_VALUE };
+        boolean equal = false;
         try {
             if (a.getClass().isArray() && b.getClass().isArray()) {
                 if (a.getClass().getComponentType() != b.getClass().getComponentType()) {
@@ -664,10 +704,12 @@ public final class StatefulPropertyEngine<S extends AutoCloseable, M extends Sha
                     return false;
                 }
                 for (int i = 0; i < len; i++) {
-                    if (!deepValuesEqual(Array.get(a, i), Array.get(b, i), activePairs)) {
+                    if (!deepValuesEqual(Array.get(a, i), Array.get(b, i),
+                            depth + 1, activeDepths, knownEqual, childMinBackEdge)) {
                         return false;
                     }
                 }
+                equal = true;
                 return true;
             }
             if (a instanceof Map<?, ?> ma && b instanceof Map<?, ?> mb) {
@@ -675,10 +717,14 @@ public final class StatefulPropertyEngine<S extends AutoCloseable, M extends Sha
                     return false;
                 }
                 for (Map.Entry<?, ?> e : ma.entrySet()) {
-                    if (!mb.containsKey(e.getKey()) || !deepValuesEqual(e.getValue(), mb.get(e.getKey()), activePairs)) {
+                    Object k = e.getKey();
+                    if (!safeContainsKey(mb, k)
+                            || !deepValuesEqual(e.getValue(), safeGet(mb, k),
+                                    depth + 1, activeDepths, knownEqual, childMinBackEdge)) {
                         return false;
                     }
                 }
+                equal = true;
                 return true;
             }
             if (a instanceof List<?> la && b instanceof List<?> lb) {
@@ -686,17 +732,26 @@ public final class StatefulPropertyEngine<S extends AutoCloseable, M extends Sha
                     return false;
                 }
                 for (int i = 0; i < la.size(); i++) {
-                    if (!deepValuesEqual(la.get(i), lb.get(i), activePairs)) {
+                    if (!deepValuesEqual(la.get(i), lb.get(i),
+                            depth + 1, activeDepths, knownEqual, childMinBackEdge)) {
                         return false;
                     }
                 }
+                equal = true;
                 return true;
             }
             return false;
         } finally {
-            paired.remove(b);
-            if (paired.isEmpty()) {
-                activePairs.remove(a);
+            active.remove(b);
+            if (active.isEmpty()) {
+                activeDepths.remove(a);
+            }
+            if (equal) {
+                if (childMinBackEdge[0] >= depth) {
+                    knownEqual.computeIfAbsent(a, k -> new IdentityHashMap<>()).put(b, Boolean.TRUE);
+                } else if (childMinBackEdge[0] < minBackEdgeDepth[0]) {
+                    minBackEdgeDepth[0] = childMinBackEdge[0];
+                }
             }
         }
     }
@@ -705,7 +760,7 @@ public final class StatefulPropertyEngine<S extends AutoCloseable, M extends Sha
         if (v == null) {
             return "null";
         }
-        boolean isContainer = v.getClass().isArray() || v instanceof Map<?, ?> || v instanceof List<?>;
+        boolean isContainer = v.getClass().isArray() || v instanceof Map<?, ?> || v instanceof Collection<?>;
         if (!isContainer) {
             return String.valueOf(v);
         }
@@ -733,17 +788,21 @@ public final class StatefulPropertyEngine<S extends AutoCloseable, M extends Sha
                         sb.append(", ");
                     }
                     first = false;
-                    sb.append(e.getKey()).append('=').append(formatValue(e.getValue(), visiting));
+                    sb.append(formatValue(e.getKey(), visiting))
+                            .append('=')
+                            .append(formatValue(e.getValue(), visiting));
                 }
                 return sb.append('}').toString();
             }
-            if (v instanceof List<?> l) {
+            if (v instanceof Collection<?> col) {
                 StringBuilder sb = new StringBuilder("[");
-                for (int i = 0; i < l.size(); i++) {
-                    if (i > 0) {
+                boolean first = true;
+                for (Object elem : col) {
+                    if (!first) {
                         sb.append(", ");
                     }
-                    sb.append(formatValue(l.get(i), visiting));
+                    first = false;
+                    sb.append(formatValue(elem, visiting));
                 }
                 return sb.append(']').toString();
             }

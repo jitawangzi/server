@@ -1250,9 +1250,9 @@ public class StatefulPropertyPlatformTest {
             }
             return SequenceShrinker.ReplayResult.passed(rec);
         };
-        SequenceShrinker.ReplayResult dedupInit = SequenceShrinker.ReplayResult.failed(
-                StatefulFailureReport.FailurePhase.OUTCOME_MISMATCH, "AB_BUG", "ab", List.of(),
-                new AssertionError("ab"), 2);
+        SequenceShrinker.ReplayResult dedupInit = dedupEval.evaluate(dedupSeq);
+        seenCandidates.clear();
+        duplicateEvals.set(0);
         SequenceShrinker.ShrinkResult<StringBuilder, SimpleCounterModel> dedupRes =
                 SequenceShrinker.shrink(dedupSeq, dedupInit, 50, dedupEval);
         Assertions.assertEquals(List.of("A", "B"),
@@ -1600,6 +1600,259 @@ public class StatefulPropertyPlatformTest {
                 Assertions.assertThrows(StatefulPropertyAssertionError.class, skipCountEngine::run);
         Assertions.assertEquals(skipCountErr.getReport().getMinimalSteps().size(), skipCountErr.getReport().getShrunkStepCount(),
                 "Round5 P2-9.6: 含 SKIPPED 步时 shrunkStepCount 必须与 minimalSteps.size() 严格一致");
+
+        // 19. Round6 S3-02: deepValuesEqual 在深度 24 二元菱形共享节点 DAG 上须经记忆化在线性时间内完成（严禁 O(2^d) 爆炸）
+        List<Object> dagA = List.of("leaf");
+        List<Object> dagB = List.of("leaf");
+        for (int d = 0; d < 24; d++) {
+            dagA = List.of(dagA, dagA);
+            dagB = List.of(dagB, dagB);
+        }
+        final Object finalDagA = dagA;
+        final Object finalDagB = dagB;
+        StatefulPropertyEngine<AutoCloseable, ShadowModel> dagEngine = new StatefulPropertyEngine<>(
+                StatefulRunConfig.builder().tries(1).stepRange(1, 1).verifyFinalColdReload(false)
+                        .honorSystemPropertyOverrides(false).build(),
+                new StatefulPropertyEngine.TrialHarness<>() {
+                    @Override public AutoCloseable createSut(long s, StatefulRunConfig c) { return () -> { }; }
+                    @Override public ShadowModel createInitialModel(AutoCloseable sut) {
+                        return () -> Map.of("dag", finalDagA);
+                    }
+                    @Override public Map<String, Object> extractSutState(AutoCloseable sut) {
+                        return Map.of("dag", finalDagB);
+                    }
+                },
+                arrReg, List.of());
+        long dagStartMs = System.nanoTime() / 1_000_000L;
+        Assertions.assertEquals(1, dagEngine.run().getTrialsExecuted());
+        long dagElapsedMs = (System.nanoTime() / 1_000_000L) - dagStartMs;
+        Assertions.assertTrue(dagElapsedMs < 1500L,
+                "Round6 S3-02: 深度 24 菱形 DAG 状态比对必须记忆化线性完成，实际耗时=" + dagElapsedMs + "ms");
+
+        // 20. Round6 S3-03 & S3-05 & S3-13: Set 内 2-环与 Map 2-环键格式化不抛 StackOverflowError；null-hostile Map 不抛 NPE；null 与 "<null>" 差异键不碰撞
+        Map<Object, Object> cycA1 = new java.util.IdentityHashMap<>();
+        Map<Object, Object> cycA2 = new java.util.IdentityHashMap<>();
+        cycA1.put("next", cycA2);
+        cycA2.put("next", cycA1);
+        Map<Object, Object> cycKeyMap = new java.util.IdentityHashMap<>();
+        cycKeyMap.put(cycA1, 1);
+        java.util.Set<Object> cycSet = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        cycSet.add(cycA1);
+        StatefulPropertyEngine<AutoCloseable, ShadowModel> cycleFormatEngine = new StatefulPropertyEngine<>(
+                StatefulRunConfig.builder().tries(1).stepRange(1, 1).maxShrinkAttempts(0)
+                        .verifyFinalColdReload(false).honorSystemPropertyOverrides(false).build(),
+                new StatefulPropertyEngine.TrialHarness<>() {
+                    @Override public AutoCloseable createSut(long s, StatefulRunConfig c) { return () -> { }; }
+                    @Override public ShadowModel createInitialModel(AutoCloseable sut) {
+                        return () -> Map.of("set2Cycle", cycSet, "key2Cycle", cycKeyMap, "diff", 1);
+                    }
+                    @Override public Map<String, Object> extractSutState(AutoCloseable sut) {
+                        return Map.of("set2Cycle", cycSet, "key2Cycle", cycKeyMap, "diff", 2);
+                    }
+                },
+                arrReg, List.of());
+        StatefulPropertyAssertionError cycFormatErr =
+                Assertions.assertThrows(StatefulPropertyAssertionError.class, cycleFormatEngine::run);
+        Assertions.assertEquals("STATE_PARITY:diff", cycFormatErr.getReport().getFailureKey());
+        Assertions.assertTrue(cycFormatErr.getReport().getFailureMessage().contains("<cycle>"),
+                "Round6 S3-03: Set/Map键 2-环格式化必须安全输出 <cycle> 且不抛 StackOverflowError");
+
+        Map<String, Object> hashWithNullKey = new java.util.HashMap<>();
+        hashWithNullKey.put(null, 1);
+        hashWithNullKey.put("a", 1);
+        StatefulPropertyEngine<AutoCloseable, ShadowModel> nullHostileEngine = new StatefulPropertyEngine<>(
+                StatefulRunConfig.builder().tries(1).stepRange(1, 1).maxShrinkAttempts(0)
+                        .verifyFinalColdReload(false).honorSystemPropertyOverrides(false).build(),
+                new StatefulPropertyEngine.TrialHarness<>() {
+                    @Override public AutoCloseable createSut(long s, StatefulRunConfig c) { return () -> { }; }
+                    @Override public ShadowModel createInitialModel(AutoCloseable sut) { return () -> hashWithNullKey; }
+                    @Override public Map<String, Object> extractSutState(AutoCloseable sut) { return Map.of("a", 1); }
+                },
+                arrReg, List.of());
+        StatefulPropertyAssertionError nullKeyErr =
+                Assertions.assertThrows(StatefulPropertyAssertionError.class, nullHostileEngine::run);
+        Assertions.assertEquals("STATE_PARITY:<null>", nullKeyErr.getReport().getFailureKey(),
+                "Round6 S3-05: 对比含 null 键 HashMap 与 null-hostile Map.of 时必须精确输出 STATE_PARITY:<null>");
+
+        StatefulPropertyEngine<AutoCloseable, ShadowModel> literalNullKeyEngine = new StatefulPropertyEngine<>(
+                StatefulRunConfig.builder().tries(1).stepRange(1, 1).maxShrinkAttempts(0)
+                        .verifyFinalColdReload(false).honorSystemPropertyOverrides(false).build(),
+                new StatefulPropertyEngine.TrialHarness<>() {
+                    @Override public AutoCloseable createSut(long s, StatefulRunConfig c) { return () -> { }; }
+                    @Override public ShadowModel createInitialModel(AutoCloseable sut) { return () -> Map.of("<null>", 1); }
+                    @Override public Map<String, Object> extractSutState(AutoCloseable sut) { return Map.of("<null>", 2); }
+                },
+                arrReg, List.of());
+        StatefulPropertyAssertionError literalNullKeyErr =
+                Assertions.assertThrows(StatefulPropertyAssertionError.class, literalNullKeyEngine::run);
+        Assertions.assertNotEquals(nullKeyErr.getReport().getFailureKey(), literalNullKeyErr.getReport().getFailureKey(),
+                "Round6 S3-13: null 键与字面量 \"<null>\" 键的 diff key 不得碰撞");
+
+        // 21. Round6 S3-04: ActionOutcome.extractErrorCode 拒绝 NaN / 小数 / 溢出 Long 静默截断为 0
+        Assertions.assertEquals(-1, ActionOutcome.extractErrorCode(Map.of("errorCode", Double.NaN)));
+        Assertions.assertEquals(-1, ActionOutcome.extractErrorCode(Map.of("errorCode", Double.POSITIVE_INFINITY)));
+        Assertions.assertEquals(-1, ActionOutcome.extractErrorCode(Map.of("errorCode", 0.5)));
+        Assertions.assertEquals(-1, ActionOutcome.extractErrorCode(Map.of("errorCode", 4294967296L)));
+        Assertions.assertEquals(-1, ActionOutcome.extractErrorCode(Map.of("errorCode", new java.math.BigDecimal("0.5"))));
+        Assertions.assertEquals(0, ActionOutcome.extractErrorCode(Map.of("errorCode", 0L)));
+        Assertions.assertEquals(42, ActionOutcome.extractErrorCode(Map.of("errorCode", 42.0)));
+
+        // 22. Round6 S3-06: StatefulAction.applyToSut 返回 null 必须 fail-fast，禁止静默伪造 ok
+        StatefulActionFactory.ActionRegistry<AutoCloseable, SimpleCounterModel> nullOutcomeReg =
+                new StatefulActionFactory.ActionRegistry<>();
+        nullOutcomeReg.registerBusiness("NullOutcomeAct", 1.0, (rng, m) -> new StatefulAction<>() {
+            @Override public String name() { return "NullOutcomeAct"; }
+            @Override public ActionKind kind() { return ActionKind.BUSINESS; }
+            @Override public String describe() { return "NullOutcomeAct"; }
+            @Override public ActionOutcome applyToSut(AutoCloseable sut) { return null; }
+            @Override public void applyToModelAndVerifyOutcome(SimpleCounterModel model, ActionOutcome sutOutcome) { }
+        });
+        StatefulPropertyEngine<AutoCloseable, SimpleCounterModel> nullOutcomeEngine = new StatefulPropertyEngine<>(
+                StatefulRunConfig.builder().tries(1).stepRange(1, 1).maxShrinkAttempts(0)
+                        .verifyFinalColdReload(false).honorSystemPropertyOverrides(false).build(),
+                new StatefulPropertyEngine.TrialHarness<>() {
+                    @Override public AutoCloseable createSut(long s, StatefulRunConfig c) { return () -> { }; }
+                    @Override public SimpleCounterModel createInitialModel(AutoCloseable sut) { return new SimpleCounterModel(0); }
+                    @Override public Map<String, Object> extractSutState(AutoCloseable sut) { return Map.of("v", 0); }
+                },
+                nullOutcomeReg, List.of());
+        StatefulPropertyAssertionError nullOutcomeErr =
+                Assertions.assertThrows(StatefulPropertyAssertionError.class, nullOutcomeEngine::run);
+        Assertions.assertEquals(StatefulFailureReport.FailurePhase.SUT_EXECUTION, nullOutcomeErr.getReport().getFailurePhase());
+        Assertions.assertTrue(nullOutcomeErr.getReport().getFailureMessage().contains("NULL_ACTION_OUTCOME"),
+                "Round6 S3-06: applyToSut 返回 null 必须以 NULL_ACTION_OUTCOME fail-fast");
+
+        // 23. Round6 S3-07: SUT_EXECUTION 同动作同异常类但不同抛出栈帧（Bug A vs Bug B）不得在坍缩期漂移
+        StatefulAction<StringBuilder, SimpleCounterModel> bugBAction = new ParamShrinkAction(1) {
+            @Override public String name() { return "DualBugBuy"; }
+            @Override public ActionOutcome applyToSut(StringBuilder sut) {
+                throw new IllegalStateException("BUG_B: invalid count");
+            }
+        };
+        StatefulAction<StringBuilder, SimpleCounterModel> bugAAction = new ParamShrinkAction(10) {
+            @Override public String name() { return "DualBugBuy"; }
+            @Override public ActionOutcome applyToSut(StringBuilder sut) {
+                throw new IllegalStateException("BUG_A: overflow");
+            }
+            @Override public List<StatefulAction<StringBuilder, SimpleCounterModel>> shrinkCandidates() {
+                return List.of(bugBAction);
+            }
+        };
+        SequenceShrinker.CandidateEvaluator<StringBuilder, SimpleCounterModel> sameClassSiteEval = cand -> {
+            StringBuilder st = new StringBuilder();
+            List<RecordedStep> rec = new ArrayList<>();
+            for (int i = 0; i < cand.size(); i++) {
+                StatefulAction<StringBuilder, SimpleCounterModel> a = cand.get(i);
+                try {
+                    a.applyToSut(st);
+                    rec.add(new RecordedStep(rec.size() + 1, a.name(), a.kind(), a.describe(), "ok", Map.of()));
+                } catch (Throwable t) {
+                    rec.add(new RecordedStep(rec.size() + 1, a.name(), a.kind(), a.describe(), "err", Map.of()));
+                    return SequenceShrinker.ReplayResult.failed(
+                            StatefulFailureReport.FailurePhase.SUT_EXECUTION, a.name(), t.getMessage(), rec, t, i);
+                }
+            }
+            return SequenceShrinker.ReplayResult.passed(rec);
+        };
+        List<StatefulAction<StringBuilder, SimpleCounterModel>> bugASeq = List.of(bugAAction);
+        SequenceShrinker.ReplayResult bugAInit = sameClassSiteEval.evaluate(bugASeq);
+        SequenceShrinker.ShrinkResult<StringBuilder, SimpleCounterModel> bugAShrunk =
+                SequenceShrinker.shrink(bugASeq, bugAInit, 20, sameClassSiteEval);
+        Assertions.assertEquals("Param(10)", bugAShrunk.getMinimalActions().get(0).describe(),
+                "Round6 S3-07: Stage 4 不得从 Bug A 的 IllegalStateException 漂移到不同抛出点的 Bug B");
+        Assertions.assertTrue(bugAShrunk.getConfirmedFailure().getFailureMessage().contains("BUG_A"));
+
+        // 24. Round6 S3-08 & S3-15: 同线程不同 playerId 嵌套构造必须 fail-fast；嵌套子类 strict helper 栈帧必须命中
+        try (PlayerStatefulContext outerCtx = new PlayerStatefulContext(
+                900_000_000_699L, 0, 991L, StatefulRunConfig.DEFAULT_BASE_CLOCK_EPOCH_MILLIS)) {
+            IllegalStateException nestedDiffIdEx = Assertions.assertThrows(IllegalStateException.class,
+                    () -> new PlayerStatefulContext(900_000_000_700L, 0, 992L, StatefulRunConfig.DEFAULT_BASE_CLOCK_EPOCH_MILLIS));
+            Assertions.assertTrue(nestedDiffIdEx.getMessage().contains("NESTED_CONTEXT_FORBIDDEN"),
+                    "Round6 S3-08: 同线程不同 playerId 嵌套构造也必须 fail-fast 保护全局 DateUtil/Rnd");
+
+            outerCtx.registerStrictHelperClass(StrictHelperBase.class);
+            Assertions.assertTrue(outerCtx.isThrownFromStrictModule(StrictHelperContainer.NestedStrictSubHelper.makeSubThrowable()),
+                    "Round6 S3-15: 静态嵌套子类异常帧必须按完整类名匹配 strictHelperClasses 基类继承关系");
+        }
+
+        // 25. Round6 S3-10 & S3-12 & S3-14 & S3-16: 快照深拷贝、亚正规 evilActionWeightScale 拒绝与报告换行转义/非默认 Replay 参数
+        List<String> mutableSnapList = new ArrayList<>(List.of("v1"));
+        java.util.concurrent.atomic.AtomicInteger mutableAtomic = new java.util.concurrent.atomic.AtomicInteger(7);
+        java.util.BitSet mutableBits = new java.util.BitSet();
+        mutableBits.set(2);
+        Map<String, Object> rawSnap = new LinkedHashMap<>();
+        rawSnap.put("list", mutableSnapList);
+        rawSnap.put("atomic", mutableAtomic);
+        rawSnap.put("bits", mutableBits);
+        RecordedStep deepStep = new RecordedStep(1, "Deep", ActionKind.BUSINESS, "Deep", "ok", rawSnap);
+        ActionOutcome deepOutcome = ActionOutcome.fromProtocolResponse(new LinkedHashMap<>(Map.of("errorCode", 0, "list", mutableSnapList)));
+        mutableSnapList.add("mutated");
+        mutableAtomic.set(99);
+        mutableBits.clear(2);
+        Assertions.assertEquals(List.of("v1"), deepStep.getModelSnapshotAfter().get("list"),
+                "Round6 S3-10: RecordedStep 必须深拷贝嵌套容器，隔离后续变更");
+        Assertions.assertEquals(7, ((java.util.concurrent.atomic.AtomicInteger) deepStep.getModelSnapshotAfter().get("atomic")).get(),
+                "Round6 S3-14: deepCopyValue 必须深拷贝 AtomicInteger");
+        Assertions.assertTrue(((java.util.BitSet) deepStep.getModelSnapshotAfter().get("bits")).get(2),
+                "Round6 S3-14: deepCopyValue 必须深拷贝 BitSet");
+        Assertions.assertEquals(List.of("v1"), deepOutcome.getResponse().get("list"),
+                "Round6 S3-10: ActionOutcome.response 必须深拷贝嵌套容器");
+
+        Assertions.assertThrows(IllegalArgumentException.class,
+                () -> StatefulRunConfig.builder().evilActionWeightScale(Double.MIN_VALUE).build(),
+                "Round6 S3-12: 正亚正规 evilActionWeightScale 下溢为 0 时必须 fail-fast");
+
+        StatefulFailureReport headerSanitizeReport = new StatefulFailureReport(
+                1L, 2L, 0, 5, 2, 3,
+                StatefulFailureReport.FailurePhase.STATE_PARITY, "KEY\nINJECT\rLINE", "msg",
+                List.of(), null, StatefulRunConfig.DEFAULT_BASE_CLOCK_EPOCH_MILLIS, "UTC\nX", 50, 120);
+        String formatted = headerSanitizeReport.formatReport();
+        String firstLine = formatted.split("\n")[0];
+        Assertions.assertTrue(firstLine.contains("key=KEY\\nINJECT\\rLINE") && firstLine.contains("zone=UTC\\nX"),
+                "Round6 S3-16: formatReport 首行必须转义 \\r/\\n 防止破坏单行日志解析");
+        Assertions.assertTrue(formatted.contains("-Dstateful.pbt.maxSteps=50")
+                        && formatted.contains("-Dstateful.pbt.maxShrinkAttempts=120"),
+                "Round6 S3-16: Replay 行必须附带非默认 maxSteps 与 maxShrinkAttempts");
+
+        // 26. Round6 架构优化: Stage 4 对未覆写 equals/hashCode 的自定义动作仍按值签名零重复评估
+        AtomicInteger nonEqualsDupes = new AtomicInteger();
+        java.util.Set<List<String>> nonEqualsSeen = new java.util.HashSet<>();
+        StatefulAction<StringBuilder, SimpleCounterModel> nonEqRoot = new ParamShrinkAction(10) {
+            @Override public List<StatefulAction<StringBuilder, SimpleCounterModel>> shrinkCandidates() {
+                // 每次返回全新实例且未覆写 equals/hashCode，含重复参数 3、3、1
+                return List.of(new ParamShrinkAction(3), new ParamShrinkAction(3), new ParamShrinkAction(1));
+            }
+        };
+        SequenceShrinker.CandidateEvaluator<StringBuilder, SimpleCounterModel> nonEqEval = cand -> {
+            List<String> descs = cand.stream().map(StatefulAction::describe).toList();
+            if (!nonEqualsSeen.add(descs)) {
+                nonEqualsDupes.incrementAndGet();
+            }
+            return SequenceShrinker.ReplayResult.failed(
+                    StatefulFailureReport.FailurePhase.OUTCOME_MISMATCH, "NonEq", "f",
+                    List.of(new RecordedStep(1, "Param", ActionKind.BUSINESS, descs.get(0), "ok", Map.of())),
+                    new AssertionError("f"), 0);
+        };
+        List<StatefulAction<StringBuilder, SimpleCounterModel>> nonEqList = List.of(nonEqRoot);
+        SequenceShrinker.ReplayResult nonEqInit = nonEqEval.evaluate(nonEqList);
+        nonEqualsSeen.clear();
+        nonEqualsDupes.set(0);
+        SequenceShrinker.ShrinkResult<StringBuilder, SimpleCounterModel> nonEqRes =
+                SequenceShrinker.shrink(nonEqList, nonEqInit, 20, nonEqEval);
+        Assertions.assertEquals("Param(1)", nonEqRes.getMinimalActions().get(0).describe());
+        Assertions.assertEquals(0, nonEqualsDupes.get(),
+                "Round6 Arch: 未覆写 equals 的自定义动作在 Stage 4 仍须通过值签名去重实现零重复评估");
+    }
+
+    private static class StrictHelperBase {
+    }
+
+    private static final class StrictHelperContainer {
+        static final class NestedStrictSubHelper extends StrictHelperBase {
+            static RuntimeException makeSubThrowable() {
+                return new IllegalStateException("nested_sub_helper_boom");
+            }
+        }
     }
 
     private static final class StrictHelperProbe {
@@ -2092,7 +2345,7 @@ public class StatefulPropertyPlatformTest {
 
         int simulateBuy(int rawCount) {
             int count = rawCount <= 0 ? 1 : rawCount;
-            if (quota > 0 && boughtTimes + count > quota) {
+            if (quota > 0 && (long) boughtTimes + count > quota) {
                 return ErrorMsgEnum.shop_item_buy_count_max.getId();
             }
             long need = unitCost * count;

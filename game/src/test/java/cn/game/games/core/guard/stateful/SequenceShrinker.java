@@ -1,6 +1,7 @@
 package cn.game.games.core.guard.stateful;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
@@ -111,7 +112,39 @@ public final class SequenceShrinker {
             }
             Class<?> thisCauseClass = this.rootCause != null ? this.rootCause.getClass() : null;
             Class<?> baseCauseClass = baseline.rootCause != null ? baseline.rootCause.getClass() : null;
-            return Objects.equals(thisCauseClass, baseCauseClass);
+            if (!Objects.equals(thisCauseClass, baseCauseClass)) {
+                return false;
+            }
+            if (this.failurePhase == StatefulFailureReport.FailurePhase.SUT_EXECUTION
+                    && this.rootCause != null && baseline.rootCause != null) {
+                String thisSite = extractThrowSiteSignature(this.rootCause);
+                String baseSite = extractThrowSiteSignature(baseline.rootCause);
+                if (thisSite != null && baseSite != null && !thisSite.equals(baseSite)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        private static String extractThrowSiteSignature(Throwable t) {
+            StackTraceElement[] frames = t.getStackTrace();
+            if (frames == null || frames.length == 0) {
+                return null;
+            }
+            StackTraceElement chosen = frames[0];
+            for (StackTraceElement frame : frames) {
+                String cls = frame.getClassName();
+                if (cls != null
+                        && !cls.startsWith("java.")
+                        && !cls.startsWith("javax.")
+                        && !cls.startsWith("jdk.")
+                        && !cls.startsWith("sun.")
+                        && !cls.startsWith("org.junit.")) {
+                    chosen = frame;
+                    break;
+                }
+            }
+            return chosen.getClassName() + "#" + chosen.getMethodName() + ":" + chosen.getLineNumber();
         }
     }
 
@@ -299,12 +332,12 @@ public final class SequenceShrinker {
 
         List<StatefulAction<S, M>> bestActions = materialize(initialActions, bestIndices);
 
-        // 阶段 4：动作参数坍缩（跳过自环与重复候选、继承 Stage 1~3 已评估集合避免 postImproved 重复评估，命中后继续收敛并二次精简）
-        Set<List<StatefulAction<S, M>>> stage4Evaluated = new HashSet<>(evaluatedIndices.size() + 16);
+        // 阶段 4：动作参数坍缩（跳过自环与重复候选、继承 Stage 1~3 已评估集合避免 postImproved 重复评估，对未覆写 equals 的自定义动作按值签名兜底去重）
+        Set<List<Object>> stage4Evaluated = new HashSet<>(evaluatedIndices.size() + 16);
         for (List<Integer> priorIndices : evaluatedIndices) {
-            stage4Evaluated.add(List.copyOf(materialize(initialActions, priorIndices)));
+            stage4Evaluated.add(stage4Signature(materialize(initialActions, priorIndices)));
         }
-        stage4Evaluated.add(List.copyOf(bestActions));
+        stage4Evaluated.add(stage4Signature(bestActions));
         boolean stage4Shortened = false;
         for (int i = 0; i < bestActions.size() && evaluations < maxAttempts; i++) {
             StatefulAction<S, M> initialAtPos = bestActions.get(i);
@@ -317,12 +350,12 @@ public final class SequenceShrinker {
                     break;
                 }
                 StatefulAction<S, M> currentAtPos = bestActions.get(i);
-                if (simpler == null || simpler == currentAtPos || simpler.equals(currentAtPos)) {
+                if (simpler == null || simpler == currentAtPos || actionSignature(simpler).equals(actionSignature(currentAtPos))) {
                     continue;
                 }
                 List<StatefulAction<S, M>> mutated = new ArrayList<>(bestActions);
                 mutated.set(i, simpler);
-                if (!stage4Evaluated.add(List.copyOf(mutated))) {
+                if (!stage4Evaluated.add(stage4Signature(mutated))) {
                     continue;
                 }
                 ReplayResult r = evaluator.evaluate(mutated);
@@ -330,7 +363,7 @@ public final class SequenceShrinker {
                 if (r.matchesFailureClass(initialFailure)) {
                     int prevSize = bestActions.size();
                     bestActions = trimToActualSteps(mutated, r);
-                    stage4Evaluated.add(List.copyOf(bestActions));
+                    stage4Evaluated.add(stage4Signature(bestActions));
                     bestFailure = r;
                     if (bestActions.size() < prevSize) {
                         stage4Shortened = true;
@@ -347,14 +380,14 @@ public final class SequenceShrinker {
                     List<StatefulAction<S, M>> withoutOne = new ArrayList<>(bestActions.size() - 1);
                     withoutOne.addAll(bestActions.subList(0, i));
                     withoutOne.addAll(bestActions.subList(i + 1, bestActions.size()));
-                    if (withoutOne.isEmpty() || !stage4Evaluated.add(List.copyOf(withoutOne))) {
+                    if (withoutOne.isEmpty() || !stage4Evaluated.add(stage4Signature(withoutOne))) {
                         continue;
                     }
                     ReplayResult r = evaluator.evaluate(withoutOne);
                     evaluations++;
                     if (r.matchesFailureClass(initialFailure)) {
                         bestActions = trimToActualSteps(withoutOne, r);
-                        stage4Evaluated.add(List.copyOf(bestActions));
+                        stage4Evaluated.add(stage4Signature(bestActions));
                         bestFailure = r;
                         postImproved = true;
                         break;
@@ -364,6 +397,38 @@ public final class SequenceShrinker {
         }
 
         return new ShrinkResult<>(bestActions, bestFailure, evaluations);
+    }
+
+    private static final ClassValue<Boolean> HAS_CUSTOM_EQUALS = new ClassValue<>() {
+        @Override
+        protected Boolean computeValue(Class<?> type) {
+            try {
+                return type.getMethod("equals", Object.class).getDeclaringClass() != Object.class;
+            } catch (NoSuchMethodException e) {
+                return Boolean.FALSE;
+            }
+        }
+    };
+
+    private static <S, M> List<Object> stage4Signature(List<StatefulAction<S, M>> actions) {
+        List<Object> sig = new ArrayList<>(actions.size());
+        for (StatefulAction<S, M> action : actions) {
+            sig.add(actionSignature(action));
+        }
+        return Collections.unmodifiableList(sig);
+    }
+
+    private static Object actionSignature(StatefulAction<?, ?> action) {
+        if (action == null) {
+            return null;
+        }
+        if (Boolean.TRUE.equals(HAS_CUSTOM_EQUALS.get(action.getClass()))) {
+            return action;
+        }
+        return new ActionValueSignature(action.getClass(), action.name(), action.kind(), action.describe());
+    }
+
+    private record ActionValueSignature(Class<?> actionClass, String name, ActionKind kind, String describe) {
     }
 
     private static <S, M> List<StatefulAction<S, M>> materialize(List<StatefulAction<S, M>> source, List<Integer> indices) {

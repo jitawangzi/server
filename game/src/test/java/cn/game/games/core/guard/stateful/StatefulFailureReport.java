@@ -42,6 +42,8 @@ public final class StatefulFailureReport {
     private final Throwable rootCause;
     private final long baseClockEpochMillis;
     private final String zoneId;
+    private final int maxSteps;
+    private final int maxShrinkAttempts;
 
     public StatefulFailureReport(long masterSeed, long failingTrialSeed, int failingTrialIndex,
                                  int originalStepCount, int shrunkStepCount, int shrinkEvaluations,
@@ -49,7 +51,8 @@ public final class StatefulFailureReport {
                                  List<RecordedStep> minimalSteps, Throwable rootCause) {
         this(masterSeed, failingTrialSeed, failingTrialIndex, originalStepCount, shrunkStepCount, shrinkEvaluations,
                 failurePhase, failureKey, failureMessage, minimalSteps, rootCause,
-                StatefulRunConfig.DEFAULT_BASE_CLOCK_EPOCH_MILLIS, ZoneId.systemDefault().getId());
+                StatefulRunConfig.DEFAULT_BASE_CLOCK_EPOCH_MILLIS, ZoneId.systemDefault().getId(),
+                StatefulRunConfig.DEFAULT_MAX_STEPS, StatefulRunConfig.DEFAULT_MAX_SHRINK_ATTEMPTS);
     }
 
     public StatefulFailureReport(long masterSeed, long failingTrialSeed, int failingTrialIndex,
@@ -57,6 +60,18 @@ public final class StatefulFailureReport {
                                  FailurePhase failurePhase, String failureKey, String failureMessage,
                                  List<RecordedStep> minimalSteps, Throwable rootCause,
                                  long baseClockEpochMillis, String zoneId) {
+        this(masterSeed, failingTrialSeed, failingTrialIndex, originalStepCount, shrunkStepCount, shrinkEvaluations,
+                failurePhase, failureKey, failureMessage, minimalSteps, rootCause,
+                baseClockEpochMillis, zoneId,
+                StatefulRunConfig.DEFAULT_MAX_STEPS, StatefulRunConfig.DEFAULT_MAX_SHRINK_ATTEMPTS);
+    }
+
+    public StatefulFailureReport(long masterSeed, long failingTrialSeed, int failingTrialIndex,
+                                 int originalStepCount, int shrunkStepCount, int shrinkEvaluations,
+                                 FailurePhase failurePhase, String failureKey, String failureMessage,
+                                 List<RecordedStep> minimalSteps, Throwable rootCause,
+                                 long baseClockEpochMillis, String zoneId,
+                                 int maxSteps, int maxShrinkAttempts) {
         this.masterSeed = masterSeed;
         this.failingTrialSeed = failingTrialSeed;
         this.failingTrialIndex = failingTrialIndex;
@@ -70,6 +85,8 @@ public final class StatefulFailureReport {
         this.rootCause = rootCause;
         this.baseClockEpochMillis = baseClockEpochMillis;
         this.zoneId = zoneId != null && !zoneId.isBlank() ? zoneId : ZoneId.systemDefault().getId();
+        this.maxSteps = maxSteps;
+        this.maxShrinkAttempts = maxShrinkAttempts;
     }
 
     public long getBaseClockEpochMillis() {
@@ -78,6 +95,14 @@ public final class StatefulFailureReport {
 
     public String getZoneId() {
         return zoneId;
+    }
+
+    public int getMaxSteps() {
+        return maxSteps;
+    }
+
+    public int getMaxShrinkAttempts() {
+        return maxShrinkAttempts;
     }
 
     public long getMasterSeed() {
@@ -132,20 +157,34 @@ public final class StatefulFailureReport {
     public String formatReport() {
         StringBuilder sb = new StringBuilder(512);
         sb.append("[STATEFUL_PBT_FAIL] phase=").append(failurePhase)
-                .append(" key=").append(failureKey)
+                .append(" key=").append(sanitizeHeaderToken(failureKey))
                 .append(" trial=#").append(failingTrialIndex)
                 .append(" failingTrialSeed=").append(failingTrialSeed)
                 .append(" masterSeed=").append(masterSeed)
-                .append(" zone=").append(zoneId)
+                .append(" zone=").append(sanitizeHeaderToken(zoneId))
                 .append(" baseClockEpochMillis=").append(baseClockEpochMillis)
                 .append(" steps=").append(originalStepCount).append("->").append(shrunkStepCount)
                 .append(" shrinkEvals=").append(shrinkEvaluations).append('\n');
         sb.append("Reason: ").append(failureMessage).append('\n');
-        sb.append("Replay: -D").append(StatefulRunConfig.PROP_SEED).append('=').append(failingTrialSeed).append('\n');
+        sb.append("Replay: -D").append(StatefulRunConfig.PROP_SEED).append('=').append(failingTrialSeed);
+        if (maxSteps != StatefulRunConfig.DEFAULT_MAX_STEPS) {
+            sb.append(" -D").append(StatefulRunConfig.PROP_MAX_STEPS).append('=').append(maxSteps);
+        }
+        if (maxShrinkAttempts != StatefulRunConfig.DEFAULT_MAX_SHRINK_ATTEMPTS) {
+            sb.append(" -D").append(StatefulRunConfig.PROP_MAX_SHRINK).append('=').append(maxShrinkAttempts);
+        }
+        sb.append('\n');
         sb.append("Minimal Counterexample Sequence (").append(minimalSteps.size()).append(" steps):").append('\n');
         for (RecordedStep step : minimalSteps) {
             sb.append("  ").append(step.formatLine()).append('\n');
         }
         return sb.toString();
+    }
+
+    private static String sanitizeHeaderToken(String raw) {
+        if (raw == null || raw.isEmpty()) {
+            return "";
+        }
+        return raw.replace("\r", "\\r").replace("\n", "\\n");
     }
 }

@@ -249,7 +249,7 @@ public abstract class PlayerStatefulTestBase<M extends ShadowModel> {
         }
 
         // 1. 跨 00:00 自然日（懒重置不发事件 + 触发 NewDay 事件双变体）
-        if (config.isEnableEvilMidnight()) {
+        if (config.isEnableEvilMidnight() && 0.35 * scale > 0.0) {
             registry.register("EvilAdvanceMidnight", ActionKind.EVIL_ADVANCE_MIDNIGHT, 0.35 * scale, (rng, model) -> {
                 boolean fireEvent = rng.nextBoolean();
                 return new AdvanceMidnightAction<>(fireEvent);
@@ -257,7 +257,7 @@ public abstract class PlayerStatefulTestBase<M extends ShadowModel> {
         }
 
         // 2. 跨 05:00 业务日（懒重置不发事件 + 触发 NewDay5 事件双变体）
-        if (config.isEnableEvilDay5()) {
+        if (config.isEnableEvilDay5() && 0.35 * scale > 0.0) {
             registry.register("EvilAdvanceDay5", ActionKind.EVIL_ADVANCE_DAY5, 0.35 * scale, (rng, model) -> {
                 boolean fireEvent = rng.nextBoolean();
                 return new AdvanceDay5Action<>(fireEvent);
@@ -265,7 +265,7 @@ public abstract class PlayerStatefulTestBase<M extends ShadowModel> {
         }
 
         // 3. 精准边界毫秒推进（针对已注册边界时间戳 T-500ms / T / T+1ms；前边界留 500ms 墙钟抖动余量防非冻结 DateUtil 跨毫秒假红）
-        if (config.isEnableEvilBoundaryMillis()) {
+        if (config.isEnableEvilBoundaryMillis() && 0.30 * scale > 0.0) {
             registry.register("EvilAdvanceBoundaryMillis", ActionKind.EVIL_ADVANCE_TIME_BOUNDARY, 0.30 * scale, (rng, model) -> {
                 int offsetChoice = rng.nextInt(3);
                 long offsetMs = offsetChoice == 0 ? -500L : (offsetChoice == 1 ? 0L : 1L);
@@ -275,19 +275,19 @@ public abstract class PlayerStatefulTestBase<M extends ShadowModel> {
         }
 
         // 4. 刷盘 CBOR 快照并销毁重建内存 Player 实例
-        if (config.isEnableEvilColdReload()) {
+        if (config.isEnableEvilColdReload() && 0.35 * scale > 0.0) {
             registry.register("EvilFlushAndColdReload", ActionKind.EVIL_FLUSH_AND_COLD_RELOAD, 0.35 * scale,
                     (rng, model) -> new FlushAndColdReloadAction<>());
         }
 
         // 5. 模拟断线重登（触发 refresh + LoginFinish + onLogin）
-        if (config.isEnableEvilRelogin()) {
+        if (config.isEnableEvilRelogin() && 0.25 * scale > 0.0) {
             registry.register("EvilDisconnectAndRelogin", ActionKind.EVIL_DISCONNECT_AND_RELOGIN, 0.25 * scale,
                     (rng, model) -> new DisconnectAndReloginAction<>());
         }
 
         // 6. 连续重发上一条业务协议（打击非幂等、重复领奖与限购穿透）
-        if (config.isEnableEvilReplayLastProtocol()) {
+        if (config.isEnableEvilReplayLastProtocol() && 0.35 * scale > 0.0) {
             registry.register("EvilReplayLastProtocol", ActionKind.EVIL_REPLAY_LAST_PROTOCOL, 0.35 * scale, (rng, model) -> {
                 LastBusinessRecord<M> last = lastBusinessActionRef.get();
                 if (last == null) {

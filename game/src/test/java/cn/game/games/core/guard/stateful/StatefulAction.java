@@ -64,6 +64,10 @@ public interface StatefulAction<S, M> {
     /**
      * 返回可选的更简化参数候选动作列表，供 {@link SequenceShrinker} 第 4 阶段进一步精简参数边界
      * （例如将购买数量 {@code count=10} 坍缩为 {@code count=1}）。
+     * <p>
+     * <strong>值语义约定</strong>：覆写本方法的自定义动作应实现确定性值语义（推荐 {@code record} 或正确覆写
+     * {@code equals}/{@code hashCode}）并提供包含具体参数的 {@link #describe()}，以便第 4 阶段去重缓存高效工作。
+     * </p>
      *
      * @return 更简化的候选动作列表（默认为空）
      */

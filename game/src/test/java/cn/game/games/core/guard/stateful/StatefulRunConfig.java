@@ -26,6 +26,10 @@ public final class StatefulRunConfig {
             .atZone(ZoneId.systemDefault())
             .toInstant()
             .toEpochMilli();
+    /** 默认单组最大步数 */
+    public static final int DEFAULT_MAX_STEPS = 35;
+    /** 默认最大坍缩评估预算 */
+    public static final int DEFAULT_MAX_SHRINK_ATTEMPTS = 200;
 
     private final int tries;
     private final int minSteps;
@@ -92,6 +96,10 @@ public final class StatefulRunConfig {
         }
         if (b.evilActionWeightScale < 0.0 || !Double.isFinite(b.evilActionWeightScale)) {
             throw new IllegalArgumentException("evilActionWeightScale must be finite and >= 0: " + b.evilActionWeightScale);
+        }
+        if (b.evilActionWeightScale > 0.0 && 0.25 * b.evilActionWeightScale <= 0.0) {
+            throw new IllegalArgumentException(
+                    "evilActionWeightScale positive value underflows built-in evil action weights: " + b.evilActionWeightScale);
         }
 
         this.tries = effExplicitSeed != null ? 1 : effTries;
@@ -217,10 +225,10 @@ public final class StatefulRunConfig {
     public static final class Builder {
         private int tries = 100;
         private int minSteps = 15;
-        private int maxSteps = 35;
+        private int maxSteps = DEFAULT_MAX_STEPS;
         private long masterSeed = 0x57A7EF012026L;
         private Long explicitTrialSeed = null;
-        private int maxShrinkAttempts = 200;
+        private int maxShrinkAttempts = DEFAULT_MAX_SHRINK_ATTEMPTS;
         private boolean verifyStateParityEveryStep = true;
         private boolean verifyInvariantsEveryStep = true;
         private boolean verifyFinalColdReload = true;

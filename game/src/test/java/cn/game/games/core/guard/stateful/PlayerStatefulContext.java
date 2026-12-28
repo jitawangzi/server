@@ -7,6 +7,8 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.BitSet;
+import java.util.Calendar;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Date;
@@ -18,6 +20,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -226,10 +231,15 @@ public final class PlayerStatefulContext implements AutoCloseable {
         boolean globalStateMutated = false;
         boolean playerIdClaimed = false;
         try {
-            if (ACTIVE_THREAD_PLAYER_IDS.get().contains(this.playerId)) {
+            Set<Long> activeIds = ACTIVE_THREAD_PLAYER_IDS.get();
+            if (!activeIds.isEmpty()) {
+                String code = activeIds.contains(this.playerId)
+                        ? "NESTED_SAME_PLAYER_ID_FORBIDDEN"
+                        : "NESTED_CONTEXT_FORBIDDEN";
                 throw new IllegalStateException(
-                        "NESTED_SAME_PLAYER_ID_FORBIDDEN: 严禁在同一线程内对相同沙盒 playerId=" + this.playerId
-                                + " 嵌套构造 PlayerStatefulContext，否则会销毁外层活跃沙盒玩家");
+                        code + ": 严禁在同一线程内嵌套构造 PlayerStatefulContext（当前活跃 playerIds="
+                                + activeIds + "，新 playerId=" + this.playerId
+                                + "），否则会破坏进程全局 DateUtil/Rnd 隔离或销毁外层活跃沙盒玩家");
             }
             this.previousMuted = SandboxExecutionGuard.isSandboxThreadMuted();
             this.previousTimeOffsetMillis = DateUtil.getTimeOffsetMillis();
@@ -658,26 +668,28 @@ public final class PlayerStatefulContext implements AutoCloseable {
             }
 
             // 严格经 Player(PlayerData) -> initPlayerModule() -> CborSnappyUtil.decompress 冷反序列化重建
-            Player reloaded = new Player(clonedData);
-            if (savedAccount != null) {
-                reloaded.setAccount(savedAccount);
-            } else {
-                Account defaultAccount = new Account();
-                defaultAccount.sdkPayChannel = "0010";
-                defaultAccount.platform = 1;
-                defaultAccount.version = "";
-                defaultAccount.openid = "sandbox_openid_" + playerId;
-                reloaded.setAccount(defaultAccount);
-            }
-            reloaded.setOnline(true);
-            reloaded.setIslogining(false);
-            reloaded.setIslogouting(false);
-
-            VirtualGameClient newClient = new VirtualGameClient(playerId);
-            reloaded.setGameClient(newClient);
+            Player reloaded = null;
+            VirtualGameClient newClient = null;
             boolean clientRegistered = false;
             boolean playerRegistered = false;
             try {
+                reloaded = new Player(clonedData);
+                if (savedAccount != null) {
+                    reloaded.setAccount(savedAccount);
+                } else {
+                    Account defaultAccount = new Account();
+                    defaultAccount.sdkPayChannel = "0010";
+                    defaultAccount.platform = 1;
+                    defaultAccount.version = "";
+                    defaultAccount.openid = "sandbox_openid_" + playerId;
+                    reloaded.setAccount(defaultAccount);
+                }
+                reloaded.setOnline(true);
+                reloaded.setIslogining(false);
+                reloaded.setIslogouting(false);
+
+                newClient = new VirtualGameClient(playerId);
+                reloaded.setGameClient(newClient);
                 GameClientManager.getInstance().addGameClientPlayer(newClient);
                 clientRegistered = true;
                 PlayerManager.getInstance().initAdd(reloaded);
@@ -687,7 +699,7 @@ public final class PlayerStatefulContext implements AutoCloseable {
                 this.currentPlayer = reloaded;
             } catch (Throwable t) {
                 this.currentPlayer = null;
-                if (playerRegistered) {
+                if (playerRegistered && reloaded != null) {
                     try {
                         SandboxExecutionGuard.releaseSandboxPlayer(reloaded);
                     } catch (Throwable cleanupErr) {
@@ -695,10 +707,20 @@ public final class PlayerStatefulContext implements AutoCloseable {
                             t.addSuppressed(cleanupErr);
                         }
                     }
-                } else if (clientRegistered) {
+                } else {
+                    if (clientRegistered && newClient != null) {
+                        try {
+                            GameClientManager.getInstance().removeGameClient(
+                                    newClient, cn.game.core.net.client.LogoutType.ServerClose);
+                        } catch (Throwable cleanupErr) {
+                            if (cleanupErr != t) {
+                                t.addSuppressed(cleanupErr);
+                            }
+                        }
+                    }
+                    // S3-09: 若在 new Player(clonedData) 或注册阶段失败，补清旧玩家在 SandboxExecutionGuard 中的条件绕过/公会/路由元数据
                     try {
-                        GameClientManager.getInstance().removeGameClient(
-                                newClient, cn.game.core.net.client.LogoutType.ServerClose);
+                        SandboxExecutionGuard.releaseSandboxPlayer(oldPlayer);
                     } catch (Throwable cleanupErr) {
                         if (cleanupErr != t) {
                             t.addSuppressed(cleanupErr);
@@ -708,11 +730,13 @@ public final class PlayerStatefulContext implements AutoCloseable {
                 throw t;
             }
 
+            final Player finalReloaded = reloaded;
+
             // P1-1: 本沙盒冷重载对全部模块（含独立表模块）均走 CBOR 往返反序列化而非生产 loadFromDb(listIterator)
             // （生产 loadFromDb 内部自行调用 initFromDbAfter），因此必须按 getModuleSorted() 对全部模块调用 initFromDbAfter()
             // 以恢复 MailModule.notice / BattleModule.battlesMap[*].player 等瞬态字段
             MailboxExecutionScope.runWithExemption(ExemptionReason.INIT_AND_LOAD, () -> {
-                List<BasePlayerModule> loadedModules = reloaded.getModuleSorted();
+                List<BasePlayerModule> loadedModules = finalReloaded.getModuleSorted();
                 if (loadedModules != null) {
                     for (BasePlayerModule m : loadedModules) {
                         if (m != null) {
@@ -733,7 +757,7 @@ public final class PlayerStatefulContext implements AutoCloseable {
                                 if (decompressed != null) {
                                     for (BasePlayerModule m : decompressed.values()) {
                                         if (m != null) {
-                                            m.initDefault(reloaded);
+                                            m.initDefault(finalReloaded);
                                             m.initFromDbAfter();
                                         }
                                     }
@@ -1057,23 +1081,32 @@ public final class PlayerStatefulContext implements AutoCloseable {
             }
         }
         if (clsName.startsWith("cn.game.")) {
-            int dollarIdx = clsName.indexOf('$');
-            String outerName = dollarIdx > 0 ? clsName.substring(0, dollarIdx) : clsName;
-            try {
-                Class<?> frameClass = Class.forName(outerName, false, PlayerStatefulContext.class.getClassLoader());
-                for (Class<? extends BasePlayerModule> strictCls : strictModuleClasses) {
-                    if (strictCls.isAssignableFrom(frameClass)) {
-                        return true;
-                    }
-                }
-                for (Class<?> helperCls : strictHelperClasses) {
-                    if (helperCls.isAssignableFrom(frameClass)) {
-                        return true;
-                    }
-                }
-            } catch (Throwable ignored) {
-                // 动态生成类或不可加载类跳过子类检查
+            if (matchesStrictHierarchyByClassName(clsName)) {
+                return true;
             }
+            int dollarIdx = clsName.indexOf('$');
+            if (dollarIdx > 0 && matchesStrictHierarchyByClassName(clsName.substring(0, dollarIdx))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean matchesStrictHierarchyByClassName(String candidateClassName) {
+        try {
+            Class<?> frameClass = Class.forName(candidateClassName, false, PlayerStatefulContext.class.getClassLoader());
+            for (Class<? extends BasePlayerModule> strictCls : strictModuleClasses) {
+                if (strictCls.isAssignableFrom(frameClass)) {
+                    return true;
+                }
+            }
+            for (Class<?> helperCls : strictHelperClasses) {
+                if (helperCls.isAssignableFrom(frameClass)) {
+                    return true;
+                }
+            }
+        } catch (Throwable ignored) {
+            // 动态生成类或不可加载类跳过子类检查
         }
         return false;
     }
@@ -1116,7 +1149,7 @@ public final class PlayerStatefulContext implements AutoCloseable {
         }
     }
 
-    private static Map<String, Object> deepCopyUnmodifiableMap(Map<String, Object> source) {
+    static Map<String, Object> deepCopyUnmodifiableMap(Map<String, Object> source) {
         IdentityHashMap<Object, Object> visited = new IdentityHashMap<>();
         Map<String, Object> copy = new LinkedHashMap<>(source.size());
         Map<String, Object> wrapped = Collections.unmodifiableMap(copy);
@@ -1183,6 +1216,21 @@ public final class PlayerStatefulContext implements AutoCloseable {
         }
         if (value instanceof Date date) {
             return new Date(date.getTime());
+        }
+        if (value instanceof Calendar cal) {
+            return cal.clone();
+        }
+        if (value instanceof BitSet bs) {
+            return bs.clone();
+        }
+        if (value instanceof AtomicInteger ai) {
+            return new AtomicInteger(ai.get());
+        }
+        if (value instanceof AtomicLong al) {
+            return new AtomicLong(al.get());
+        }
+        if (value instanceof AtomicBoolean ab) {
+            return new AtomicBoolean(ab.get());
         }
         if (value instanceof StringBuilder sb) {
             return new StringBuilder(sb);

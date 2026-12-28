@@ -1,8 +1,11 @@
 package cn.game.games.core.guard.stateful;
 
+import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.util.Collections;
-import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * 单步状态机动作执行返回结果。
@@ -23,7 +26,7 @@ public final class ActionOutcome {
         this.skipped = skipped;
         this.summary = summary != null ? summary : "";
         this.response = response != null
-                ? Collections.unmodifiableMap(new LinkedHashMap<>(response))
+                ? PlayerStatefulContext.deepCopyUnmodifiableMap(response)
                 : Collections.emptyMap();
         this.payload = payload;
     }
@@ -126,7 +129,32 @@ public final class ActionOutcome {
         }
         Object raw = res.get("errorCode");
         if (raw instanceof Number n) {
-            return n.intValue();
+            if (n instanceof Integer || n instanceof Short || n instanceof Byte || n instanceof AtomicInteger) {
+                return n.intValue();
+            }
+            if (n instanceof Long || n instanceof AtomicLong) {
+                long v = n.longValue();
+                return (v >= Integer.MIN_VALUE && v <= Integer.MAX_VALUE) ? (int) v : -1;
+            }
+            if (n instanceof BigInteger bi) {
+                try {
+                    return bi.intValueExact();
+                } catch (ArithmeticException ignored) {
+                    return -1;
+                }
+            }
+            if (n instanceof BigDecimal bd) {
+                try {
+                    return bd.intValueExact();
+                } catch (ArithmeticException ignored) {
+                    return -1;
+                }
+            }
+            double d = n.doubleValue();
+            if (!Double.isFinite(d) || d != Math.rint(d) || d < Integer.MIN_VALUE || d > Integer.MAX_VALUE) {
+                return -1;
+            }
+            return (int) d;
         }
         if (raw instanceof String s) {
             try {
