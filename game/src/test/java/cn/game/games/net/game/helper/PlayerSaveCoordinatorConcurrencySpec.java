@@ -464,27 +464,45 @@ public final class PlayerSaveCoordinatorConcurrencySpec {
 			return mtReport;
 		}
 
-		// 第三轨：JDK 25 虚拟线程屏障 + Wing-Gong 线性一致性历史检验（120 轮）
-		return verifyVirtualThreadLinearizability(120);
+		// 第三轨：JDK 25 虚拟线程屏障 + Wing-Gong 线性一致性历史检验（120 轮，交替覆盖 UNKNOWN / COMMITTED / NOT_WRITTEN）
+		ConcurrencyModelCheckHarness.CheckReport vtReport = verifyVirtualThreadLinearizability(120);
+		if (!vtReport.passed()) {
+			return vtReport;
+		}
+		int totalExplored = interleavingReport.schedulesExplored()
+				+ mtReport.schedulesExplored()
+				+ vtReport.schedulesExplored();
+		return new ConcurrencyModelCheckHarness.CheckReport(
+				"PlayerSaveCoordinator(Production-3Track)",
+				vtReport.engineMode(),
+				true,
+				-1L,
+				totalExplored,
+				"PlayerSaveCoordinator 3-track passed: interleaving=" + interleavingReport.schedulesExplored()
+						+ ", mt=" + mtReport.schedulesExplored()
+						+ ", vt=" + vtReport.schedulesExplored()
+						+ ", total=" + totalExplored,
+				"");
 	}
 
 	/** 顺序线性一致性参考状态 */
 	private record SaveSeqState(boolean registered, boolean dirty, boolean unknown) {
 	}
 
-	private static String awaitSubmitFailureCode(PlayerSaveCoordinator.Submission sub, long pid) throws Exception {
+	private static String awaitSubmitOutcomeCode(PlayerSaveCoordinator.Submission sub, long pid) throws Exception {
 		try {
 			sub.result().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
 			return "COMMITTED";
 		} catch (java.util.concurrent.ExecutionException ex) {
-			log.warn("虚拟线程线性一致性 submit(UNKNOWN) 按预期失败返回 pid={}", pid, ex);
+			log.warn("虚拟线程线性一致性 submit 按预期失败返回 pid={}", pid, ex);
 			Throwable cause = ex.getCause();
 			return cause instanceof PlayerSaveCoordinator.SaveFailure sf ? sf.code : cause.getClass().getSimpleName();
 		}
 	}
 
 	/**
-	 * 在 JDK 25 虚拟线程上并发执行生产 {@link PlayerSaveCoordinator} 关键状态转移并运行 Wing-Gong 线性一致性历史检验。
+	 * 在 JDK 25 虚拟线程上并发执行生产 {@link PlayerSaveCoordinator} 关键状态转移并运行 Wing-Gong 线性一致性历史检验，
+	 * 按轮次交替覆盖 {@code UNKNOWN}（写保护封锁）、{@code COMMITTED}（确认清脏可释放）与 {@code NOT_WRITTEN}（可重试恢复）三类终态。
 	 *
 	 * @param rounds 并发轮次数
 	 * @return 线性一致性校验报告
@@ -495,12 +513,19 @@ public final class PlayerSaveCoordinatorConcurrencySpec {
 				rounds,
 				round -> {
 					long pid = 70_000L + round;
+					int mode = round % 3;
 					Object owner = new Object();
 					PlayerSaveCoordinator coord = new PlayerSaveCoordinator(
 							16,
 							30_000L,
-							(data, insert) -> Future.succeededFuture(new PlayerSaveCoordinator.WriteResult(
-									PlayerSaveCoordinator.Outcome.UNKNOWN, new RuntimeException("vt-unknown"))),
+							(data, insert) -> switch (data.getName()) {
+								case "COMMITTED" -> Future.succeededFuture(new PlayerSaveCoordinator.WriteResult(
+										PlayerSaveCoordinator.Outcome.COMMITTED, null));
+								case "NOT_WRITTEN" -> Future.succeededFuture(new PlayerSaveCoordinator.WriteResult(
+										PlayerSaveCoordinator.Outcome.NOT_WRITTEN, new RuntimeException("vt-not-written")));
+								default -> Future.succeededFuture(new PlayerSaveCoordinator.WriteResult(
+										PlayerSaveCoordinator.Outcome.UNKNOWN, new RuntimeException("vt-unknown")));
+							},
 							(action, delayMillis) -> () -> {
 							},
 							() -> 10_000L,
@@ -537,29 +562,47 @@ public final class PlayerSaveCoordinatorConcurrencySpec {
 					workers.add(() -> {
 						PlayerData pd = new PlayerData();
 						pd.setPlayerId(pid);
-						pd.setName("UNKNOWN");
+						String firstOutcome = mode == 0 ? "UNKNOWN" : (mode == 1 ? "COMMITTED" : "NOT_WRITTEN");
+						String firstOpName = "SUBMIT_" + firstOutcome;
+						pd.setName(firstOutcome);
 						long inv1 = history.markInvoke();
 						String res1;
 						try {
 							// 走真实生产 preparing -> submit(capture) 契约，避免已释放通道被无 capture submit 静默复活
 							PlayerSaveCoordinator.Capture cap = coord.preparing(owner, pid);
 							PlayerSaveCoordinator.Submission sub1 = coord.submit(owner, pd, false, cap);
-							res1 = awaitSubmitFailureCode(sub1, pid);
+							res1 = awaitSubmitOutcomeCode(sub1, pid);
 						} catch (PlayerSaveCoordinator.SaveFailure sf) {
 							log.warn("虚拟线程线性一致性 preparing 命中保护 pid={} code={}", pid, sf.code, sf);
 							res1 = sf.code;
 						}
-						history.recordReturn("SUBMIT_UNKNOWN", inv1, res1);
+						history.recordReturn(firstOpName, inv1, res1);
 
-						if ("UNKNOWN".equals(res1)) {
+						if (mode == 0 && "UNKNOWN".equals(res1)) {
 							// 确立 UNKNOWN 后再次提交，验证严格线性返回 UNKNOWN_BLOCKED
 							PlayerData pd2 = new PlayerData();
 							pd2.setPlayerId(pid);
 							pd2.setName("UNKNOWN");
 							long inv2 = history.markInvoke();
 							PlayerSaveCoordinator.Submission sub2 = coord.submit(owner, pd2, false);
-							String res2 = awaitSubmitFailureCode(sub2, pid);
+							String res2 = awaitSubmitOutcomeCode(sub2, pid);
 							history.recordReturn("SUBMIT_UNKNOWN", inv2, res2);
+						} else if (mode == 2 && "NOT_WRITTEN".equals(res1)) {
+							// NOT_WRITTEN 不锁定通道，立即重试 COMMITTED 验证线性可恢复
+							PlayerData pd2 = new PlayerData();
+							pd2.setPlayerId(pid);
+							pd2.setName("COMMITTED");
+							long inv2 = history.markInvoke();
+							String res2;
+							try {
+								PlayerSaveCoordinator.Capture cap2 = coord.preparing(owner, pid);
+								PlayerSaveCoordinator.Submission sub2 = coord.submit(owner, pd2, false, cap2);
+								res2 = awaitSubmitOutcomeCode(sub2, pid);
+							} catch (PlayerSaveCoordinator.SaveFailure sf) {
+								log.warn("虚拟线程线性一致性 NOT_WRITTEN 重试 preparing 命中保护 pid={} code={}", pid, sf.code, sf);
+								res2 = sf.code;
+							}
+							history.recordReturn("SUBMIT_COMMITTED", inv2, res2);
 						}
 						return null;
 					});
@@ -592,6 +635,24 @@ public final class PlayerSaveCoordinatorConcurrencySpec {
 										yield "UNKNOWN_BLOCKED".equals(ev.result()) ? state : null;
 									}
 									yield "UNKNOWN".equals(ev.result()) ? new SaveSeqState(true, true, true) : null;
+								}
+								case "SUBMIT_COMMITTED" -> {
+									if (!state.registered()) {
+										yield "PLAYER_NOT_REGISTERED".equals(ev.result()) ? state : null;
+									}
+									if (state.unknown()) {
+										yield "UNKNOWN_BLOCKED".equals(ev.result()) ? state : null;
+									}
+									yield "COMMITTED".equals(ev.result()) ? new SaveSeqState(true, false, false) : null;
+								}
+								case "SUBMIT_NOT_WRITTEN" -> {
+									if (!state.registered()) {
+										yield "PLAYER_NOT_REGISTERED".equals(ev.result()) ? state : null;
+									}
+									if (state.unknown()) {
+										yield "UNKNOWN_BLOCKED".equals(ev.result()) ? state : null;
+									}
+									yield "NOT_WRITTEN".equals(ev.result()) ? new SaveSeqState(true, true, false) : null;
 								}
 								default -> null;
 							},
@@ -644,10 +705,11 @@ public final class PlayerSaveCoordinatorConcurrencySpec {
 				0.50,
 				false,
 				5_000L,
-				6,
-				true);
+				12,
+				true,
+				0.25);
 		MutationGateReport report = InJvmMutationEngine.execute(config);
-		boolean caught = report.isGatePassed();
+		boolean caught = report.isGatePassed() && report.getKilledCount() >= 1;
 		String summary = "PlayerSaveCoordinator production bytecode mutation calibration: total=" + report.getTotalMutants()
 				+ ", killed=" + report.getKilledCount()
 				+ ", score=" + String.format(java.util.Locale.ROOT, "%.2f", report.getMutationScore())

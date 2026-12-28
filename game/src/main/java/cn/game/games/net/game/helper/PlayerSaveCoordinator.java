@@ -522,18 +522,6 @@ public final class PlayerSaveCoordinator {
             queued.waiter.tryFail(invariant);
         }
     }
-    /** 仅限非生产同包 DST 仿真桥接在多节点断电冷启时精准清退崩溃节点归属玩家的易失通道（零反射）。 */
-    void evictLanesForTest(java.util.Collection<Long> playerIds) {
-        DstNonProdGuard.requireNonProduction("PlayerSaveCoordinator#evictLanesForTest");
-        if (playerIds == null || playerIds.isEmpty()) {
-            return;
-        }
-        for (Long pid : playerIds) {
-            if (pid != null) {
-                lanes.remove(pid);
-            }
-        }
-    }
     /** 保护性取消等待计时器，防止计时器异常阻断保存终态回执通知。 */
     private static void cancelTimerSafely(long playerId, Job job) {
         try {

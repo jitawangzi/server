@@ -26,13 +26,19 @@ import java.util.concurrent.TimeoutException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import com.google.protobuf.Message;
+
 import cn.game.core.cache.id.DistributedObjectType;
 import cn.game.core.dst.RpcSimulationHook;
 import cn.game.core.guard.ArchitectureInvariantError;
+import cn.game.core.net.protocol.IProtocol;
 import cn.game.core.net.rpc.CallType;
+import cn.game.util.CborSnappyUtil;
 import cn.game.util.ServerType;
 import io.vertx.core.Future;
 import io.vertx.core.Promise;
+import io.vertx.core.json.JsonArray;
+import io.vertx.core.json.JsonObject;
 import net.bytebuddy.ByteBuddy;
 import net.bytebuddy.description.modifier.Visibility;
 import net.bytebuddy.dynamic.loading.ClassLoadingStrategy;
@@ -235,12 +241,19 @@ public final class DeterministicRpcTransport implements RpcSimulationHook {
 	/**
 	 * 压入一次定点故障（下一次跨节点 RPC 必然触发该故障）。
 	 *
-	 * @param faultKind 故障类型（支持 {@code RPC_COMMITTED_BUT_TIMEOUT} / {@code RPC_DROP_PARTITION} / {@code RPC_REORDER}）
+	 * @param faultKind 故障类型（仅支持 {@code RPC_COMMITTED_BUT_TIMEOUT} / {@code RPC_DROP_PARTITION} / {@code RPC_REORDER}）
+	 * @throws IllegalArgumentException 当传入非 RPC 类别故障枚举时抛出
 	 */
 	public void enqueueForcedFault(ChaosFaultKind faultKind) {
-		if (faultKind != null) {
-			forcedFaultQueue.offerLast(faultKind);
+		if (faultKind == null) {
+			return;
 		}
+		if (faultKind != ChaosFaultKind.RPC_COMMITTED_BUT_TIMEOUT
+				&& faultKind != ChaosFaultKind.RPC_DROP_PARTITION
+				&& faultKind != ChaosFaultKind.RPC_REORDER) {
+			throw new IllegalArgumentException("DeterministicRpcTransport only supports RPC fault kinds, actual=" + faultKind);
+		}
+		forcedFaultQueue.offerLast(faultKind);
 	}
 
 	/**
@@ -484,7 +497,27 @@ public final class DeterministicRpcTransport implements RpcSimulationHook {
 							return;
 						}
 						if (ar.succeeded()) {
-							promise.tryComplete(deepCopyValue(ar.result()));
+							// 校验非对称网络分区回程方向：远端已执行成功，但 target -> caller 回包被单向分区丢弃
+							if (chaosPolicy.isPartitioned(target.nodeId(), callerId)) {
+								droppedOrPartitionedCount++;
+								trace.record(target.nodeId(), "RPC_RESPONSE_PARTITIONED",
+										"caller=" + callerId + ",method=" + method.getName());
+								promise.tryFail(new TimeoutException("DST_RPC_RESPONSE_PARTITIONED from=" + target.nodeId()
+										+ " to=" + callerId + " method=" + method.getName()));
+								return;
+							}
+							try {
+								promise.tryComplete(deepCopyValue(ar.result()));
+							} catch (Throwable copyErr) {
+								ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(copyErr);
+								if (invariant != null) {
+									log.error("DST RPC 异步响应深拷贝透传架构不变量违背 code={}", invariant.getInvariantCode(), invariant);
+									promise.tryFail(invariant);
+									throw invariant;
+								}
+								log.warn("DST RPC 异步响应深拷贝失败 target={} method={}", target.nodeId(), method.getName(), copyErr);
+								promise.tryFail(copyErr);
+							}
 						} else {
 							Throwable cause = ar.cause();
 							ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(cause);
@@ -497,6 +530,14 @@ public final class DeterministicRpcTransport implements RpcSimulationHook {
 						}
 					});
 				} else {
+					if (chaosPolicy.isPartitioned(target.nodeId(), callerId)) {
+						droppedOrPartitionedCount++;
+						trace.record(target.nodeId(), "RPC_RESPONSE_PARTITIONED",
+								"caller=" + callerId + ",method=" + method.getName());
+						promise.tryFail(new TimeoutException("DST_RPC_RESPONSE_PARTITIONED from=" + target.nodeId()
+								+ " to=" + callerId + " method=" + method.getName()));
+						return;
+					}
 					promise.tryComplete(deepCopyValue(result));
 				}
 			} catch (Throwable t) {
@@ -570,8 +611,14 @@ public final class DeterministicRpcTransport implements RpcSimulationHook {
 	}
 
 	/**
-	 * 对跨节点 RPC 传递的可变对象做边界深拷贝隔离（防止单 JVM 共享可变入参或返回值引用）；
-	 * 不可变值类型（原始包装、String、Enum、Record 不可变值等）及非 Serializable 句柄零拷贝透传。
+	 * 对跨节点 RPC 传递的可变对象做边界深拷贝隔离（防止单 JVM 共享可变入参或返回值引用）：
+	 * <ul>
+	 *   <li>不可变值类型（原始包装、String、Enum、Protobuf {@link Message}）、{@link IProtocol}、{@link Future} 及动态代理直接透传；</li>
+	 *   <li>Vert.x {@link JsonObject}/{@link JsonArray} 使用内置深拷贝；</li>
+	 *   <li>{@link Serializable} 对象经 Java 序列化隔离（损坏载荷 Fail-Closed 抛出 {@link IllegalStateException}）；</li>
+	 *   <li>其余非 {@link Serializable} 普通 POJO/DTO 经免 {@code --add-opens} 的 {@link CborSnappyUtil} 深拷贝隔离，
+	 *       拷贝失败同样 Fail-Closed 抛出 {@link IllegalStateException} 杜绝单 JVM 静默共享可变引用。</li>
+	 * </ul>
 	 */
 	private static Object deepCopyValue(Object value) {
 		if (value == null
@@ -581,8 +628,16 @@ public final class DeterministicRpcTransport implements RpcSimulationHook {
 				|| value instanceof Character
 				|| value instanceof Enum<?>
 				|| value instanceof Future<?>
+				|| value instanceof Message
+				|| value instanceof IProtocol<?>
 				|| Proxy.isProxyClass(value.getClass())) {
 			return value;
+		}
+		if (value instanceof JsonObject jsonObject) {
+			return jsonObject.copy();
+		}
+		if (value instanceof JsonArray jsonArray) {
+			return jsonArray.copy();
 		}
 		if (value instanceof Serializable) {
 			try {
@@ -598,7 +653,14 @@ public final class DeterministicRpcTransport implements RpcSimulationHook {
 				throw new IllegalStateException("DST_RPC_DEEP_COPY_FAILED type=" + value.getClass().getName(), e);
 			}
 		}
-		return value;
+		try {
+			byte[] cborBytes = CborSnappyUtil.compress(value);
+			return CborSnappyUtil.decompress(cborBytes, value.getClass());
+		} catch (Throwable t) {
+			log.error("DST 跨节点 RPC CBOR+Snappy 深拷贝失败（Fail-Closed 拒绝共享非 Serializable 可变引用） type={}",
+					value.getClass().getName(), t);
+			throw new IllegalStateException("DST_RPC_DEEP_COPY_FAILED type=" + value.getClass().getName(), t);
+		}
 	}
 
 	private Object invokeOnTargetNode(SimNode target, Object serviceImpl, Method method, Object[] args) throws Throwable {

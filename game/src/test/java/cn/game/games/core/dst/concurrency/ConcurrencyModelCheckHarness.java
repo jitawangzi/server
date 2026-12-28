@@ -267,7 +267,18 @@ public final class ConcurrencyModelCheckHarness {
 		if (depth == n) {
 			return true;
 		}
-		Object maskKey = n <= 64 ? Long.valueOf(usedMask) : java.util.Arrays.hashCode(used);
+		Object maskKey;
+		if (n <= 64) {
+			maskKey = Long.valueOf(usedMask);
+		} else {
+			java.util.BitSet exactBits = new java.util.BitSet(n);
+			for (int i = 0; i < n; i++) {
+				if (used[i]) {
+					exactBits.set(i);
+				}
+			}
+			maskKey = exactBits;
+		}
 		MemoKey<S> memo = new MemoKey<>(maskKey, currentState);
 		if (visitedDeadStates.contains(memo)) {
 			return false;

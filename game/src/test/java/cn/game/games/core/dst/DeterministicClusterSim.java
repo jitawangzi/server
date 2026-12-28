@@ -341,14 +341,18 @@ public final class DeterministicClusterSim implements AutoCloseable {
 	public void crashAndColdBoot(String nodeId) {
 		SimNode target = node(nodeId);
 		target.setOnline(false);
-		// 先完成纯状态销毁与锁释放（推进节点代次并取消崩溃节点在途等锁任务），再触发同步失败回调，
-		// 防止存活节点在回调中立即重试/抢锁时观测到脏暂存写或崩溃节点尚未释放的旧锁
+		// 第一阶段（纯状态销毁）：先销毁易失内存、递增 bootEpoch、丢弃暂存写、释锁/降级 Watchdog 并移除旧保存协调器，
+		// 杜绝同步失败回调在触发瞬间观测到崩溃前脏内存、旧代次、旧协调器或未释放旧锁
+		target.wipeMemoryAndAdvanceEpoch();
 		db.discardUncommittedForNode(nodeId);
 		lockManager.releaseAllLocksForNode(nodeId);
+		var pendingSaves = saveBridge.prepareColdBoot(nodeId);
+		// 第二阶段（失败回调派发）：按组件统一派发在途 RPC/DAO/主表保存的失败通知
 		rpcTransport.discardPendingForNode(nodeId);
 		daoBackend.discardPendingForNode(nodeId);
-		saveBridge.resetNodeOnColdBoot(nodeId);
-		target.wipeMemoryAndColdBoot();
+		saveBridge.drainPreparedColdBoot(nodeId, pendingSaves);
+		// 第三阶段（冷启上线）：待所有崩溃前失败回调排空后再将目标节点恢复在线
+		target.setOnline(true);
 		trace.record(nodeId, "NODE_CRASH_AND_COLD_BOOT", "bootEpoch=" + target.bootEpoch());
 	}
 

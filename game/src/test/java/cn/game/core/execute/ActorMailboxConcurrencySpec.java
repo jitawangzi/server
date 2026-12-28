@@ -424,7 +424,24 @@ public final class ActorMailboxConcurrencySpec {
 		}
 
 		// 第三轨：JDK 25 虚拟线程屏障 + Wing-Gong 线性一致性历史检验（120 轮）
-		return verifyVirtualThreadLinearizability(120);
+		ConcurrencyModelCheckHarness.CheckReport vtReport = verifyVirtualThreadLinearizability(120);
+		if (!vtReport.passed()) {
+			return vtReport;
+		}
+		int totalExplored = interleavingReport.schedulesExplored()
+				+ mtReport.schedulesExplored()
+				+ vtReport.schedulesExplored();
+		return new ConcurrencyModelCheckHarness.CheckReport(
+				"ActorMailbox(Production-3Track)",
+				vtReport.engineMode(),
+				true,
+				-1L,
+				totalExplored,
+				"ActorMailbox 3-track passed: interleaving=" + interleavingReport.schedulesExplored()
+						+ ", mt=" + mtReport.schedulesExplored()
+						+ ", vt=" + vtReport.schedulesExplored()
+						+ ", total=" + totalExplored,
+				"");
 	}
 
 	/** 顺序线性一致性参考状态 */
@@ -612,17 +629,20 @@ public final class ActorMailboxConcurrencySpec {
 				0.50,
 				false,
 				5_000L,
-				6,
-				true);
+				12,
+				true,
+				0.25);
 		MutationGateReport concurrentReport = InJvmMutationEngine.execute(concurrentConfig);
-		if (!concurrentReport.isGatePassed()) {
+		boolean concurrentPassed = concurrentReport.isGatePassed() && concurrentReport.getKilledCount() >= 1;
+		if (!concurrentPassed) {
 			return new ConcurrencyModelCheckHarness.CheckReport(
 					"ActorMailbox(ProductionConcurrentBytecodeMutation)",
 					ConcurrencyModelCheckHarness.activeEngineMode(),
 					false,
 					0L,
 					concurrentReport.getTotalMutants(),
-					"ActorMailbox concurrent mutation gate failed: " + concurrentReport.getFailureReasons(),
+					"ActorMailbox concurrent mutation gate failed: killed=" + concurrentReport.getKilledCount()
+							+ ", reasons=" + concurrentReport.getFailureReasons(),
 					concurrentReport.formatCleanRoomDiagnosticReport());
 		}
 
@@ -675,10 +695,11 @@ public final class ActorMailboxConcurrencySpec {
 				0.50,
 				false,
 				5_000L,
-				6,
-				true);
+				12,
+				true,
+				0.25);
 		MutationGateReport lifecycleReport = InJvmMutationEngine.execute(lifecycleConfig);
-		boolean passed = concurrentReport.isGatePassed() && lifecycleReport.isGatePassed();
+		boolean passed = concurrentPassed && lifecycleReport.isGatePassed() && lifecycleReport.getKilledCount() >= 1;
 		String summary = "ActorMailbox production mutation calibration: concurrent="
 				+ concurrentReport.getKilledCount() + "/" + concurrentReport.getTotalMutants()
 				+ "(" + String.format(java.util.Locale.ROOT, "%.2f", concurrentReport.getMutationScore()) + ")"

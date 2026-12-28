@@ -81,18 +81,30 @@ public final class SimulatedDB {
 		Object invoke(SimulatedDB db, String method, Object[] args);
 	}
 
+	/** 带唯一暂存令牌的主表暂存快照载体（防止断电丢弃并再次暂存相同字节后旧回调 ABA 复活提交） */
+	public record StagedMainSnapshot(long stageToken, byte[] bytes) {
+	}
+
+	/** 节点暂存区内部主表快照条目 */
+	private record StagedMainEntry(long stageToken, byte[] bytes) {
+	}
+
 	/** 关联轨迹记录器 */
 	private final SimTraceRecorder trace;
 	/** 已提交的玩家主表压缩快照（playerId -> CborSnappy 压缩字节） */
 	private final Map<Long, byte[]> committedMainSnapshots = new LinkedHashMap<>();
-	/** 未提交的节点级主表暂存快照（nodeId -> (playerId -> CborSnappy 压缩字节)） */
-	private final Map<String, Map<Long, byte[]>> stagedMainSnapshots = new LinkedHashMap<>();
+	/** 未提交的节点级主表暂存快照（nodeId -> (playerId -> (stageToken, CborSnappy 压缩字节))） */
+	private final Map<String, Map<Long, StagedMainEntry>> stagedMainSnapshots = new LinkedHashMap<>();
+	/** 单调递增的主表暂存令牌序列 */
+	private long nextStageToken = 1L;
 	/** 已提交的独立表行数据（tableKey -> (rowKey -> CborSnappy 压缩字节)） */
 	private final Map<String, Map<String, byte[]>> committedStandaloneTables = new LinkedHashMap<>();
 	/** 未提交的节点级独立表暂存写入（nodeId -> 暂存操作描述集合） */
 	private final Map<String, List<String>> stagedStandaloneOps = new LinkedHashMap<>();
 	/** 已提交的跨服幂等事务 ID 集合 */
 	private final Set<String> committedCrossTxIds = new HashSet<>();
+	/** 已持久化写入的跨服撤销/退款墓碑事务 ID 集合（阻断退款后延迟旧 RPC 到达双花，节点崩溃冷启后不丢失） */
+	private final Set<String> cancelledCrossTxIds = new HashSet<>();
 	/** 跨服权威资产余额表（accountId -> balance） */
 	private final Map<Long, Long> crossAccountBalances = new LinkedHashMap<>();
 	/** 跨服每笔事务的入账次数计数（用于双花审计） */
@@ -164,11 +176,32 @@ public final class SimulatedDB {
 	 */
 	public void discardUncommittedForNode(String nodeId) {
 		String normalizedNode = normalizeNodeId(nodeId);
-		Map<Long, byte[]> droppedMain = stagedMainSnapshots.remove(normalizedNode);
+		Map<Long, StagedMainEntry> droppedMain = stagedMainSnapshots.remove(normalizedNode);
 		List<String> droppedStandalone = stagedStandaloneOps.remove(normalizedNode);
 		int mainCount = droppedMain == null ? 0 : droppedMain.size();
 		int standaloneCount = droppedStandalone == null ? 0 : droppedStandalone.size();
 		trace.record(normalizedNode, "DB_DISCARD_UNCOMMITTED", "main=" + mainCount + ",standalone=" + standaloneCount);
+	}
+
+	/**
+	 * 将玩家主表快照以真实 {@link CborSnappyUtil#compress} 序列化写入节点暂存区（尚未提交），
+	 * 并分配唯一递增 {@code stageToken} 与压缩字节副本，杜绝延迟窗口内可变引用篡改与同字节 ABA 覆盖。
+	 *
+	 * @param nodeId 节点 ID
+	 * @param data 玩家主表快照
+	 * @return 含唯一暂存令牌与压缩字节副本的暂存快照载体
+	 */
+	public StagedMainSnapshot stageMainSnapshotWithToken(String nodeId, PlayerData data) {
+		Objects.requireNonNull(data, "PlayerData must not be null");
+		rejectSandboxPlayerId(data.getPlayerId());
+		String normalizedNode = normalizeNodeId(nodeId);
+		byte[] compressed = CborSnappyUtil.compress(data);
+		long token = nextStageToken++;
+		stagedMainSnapshots.computeIfAbsent(normalizedNode, k -> new LinkedHashMap<>())
+				.put(data.getPlayerId(), new StagedMainEntry(token, compressed));
+		trace.record(normalizedNode, "DB_STAGE_MAIN",
+				"playerId=" + data.getPlayerId() + ",token=" + token + ",bytes=" + (compressed == null ? 0 : compressed.length));
+		return new StagedMainSnapshot(token, compressed == null ? null : compressed.clone());
 	}
 
 	/**
@@ -180,15 +213,21 @@ public final class SimulatedDB {
 	 * @return 压缩后的暂存字节副本
 	 */
 	public byte[] stageMainSnapshot(String nodeId, PlayerData data) {
-		Objects.requireNonNull(data, "PlayerData must not be null");
-		rejectSandboxPlayerId(data.getPlayerId());
-		String normalizedNode = normalizeNodeId(nodeId);
-		byte[] compressed = CborSnappyUtil.compress(data);
-		stagedMainSnapshots.computeIfAbsent(normalizedNode, k -> new LinkedHashMap<>())
-				.put(data.getPlayerId(), compressed);
-		trace.record(normalizedNode, "DB_STAGE_MAIN",
-				"playerId=" + data.getPlayerId() + ",bytes=" + (compressed == null ? 0 : compressed.length));
-		return compressed == null ? null : compressed.clone();
+		return stageMainSnapshotWithToken(nodeId, data).bytes();
+	}
+
+	/**
+	 * 将已暂存封存的主表压缩字节按唯一 {@code stageToken} 原子提交至持久区：
+	 * 强制校验节点对应玩家的暂存条目依然存在、令牌一致且字节匹配，防止断电丢弃并再次暂存相同字节时的 ABA 复活提交。
+	 *
+	 * @param nodeId 节点 ID
+	 * @param playerId 玩家 ID
+	 * @param expectedStageToken 期望的暂存令牌
+	 * @param stagedBytes 已封存压缩字节
+	 * @throws IllegalStateException 若对应暂存记录已被丢弃、令牌已变更或字节不匹配
+	 */
+	public void commitStagedMainBytes(String nodeId, long playerId, long expectedStageToken, byte[] stagedBytes) {
+		commitStagedMainBytesInternal(nodeId, playerId, Long.valueOf(expectedStageToken), stagedBytes);
 	}
 
 	/**
@@ -201,15 +240,23 @@ public final class SimulatedDB {
 	 * @throws IllegalStateException 若对应暂存记录已被断电丢弃或不匹配
 	 */
 	public void commitStagedMainBytes(String nodeId, long playerId, byte[] stagedBytes) {
+		commitStagedMainBytesInternal(nodeId, playerId, null, stagedBytes);
+	}
+
+	private void commitStagedMainBytesInternal(String nodeId, long playerId, Long expectedStageToken, byte[] stagedBytes) {
 		rejectSandboxPlayerId(playerId);
 		String normalizedNode = normalizeNodeId(nodeId);
-		Map<Long, byte[]> staged = stagedMainSnapshots.get(normalizedNode);
+		Map<Long, StagedMainEntry> staged = stagedMainSnapshots.get(normalizedNode);
 		if (staged == null || !staged.containsKey(playerId)) {
 			throw new IllegalStateException("DST_STAGED_MAIN_DISCARDED: no active staged snapshot for node="
 					+ normalizedNode + ", playerId=" + playerId);
 		}
-		byte[] expected = staged.get(playerId);
-		if (!Arrays.equals(expected, stagedBytes)) {
+		StagedMainEntry entry = staged.get(playerId);
+		if (expectedStageToken != null && entry.stageToken() != expectedStageToken.longValue()) {
+			throw new IllegalStateException("DST_STAGED_MAIN_TOKEN_MISMATCH: expectedToken=" + expectedStageToken
+					+ ", actualToken=" + entry.stageToken() + ", node=" + normalizedNode + ", playerId=" + playerId);
+		}
+		if (!Arrays.equals(entry.bytes(), stagedBytes)) {
 			throw new IllegalStateException("DST_STAGED_MAIN_MISMATCH: staged bytes superseded or corrupted for node="
 					+ normalizedNode + ", playerId=" + playerId);
 		}
@@ -220,7 +267,7 @@ public final class SimulatedDB {
 		committedMainSnapshots.put(playerId, stagedBytes == null ? null : stagedBytes.clone());
 		mainCommitCount++;
 		trace.record(normalizedNode, "DB_COMMIT_MAIN",
-				"playerId=" + playerId + ",bytes=" + (stagedBytes == null ? 0 : stagedBytes.length));
+				"playerId=" + playerId + ",token=" + entry.stageToken() + ",bytes=" + (stagedBytes == null ? 0 : stagedBytes.length));
 	}
 
 	/**
@@ -232,8 +279,8 @@ public final class SimulatedDB {
 	public void commitMainSnapshot(String nodeId, PlayerData data) {
 		Objects.requireNonNull(data, "PlayerData must not be null");
 		rejectSandboxPlayerId(data.getPlayerId());
-		byte[] compressed = stageMainSnapshot(nodeId, data);
-		commitStagedMainBytes(nodeId, data.getPlayerId(), compressed);
+		StagedMainSnapshot staged = stageMainSnapshotWithToken(nodeId, data);
+		commitStagedMainBytes(nodeId, data.getPlayerId(), staged.stageToken(), staged.bytes());
 	}
 
 	/**
@@ -423,20 +470,55 @@ public final class SimulatedDB {
 	 * @param txId 事务幂等键
 	 * @return {@code true} 表示已提交
 	 */
-	public boolean isCrossTxCommitted(String txId) {
+	public synchronized boolean isCrossTxCommitted(String txId) {
 		return committedCrossTxIds.contains(txId);
 	}
 
 	/**
-	 * 幂等提交一笔跨服入账事务（同 {@code txId} 至多提交一次）。
+	 * 判断指定跨服幂等事务是否已持久化写入撤销/退款墓碑。
+	 *
+	 * @param txId 事务幂等键
+	 * @return {@code true} 表示已写入取消墓碑
+	 */
+	public synchronized boolean isCrossTxCancelled(String txId) {
+		return cancelledCrossTxIds.contains(txId);
+	}
+
+	/**
+	 * 在持久层原子检查并写入跨服事务撤销墓碑（与 {@link #commitCrossTxIdempotent} 严格互斥且幂等，节点崩溃冷启后持久化保留）：
+	 * <ul>
+	 *   <li>若事务已提交则返回 {@code false}（严禁退款）；</li>
+	 *   <li>若事务未提交（含已幂等写入过墓碑）则持久化记录墓碑并返回 {@code true}，后续任何延迟旧 RPC 均被永久拒绝。</li>
+	 * </ul>
+	 *
+	 * @param txId 事务幂等键
+	 * @return {@code true} 表示确认未提交并已落墓碑（可安全退款），{@code false} 表示事务早已提交（不可退款）
+	 */
+	public synchronized boolean cancelCrossTxIfNotCommitted(String txId) {
+		Objects.requireNonNull(txId, "txId must not be null");
+		if (committedCrossTxIds.contains(txId)) {
+			trace.record("CROSS_DB", "CROSS_TX_CANCEL_REJECTED_COMMITTED", "txId=" + txId);
+			return false;
+		}
+		boolean firstCancel = cancelledCrossTxIds.add(txId);
+		trace.record("CROSS_DB", firstCancel ? "CROSS_TX_CANCELLED" : "CROSS_TX_CANCEL_IDEMPOTENT_HIT", "txId=" + txId);
+		return true;
+	}
+
+	/**
+	 * 幂等提交一笔跨服入账事务（同 {@code txId} 至多提交一次，且与 {@link #cancelCrossTxIfNotCommitted} 严格原子互斥）。
 	 *
 	 * @param txId 事务幂等键
 	 * @param accountId 目标账户 ID
 	 * @param delta 变更金额
-	 * @return {@code true} 表示首次提交，{@code false} 表示幂等重放命中跳过
+	 * @return {@code true} 表示首次提交，{@code false} 表示命中撤销墓碑拒绝或幂等重放跳过
 	 */
-	public boolean commitCrossTxIdempotent(String txId, long accountId, long delta) {
+	public synchronized boolean commitCrossTxIdempotent(String txId, long accountId, long delta) {
 		Objects.requireNonNull(txId, "txId must not be null");
+		if (cancelledCrossTxIds.contains(txId)) {
+			trace.record("CROSS_DB", "CROSS_TX_REJECTED_BY_TOMBSTONE", "txId=" + txId + ",accountId=" + accountId);
+			return false;
+		}
 		if (!committedCrossTxIds.add(txId)) {
 			trace.record("CROSS_DB", "CROSS_TX_IDEMPOTENT_HIT", "txId=" + txId + ",accountId=" + accountId);
 			return false;

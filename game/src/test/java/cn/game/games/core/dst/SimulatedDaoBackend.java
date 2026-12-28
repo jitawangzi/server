@@ -500,18 +500,22 @@ public final class SimulatedDaoBackend implements DaoSimulationHook {
 				return null;
 			}
 			if ("insertBatch".equals(method) && args[0] instanceof List<?> batch) {
-				int inserted = 0;
+				// 两阶段原子校验：先校验批内主键冲突与库中已存在主键，全通过后再统一落盘，杜绝异常时部分写入残留
+				List<Map.Entry<String, DbEntity>> stagedRows = new ArrayList<>(batch.size());
+				java.util.Set<String> seenKeys = new java.util.HashSet<>();
 				for (Object item : batch) {
 					if (item instanceof DbEntity entity) {
 						String key = resolveRowKey(entity);
-						if (db.getStandaloneRow(tableKey, key) != null) {
+						if (!seenKeys.add(key) || db.getStandaloneRow(tableKey, key) != null) {
 							throw new IllegalStateException("DST_DAO_DUPLICATE_PRIMARY_KEY table=" + tableKey + " key=" + key);
 						}
-						db.putStandaloneRow(tableKey, key, entity);
-						inserted++;
+						stagedRows.add(Map.entry(key, entity));
 					}
 				}
-				return (T) Integer.valueOf(inserted);
+				for (Map.Entry<String, DbEntity> entry : stagedRows) {
+					db.putStandaloneRow(tableKey, entry.getKey(), entry.getValue());
+				}
+				return (T) Integer.valueOf(stagedRows.size());
 			}
 			if ("deleteBatch".equals(method) && args[0] instanceof List<?> batch) {
 				int count = 0;

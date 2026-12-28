@@ -113,7 +113,53 @@ public final class PlayerSaveSimulationBridge {
 	}
 
 	/**
-	 * 模拟指定节点断电冷启动：
+	 * 模拟指定节点断电冷启动（纯状态销毁阶段，不触发同步失败回调）：
+	 * 递增目标节点代次、立即移除旧节点专属 {@link PlayerSaveCoordinator} 实例，并取出待排空的在途主表保存句柄。
+	 *
+	 * @param nodeId 发生断电崩溃的节点 ID
+	 * @return 待在回调阶段统一以 {@code NOT_WRITTEN} 排空的在途保存任务列表
+	 */
+	public List<PendingSaveTask> prepareColdBoot(String nodeId) {
+		String normalizedNode = normalizeNode(nodeId);
+		int nextEpoch = nodeEpochs.getOrDefault(normalizedNode, 1) + 1;
+		nodeEpochs.put(normalizedNode, nextEpoch);
+		// 立即移除崩溃节点旧协调器，冷启后首次访问将重建全新零残留协调器
+		coordinatorsByNode.remove(normalizedNode);
+		List<PendingSaveTask> cancelled = pendingByNode.remove(normalizedNode);
+		return cancelled == null ? List.of() : cancelled;
+	}
+
+	/**
+	 * 派发由 {@link #prepareColdBoot(String)} 取出的崩溃节点在途主表保存失败通知（取消排期句柄并以 {@code NOT_WRITTEN} 完结）。
+	 *
+	 * @param nodeId 发生断电崩溃的节点 ID
+	 * @param cancelled 待排空的在途主表保存任务列表
+	 */
+	public void drainPreparedColdBoot(String nodeId, List<PendingSaveTask> cancelled) {
+		if (cancelled == null || cancelled.isEmpty()) {
+			return;
+		}
+		String normalizedNode = normalizeNode(nodeId);
+		for (PendingSaveTask task : cancelled) {
+			if (task.cancelHandle != null) {
+				try {
+					task.cancelHandle.run();
+				} catch (Throwable t) {
+					log.warn("取消崩溃节点主表保存调度句柄异常 node={} playerId={}", normalizedNode, task.playerId, t);
+				}
+			}
+			try {
+				task.promise.tryComplete(new PlayerSaveCoordinator.WriteResult(
+						PlayerSaveCoordinator.Outcome.NOT_WRITTEN,
+						new SimulatedDB.SimulatedPowerLossException(normalizedNode, PowerLossCutPoint.BEFORE_MAIN_SAVE)));
+			} catch (Throwable t) {
+				log.warn("排空崩溃节点在途主表保存通知异常 node={} playerId={}", normalizedNode, task.playerId, t);
+			}
+		}
+	}
+
+	/**
+	 * 模拟指定节点断电冷启动（一步执行状态销毁与在途回调排空）：
 	 * <ul>
 	 *   <li>递增目标节点代次并立即移除旧节点专属的 {@link PlayerSaveCoordinator} 实例（冷启后按需创建全新干净实例）；</li>
 	 *   <li>取消旧节点全部在途排期句柄并以 {@code NOT_WRITTEN} 排空在途与级联排队任务（由于每个协调器绑定其出生代次，旧节点任何排队任务均瞬间被拒）；</li>
@@ -123,31 +169,8 @@ public final class PlayerSaveSimulationBridge {
 	 * @param nodeId 发生断电崩溃的节点 ID
 	 */
 	public void resetNodeOnColdBoot(String nodeId) {
-		String normalizedNode = normalizeNode(nodeId);
-		int nextEpoch = nodeEpochs.getOrDefault(normalizedNode, 1) + 1;
-		nodeEpochs.put(normalizedNode, nextEpoch);
-		// 立即移除崩溃节点旧协调器，冷启后首次访问将重建全新零残留协调器
-		coordinatorsByNode.remove(normalizedNode);
-
-		List<PendingSaveTask> cancelled = pendingByNode.remove(normalizedNode);
-		if (cancelled != null) {
-			for (PendingSaveTask task : cancelled) {
-				if (task.cancelHandle != null) {
-					try {
-						task.cancelHandle.run();
-					} catch (Throwable t) {
-						log.warn("取消崩溃节点主表保存调度句柄异常 node={} playerId={}", normalizedNode, task.playerId, t);
-					}
-				}
-				try {
-					task.promise.tryComplete(new PlayerSaveCoordinator.WriteResult(
-							PlayerSaveCoordinator.Outcome.NOT_WRITTEN,
-							new SimulatedDB.SimulatedPowerLossException(normalizedNode, PowerLossCutPoint.BEFORE_MAIN_SAVE)));
-				} catch (Throwable t) {
-					log.warn("排空崩溃节点在途主表保存通知异常 node={} playerId={}", normalizedNode, task.playerId, t);
-				}
-			}
-		}
+		List<PendingSaveTask> cancelled = prepareColdBoot(nodeId);
+		drainPreparedColdBoot(nodeId, cancelled);
 	}
 
 	/**
@@ -251,8 +274,8 @@ public final class PlayerSaveSimulationBridge {
 			return failedPromise.future();
 		}
 
-		// 在同步入口先压缩封存快照字节，避免延迟落盘窗口内可变引用被篡改；随后检查 BEFORE_MAIN_SAVE 切点
-		byte[] stagedBytes = db.stageMainSnapshot(boundNodeId, data);
+		// 在同步入口先压缩封存快照字节并分配唯一 stageToken，避免延迟落盘窗口内可变引用篡改或同字节 ABA 覆盖；随后检查 BEFORE_MAIN_SAVE 切点
+		SimulatedDB.StagedMainSnapshot staged = db.stageMainSnapshotWithToken(boundNodeId, data);
 		db.checkCutPoint(boundNodeId, PowerLossCutPoint.BEFORE_MAIN_SAVE);
 
 		Promise<PlayerSaveCoordinator.WriteResult> promise = Promise.promise();
@@ -262,7 +285,7 @@ public final class PlayerSaveSimulationBridge {
 				return;
 			}
 			try {
-				db.commitStagedMainBytes(boundNodeId, playerId, stagedBytes);
+				db.commitStagedMainBytes(boundNodeId, playerId, staged.stageToken(), staged.bytes());
 				promise.tryComplete(new PlayerSaveCoordinator.WriteResult(PlayerSaveCoordinator.Outcome.COMMITTED, null));
 			} catch (Throwable t) {
 				ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(t);

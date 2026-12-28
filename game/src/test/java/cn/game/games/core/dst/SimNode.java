@@ -118,11 +118,18 @@ public final class SimNode {
 	}
 
 	/**
+	 * 仅销毁节点全部易失内存并递增启动代次（保持离线态，待失败回调派发完成后再显式恢复在线）。
+	 */
+	public void wipeMemoryAndAdvanceEpoch() {
+		volatileMemory.clear();
+		bootEpoch++;
+	}
+
+	/**
 	 * 执行断电清空并冷启动：销毁节点全部易失内存，递增启动代次并恢复在线。
 	 */
 	public void wipeMemoryAndColdBoot() {
-		volatileMemory.clear();
-		bootEpoch++;
+		wipeMemoryAndAdvanceEpoch();
 		online = true;
 	}
 }
