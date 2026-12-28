@@ -1,8 +1,10 @@
 package cn.game.games.core.guard.stateful;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * 四阶段确定性自动路径坍缩器（Delta-Debugging Sequence Shrinker）。
@@ -176,31 +178,39 @@ public final class SequenceShrinker {
         Objects.requireNonNull(initialFailure, "initialFailure");
         Objects.requireNonNull(evaluator, "evaluator");
 
-        List<StatefulAction<S, M>> bestActions = new ArrayList<>(failingPrefix);
+        List<StatefulAction<S, M>> initialActions = new ArrayList<>(failingPrefix);
         ReplayResult bestFailure = initialFailure;
         int evaluations = 0;
 
-        if (maxAttempts <= 0 || bestActions.isEmpty()) {
-            return new ShrinkResult<>(bestActions, bestFailure, evaluations);
+        if (maxAttempts <= 0 || initialActions.isEmpty()) {
+            return new ShrinkResult<>(initialActions, bestFailure, evaluations);
         }
+
+        List<Integer> bestIndices = new ArrayList<>(initialActions.size());
+        for (int i = 0; i < initialActions.size(); i++) {
+            bestIndices.add(i);
+        }
+        Set<List<Integer>> evaluatedIndices = new HashSet<>();
 
         // 阶段 1：确认完整前缀本身可干净重放（按实际候选动作下标修剪尾巴，严禁用 recordedSteps.size() 避免 SKIPPED 误切失败步）
         if (evaluations < maxAttempts) {
-            ReplayResult replayed = evaluator.evaluate(bestActions);
+            evaluatedIndices.add(List.copyOf(bestIndices));
+            ReplayResult replayed = evaluator.evaluate(materialize(initialActions, bestIndices));
             evaluations++;
             if (replayed.matchesFailureClass(initialFailure)) {
                 bestFailure = replayed;
-                bestActions = trimToActualSteps(bestActions, replayed);
+                bestIndices = trimIndicesToActualSteps(bestIndices, replayed);
+                evaluatedIndices.add(List.copyOf(bestIndices));
             } else {
                 // 若非确定性无法在干净态重现，保留原始失败现场不强行裁剪
-                return new ShrinkResult<>(bestActions, bestFailure, evaluations);
+                return new ShrinkResult<>(initialActions, bestFailure, evaluations);
             }
         }
 
-        // 阶段 2：Delta-Debugging (ddmin) 分块删除
+        // 阶段 2：Delta-Debugging (ddmin) 分块删除（带候选下标集合去重，且 granularity == 2 时跳过与单块完全重合的补集循环）
         int granularity = 2;
-        while (bestActions.size() > 1 && evaluations < maxAttempts) {
-            int n = bestActions.size();
+        while (bestIndices.size() > 1 && evaluations < maxAttempts) {
+            int n = bestIndices.size();
             int chunkSize = Math.max(1, (n + granularity - 1) / granularity);
             boolean reduced = false;
 
@@ -210,11 +220,15 @@ public final class SequenceShrinker {
                 if (end - start == n) {
                     continue;
                 }
-                List<StatefulAction<S, M>> slice = new ArrayList<>(bestActions.subList(start, end));
-                ReplayResult r = evaluator.evaluate(slice);
+                List<Integer> sliceIdx = new ArrayList<>(bestIndices.subList(start, end));
+                if (!evaluatedIndices.add(List.copyOf(sliceIdx))) {
+                    continue;
+                }
+                ReplayResult r = evaluator.evaluate(materialize(initialActions, sliceIdx));
                 evaluations++;
                 if (r.matchesFailureClass(initialFailure)) {
-                    bestActions = trimToActualSteps(slice, r);
+                    bestIndices = trimIndicesToActualSteps(sliceIdx, r);
+                    evaluatedIndices.add(List.copyOf(bestIndices));
                     bestFailure = r;
                     granularity = 2;
                     reduced = true;
@@ -225,30 +239,33 @@ public final class SequenceShrinker {
                 continue;
             }
 
-            // 再尝试删除单个分块（保留补集）
-            for (int start = 0; start < n && evaluations < maxAttempts; start += chunkSize) {
-                int end = Math.min(n, start + chunkSize);
-                if (start == 0 && end == n) {
+            // granularity == 2 时两块的补集就是对方单块，已在上方评估完毕，直接跳过避免 ~57% 预算浪费
+            if (granularity > 2) {
+                for (int start = 0; start < n && evaluations < maxAttempts; start += chunkSize) {
+                    int end = Math.min(n, start + chunkSize);
+                    if (start == 0 && end == n) {
+                        continue;
+                    }
+                    List<Integer> compIdx = new ArrayList<>(n - (end - start));
+                    compIdx.addAll(bestIndices.subList(0, start));
+                    compIdx.addAll(bestIndices.subList(end, n));
+                    if (compIdx.isEmpty() || !evaluatedIndices.add(List.copyOf(compIdx))) {
+                        continue;
+                    }
+                    ReplayResult r = evaluator.evaluate(materialize(initialActions, compIdx));
+                    evaluations++;
+                    if (r.matchesFailureClass(initialFailure)) {
+                        bestIndices = trimIndicesToActualSteps(compIdx, r);
+                        evaluatedIndices.add(List.copyOf(bestIndices));
+                        bestFailure = r;
+                        granularity = Math.max(2, granularity - 1);
+                        reduced = true;
+                        break;
+                    }
+                }
+                if (reduced) {
                     continue;
                 }
-                List<StatefulAction<S, M>> complement = new ArrayList<>(n - (end - start));
-                complement.addAll(bestActions.subList(0, start));
-                complement.addAll(bestActions.subList(end, n));
-                if (complement.isEmpty()) {
-                    continue;
-                }
-                ReplayResult r = evaluator.evaluate(complement);
-                evaluations++;
-                if (r.matchesFailureClass(initialFailure)) {
-                    bestActions = trimToActualSteps(complement, r);
-                    bestFailure = r;
-                    granularity = Math.max(2, granularity - 1);
-                    reduced = true;
-                    break;
-                }
-            }
-            if (reduced) {
-                continue;
             }
 
             if (granularity >= n) {
@@ -257,21 +274,22 @@ public final class SequenceShrinker {
             granularity = Math.min(n, granularity * 2);
         }
 
-        // 阶段 3：逆向逐项精简直至不动点
+        // 阶段 3：逆向逐项精简直至不动点（复用已评估缓存，避免重复评估 Stage 2 已试过的单删序列）
         boolean improved = true;
-        while (improved && bestActions.size() > 1 && evaluations < maxAttempts) {
+        while (improved && bestIndices.size() > 1 && evaluations < maxAttempts) {
             improved = false;
-            for (int i = bestActions.size() - 1; i >= 0 && evaluations < maxAttempts; i--) {
-                List<StatefulAction<S, M>> withoutOne = new ArrayList<>(bestActions.size() - 1);
-                withoutOne.addAll(bestActions.subList(0, i));
-                withoutOne.addAll(bestActions.subList(i + 1, bestActions.size()));
-                if (withoutOne.isEmpty()) {
+            for (int i = bestIndices.size() - 1; i >= 0 && evaluations < maxAttempts; i--) {
+                List<Integer> withoutOneIdx = new ArrayList<>(bestIndices.size() - 1);
+                withoutOneIdx.addAll(bestIndices.subList(0, i));
+                withoutOneIdx.addAll(bestIndices.subList(i + 1, bestIndices.size()));
+                if (withoutOneIdx.isEmpty() || !evaluatedIndices.add(List.copyOf(withoutOneIdx))) {
                     continue;
                 }
-                ReplayResult r = evaluator.evaluate(withoutOne);
+                ReplayResult r = evaluator.evaluate(materialize(initialActions, withoutOneIdx));
                 evaluations++;
                 if (r.matchesFailureClass(initialFailure)) {
-                    bestActions = trimToActualSteps(withoutOne, r);
+                    bestIndices = trimIndicesToActualSteps(withoutOneIdx, r);
+                    evaluatedIndices.add(List.copyOf(bestIndices));
                     bestFailure = r;
                     improved = true;
                     break;
@@ -279,18 +297,22 @@ public final class SequenceShrinker {
             }
         }
 
-        // 阶段 4：动作参数坍缩（如将购买数量 50 收缩为 1）
+        List<StatefulAction<S, M>> bestActions = materialize(initialActions, bestIndices);
+
+        // 阶段 4：动作参数坍缩（跳过自环候选、命中后继续向更简参数收敛，若缩短序列则补跑一次逆向单删精简）
+        boolean stage4Shortened = false;
         for (int i = 0; i < bestActions.size() && evaluations < maxAttempts; i++) {
-            StatefulAction<S, M> current = bestActions.get(i);
-            List<StatefulAction<S, M>> simplerCandidates = current.shrinkCandidates();
+            StatefulAction<S, M> initialAtPos = bestActions.get(i);
+            List<StatefulAction<S, M>> simplerCandidates = initialAtPos.shrinkCandidates();
             if (simplerCandidates == null || simplerCandidates.isEmpty()) {
                 continue;
             }
             for (StatefulAction<S, M> simpler : simplerCandidates) {
-                if (evaluations >= maxAttempts) {
+                if (evaluations >= maxAttempts || i >= bestActions.size()) {
                     break;
                 }
-                if (simpler == null) {
+                StatefulAction<S, M> currentAtPos = bestActions.get(i);
+                if (simpler == null || simpler == currentAtPos || simpler.equals(currentAtPos)) {
                     continue;
                 }
                 List<StatefulAction<S, M>> mutated = new ArrayList<>(bestActions);
@@ -298,14 +320,56 @@ public final class SequenceShrinker {
                 ReplayResult r = evaluator.evaluate(mutated);
                 evaluations++;
                 if (r.matchesFailureClass(initialFailure)) {
+                    int prevSize = bestActions.size();
                     bestActions = trimToActualSteps(mutated, r);
                     bestFailure = r;
-                    break;
+                    if (bestActions.size() < prevSize) {
+                        stage4Shortened = true;
+                    }
+                }
+            }
+        }
+
+        if (stage4Shortened && bestActions.size() > 1 && evaluations < maxAttempts) {
+            boolean postImproved = true;
+            while (postImproved && bestActions.size() > 1 && evaluations < maxAttempts) {
+                postImproved = false;
+                for (int i = bestActions.size() - 1; i >= 0 && evaluations < maxAttempts; i--) {
+                    List<StatefulAction<S, M>> withoutOne = new ArrayList<>(bestActions.size() - 1);
+                    withoutOne.addAll(bestActions.subList(0, i));
+                    withoutOne.addAll(bestActions.subList(i + 1, bestActions.size()));
+                    if (withoutOne.isEmpty()) {
+                        continue;
+                    }
+                    ReplayResult r = evaluator.evaluate(withoutOne);
+                    evaluations++;
+                    if (r.matchesFailureClass(initialFailure)) {
+                        bestActions = trimToActualSteps(withoutOne, r);
+                        bestFailure = r;
+                        postImproved = true;
+                        break;
+                    }
                 }
             }
         }
 
         return new ShrinkResult<>(bestActions, bestFailure, evaluations);
+    }
+
+    private static <S, M> List<StatefulAction<S, M>> materialize(List<StatefulAction<S, M>> source, List<Integer> indices) {
+        List<StatefulAction<S, M>> result = new ArrayList<>(indices.size());
+        for (Integer idx : indices) {
+            result.add(source.get(idx));
+        }
+        return result;
+    }
+
+    private static List<Integer> trimIndicesToActualSteps(List<Integer> candidateIndices, ReplayResult r) {
+        int lastIdx = r.getLastCandidateIndex();
+        if (lastIdx >= 0 && lastIdx + 1 < candidateIndices.size()) {
+            return new ArrayList<>(candidateIndices.subList(0, lastIdx + 1));
+        }
+        return candidateIndices;
     }
 
     private static <S, M> List<StatefulAction<S, M>> trimToActualSteps(List<StatefulAction<S, M>> candidate, ReplayResult r) {

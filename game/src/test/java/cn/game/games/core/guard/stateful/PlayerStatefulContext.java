@@ -197,6 +197,8 @@ public final class PlayerStatefulContext implements AutoCloseable {
     private final Map<String, BasePlayerModule> extraColdReloadModules = new LinkedHashMap<>();
     /** 声明在冷重载/重登生命周期中严禁吞没任何异常的目标生产模块类集合 */
     private final Set<Class<? extends BasePlayerModule>> strictModuleClasses = new LinkedHashSet<>();
+    /** 声明在离线重登事件分发中严禁吞没异常的伴生 Helper / 业务协作类集合 */
+    private final Set<Class<?>> strictHelperClasses = new LinkedHashSet<>();
     private final Map<String, Object> attributes = new LinkedHashMap<>();
     private boolean closed;
 
@@ -317,7 +319,11 @@ public final class PlayerStatefulContext implements AutoCloseable {
 
     /**
      * 注册业务时间边界时间戳（如活动结束时间、礼包过期时间），供 {@link ActionKind#EVIL_ADVANCE_TIME_BOUNDARY}
-     * 精准轰炸 {@code T-1ms / T / T+1ms}。
+     * 轰炸 {@code T-500ms / T / T+1ms}。
+     * <p>
+     * 注：受宿主 {@code DateUtil} 偏移式时钟（{@code System.currentTimeMillis() + offsetMillis}，非冻结时钟）机制限制，
+     * 前边界采用 {@code T-500ms} 防止跨毫秒量化假红，精确 {@code T}（{@code offset=0ms}）为尽力对齐。
+     * </p>
      *
      * @param boundaryEpochMillis 边界毫秒时间戳
      */
@@ -373,6 +379,17 @@ public final class PlayerStatefulContext implements AutoCloseable {
     public void registerStrictTargetModule(Class<? extends BasePlayerModule> moduleClass) {
         Objects.requireNonNull(moduleClass, "moduleClass");
         strictModuleClasses.add(moduleClass);
+    }
+
+    /**
+     * 声明与目标模块伴生的 Helper / 协作类：在离线重登事件分发链路中，
+     * 若异常栈帧途经该类或其内部类，同样严禁静默吞没。
+     *
+     * @param helperClass 伴生协作类
+     */
+    public void registerStrictHelperClass(Class<?> helperClass) {
+        Objects.requireNonNull(helperClass, "helperClass");
+        strictHelperClasses.add(helperClass);
     }
 
     public void putAttribute(String key, Object value) {
@@ -675,12 +692,13 @@ public final class PlayerStatefulContext implements AutoCloseable {
                 throw t;
             }
 
-            // 严格对齐生产冷加载后置钩子：按 getModuleSorted() 确定性顺序触发各模块 initFromDbAfter() 重建瞬态引用
+            // 严格对齐生产冷加载后置钩子（PlayerHelper.applyPlayerModuleFromDb single==true）：
+            // 按 getModuleSorted() 确定性顺序仅对非独立表（走 CBOR 聚合表）模块触发 initFromDbAfter()
             MailboxExecutionScope.runWithExemption(ExemptionReason.INIT_AND_LOAD, () -> {
                 List<BasePlayerModule> loadedModules = reloaded.getModuleSorted();
                 if (loadedModules != null) {
                     for (BasePlayerModule m : loadedModules) {
-                        if (m != null) {
+                        if (m != null && !m.alwaysStoreDataInStandaloneTable()) {
                             invokeInitFromDbAfter(m, isStrictModule(m));
                         }
                     }
@@ -845,6 +863,10 @@ public final class PlayerStatefulContext implements AutoCloseable {
         SandboxExecutionGuard.setSandboxThreadMuted(previousMuted);
     }
 
+    /**
+     * 恢复构造前的受控随机源模式（注：在不侵入生产 {@code Rnd.java} 的边界下，
+     * 对外层 {@code SEED} 模式仅按原种子重建，不保留外层随机数流消费游标；外层 {@code SEQUENCE} 模式已在构造入口 fail-fast 拒绝）。
+     */
     private static void restoreControlledRandom(Map<String, Object> previousStatus) {
         if (previousStatus != null && "SEED".equals(previousStatus.get("mode"))) {
             Object seedObj = previousStatus.get("seed");
@@ -920,7 +942,7 @@ public final class PlayerStatefulContext implements AutoCloseable {
                         List<BasePlayerModule> loadedModules = player.getModuleSorted();
                         if (loadedModules != null) {
                             for (BasePlayerModule m : loadedModules) {
-                                if (m != null) {
+                                if (m != null && !m.alwaysStoreDataInStandaloneTable()) {
                                     invokeInitFromDbAfter(m, false);
                                 }
                             }
@@ -962,8 +984,8 @@ public final class PlayerStatefulContext implements AutoCloseable {
         }
     }
 
-    private boolean isThrownFromStrictModule(Throwable t) {
-        if (t == null || strictModuleClasses.isEmpty()) {
+    boolean isThrownFromStrictModule(Throwable t) {
+        if (t == null || (strictModuleClasses.isEmpty() && strictHelperClasses.isEmpty())) {
             return false;
         }
         Set<Throwable> seen = Collections.newSetFromMap(new IdentityHashMap<>());
@@ -971,13 +993,30 @@ public final class PlayerStatefulContext implements AutoCloseable {
         while (cur != null && seen.add(cur)) {
             for (StackTraceElement frame : cur.getStackTrace()) {
                 String clsName = frame.getClassName();
-                for (Class<? extends BasePlayerModule> strictCls : strictModuleClasses) {
-                    if (strictCls.getName().equals(clsName)) {
-                        return true;
-                    }
+                if (matchesAnyStrictClass(clsName)) {
+                    return true;
                 }
             }
             cur = cur.getCause();
+        }
+        return false;
+    }
+
+    private boolean matchesAnyStrictClass(String clsName) {
+        if (clsName == null) {
+            return false;
+        }
+        for (Class<? extends BasePlayerModule> strictCls : strictModuleClasses) {
+            String strictName = strictCls.getName();
+            if (strictName.equals(clsName) || clsName.startsWith(strictName + "$")) {
+                return true;
+            }
+        }
+        for (Class<?> helperCls : strictHelperClasses) {
+            String helperName = helperCls.getName();
+            if (helperName.equals(clsName) || clsName.startsWith(helperName + "$")) {
+                return true;
+            }
         }
         return false;
     }

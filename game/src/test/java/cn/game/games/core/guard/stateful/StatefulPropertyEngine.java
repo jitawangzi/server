@@ -1,11 +1,15 @@
 package cn.game.games.core.guard.stateful;
 
+import java.lang.reflect.Array;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.TreeSet;
 
 import org.junit.jupiter.api.Assertions;
 import org.slf4j.Logger;
@@ -32,6 +36,8 @@ public final class StatefulPropertyEngine<S extends AutoCloseable, M extends Sha
 
     /** 单步寻找可执行动作的最大重试采样次数 */
     private static final int MAX_GENERATION_ATTEMPTS_PER_STEP = 16;
+    /** 试验与坍缩重放统一使用的清理期失败键名（避免键名不一致阻断坍缩） */
+    private static final String SUT_CLEANUP_KEY = "SUT_CLEANUP";
 
     /**
      * 试验生命周期适配契约：创建干净的 {@code (SUT, MODEL)}、提取真实系统状态快照与执行终态冷重载验证。
@@ -133,7 +139,7 @@ public final class StatefulPropertyEngine<S extends AutoCloseable, M extends Sha
                 int shrinkEvaluations;
                 if (trialResult.skipShrink) {
                     confirmed = trialResult.failure;
-                    shrunkSteps = trialResult.executedActions.size();
+                    shrunkSteps = confirmed.getRecordedSteps().size();
                     shrinkEvaluations = 0;
                 } else {
                     SequenceShrinker.ShrinkResult<S, M> shrunk = SequenceShrinker.shrink(
@@ -142,7 +148,7 @@ public final class StatefulPropertyEngine<S extends AutoCloseable, M extends Sha
                             config.getMaxShrinkAttempts(),
                             candidate -> replayCandidate(trialSeed, candidate, trialResult.failedOnFinalColdReload));
                     confirmed = shrunk.getConfirmedFailure();
-                    shrunkSteps = shrunk.getMinimalActions().size();
+                    shrunkSteps = confirmed.getRecordedSteps().size();
                     shrinkEvaluations = shrunk.getEvaluations();
                 }
 
@@ -157,7 +163,9 @@ public final class StatefulPropertyEngine<S extends AutoCloseable, M extends Sha
                         confirmed.getFailureKey(),
                         confirmed.getFailureMessage(),
                         confirmed.getRecordedSteps(),
-                        confirmed.getRootCause());
+                        confirmed.getRootCause(),
+                        config.getBaseClockEpochMillis(),
+                        ZoneId.systemDefault().getId());
                 log.error(report.formatReport());
                 throw new StatefulPropertyAssertionError(report);
             }
@@ -264,6 +272,7 @@ public final class StatefulPropertyEngine<S extends AutoCloseable, M extends Sha
         try {
             sut = harness.createSut(trialSeed, config);
             M model = harness.createInitialModel(sut);
+            verifyParityAndInvariants(sut, model, recordedSteps, true);
             for (int idx = 0; idx < actions.size(); idx++) {
                 StatefulAction<S, M> action = actions.get(idx);
                 if (!action.canApply(model)) {
@@ -330,7 +339,7 @@ public final class StatefulPropertyEngine<S extends AutoCloseable, M extends Sha
             throw vme;
         } catch (Throwable closeErr) {
             SequenceShrinker.ReplayResult merged = mergeCloseFailure(
-                    primary.failure, "TRIAL_CLEANUP", closeErr, recordedSteps,
+                    primary.failure, SUT_CLEANUP_KEY, closeErr, recordedSteps,
                     primary.executedActions.isEmpty() ? -1 : primary.executedActions.size() - 1);
             if (merged == primary.failure) {
                 return primary;
@@ -351,7 +360,7 @@ public final class StatefulPropertyEngine<S extends AutoCloseable, M extends Sha
             throw vme;
         } catch (Throwable closeErr) {
             return mergeCloseFailure(
-                    primary.isFailed() ? primary : null, "REPLAY_CLEANUP", closeErr, recordedSteps,
+                    primary.isFailed() ? primary : null, SUT_CLEANUP_KEY, closeErr, recordedSteps,
                     candidateSize > 0 ? candidateSize - 1 : -1);
         }
     }
@@ -480,10 +489,12 @@ public final class StatefulPropertyEngine<S extends AutoCloseable, M extends Sha
 
     private void verifyParityAndInvariants(S sut, M model, List<RecordedStep> recordedSteps, boolean initial) {
         if (config.isVerifyStateParityEveryStep() || initial) {
+            String diffKey = "STATE_PARITY";
             try {
                 Map<String, Object> expected = model.snapshotState();
                 Map<String, Object> actual = harness.extractSutState(sut);
-                Assertions.assertEquals(expected, actual,
+                diffKey = computeStateDiffKey("STATE_PARITY", expected, actual);
+                assertStateMapsEqual(expected, actual,
                         (initial ? "初始状态" : "步骤 #" + recordedSteps.size()) + " 真实系统状态与极简影子参考模型不一致");
             } catch (VirtualMachineError vme) {
                 throw vme;
@@ -498,7 +509,7 @@ public final class StatefulPropertyEngine<S extends AutoCloseable, M extends Sha
                 }
                 throw new StepVerificationException(
                         StatefulFailureReport.FailurePhase.STATE_PARITY,
-                        "STATE_PARITY",
+                        diffKey,
                         t.getMessage(),
                         t);
             }
@@ -539,15 +550,17 @@ public final class StatefulPropertyEngine<S extends AutoCloseable, M extends Sha
                     "FINAL_COLD_RELOAD:RELOAD", t, recordedSteps);
         }
 
+        String finalDiffKey = "FINAL_COLD_RELOAD:STATE_PARITY";
         try {
             Map<String, Object> expected = model.snapshotState();
             Map<String, Object> actual = harness.extractSutState(sut);
-            Assertions.assertEquals(expected, actual, "试验收尾冷重载后真实系统状态与极简影子参考模型不一致");
+            finalDiffKey = computeStateDiffKey("FINAL_COLD_RELOAD:STATE_PARITY", expected, actual);
+            assertStateMapsEqual(expected, actual, "试验收尾冷重载后真实系统状态与极简影子参考模型不一致");
         } catch (VirtualMachineError vme) {
             throw vme;
         } catch (Throwable t) {
             return classifyThrowable(StatefulFailureReport.FailurePhase.FINAL_COLD_RELOAD,
-                    "FINAL_COLD_RELOAD:STATE_PARITY", t, recordedSteps);
+                    finalDiffKey, t, recordedSteps);
         }
 
         for (ShadowInvariant<S, M> invariant : invariants) {
@@ -561,6 +574,121 @@ public final class StatefulPropertyEngine<S extends AutoCloseable, M extends Sha
             }
         }
         return null;
+    }
+
+    private static String computeStateDiffKey(String prefix, Map<String, Object> expected, Map<String, Object> actual) {
+        if (expected == null || actual == null) {
+            return prefix + ":NULL_SNAPSHOT";
+        }
+        Set<String> diffKeys = new TreeSet<>();
+        for (Map.Entry<String, Object> e : expected.entrySet()) {
+            String k = e.getKey();
+            if (!actual.containsKey(k) || !deepValuesEqual(e.getValue(), actual.get(k))) {
+                diffKeys.add(String.valueOf(k));
+            }
+        }
+        for (String k : actual.keySet()) {
+            if (!expected.containsKey(k)) {
+                diffKeys.add(String.valueOf(k));
+            }
+        }
+        return diffKeys.isEmpty() ? prefix : prefix + ":" + String.join(",", diffKeys);
+    }
+
+    private static void assertStateMapsEqual(Map<String, Object> expected, Map<String, Object> actual, String contextMessage) {
+        Assertions.assertNotNull(expected, contextMessage + "（影子模型 snapshotState 返回 null）");
+        Assertions.assertNotNull(actual, contextMessage + "（真实系统 extractSutState 返回 null）");
+        if (deepValuesEqual(expected, actual)) {
+            return;
+        }
+        Assertions.fail(contextMessage + " ==> expected: <" + formatValue(expected) + "> but was: <" + formatValue(actual) + ">");
+    }
+
+    private static boolean deepValuesEqual(Object a, Object b) {
+        if (a == b) {
+            return true;
+        }
+        if (a == null || b == null) {
+            return false;
+        }
+        if (a.getClass().isArray() && b.getClass().isArray()) {
+            if (a.getClass().getComponentType() != b.getClass().getComponentType()) {
+                return false;
+            }
+            int len = Array.getLength(a);
+            if (len != Array.getLength(b)) {
+                return false;
+            }
+            for (int i = 0; i < len; i++) {
+                if (!deepValuesEqual(Array.get(a, i), Array.get(b, i))) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        if (a instanceof Map<?, ?> ma && b instanceof Map<?, ?> mb) {
+            if (ma.size() != mb.size()) {
+                return false;
+            }
+            for (Map.Entry<?, ?> e : ma.entrySet()) {
+                if (!mb.containsKey(e.getKey()) || !deepValuesEqual(e.getValue(), mb.get(e.getKey()))) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        if (a instanceof List<?> la && b instanceof List<?> lb) {
+            if (la.size() != lb.size()) {
+                return false;
+            }
+            for (int i = 0; i < la.size(); i++) {
+                if (!deepValuesEqual(la.get(i), lb.get(i))) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        return Objects.equals(a, b);
+    }
+
+    private static String formatValue(Object v) {
+        if (v == null) {
+            return "null";
+        }
+        if (v.getClass().isArray()) {
+            int len = Array.getLength(v);
+            StringBuilder sb = new StringBuilder("[");
+            for (int i = 0; i < len; i++) {
+                if (i > 0) {
+                    sb.append(", ");
+                }
+                sb.append(formatValue(Array.get(v, i)));
+            }
+            return sb.append(']').toString();
+        }
+        if (v instanceof Map<?, ?> m) {
+            StringBuilder sb = new StringBuilder("{");
+            boolean first = true;
+            for (Map.Entry<?, ?> e : m.entrySet()) {
+                if (!first) {
+                    sb.append(", ");
+                }
+                first = false;
+                sb.append(e.getKey()).append('=').append(formatValue(e.getValue()));
+            }
+            return sb.append('}').toString();
+        }
+        if (v instanceof List<?> l) {
+            StringBuilder sb = new StringBuilder("[");
+            for (int i = 0; i < l.size(); i++) {
+                if (i > 0) {
+                    sb.append(", ");
+                }
+                sb.append(formatValue(l.get(i)));
+            }
+            return sb.append(']').toString();
+        }
+        return String.valueOf(v);
     }
 
     private static SequenceShrinker.ReplayResult classifyThrowable(StatefulFailureReport.FailurePhase defaultPhase,

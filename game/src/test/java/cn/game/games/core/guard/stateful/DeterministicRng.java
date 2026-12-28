@@ -129,23 +129,29 @@ public final class DeterministicRng {
     }
 
     /**
-     * 按正权重从非空列表中随机选取一个元素。
+     * 按正权重从非空列表中随机选取一个元素（单遍提取并缓存权重，禁止 {@code NaN}/{@code Infinity}）。
      *
      * @param items 候选列表
-     * @param weightExtractor 权重提取函数（非正权重项将被忽略）
+     * @param weightExtractor 权重提取函数（非正权重项将被忽略；{@code NaN}/{@code Infinity} 将 fail-fast 抛错）
      * @param <T> 元素类型
      * @return 选中的元素
      */
     public <T> T weightedPick(List<T> items, ToDoubleFunction<T> weightExtractor) {
         Objects.requireNonNull(items, "items");
         Objects.requireNonNull(weightExtractor, "weightExtractor");
-        if (items.isEmpty()) {
+        int size = items.size();
+        if (size == 0) {
             throw new IllegalArgumentException("Cannot weightedPick from empty list");
         }
+        double[] weights = new double[size];
         double maxWeight = 0.0;
-        for (T item : items) {
-            double w = weightExtractor.applyAsDouble(item);
-            if (w > maxWeight && Double.isFinite(w)) {
+        for (int i = 0; i < size; i++) {
+            double w = weightExtractor.applyAsDouble(items.get(i));
+            if (!Double.isFinite(w)) {
+                throw new IllegalArgumentException("Weight must be finite at index " + i + ": " + w);
+            }
+            weights[i] = w;
+            if (w > maxWeight) {
                 maxWeight = w;
             }
         }
@@ -153,10 +159,9 @@ public final class DeterministicRng {
             throw new IllegalArgumentException("Total weight must be positive");
         }
         double totalNormalized = 0.0;
-        for (T item : items) {
-            double w = weightExtractor.applyAsDouble(item);
-            if (w > 0.0 && Double.isFinite(w)) {
-                totalNormalized += (w / maxWeight);
+        for (int i = 0; i < size; i++) {
+            if (weights[i] > 0.0) {
+                totalNormalized += (weights[i] / maxWeight);
             }
         }
         if (totalNormalized <= 0.0 || !Double.isFinite(totalNormalized)) {
@@ -165,17 +170,17 @@ public final class DeterministicRng {
         double target = nextDouble() * totalNormalized;
         double acc = 0.0;
         T lastPositive = null;
-        for (T item : items) {
-            double w = weightExtractor.applyAsDouble(item);
-            if (w > 0.0 && Double.isFinite(w)) {
+        for (int i = 0; i < size; i++) {
+            if (weights[i] > 0.0) {
+                T item = items.get(i);
                 lastPositive = item;
-                acc += (w / maxWeight);
+                acc += (weights[i] / maxWeight);
                 if (target < acc) {
                     return item;
                 }
             }
         }
-        return lastPositive != null ? lastPositive : items.get(items.size() - 1);
+        return lastPositive != null ? lastPositive : items.get(size - 1);
     }
 
     /**

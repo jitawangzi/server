@@ -89,12 +89,13 @@ public class BuggyStatefulGiftModule extends SampleStatefulGiftModule {
         }
 
         long totalCost = (long) unitDiamondCost * count;
+        int totalGoldReward = Math.multiplyExact(unitGoldReward, count);
         if (targetPlayer.getCurrencyModule().getCount(Asset.diamond.ID) < totalCost) {
             return ErrorMsgEnum.resource_not_enough.getId();
         }
 
         PlayerHelper.delResources(targetPlayer, Asset.diamond.ID, totalCost, OpType.ShopTrade);
-        PlayerHelper.addResources(targetPlayer, Asset.gold.ID, Math.multiplyExact(unitGoldReward, count), OpType.ShopTrade);
+        PlayerHelper.addResources(targetPlayer, Asset.gold.ID, totalGoldReward, OpType.ShopTrade);
 
         if (bugMode == BugMode.UNPERSISTED_TRANSIENT_COUNT) {
             this.transientShadowBoughtCount += count;

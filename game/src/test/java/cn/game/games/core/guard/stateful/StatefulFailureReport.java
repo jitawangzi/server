@@ -1,5 +1,6 @@
 package cn.game.games.core.guard.stateful;
 
+import java.time.ZoneId;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
@@ -39,11 +40,23 @@ public final class StatefulFailureReport {
     private final String failureMessage;
     private final List<RecordedStep> minimalSteps;
     private final Throwable rootCause;
+    private final long baseClockEpochMillis;
+    private final String zoneId;
 
     public StatefulFailureReport(long masterSeed, long failingTrialSeed, int failingTrialIndex,
                                  int originalStepCount, int shrunkStepCount, int shrinkEvaluations,
                                  FailurePhase failurePhase, String failureKey, String failureMessage,
                                  List<RecordedStep> minimalSteps, Throwable rootCause) {
+        this(masterSeed, failingTrialSeed, failingTrialIndex, originalStepCount, shrunkStepCount, shrinkEvaluations,
+                failurePhase, failureKey, failureMessage, minimalSteps, rootCause,
+                StatefulRunConfig.DEFAULT_BASE_CLOCK_EPOCH_MILLIS, ZoneId.systemDefault().getId());
+    }
+
+    public StatefulFailureReport(long masterSeed, long failingTrialSeed, int failingTrialIndex,
+                                 int originalStepCount, int shrunkStepCount, int shrinkEvaluations,
+                                 FailurePhase failurePhase, String failureKey, String failureMessage,
+                                 List<RecordedStep> minimalSteps, Throwable rootCause,
+                                 long baseClockEpochMillis, String zoneId) {
         this.masterSeed = masterSeed;
         this.failingTrialSeed = failingTrialSeed;
         this.failingTrialIndex = failingTrialIndex;
@@ -55,6 +68,16 @@ public final class StatefulFailureReport {
         this.failureMessage = failureMessage != null ? failureMessage : "";
         this.minimalSteps = minimalSteps != null ? Collections.unmodifiableList(minimalSteps) : Collections.emptyList();
         this.rootCause = rootCause;
+        this.baseClockEpochMillis = baseClockEpochMillis;
+        this.zoneId = zoneId != null && !zoneId.isBlank() ? zoneId : ZoneId.systemDefault().getId();
+    }
+
+    public long getBaseClockEpochMillis() {
+        return baseClockEpochMillis;
+    }
+
+    public String getZoneId() {
+        return zoneId;
     }
 
     public long getMasterSeed() {
@@ -113,6 +136,8 @@ public final class StatefulFailureReport {
                 .append(" trial=#").append(failingTrialIndex)
                 .append(" failingTrialSeed=").append(failingTrialSeed)
                 .append(" masterSeed=").append(masterSeed)
+                .append(" zone=").append(zoneId)
+                .append(" baseClockEpochMillis=").append(baseClockEpochMillis)
                 .append(" steps=").append(originalStepCount).append("->").append(shrunkStepCount)
                 .append(" shrinkEvals=").append(shrinkEvaluations).append('\n');
         sb.append("Reason: ").append(failureMessage).append('\n');

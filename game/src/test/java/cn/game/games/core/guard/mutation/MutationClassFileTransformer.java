@@ -813,9 +813,10 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 	}
 
 	private static boolean isFrameworkGuardOrLoggerOwner(String owner) {
-		// 显式排除测试域 mutation/cleanroom 自身样本夹具（如 SampleQuotaGiftModule），避免前缀误伤周期重置变异点
+		// 显式排除测试域 mutation/cleanroom/stateful 自身样本夹具（如 SampleQuotaGiftModule、SampleStatefulGiftModule），避免前缀误伤周期重置变异点
 		if (owner.startsWith("cn/game/games/core/guard/mutation/")
-				|| owner.startsWith("cn/game/games/core/guard/cleanroom/")) {
+				|| owner.startsWith("cn/game/games/core/guard/cleanroom/")
+				|| owner.startsWith("cn/game/games/core/guard/stateful/")) {
 			return false;
 		}
 		return owner.startsWith("cn/game/core/guard/")
@@ -1016,6 +1017,7 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 				|| lower.startsWith("resetdaily")
 				|| lower.startsWith("resetweekly")
 				|| lower.startsWith("resetcycle")
+				|| lower.startsWith("resetif")
 				|| lower.startsWith("checkreset")
 				|| lower.startsWith("lazyreset")
 				|| lower.startsWith("refreshday")

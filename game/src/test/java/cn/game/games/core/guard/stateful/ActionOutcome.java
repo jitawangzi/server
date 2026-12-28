@@ -76,7 +76,11 @@ public final class ActionOutcome {
     }
 
     /**
-     * 构造跳过结果（如尚无历史协议可重放）。
+     * 构造跳过结果（如尚无历史协议可重放或无可用时间边界）。
+     * <p>
+     * <strong>契约约束</strong>：返回 {@code skipped} 的动作必须是严格无副作用的空操作（不得修改 SUT 或模型状态），
+     * 引擎将跳过该步的状态差分与不变量核验且不计入有效步数。
+     * </p>
      *
      * @param reason 跳过原因
      * @return 跳过结果

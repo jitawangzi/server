@@ -94,12 +94,13 @@ public class SampleStatefulGiftModule extends BasePlayerModule {
             return ErrorMsgEnum.times_limit.getId();
         }
         long totalCost = (long) unitDiamondCost * count;
+        int totalGoldReward = Math.multiplyExact(unitGoldReward, count);
         if (targetPlayer.getCurrencyModule().getCount(Asset.diamond.ID) < totalCost) {
             return ErrorMsgEnum.resource_not_enough.getId();
         }
 
         PlayerHelper.delResources(targetPlayer, Asset.diamond.ID, totalCost, OpType.ShopTrade);
-        PlayerHelper.addResources(targetPlayer, Asset.gold.ID, Math.multiplyExact(unitGoldReward, count), OpType.ShopTrade);
+        PlayerHelper.addResources(targetPlayer, Asset.gold.ID, totalGoldReward, OpType.ShopTrade);
 
         this.dailyBoughtCount = this.dailyBoughtCount + count;
         this.totalBoughtCount = this.totalBoughtCount + count;

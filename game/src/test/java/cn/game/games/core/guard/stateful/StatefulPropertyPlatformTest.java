@@ -347,29 +347,34 @@ public class StatefulPropertyPlatformTest {
     @Test
     public void testRealHostShopModuleStatefulPropertyBombardment() {
         ShopStatefulPropertyRunner shopRunner = new ShopStatefulPropertyRunner();
-        StatefulPropertyReport report = shopRunner.execute(StatefulRunConfig.builder()
+        StatefulRunConfig shopCfg = StatefulRunConfig.builder()
                 .tries(30)
                 .stepRange(20, 30)
                 .masterSeed(2026122704L)
                 .honorSystemPropertyOverrides(true)
-                .build());
+                .build();
+        StatefulPropertyReport report = shopRunner.execute(shopCfg);
 
         log.info("TC-SPT-04 真实商店模块长序列轰炸通过: {}", report.formatSummary());
         Assertions.assertTrue(report.getTrialsExecuted() >= 1);
-        Assertions.assertTrue(report.getTotalStepsExecuted() >= 20);
+        Assertions.assertTrue(report.getTotalStepsExecuted() >= 1);
         Assertions.assertTrue(report.getKindCount(ActionKind.BUSINESS) > 0);
-        Assertions.assertTrue(report.getKindCount(ActionKind.EVIL_ADVANCE_MIDNIGHT) > 0,
-                "TC-SPT-04 必须实际触发跨 00:00 自然日恶魔动作");
-        Assertions.assertTrue(report.getKindCount(ActionKind.EVIL_ADVANCE_DAY5) > 0,
-                "TC-SPT-04 必须实际触发跨 05:00 业务日恶魔动作");
-        Assertions.assertTrue(report.getKindCount(ActionKind.EVIL_FLUSH_AND_COLD_RELOAD) > 0);
-        Assertions.assertTrue(report.getKindCount(ActionKind.EVIL_DISCONNECT_AND_RELOGIN) > 0,
-                "TC-SPT-04 必须实际触发模拟断线重登恶魔动作");
-        Assertions.assertTrue(report.getKindCount(ActionKind.EVIL_REPLAY_LAST_PROTOCOL) > 0);
-        Assertions.assertTrue(shopRunner.getInsufficientCurrencyHits() > 0,
-                "TC-SPT-04 必须实际触发真实商店货币不足（resource_not_enough）拦截校验");
-        Assertions.assertTrue(shopRunner.getSuccessfulPurchases() > 0,
-                "TC-SPT-04 必须实际完成真实商店购买与奖励物品增量核对");
+        // 仅在默认多组统计规模（无单种子覆写且 tries >= 10）下断言全类恶魔动作统计覆盖，兼容 CLI -Seed/-Tries 1 定向重放
+        if (shopCfg.getExplicitTrialSeed() == null && shopCfg.getTries() >= 10) {
+            Assertions.assertTrue(report.getTotalStepsExecuted() >= 20);
+            Assertions.assertTrue(report.getKindCount(ActionKind.EVIL_ADVANCE_MIDNIGHT) > 0,
+                    "TC-SPT-04 必须实际触发跨 00:00 自然日恶魔动作");
+            Assertions.assertTrue(report.getKindCount(ActionKind.EVIL_ADVANCE_DAY5) > 0,
+                    "TC-SPT-04 必须实际触发跨 05:00 业务日恶魔动作");
+            Assertions.assertTrue(report.getKindCount(ActionKind.EVIL_FLUSH_AND_COLD_RELOAD) > 0);
+            Assertions.assertTrue(report.getKindCount(ActionKind.EVIL_DISCONNECT_AND_RELOGIN) > 0,
+                    "TC-SPT-04 必须实际触发模拟断线重登恶魔动作");
+            Assertions.assertTrue(report.getKindCount(ActionKind.EVIL_REPLAY_LAST_PROTOCOL) > 0);
+            Assertions.assertTrue(shopRunner.getInsufficientCurrencyHits() > 0,
+                    "TC-SPT-04 必须实际触发真实商店货币不足（resource_not_enough）拦截校验");
+            Assertions.assertTrue(shopRunner.getSuccessfulPurchases() > 0,
+                    "TC-SPT-04 必须实际完成真实商店购买与奖励物品增量核对");
+        }
     }
 
     // ==================== TC-SPT-05: 与第二阶段 InJvmMutationEngine 内存热变异门禁协同 ====================
@@ -381,7 +386,7 @@ public class StatefulPropertyPlatformTest {
                 JUnit5ProbeRunner.forTestClasses(List.of(MutationSynergyGiftStatefulFixture.class)),
                 Set.of(),
                 Set.of(MutationOperator.values()),
-                0.85,
+                1.0,
                 true,
                 10_000L,
                 0,
@@ -390,8 +395,8 @@ public class StatefulPropertyPlatformTest {
         MutationGateReport report = InJvmMutationEngine.execute(config);
         log.info("TC-SPT-05 二三阶段协同变异门禁报告:\n{}", report.formatCleanRoomDiagnosticReport());
 
-        Assertions.assertTrue(report.getTotalMutants() >= 25,
-                "SampleStatefulGiftModule 全类须扫描出 >= 25 个有效变异点（与 06_design_contract.md 对齐），实际: "
+        Assertions.assertTrue(report.getTotalMutants() >= 33,
+                "SampleStatefulGiftModule 全类须扫描出 >= 33 个有效变异点（与 06_design_contract.md 基线对齐），实际: "
                         + report.getTotalMutants());
         report.assertGatePassed();
     }
@@ -596,7 +601,7 @@ public class StatefulPropertyPlatformTest {
                 noopReg, List.of());
         StatefulPropertyAssertionError initErr = Assertions.assertThrows(StatefulPropertyAssertionError.class, initFailEngine::run);
         Assertions.assertEquals(StatefulFailureReport.FailurePhase.STATE_PARITY, initErr.getReport().getFailurePhase());
-        Assertions.assertEquals("STATE_PARITY", initErr.getReport().getFailureKey());
+        Assertions.assertEquals("STATE_PARITY:v", initErr.getReport().getFailureKey());
 
         // P2-2: 收尾冷重载不变量归因精确到 FINAL_COLD_RELOAD:<invId>
         boolean[] finalReloadTriggered = new boolean[] { false };
@@ -831,11 +836,11 @@ public class StatefulPropertyPlatformTest {
 
     @Test
     public void testArchitectureInvariantErrorAndRound3HardeningRegressions() throws Exception {
-        // 1. P1-3 (EX-04): ArchitectureInvariantError 必须穿透归类为 ARCH_GUARD_ERROR 且坍缩期间 invariantCode 不漂移
+        // 1. P1-3 (EX-04) & Round4 P1-1: ArchitectureInvariantError 必须无条件穿透归类为 ARCH_GUARD_ERROR 且坍缩期间 invariantCode 不漂移（零死分支）
         AtomicBoolean armed = new AtomicBoolean(false);
         StatefulActionFactory.ActionRegistry<AutoCloseable, SimpleCounterModel> archReg =
                 new StatefulActionFactory.ActionRegistry<>();
-        archReg.registerBusiness("Arm", 1.0, (rng, m) -> new StatefulAction<>() {
+        archReg.registerBusiness("Arm", 10.0, (rng, m) -> armed.get() ? null : new StatefulAction<>() {
             @Override public String name() { return "Arm"; }
             @Override public ActionKind kind() { return ActionKind.BUSINESS; }
             @Override public String describe() { return "Arm"; }
@@ -845,8 +850,10 @@ public class StatefulPropertyPlatformTest {
             }
             @Override public void applyToModelAndVerifyOutcome(SimpleCounterModel model, ActionOutcome sutOutcome) { }
         });
-        archReg.registerBusiness("NoopArch", 1.0, (rng, m) -> simpleCloseableAction("NoopArch", false));
-        archReg.registerBusiness("TriggerArchViolation", 1.0, (rng, m) -> new StatefulAction<>() {
+        archReg.registerBusiness("NoopArch", 1.5, (rng, m) -> simpleCloseableAction("NoopArch", false));
+        // 仅在首轮 armed 后由工厂生成 TriggerArchViolation，而动作自身 canApply 恒为 true：
+        // 坍缩器删除 Arm 时重放必触发 OTHER_UNRELATED_CODE，验证 matchesFailureClass 拒绝漂移并强制保留 [Arm, TriggerArchViolation]
+        archReg.registerBusiness("TriggerArchViolation", 2.0, (rng, m) -> !armed.get() ? null : new StatefulAction<>() {
             @Override public String name() { return "TriggerArchViolation"; }
             @Override public ActionKind kind() { return ActionKind.BUSINESS; }
             @Override public String describe() { return "TriggerArchViolation"; }
@@ -875,16 +882,15 @@ public class StatefulPropertyPlatformTest {
         Assertions.assertEquals(StatefulFailureReport.FailurePhase.ARCH_GUARD_ERROR, archReport.getFailurePhase(),
                 "EX-04: ArchitectureInvariantError 必须归类为 ARCH_GUARD_ERROR");
         Assertions.assertInstanceOf(ArchitectureInvariantError.class, archReport.getRootCause());
-        String origCode = archReport.getFailureKey();
-        Assertions.assertTrue("MAILBOX_CROSS_THREAD_WRITE".equals(origCode) || "OTHER_UNRELATED_CODE".equals(origCode));
-        if ("MAILBOX_CROSS_THREAD_WRITE".equals(origCode)) {
-            Assertions.assertEquals(2, archReport.getShrunkStepCount(),
-                    "EX-04: 删除 Arm 会漂移到 OTHER_UNRELATED_CODE，坍缩器必须保留 [Arm, TriggerArchViolation]");
-            Assertions.assertEquals("Arm", archReport.getMinimalSteps().get(0).getActionName());
-            Assertions.assertEquals("TriggerArchViolation", archReport.getMinimalSteps().get(1).getActionName());
-        } else {
-            Assertions.assertEquals(1, archReport.getShrunkStepCount());
-        }
+        Assertions.assertEquals("MAILBOX_CROSS_THREAD_WRITE", archReport.getFailureKey(),
+                "Round4 P1-1: 必须无条件命中 MAILBOX_CROSS_THREAD_WRITE，严禁落入退化分支");
+        Assertions.assertEquals(2, archReport.getShrunkStepCount(),
+                "EX-04: 删除 Arm 会漂移到 OTHER_UNRELATED_CODE，坍缩器必须保留 [Arm, TriggerArchViolation]");
+        Assertions.assertEquals("Arm", archReport.getMinimalSteps().get(0).getActionName());
+        Assertions.assertEquals("TriggerArchViolation", archReport.getMinimalSteps().get(1).getActionName());
+        String formattedArchReport = archReport.formatReport();
+        Assertions.assertTrue(formattedArchReport.contains("zone=") && formattedArchReport.contains("baseClockEpochMillis="),
+                "Round4 P3-18: StatefulFailureReport.formatReport 必须包含生效时区与基准时钟");
 
         // 2. P2-1: 非 SUT_EXECUTION 阶段（如 STATE_PARITY）坍缩同样校验 rootCause.getClass()，防止 AssertionError 漂移为 NPE
         List<StatefulAction<StringBuilder, SimpleCounterModel>> parityDrift = List.of(
@@ -968,12 +974,12 @@ public class StatefulPropertyPlatformTest {
         Assertions.assertEquals(StatefulFailureReport.FailurePhase.ARCH_GUARD_ERROR, closeArchErr.getReport().getFailurePhase());
         Assertions.assertEquals("CLOSE_GUARD_BREACH", closeArchErr.getReport().getFailureKey());
 
-        // 3c. 所有步骤通过 + close() 抛普通异常 -> 归类为 TRIAL_CLEANUP（而非静默绿灯或 TRIAL_BOOTSTRAP）
+        // 3c. Round4 P2-3: 所有步骤通过 + close() 抛普通异常 -> 统一归类为 SUT_CLEANUP 且支持正常路径坍缩
         StatefulActionFactory.ActionRegistry<AutoCloseable, SimpleCounterModel> okStepReg =
                 new StatefulActionFactory.ActionRegistry<>();
         okStepReg.registerBusiness("OkStep", 1.0, (rng, m) -> simpleCloseableAction("OkStep", false));
         StatefulPropertyEngine<AutoCloseable, SimpleCounterModel> closeOnlyEngine = new StatefulPropertyEngine<>(
-                StatefulRunConfig.builder().tries(1).stepRange(1, 1).maxShrinkAttempts(0)
+                StatefulRunConfig.builder().tries(1).stepRange(4, 4).maxShrinkAttempts(50)
                         .verifyFinalColdReload(false).honorSystemPropertyOverrides(false).build(),
                 new StatefulPropertyEngine.TrialHarness<>() {
                     @Override public AutoCloseable createSut(long s, StatefulRunConfig c) {
@@ -985,7 +991,9 @@ public class StatefulPropertyPlatformTest {
                 okStepReg, List.of());
         StatefulPropertyAssertionError closeOnlyErr =
                 Assertions.assertThrows(StatefulPropertyAssertionError.class, closeOnlyEngine::run);
-        Assertions.assertEquals("TRIAL_CLEANUP", closeOnlyErr.getReport().getFailureKey());
+        Assertions.assertEquals("SUT_CLEANUP", closeOnlyErr.getReport().getFailureKey());
+        Assertions.assertEquals(1, closeOnlyErr.getReport().getShrunkStepCount(),
+                "Round4 P2-3: 主试验与重放统一使用 SUT_CLEANUP 键名，清理失败须可正常坍缩至 1 步");
 
         // 4. P1-2: PlayerStatefulTestBase 须带 @Isolated 注解，且跨线程 PlayerStatefulContext 互斥串行不重叠
         Assertions.assertTrue(PlayerStatefulTestBase.class.isAnnotationPresent(Isolated.class),
@@ -1151,6 +1159,173 @@ public class StatefulPropertyPlatformTest {
         Assertions.assertThrows(StatefulPropertyAssertionError.class, skipReplayEngine::run);
         Assertions.assertEquals(0, replayFinalReloadCount.get(),
                 "P2-9: replayCandidate 有效步数为 0 时必须跳过收尾 performFinalColdReload");
+
+        // 10. Round4 P1-2: SampleStatefulGiftModule 与 BuggyStatefulGiftModule 发奖乘法溢出须在扣钻前抛错，严禁破坏原子性
+        try (PlayerStatefulContext atomicCtx = new PlayerStatefulContext(
+                900_000_000_696L, 0, 666L, StatefulRunConfig.DEFAULT_BASE_CLOCK_EPOCH_MILLIS)) {
+            SampleStatefulGiftModule cleanMod = atomicCtx.registerExtraModule("atomic_gift", new SampleStatefulGiftModule());
+            atomicCtx.runInMailbox(p -> {
+                cleanMod.configure(atomicCtx.currentVirtualTimeMillis() + DateUtil.DAY_MILLIS);
+                long beforeDiamonds = p.getCurrencyModule().getCount(Asset.diamond.ID);
+                if (beforeDiamonds < 1_000L) {
+                    PlayerHelper.addResources(p, Asset.diamond.ID, 1_000, OpType.GM);
+                    beforeDiamonds = p.getCurrencyModule().getCount(Asset.diamond.ID);
+                }
+                final long expectedDiamonds = beforeDiamonds;
+                Assertions.assertThrows(ArithmeticException.class,
+                        () -> cleanMod.buyGift(p, 2, 100, Integer.MAX_VALUE, 5));
+                Assertions.assertEquals(expectedDiamonds, p.getCurrencyModule().getCount(Asset.diamond.ID),
+                        "Round4 P1-2: 发奖乘法溢出时不得已扣除玩家钻石");
+                Assertions.assertEquals(0, cleanMod.getDailyBoughtCount());
+            });
+        }
+
+        // 11. Round4 P2-4: SequenceShrinker Stage 2/3 候选下标去重与 granularity==2 跳过补集，杜绝重复评估
+        List<StatefulAction<StringBuilder, SimpleCounterModel>> dedupSeq = List.of(
+                simpleAction("A", s -> s.append("A")),
+                simpleAction("X", s -> { }),
+                simpleAction("B", s -> s.append("B")),
+                simpleAction("Y", s -> { }));
+        java.util.Set<List<String>> seenCandidates = new java.util.HashSet<>();
+        AtomicInteger duplicateEvals = new AtomicInteger();
+        SequenceShrinker.CandidateEvaluator<StringBuilder, SimpleCounterModel> dedupEval = candidate -> {
+            List<String> names = candidate.stream().map(StatefulAction::name).toList();
+            if (!seenCandidates.add(names)) {
+                duplicateEvals.incrementAndGet();
+            }
+            StringBuilder st = new StringBuilder();
+            List<RecordedStep> rec = new ArrayList<>();
+            for (int i = 0; i < candidate.size(); i++) {
+                StatefulAction<StringBuilder, SimpleCounterModel> act = candidate.get(i);
+                try {
+                    act.applyToSut(st);
+                } catch (Exception e) {
+                    throw new RuntimeException(e);
+                }
+                rec.add(new RecordedStep(rec.size() + 1, act.name(), act.kind(), act.describe(), "ok", Map.of()));
+                if (st.indexOf("A") >= 0 && st.indexOf("B") >= 0) {
+                    return SequenceShrinker.ReplayResult.failed(
+                            StatefulFailureReport.FailurePhase.OUTCOME_MISMATCH, "AB_BUG", "ab", rec,
+                            new AssertionError("ab"), i);
+                }
+            }
+            return SequenceShrinker.ReplayResult.passed(rec);
+        };
+        SequenceShrinker.ReplayResult dedupInit = SequenceShrinker.ReplayResult.failed(
+                StatefulFailureReport.FailurePhase.OUTCOME_MISMATCH, "AB_BUG", "ab", List.of(),
+                new AssertionError("ab"), 2);
+        SequenceShrinker.ShrinkResult<StringBuilder, SimpleCounterModel> dedupRes =
+                SequenceShrinker.shrink(dedupSeq, dedupInit, 50, dedupEval);
+        Assertions.assertEquals(List.of("A", "B"),
+                dedupRes.getMinimalActions().stream().map(StatefulAction::name).toList());
+        Assertions.assertEquals(0, duplicateEvals.get(),
+                "Round4 P2-4: SequenceShrinker Stage 1~3 必须零重复评估候选序列");
+
+        // 12. Round4 P2-5 & P3-15: STATE_PARITY 按差异字段键细分防漂移，且数组值按内容深度比对
+        StatefulActionFactory.ActionRegistry<AutoCloseable, ShadowModel> arrReg =
+                new StatefulActionFactory.ActionRegistry<>();
+        arrReg.registerBusiness("ArrStep", 1.0, (rng, m) -> new StatefulAction<>() {
+            @Override public String name() { return "ArrStep"; }
+            @Override public ActionKind kind() { return ActionKind.BUSINESS; }
+            @Override public String describe() { return "ArrStep"; }
+            @Override public ActionOutcome applyToSut(AutoCloseable sut) { return ActionOutcome.ok("ok"); }
+            @Override public void applyToModelAndVerifyOutcome(ShadowModel model, ActionOutcome sutOutcome) { }
+        });
+        StatefulPropertyEngine<AutoCloseable, ShadowModel> arrPassEngine = new StatefulPropertyEngine<>(
+                StatefulRunConfig.builder().tries(1).stepRange(1, 1).verifyFinalColdReload(false)
+                        .honorSystemPropertyOverrides(false).build(),
+                new StatefulPropertyEngine.TrialHarness<>() {
+                    @Override public AutoCloseable createSut(long s, StatefulRunConfig c) { return () -> { }; }
+                    @Override public ShadowModel createInitialModel(AutoCloseable sut) {
+                        return () -> Map.of("arr", new int[] { 1, 2 }, "k", "ok");
+                    }
+                    @Override public Map<String, Object> extractSutState(AutoCloseable sut) {
+                        return Map.of("arr", new int[] { 1, 2 }, "k", "ok");
+                    }
+                },
+                arrReg, List.of());
+        Assertions.assertEquals(1, arrPassEngine.run().getTrialsExecuted(),
+                "Round4 P3-15: Map 内同内容数组必须深度等价通过而非按引用误报");
+
+        StatefulPropertyEngine<AutoCloseable, ShadowModel> arrFailEngine = new StatefulPropertyEngine<>(
+                StatefulRunConfig.builder().tries(1).stepRange(1, 1).maxShrinkAttempts(0)
+                        .verifyFinalColdReload(false).honorSystemPropertyOverrides(false).build(),
+                new StatefulPropertyEngine.TrialHarness<>() {
+                    @Override public AutoCloseable createSut(long s, StatefulRunConfig c) { return () -> { }; }
+                    @Override public ShadowModel createInitialModel(AutoCloseable sut) {
+                        return () -> Map.of("arr", new int[] { 1, 2 }, "gold", 10);
+                    }
+                    @Override public Map<String, Object> extractSutState(AutoCloseable sut) {
+                        return Map.of("arr", new int[] { 1, 9 }, "gold", 10);
+                    }
+                },
+                arrReg, List.of());
+        StatefulPropertyAssertionError arrDiffErr =
+                Assertions.assertThrows(StatefulPropertyAssertionError.class, arrFailEngine::run);
+        Assertions.assertEquals("STATE_PARITY:arr", arrDiffErr.getReport().getFailureKey(),
+                "Round4 P2-5: STATE_PARITY failureKey 必须精确锁定差异字段键");
+
+        // 13. Round4 P2-9: isThrownFromStrictModule 支持嵌套类（$）与伴生 Helper 注册
+        try (PlayerStatefulContext strictCtx = new PlayerStatefulContext(
+                900_000_000_697L, 0, 777L, StatefulRunConfig.DEFAULT_BASE_CLOCK_EPOCH_MILLIS)) {
+            strictCtx.registerStrictHelperClass(StrictHelperProbe.class);
+            Throwable fromNested = StrictHelperProbe.NestedEmitter.makeThrowable();
+            Assertions.assertTrue(strictCtx.isThrownFromStrictModule(fromNested),
+                    "Round4 P2-9: 严格模块或伴生 Helper 的嵌套类异常必须被识别并透传");
+        }
+
+        // 14. Round4 P3-13: SequenceShrinker Stage 4 跳过自环并持续收敛通过 [5, 2, 1] 至最简参数 1
+        StatefulAction<StringBuilder, SimpleCounterModel> paramAct5 = new ParamShrinkAction(5);
+        StatefulAction<StringBuilder, SimpleCounterModel> paramAct2 = new ParamShrinkAction(2);
+        StatefulAction<StringBuilder, SimpleCounterModel> paramAct1 = new ParamShrinkAction(1);
+        StatefulAction<StringBuilder, SimpleCounterModel> paramRoot = new ParamShrinkAction(10) {
+            @Override public List<StatefulAction<StringBuilder, SimpleCounterModel>> shrinkCandidates() {
+                return List.of(this, paramAct5, paramAct2, paramAct1);
+            }
+        };
+        SequenceShrinker.ReplayResult paramBase = SequenceShrinker.ReplayResult.failed(
+                StatefulFailureReport.FailurePhase.OUTCOME_MISMATCH, "Param", "fail",
+                List.of(new RecordedStep(1, "Param", ActionKind.BUSINESS, "Param(10)", "ok", Map.of())),
+                new AssertionError("fail"), 0);
+        SequenceShrinker.ShrinkResult<StringBuilder, SimpleCounterModel> paramShrunk = SequenceShrinker.shrink(
+                List.of(paramRoot), paramBase, 20, cand -> SequenceShrinker.ReplayResult.failed(
+                        StatefulFailureReport.FailurePhase.OUTCOME_MISMATCH, "Param", "fail",
+                        List.of(new RecordedStep(1, "Param", ActionKind.BUSINESS, cand.get(0).describe(), "ok", Map.of())),
+                        new AssertionError("fail"), 0));
+        Assertions.assertEquals("Param(1)", paramShrunk.getMinimalActions().get(0).describe(),
+                "Round4 P3-13: Stage 4 命中首个候选后必须继续向更简候选收敛至 Param(1)");
+
+        // 15. Round4 P3-17: DeterministicRng.weightedPick 单遍提取权重并对 NaN/Infinity fail-fast
+        DeterministicRng pickRng = new DeterministicRng(2026122817L);
+        AtomicInteger extractorCalls = new AtomicInteger();
+        pickRng.weightedPick(List.of("X", "Y", "Z"), item -> {
+            extractorCalls.incrementAndGet();
+            return 1.0;
+        });
+        Assertions.assertEquals(3, extractorCalls.get(),
+                "Round4 P3-17: weightedPick 对每个元素只能调用一次 weightExtractor");
+        Assertions.assertThrows(IllegalArgumentException.class,
+                () -> pickRng.weightedPick(List.of("A", "B"), s -> "A".equals(s) ? Double.NaN : 1.0));
+        Assertions.assertThrows(IllegalArgumentException.class,
+                () -> pickRng.weightedPick(List.of("A", "B"), s -> "A".equals(s) ? Double.POSITIVE_INFINITY : 1.0));
+    }
+
+    private static final class StrictHelperProbe {
+        static final class NestedEmitter {
+            static RuntimeException makeThrowable() {
+                return new IllegalStateException("nested_helper_boom");
+            }
+        }
+    }
+
+    private static class ParamShrinkAction implements StatefulAction<StringBuilder, SimpleCounterModel> {
+        private final int amount;
+        ParamShrinkAction(int amount) { this.amount = amount; }
+        @Override public String name() { return "Param"; }
+        @Override public ActionKind kind() { return ActionKind.BUSINESS; }
+        @Override public String describe() { return "Param(" + amount + ")"; }
+        @Override public ActionOutcome applyToSut(StringBuilder sut) { return ActionOutcome.ok("ok"); }
+        @Override public void applyToModelAndVerifyOutcome(SimpleCounterModel model, ActionOutcome sutOutcome) { }
     }
 
     private static final class SimpleCounterModel implements ShadowModel {
