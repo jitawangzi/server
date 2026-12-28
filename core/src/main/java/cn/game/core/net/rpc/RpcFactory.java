@@ -56,9 +56,11 @@ public class RpcFactory {
 		RpcSimulationHook dst = RpcSimulationHooks.current();
 		if (dst != null) {
 			T proxy = dst.resolveProxy(clazz, callType, serverId, serverType, objectId);
-			if (proxy != null) {
-				return proxy;
+			if (proxy == null) {
+				throw new IllegalStateException("DST_RPC_PROXY_NULL clazz=" + clazz.getName()
+						+ " callType=" + callType + " serverId=" + serverId + " serverType=" + serverType);
 			}
+			return proxy;
 		}
 		String targetAddr = callType == CallType.PointToPoint ? VxHolder.rpcServiceAddr(serverId) : VxHolder.rpcServiceAddr(serverType);
 		// 当objectId=0时使用缓存

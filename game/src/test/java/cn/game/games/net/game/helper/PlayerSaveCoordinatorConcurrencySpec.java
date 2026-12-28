@@ -14,6 +14,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import cn.game.games.cache.entity.Player;
 import cn.game.games.cache.entity.PlayerData;
 import cn.game.games.core.dst.concurrency.ConcurrencyModelCheckHarness;
 import cn.game.games.core.guard.mutation.InJvmMutationEngine;
@@ -21,6 +22,9 @@ import cn.game.games.core.guard.mutation.MutationGateConfig;
 import cn.game.games.core.guard.mutation.MutationGateReport;
 import cn.game.games.core.guard.mutation.MutationOperator;
 import cn.game.games.core.guard.mutation.VerificationProbe;
+import cn.game.games.net.game.module.player.PlayerModule;
+import cn.game.games.net.game.module.recharge.PayItem;
+import cn.game.games.net.game.module.recharge.PayType;
 import io.vertx.core.Future;
 import io.vertx.core.Promise;
 
@@ -184,10 +188,14 @@ public final class PlayerSaveCoordinatorConcurrencySpec {
 		log.info("开始执行 PlayerSaveCoordinator 生产实现共享内存并发模型检查（引擎={}）",
 				ConcurrencyModelCheckHarness.activeEngineMode());
 
-		// 先专项验证 NOT_WRITTEN 不误置 UNKNOWN 且可恢复 COMMITTED（确定性微步 + 严格状态码校验）
+		// 先专项验证 NOT_WRITTEN 不误置 UNKNOWN 且可恢复 COMMITTED，以及 durablePayment finish 内联冻结与过期回调防误冻
 		ConcurrencyModelCheckHarness.CheckReport notWrittenReport = verifyNotWrittenRecoverability();
 		if (!notWrittenReport.passed()) {
 			return notWrittenReport;
+		}
+		ConcurrencyModelCheckHarness.CheckReport durableReport = verifyDurablePaymentFinishFreeze();
+		if (!durableReport.passed()) {
+			return durableReport;
 		}
 
 		ConcurrencyModelCheckHarness.CheckReport interleavingReport = ConcurrencyModelCheckHarness.exploreDeterministicInterleavings(
@@ -230,7 +238,17 @@ public final class PlayerSaveCoordinatorConcurrencySpec {
 						new ConcurrencyModelCheckHarness.ThreadProgram<>("Submitter-Unknown", List.of(
 								c -> {
 									boolean wasUnknown = c.unknownObserved.get();
-									PlayerSaveCoordinator.Submission sub = c.coordinator.submit(c.owner, c.newSnapshot("sub-1"), true);
+									PlayerSaveCoordinator.Capture cap;
+									try {
+										cap = c.coordinator.preparing(c.owner, ProductionSaveContext.PLAYER_ID);
+									} catch (PlayerSaveCoordinator.SaveFailure sf) {
+										log.warn("并发交错 sub-1 preparing 命中通道状态 code={}", sf.code, sf);
+										if (!"PLAYER_NOT_REGISTERED".equals(sf.code)) {
+											c.recordViolation("UNEXPECTED_PREPARING_ERROR_SUB1 code=" + sf.code);
+										}
+										return "preparing1Rejected=" + sf.code;
+									}
+									PlayerSaveCoordinator.Submission sub = c.coordinator.submit(c.owner, c.newSnapshot("sub-1"), true, cap);
 									c.recordSubmissionOrder("sub-1", sub);
 									if (wasUnknown) {
 										assertUnknownBlockedFailure(c, sub, "sub-1");
@@ -254,7 +272,17 @@ public final class PlayerSaveCoordinatorConcurrencySpec {
 						new ConcurrencyModelCheckHarness.ThreadProgram<>("Submitter-CommitOrNotWritten", List.of(
 								c -> {
 									boolean wasUnknown = c.unknownObserved.get();
-									PlayerSaveCoordinator.Submission sub = c.coordinator.submit(c.owner, c.newSnapshot("sub-2"), false);
+									PlayerSaveCoordinator.Capture cap;
+									try {
+										cap = c.coordinator.preparing(c.owner, ProductionSaveContext.PLAYER_ID);
+									} catch (PlayerSaveCoordinator.SaveFailure sf) {
+										log.warn("并发交错 sub-2 preparing 命中通道状态 code={}", sf.code, sf);
+										if (!"PLAYER_NOT_REGISTERED".equals(sf.code)) {
+											c.recordViolation("UNEXPECTED_PREPARING_ERROR_SUB2 code=" + sf.code);
+										}
+										return "preparing2Rejected=" + sf.code;
+									}
+									PlayerSaveCoordinator.Submission sub = c.coordinator.submit(c.owner, c.newSnapshot("sub-2"), false, cap);
 									c.recordSubmissionOrder("sub-2", sub);
 									if (wasUnknown) {
 										assertUnknownBlockedFailure(c, sub, "sub-2");
@@ -317,7 +345,8 @@ public final class PlayerSaveCoordinatorConcurrencySpec {
 			return interleavingReport;
 		}
 
-		// 第二轨：真实 4 平台线程同步屏障并发验证生产 PlayerSaveCoordinator（阻塞等待 UNKNOWN 终态确立，零跳过窗口）
+		// 第二轨：真实 4 平台线程同步屏障并发验证生产 PlayerSaveCoordinator（全程走 preparing -> submit(capture) 契约）
+		AtomicInteger mtUnknownRounds = new AtomicInteger(0);
 		ConcurrencyModelCheckHarness.CheckReport mtReport = ConcurrencyModelCheckHarness.runRealMultithreadBarrierCheck(
 				"PlayerSaveCoordinator(Production-RealMT)",
 				200,
@@ -360,6 +389,10 @@ public final class PlayerSaveCoordinatorConcurrencySpec {
 							Runnable::run);
 					coord.register(pid, owner, () -> {
 					});
+					// 起跑前标记一次脏变更，确保本轮必然经历真实保存与并发释放竞争
+					try (PlayerSaveCoordinator.Mutation initDirty = coord.beginMutation(pid, owner)) {
+						// 标记初始脏态后立即退出作用域
+					}
 
 					List<Callable<String>> workers = new ArrayList<>();
 					workers.add(() -> {
@@ -386,7 +419,17 @@ public final class PlayerSaveCoordinatorConcurrencySpec {
 							PlayerData pd = new PlayerData();
 							pd.setPlayerId(pid);
 							pd.setName(k == 2 ? "NOT_WRITTEN" : "COMMIT");
-							PlayerSaveCoordinator.Submission sub = coord.submit(owner, pd, false);
+							PlayerSaveCoordinator.Capture cap;
+							try {
+								cap = coord.preparing(owner, pid);
+							} catch (PlayerSaveCoordinator.SaveFailure sf) {
+								log.warn("多线程并发 worker2 preparing 命中通道保护 pid={} code={}", pid, sf.code, sf);
+								if (!"PLAYER_NOT_REGISTERED".equals(sf.code)) {
+									return "MT_WORKER2_UNEXPECTED_PREPARING_ERROR:" + sf.code;
+								}
+								return null;
+							}
+							PlayerSaveCoordinator.Submission sub = coord.submit(owner, pd, false, cap);
 							if (sub.result().succeeded()) {
 								PlayerSaveCoordinator.Receipt receipt = sub.result().result();
 								long prev = maxConfirmed.getAndAccumulate(receipt.generation(), Math::max);
@@ -401,8 +444,18 @@ public final class PlayerSaveCoordinatorConcurrencySpec {
 						PlayerData pd = new PlayerData();
 						pd.setPlayerId(pid);
 						pd.setName("UNKNOWN");
-						PlayerSaveCoordinator.Submission unknownSub = coord.submit(owner, pd, false);
-						// 有界阻塞等待 UNKNOWN 提交在临界区完成，确保本轮必然进入 UNKNOWN 校验（零静默跳过）
+						PlayerSaveCoordinator.Capture cap;
+						try {
+							cap = coord.preparing(owner, pid);
+						} catch (PlayerSaveCoordinator.SaveFailure sf) {
+							log.warn("多线程并发 UNKNOWN preparing 命中通道已释放 pid={} code={}", pid, sf.code, sf);
+							if (!"PLAYER_NOT_REGISTERED".equals(sf.code)) {
+								return "MT_UNKNOWN_UNEXPECTED_PREPARING_ERROR:" + sf.code;
+							}
+							return null;
+						}
+						PlayerSaveCoordinator.Submission unknownSub = coord.submit(owner, pd, false, cap);
+						// 有界阻塞等待 UNKNOWN 提交在临界区完成，确保本轮必然进入 UNKNOWN 校验
 						try {
 							unknownSub.result().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
 							return "MT_UNKNOWN_UNEXPECTEDLY_SUCCEEDED";
@@ -414,12 +467,14 @@ public final class PlayerSaveCoordinatorConcurrencySpec {
 							}
 						}
 						unknownEstablished.set(true);
+						mtUnknownRounds.incrementAndGet();
 
-						// 确立 UNKNOWN 后：后续 submit 必须精确报 UNKNOWN_BLOCKED、release 必须为 false、beginMutation 必抛 WRITE_PROTECTED
+						// 确立 UNKNOWN 后：后续 preparing -> submit 必须精确报 UNKNOWN_BLOCKED、release 必须为 false、beginMutation 必抛 WRITE_PROTECTED
 						PlayerData after = new PlayerData();
 						after.setPlayerId(pid);
 						after.setName("COMMIT");
-						PlayerSaveCoordinator.Submission blocked = coord.submit(owner, after, false);
+						PlayerSaveCoordinator.Capture afterCap = coord.preparing(owner, pid);
+						PlayerSaveCoordinator.Submission blocked = coord.submit(owner, after, false, afterCap);
 						if (!blocked.result().failed()
 								|| !(blocked.result().cause() instanceof PlayerSaveCoordinator.SaveFailure bsf)
 								|| !"UNKNOWN_BLOCKED".equals(bsf.code)) {
@@ -450,19 +505,28 @@ public final class PlayerSaveCoordinatorConcurrencySpec {
 						if (writerViolation.get()) {
 							return "MT_CONCURRENT_WRITER_VIOLATION";
 						}
-						if (!unknownEstablished.get()) {
-							return "MT_UNKNOWN_NEVER_ESTABLISHED";
-						}
-						PlayerSaveCoordinator.Status st = coord.status(pid);
-						String state = st == null ? "NOT_TRACKED" : st.state();
-						if (!"UNKNOWN".equals(state)) {
-							return "MT_FINAL_STATE_NOT_UNKNOWN actual=" + state;
+						if (unknownEstablished.get()) {
+							PlayerSaveCoordinator.Status st = coord.status(pid);
+							String state = st == null ? "NOT_TRACKED" : st.state();
+							if (!"UNKNOWN".equals(state)) {
+								return "MT_FINAL_STATE_NOT_UNKNOWN actual=" + state;
+							}
 						}
 						return null;
 					});
 				});
 		if (!mtReport.passed()) {
 			return mtReport;
+		}
+		if (mtUnknownRounds.get() <= 0) {
+			return new ConcurrencyModelCheckHarness.CheckReport(
+					"PlayerSaveCoordinator(Production-RealMT)",
+					mtReport.engineMode(),
+					false,
+					-1L,
+					mtReport.schedulesExplored(),
+					"MT_UNKNOWN_NEVER_ESTABLISHED across 200 rounds",
+					"");
 		}
 
 		// 第三轨：JDK 25 虚拟线程屏障 + Wing-Gong 线性一致性历史检验（120 轮，交替覆盖 UNKNOWN / COMMITTED / NOT_WRITTEN）
@@ -545,6 +609,8 @@ public final class PlayerSaveCoordinatorConcurrencySpec {
 							long inv = history.markInvoke();
 							String res;
 							try (PlayerSaveCoordinator.Mutation ignored = coord.beginMutation(pid, owner)) {
+								// 主动让出执行权，使活动 Mutation 与并发 RELEASE / SUBMIT 产生真实重叠窗口
+								Thread.yield();
 								res = "OK";
 							} catch (PlayerSaveCoordinator.SaveFailure sf) {
 								log.warn("虚拟线程线性一致性 beginMutation 命中保护 pid={} code={}", pid, sf.code, sf);
@@ -580,13 +646,20 @@ public final class PlayerSaveCoordinatorConcurrencySpec {
 						history.recordReturn(firstOpName, inv1, res1);
 
 						if (mode == 0 && "UNKNOWN".equals(res1)) {
-							// 确立 UNKNOWN 后再次提交，验证严格线性返回 UNKNOWN_BLOCKED
+							// 确立 UNKNOWN 后再次走 preparing -> submit(capture)，验证严格线性返回 UNKNOWN_BLOCKED
 							PlayerData pd2 = new PlayerData();
 							pd2.setPlayerId(pid);
 							pd2.setName("UNKNOWN");
 							long inv2 = history.markInvoke();
-							PlayerSaveCoordinator.Submission sub2 = coord.submit(owner, pd2, false);
-							String res2 = awaitSubmitOutcomeCode(sub2, pid);
+							String res2;
+							try {
+								PlayerSaveCoordinator.Capture cap2 = coord.preparing(owner, pid);
+								PlayerSaveCoordinator.Submission sub2 = coord.submit(owner, pd2, false, cap2);
+								res2 = awaitSubmitOutcomeCode(sub2, pid);
+							} catch (PlayerSaveCoordinator.SaveFailure sf) {
+								log.warn("虚拟线程线性一致性 UNKNOWN 二次 preparing 命中保护 pid={} code={}", pid, sf.code, sf);
+								res2 = sf.code;
+							}
 							history.recordReturn("SUBMIT_UNKNOWN", inv2, res2);
 						} else if (mode == 2 && "NOT_WRITTEN".equals(res1)) {
 							// NOT_WRITTEN 不锁定通道，立即重试 COMMITTED 验证线性可恢复
@@ -662,17 +735,20 @@ public final class PlayerSaveCoordinatorConcurrencySpec {
 	}
 
 	/**
-	 * 复用第二阶段 JDK 25 {@link InJvmMutationEngine} 对真实生产类 {@link PlayerSaveCoordinator} 实施内存字节码热变异负例校准，
-	 * 证明并发线性一致性与状态机探针能够真实杀死生产代码变异体，彻底消除纯玩具类“测试剧场”。
+	 * 复用第二阶段 JDK 25 {@link InJvmMutationEngine} 对真实生产类 {@link PlayerSaveCoordinator} 实施双批内存字节码热变异负例校准：
+	 * <ul>
+	 *   <li>批次一（核心并发与通道门禁）：覆盖 {@code beginMutation}/{@code preparing}/{@code release}/{@code submit}；</li>
+	 *   <li>批次二（终态结算与支付冻结）：覆盖 {@code finish}/{@code freezePayment}（含 {@code durablePayment} 内联冻结与过期回调防误冻）。</li>
+	 * </ul>
 	 *
-	 * @return 生产字节码变异校准报告（{@code passed == true} 表示至少杀死 1 个真实生产变异体且原版字节码 100% 恢复）
+	 * @return 生产字节码变异校准报告（两批均达标且原版字节码 100% 恢复方为通过）
 	 */
 	public static ConcurrencyModelCheckHarness.CheckReport verifyProductionBytecodeMutationCalibration() {
 		log.info("开始执行 PlayerSaveCoordinator 生产类真实字节码热变异负例校准...");
-		VerificationProbe probe = new VerificationProbe() {
+		VerificationProbe coreProbe = new VerificationProbe() {
 			@Override
 			public String getProbeName() {
-				return "PlayerSaveCoordinator-ProductionMutationProbe";
+				return "PlayerSaveCoordinator-CoreMutationProbe";
 			}
 
 			@Override
@@ -682,48 +758,444 @@ public final class PlayerSaveCoordinatorConcurrencySpec {
 					if (!notWritten.passed()) {
 						return ProbeExecutionResult.failure(1, notWritten.targetName(), new AssertionError(notWritten.diagnosticSummary()));
 					}
+					ConcurrencyModelCheckHarness.CheckReport guards = verifyCoreBoundaryGuards();
+					if (!guards.passed()) {
+						return ProbeExecutionResult.failure(2, guards.targetName(), new AssertionError(guards.diagnosticSummary()));
+					}
 					ConcurrencyModelCheckHarness.CheckReport vt = verifyVirtualThreadLinearizability(25);
 					if (!vt.passed()) {
-						return ProbeExecutionResult.failure(2, vt.targetName(), new AssertionError(vt.diagnosticSummary() + " | " + vt.counterexampleTrace()));
+						return ProbeExecutionResult.failure(3, vt.targetName(), new AssertionError(vt.diagnosticSummary() + " | " + vt.counterexampleTrace()));
 					}
-					return ProbeExecutionResult.success(2);
+					return ProbeExecutionResult.success(3);
 				} catch (LinkageError | OutOfMemoryError fatal) {
-					log.error("PlayerSaveCoordinator 变异探针遇到 JVM 致命错误", fatal);
+					log.error("PlayerSaveCoordinator 核心变异探针遇到 JVM 致命错误", fatal);
 					throw fatal;
 				} catch (Throwable killed) {
-					// 生产字节码被变异后抛出的 NPE/ISE 等运行时异常属于有效杀死信号，封装为探针失败交由 InJvmMutationEngine 计入 KILLED
-					log.warn("PlayerSaveCoordinator 变异探针捕获预期变异异常（计为 KILLED）", killed);
-					return ProbeExecutionResult.failure(1, "PlayerSaveCoordinator-MutantException", killed);
+					log.warn("PlayerSaveCoordinator 核心变异探针捕获预期变异异常（计为 KILLED）", killed);
+					return ProbeExecutionResult.failure(1, "PlayerSaveCoordinator-CoreMutantException", killed);
 				}
 			}
 		};
 
-		MutationGateConfig config = new MutationGateConfig(
+		MutationGateConfig coreConfig = new MutationGateConfig(
 				List.of(PlayerSaveCoordinator.class),
-				probe,
-				Set.of("beginMutation", "release", "submit"),
+				coreProbe,
+				Set.of("beginMutation", "preparing", "release", "submit"),
 				Set.of(MutationOperator.NEGATE_CONDITIONALS, MutationOperator.RETURN_VALUES),
-				0.50,
+				0.75,
 				false,
 				5_000L,
-				12,
+				16,
 				true,
 				0.25);
-		MutationGateReport report = InJvmMutationEngine.execute(config);
-		boolean caught = report.isGatePassed() && report.getKilledCount() >= 1;
-		String summary = "PlayerSaveCoordinator production bytecode mutation calibration: total=" + report.getTotalMutants()
-				+ ", killed=" + report.getKilledCount()
-				+ ", score=" + String.format(java.util.Locale.ROOT, "%.2f", report.getMutationScore())
-				+ ", timedOutOk=" + report.isTimedOutRatioOk()
-				+ ", restored=" + report.isBytecodeRestoredCleanly();
+		MutationGateReport coreReport = InJvmMutationEngine.execute(coreConfig);
+		boolean corePassed = coreReport.isGatePassed() && coreReport.getKilledCount() >= 1;
+		if (!corePassed) {
+			return new ConcurrencyModelCheckHarness.CheckReport(
+					"PlayerSaveCoordinator(CoreBytecodeMutation)",
+					ConcurrencyModelCheckHarness.activeEngineMode(),
+					false,
+					0L,
+					coreReport.getTotalMutants(),
+					"PlayerSaveCoordinator core mutation gate failed: killed=" + coreReport.getKilledCount()
+							+ "/" + coreReport.getTotalMutants()
+							+ ", reasons=" + coreReport.getFailureReasons(),
+					coreReport.formatCleanRoomDiagnosticReport());
+		}
+
+		VerificationProbe finishFreezeProbe = new VerificationProbe() {
+			@Override
+			public String getProbeName() {
+				return "PlayerSaveCoordinator-FinishAndFreezeMutationProbe";
+			}
+
+			@Override
+			public ProbeExecutionResult execute() {
+				try {
+					ConcurrencyModelCheckHarness.CheckReport notWritten = verifyNotWrittenRecoverability();
+					if (!notWritten.passed()) {
+						return ProbeExecutionResult.failure(1, notWritten.targetName(), new AssertionError(notWritten.diagnosticSummary()));
+					}
+					ConcurrencyModelCheckHarness.CheckReport durable = verifyDurablePaymentFinishFreeze();
+					if (!durable.passed()) {
+						return ProbeExecutionResult.failure(2, durable.targetName(), new AssertionError(durable.diagnosticSummary() + " | " + durable.counterexampleTrace()));
+					}
+					return ProbeExecutionResult.success(2);
+				} catch (LinkageError | OutOfMemoryError fatal) {
+					log.error("PlayerSaveCoordinator finish/freezePayment 变异探针遇到 JVM 致命错误", fatal);
+					throw fatal;
+				} catch (Throwable killed) {
+					log.warn("PlayerSaveCoordinator finish/freezePayment 变异探针捕获预期变异异常（计为 KILLED）", killed);
+					return ProbeExecutionResult.failure(1, "PlayerSaveCoordinator-FinishFreezeMutantException", killed);
+				}
+			}
+		};
+
+		MutationGateConfig finishFreezeConfig = new MutationGateConfig(
+				List.of(PlayerSaveCoordinator.class),
+				finishFreezeProbe,
+				Set.of("finish", "freezePayment"),
+				Set.of(MutationOperator.NEGATE_CONDITIONALS, MutationOperator.RETURN_VALUES),
+				0.75,
+				false,
+				5_000L,
+				16,
+				true,
+				0.25);
+		MutationGateReport finishReport = InJvmMutationEngine.execute(finishFreezeConfig);
+		boolean caught = corePassed && finishReport.isGatePassed() && finishReport.getKilledCount() >= 1;
+		String summary = "PlayerSaveCoordinator production bytecode mutation calibration: core="
+				+ coreReport.getKilledCount() + "/" + coreReport.getTotalMutants()
+				+ "(" + String.format(java.util.Locale.ROOT, "%.2f", coreReport.getMutationScore()) + ")"
+				+ ", finishFreeze=" + finishReport.getKilledCount() + "/" + finishReport.getTotalMutants()
+				+ "(" + String.format(java.util.Locale.ROOT, "%.2f", finishReport.getMutationScore()) + ")"
+				+ ", restored=" + (coreReport.isBytecodeRestoredCleanly() && finishReport.isBytecodeRestoredCleanly());
 		return new ConcurrencyModelCheckHarness.CheckReport(
 				"PlayerSaveCoordinator(ProductionBytecodeMutation)",
 				ConcurrencyModelCheckHarness.activeEngineMode(),
 				caught,
 				0L,
-				report.getTotalMutants(),
+				coreReport.getTotalMutants() + finishReport.getTotalMutants(),
 				summary,
-				caught ? summary : report.formatCleanRoomDiagnosticReport());
+				caught ? summary : finishReport.formatCleanRoomDiagnosticReport());
+	}
+
+	private static PlayerData captureDurablePaymentSnapshot(long pid, long orderId) {
+		PlayerModule module = new PlayerModule();
+		PayItem item = new PayItem();
+		item.setOrderId(orderId);
+		item.setRmb(6);
+		item.setPayType(PayType.FirstCharge);
+		item.setPayId(11);
+		item.setSdkGoodsId(22);
+		item.setSdkOrderId("sdk-" + orderId);
+		item.setAddId(100);
+		item.setAddCount(1);
+		item.finish();
+		item.setCompletionState("REWARDS_COMPLETED");
+		item.prepareCompletionProof(pid);
+		module.addPayItems(item);
+		PaymentDedupStore.Claim claim = new PaymentDedupStore.Claim(
+				new PaymentDedupStore(() -> null, "a".repeat(32)),
+				PaymentDedupStore.intent(pid, item, "sdk-" + orderId),
+				"tok-" + orderId);
+		module.setDurablePayment(PaymentDedupStore.completed(claim, item));
+
+		Player player = new Player() {
+			private final PlayerData data = new PlayerData();
+			{
+				data.setPlayerId(pid);
+				getModules().put(PlayerModule.class.getName(), module);
+			}
+
+			@Override
+			public PlayerData getData() {
+				return data;
+			}
+
+			@Override
+			public long getPlayerId() {
+				return data.getPlayerId();
+			}
+		};
+		return PlayerDataSnapshot.capture(player);
+	}
+
+	/**
+	 * 验证 {@link PlayerSaveCoordinator#finish} 内联 {@code durablePayment} 支付冻结分支（P1-3 / R4 P2-8）：
+	 * <ol>
+	 *   <li>携带 {@code durablePayment} 的在途保存返回 {@code NOT_WRITTEN} 时：冻结通道、将全部排队任务以 {@code PAYMENT_FROZEN} 失败化、
+	 *       置空 {@code lane.active} 且绝不启动排队后继，并拒绝后续 {@code preparing}；</li>
+	 *   <li>返回 {@code UNKNOWN} 时：进入 {@code UNKNOWN} 且同步冻结支付与失败化排队任务；</li>
+	 *   <li>已超时并经 {@code reconcile} 恢复后启动新保存任务时，迟到/重复的旧 {@code durablePayment} {@code finish} 回调绝不误冻结新活跃通道。</li>
+	 * </ol>
+	 *
+	 * @return 校验报告
+	 */
+	public static ConcurrencyModelCheckHarness.CheckReport verifyDurablePaymentFinishFreeze() {
+		// 场景 1：durablePayment 保存返回 NOT_WRITTEN -> 冻结通道 + 排队任务 PAYMENT_FROZEN + 不误启后继
+		long pid1 = 55_601L;
+		Object owner1 = new Object();
+		Promise<PlayerSaveCoordinator.WriteResult> activeWrite1 = Promise.promise();
+		AtomicInteger writerStarts1 = new AtomicInteger(0);
+		AtomicInteger queuedCancelCalls1 = new AtomicInteger(0);
+		PlayerSaveCoordinator coord1 = new PlayerSaveCoordinator(
+				8,
+				30_000L,
+				(data, insert) -> {
+					writerStarts1.incrementAndGet();
+					return activeWrite1.future();
+				},
+				(action, delayMillis) -> queuedCancelCalls1::incrementAndGet,
+				() -> 10_000L,
+				PlayerSaveCoordinator.RiskPolicy.defaults(),
+				sample -> {
+				},
+				Runnable::run);
+		coord1.register(pid1, owner1, () -> {
+		});
+		PlayerData durableSnap1 = captureDurablePaymentSnapshot(pid1, 9001L);
+		if (PlayerDataSnapshot.durablePayment(durableSnap1) == null) {
+			return new ConcurrencyModelCheckHarness.CheckReport("PlayerSaveCoordinator(DURABLE_FINISH)",
+					ConcurrencyModelCheckHarness.activeEngineMode(), false, -1L, 1,
+					"Fixture snapshot must carry non-null durablePayment", "");
+		}
+		PlayerSaveCoordinator.Capture cap1 = coord1.preparing(owner1, pid1);
+		PlayerSaveCoordinator.Submission sub1 = coord1.submit(owner1, durableSnap1, false, cap1);
+		PlayerData queuedData1 = new PlayerData();
+		queuedData1.setPlayerId(pid1);
+		PlayerData queuedData2 = new PlayerData();
+		queuedData2.setPlayerId(pid1);
+		PlayerSaveCoordinator.Submission q1 = coord1.submit(owner1, queuedData1, false, coord1.preparing(owner1, pid1));
+		PlayerSaveCoordinator.Submission q2 = coord1.submit(owner1, queuedData2, false, coord1.preparing(owner1, pid1));
+
+		activeWrite1.tryComplete(new PlayerSaveCoordinator.WriteResult(
+				PlayerSaveCoordinator.Outcome.NOT_WRITTEN, new RuntimeException("durable-not-written")));
+		if (!sub1.result().failed()
+				|| !(sub1.result().cause() instanceof PlayerSaveCoordinator.SaveFailure s1f)
+				|| !"NOT_WRITTEN".equals(s1f.code)) {
+			return new ConcurrencyModelCheckHarness.CheckReport("PlayerSaveCoordinator(DURABLE_FINISH)",
+					ConcurrencyModelCheckHarness.activeEngineMode(), false, -1L, 1,
+					"durablePayment NOT_WRITTEN primary job must fail with NOT_WRITTEN", String.valueOf(sub1.result().cause()));
+		}
+		if (!q1.result().failed() || !(q1.result().cause() instanceof PlayerSaveCoordinator.SaveFailure q1f)
+				|| !"PAYMENT_FROZEN".equals(q1f.code)
+				|| !q2.result().failed() || !(q2.result().cause() instanceof PlayerSaveCoordinator.SaveFailure q2f)
+				|| !"PAYMENT_FROZEN".equals(q2f.code)) {
+			return new ConcurrencyModelCheckHarness.CheckReport("PlayerSaveCoordinator(DURABLE_FINISH)",
+					ConcurrencyModelCheckHarness.activeEngineMode(), false, -1L, 1,
+					"durablePayment NOT_WRITTEN must fail all queued jobs with PAYMENT_FROZEN",
+					"q1=" + q1.result().cause() + ",q2=" + q2.result().cause());
+		}
+		if (writerStarts1.get() != 1) {
+			return new ConcurrencyModelCheckHarness.CheckReport("PlayerSaveCoordinator(DURABLE_FINISH)",
+					ConcurrencyModelCheckHarness.activeEngineMode(), false, -1L, 1,
+					"lane.active must become null after durablePayment NOT_WRITTEN freeze and never start queued successor",
+					"writerStarts=" + writerStarts1.get());
+		}
+		PlayerSaveCoordinator.Status st1 = coord1.status(pid1);
+		if (st1 == null || !st1.writeProtected() || !"PAYMENT_FROZEN".equals(st1.failure())) {
+			return new ConcurrencyModelCheckHarness.CheckReport("PlayerSaveCoordinator(DURABLE_FINISH)",
+					ConcurrencyModelCheckHarness.activeEngineMode(), false, -1L, 1,
+					"lane must be writeProtected with failure=PAYMENT_FROZEN after durablePayment NOT_WRITTEN", String.valueOf(st1));
+		}
+		try {
+			coord1.preparing(owner1, pid1);
+			return new ConcurrencyModelCheckHarness.CheckReport("PlayerSaveCoordinator(DURABLE_FINISH)",
+					ConcurrencyModelCheckHarness.activeEngineMode(), false, -1L, 1,
+					"preparing must throw PAYMENT_FROZEN after durablePayment finish freeze", "");
+		} catch (PlayerSaveCoordinator.SaveFailure expected) {
+			log.warn("durablePayment NOT_WRITTEN 冻结后 preparing 按预期拒绝 code={}", expected.code, expected);
+			if (!"PAYMENT_FROZEN".equals(expected.code)) {
+				return new ConcurrencyModelCheckHarness.CheckReport("PlayerSaveCoordinator(DURABLE_FINISH)",
+						ConcurrencyModelCheckHarness.activeEngineMode(), false, -1L, 1,
+						"Expected PAYMENT_FROZEN from preparing, actual=" + expected.code, "");
+			}
+		}
+
+		// 场景 2：durablePayment 保存返回 UNKNOWN -> UNKNOWN + 冻结支付 + 排队任务 PAYMENT_FROZEN
+		long pid2 = 55_602L;
+		Object owner2 = new Object();
+		Promise<PlayerSaveCoordinator.WriteResult> activeWrite2 = Promise.promise();
+		PlayerSaveCoordinator coord2 = new PlayerSaveCoordinator(
+				8,
+				30_000L,
+				(data, insert) -> activeWrite2.future(),
+				(action, delayMillis) -> () -> {
+				},
+				() -> 10_000L,
+				PlayerSaveCoordinator.RiskPolicy.defaults(),
+				sample -> {
+				},
+				Runnable::run);
+		coord2.register(pid2, owner2, () -> {
+		});
+		PlayerSaveCoordinator.Submission sub2 = coord2.submit(
+				owner2, captureDurablePaymentSnapshot(pid2, 9002L), false, coord2.preparing(owner2, pid2));
+		PlayerData queuedData3 = new PlayerData();
+		queuedData3.setPlayerId(pid2);
+		PlayerSaveCoordinator.Submission q3 = coord2.submit(owner2, queuedData3, false, coord2.preparing(owner2, pid2));
+		activeWrite2.tryComplete(new PlayerSaveCoordinator.WriteResult(
+				PlayerSaveCoordinator.Outcome.UNKNOWN, new RuntimeException("durable-unknown")));
+		PlayerSaveCoordinator.Status st2 = coord2.status(pid2);
+		if (!sub2.result().failed() || !q3.result().failed()
+				|| !(q3.result().cause() instanceof PlayerSaveCoordinator.SaveFailure q3f)
+				|| !"PAYMENT_FROZEN".equals(q3f.code)
+				|| st2 == null || !"UNKNOWN".equals(st2.state()) || !st2.writeProtected()) {
+			return new ConcurrencyModelCheckHarness.CheckReport("PlayerSaveCoordinator(DURABLE_FINISH_UNKNOWN)",
+					ConcurrencyModelCheckHarness.activeEngineMode(), false, -1L, 1,
+					"durablePayment UNKNOWN must set UNKNOWN + PAYMENT_FROZEN and fail queued jobs",
+					"st2=" + st2 + ",q3=" + q3.result().cause());
+		}
+
+		// 场景 3（R4 P2-8 核心防线）：旧 durablePayment 保存已完成后新保存启动，重复/迟到的旧 finish(NOT_WRITTEN) 回调绝不得误冻新活跃通道
+		long pid3 = 55_603L;
+		Object owner3 = new Object();
+		AtomicReference<io.vertx.core.Handler<io.vertx.core.AsyncResult<PlayerSaveCoordinator.WriteResult>>> staleCallbackRef = new AtomicReference<>();
+		@SuppressWarnings("unchecked")
+		Future<PlayerSaveCoordinator.WriteResult> replayableFuture3 = (Future<PlayerSaveCoordinator.WriteResult>) java.lang.reflect.Proxy.newProxyInstance(
+				Future.class.getClassLoader(),
+				new Class<?>[] { Future.class },
+				(proxy, method, args) -> {
+					if ("onComplete".equals(method.getName()) && args != null && args.length == 1
+							&& args[0] instanceof io.vertx.core.Handler<?> handler) {
+						staleCallbackRef.set((io.vertx.core.Handler<io.vertx.core.AsyncResult<PlayerSaveCoordinator.WriteResult>>) handler);
+						return proxy;
+					}
+					return null;
+				});
+		Promise<PlayerSaveCoordinator.WriteResult> freshWrite3 = Promise.promise();
+		AtomicInteger callIdx3 = new AtomicInteger(0);
+		PlayerSaveCoordinator coord3 = new PlayerSaveCoordinator(
+				8,
+				30_000L,
+				(data, insert) -> callIdx3.getAndIncrement() == 0 ? replayableFuture3 : freshWrite3.future(),
+				(action, delayMillis) -> () -> {
+				},
+				() -> 10_000L,
+				PlayerSaveCoordinator.RiskPolicy.defaults(),
+				sample -> {
+				},
+				Runnable::run);
+		coord3.register(pid3, owner3, () -> {
+		});
+		PlayerSaveCoordinator.Submission staleSub = coord3.submit(
+				owner3, captureDurablePaymentSnapshot(pid3, 9003L), false, coord3.preparing(owner3, pid3));
+		if (staleCallbackRef.get() == null) {
+			return new ConcurrencyModelCheckHarness.CheckReport("PlayerSaveCoordinator(STALE_DURABLE_FINISH)",
+					ConcurrencyModelCheckHarness.activeEngineMode(), false, -1L, 1,
+					"Expected onComplete callback to be registered for first save", "");
+		}
+		// 首次回调正常 COMMITTED 完成，随后启动一笔全新普通保存
+		staleCallbackRef.get().handle(Future.succeededFuture(new PlayerSaveCoordinator.WriteResult(
+				PlayerSaveCoordinator.Outcome.COMMITTED, null)));
+		if (!staleSub.result().succeeded()) {
+			return new ConcurrencyModelCheckHarness.CheckReport("PlayerSaveCoordinator(STALE_DURABLE_FINISH)",
+					ConcurrencyModelCheckHarness.activeEngineMode(), false, -1L, 1,
+					"Initial durablePayment save should have committed cleanly", String.valueOf(staleSub.result().cause()));
+		}
+		PlayerData freshSnap = new PlayerData();
+		freshSnap.setPlayerId(pid3);
+		PlayerSaveCoordinator.Submission freshSub = coord3.submit(owner3, freshSnap, false, coord3.preparing(owner3, pid3));
+		// 此时旧 durablePayment 写入的重复/迟到 finish(NOT_WRITTEN) 到达，必须被 lane.active != job 拦截且绝不误冻结当前通道
+		staleCallbackRef.get().handle(Future.succeededFuture(new PlayerSaveCoordinator.WriteResult(
+				PlayerSaveCoordinator.Outcome.NOT_WRITTEN, new RuntimeException("stale-duplicate-not-written"))));
+		freshWrite3.tryComplete(new PlayerSaveCoordinator.WriteResult(PlayerSaveCoordinator.Outcome.COMMITTED, null));
+		PlayerSaveCoordinator.Status st3 = coord3.status(pid3);
+		if (!freshSub.result().succeeded() || st3 == null || st3.writeProtected()) {
+			return new ConcurrencyModelCheckHarness.CheckReport("PlayerSaveCoordinator(STALE_DURABLE_FINISH)",
+					ConcurrencyModelCheckHarness.activeEngineMode(), false, -1L, 1,
+					"R4 P2-8: stale durablePayment finish callback must never freeze active recovered lane",
+					"freshSucceeded=" + freshSub.result().succeeded() + ",st3=" + st3);
+		}
+
+		return new ConcurrencyModelCheckHarness.CheckReport("PlayerSaveCoordinator(DURABLE_FINISH)",
+				ConcurrencyModelCheckHarness.activeEngineMode(), true, -1L, 3,
+				"durablePayment finish inline freeze (NOT_WRITTEN/UNKNOWN) and stale callback guard verified", "");
+	}
+
+	private static ConcurrencyModelCheckHarness.CheckReport verifyCoreBoundaryGuards() {
+		Object owner = new Object();
+		Object otherOwner = new Object();
+		AtomicInteger cancelCalls = new AtomicInteger(0);
+		PlayerSaveCoordinator coord = new PlayerSaveCoordinator(
+				2,
+				30_000L,
+				(data, insert) -> Future.succeededFuture(new PlayerSaveCoordinator.WriteResult(
+						PlayerSaveCoordinator.Outcome.COMMITTED, null)),
+				(action, delayMillis) -> {
+					if ("SYNC_TIMEOUT".equals(Thread.currentThread().getName())) {
+						action.run();
+					}
+					return cancelCalls::incrementAndGet;
+				},
+				() -> 9_000L,
+				PlayerSaveCoordinator.RiskPolicy.defaults(),
+				sample -> {
+				},
+				Runnable::run);
+
+		// 1. 普通玩家 owner 校验、release(otherOwner / remove=false / paymentFrozen) 守卫
+		long pid = 55_701L;
+		coord.register(pid, owner, () -> {
+		});
+		PlayerData pd = new PlayerData();
+		pd.setPlayerId(pid);
+		PlayerSaveCoordinator.Submission wrongOwnerSub = coord.submit(otherOwner, pd, false);
+		if (!wrongOwnerSub.result().failed()
+				|| !(wrongOwnerSub.result().cause() instanceof PlayerSaveCoordinator.SaveFailure wsf)
+				|| !"OWNER_CHANGED".equals(wsf.code)) {
+			return new ConcurrencyModelCheckHarness.CheckReport("PlayerSaveCoordinator(CORE_GUARDS)",
+					ConcurrencyModelCheckHarness.activeEngineMode(), false, -1L, 1,
+					"submit with wrong owner must fail with OWNER_CHANGED", String.valueOf(wrongOwnerSub.result().cause()));
+		}
+		if (coord.release(pid, otherOwner, () -> true)) {
+			return new ConcurrencyModelCheckHarness.CheckReport("PlayerSaveCoordinator(CORE_GUARDS)",
+					ConcurrencyModelCheckHarness.activeEngineMode(), false, -1L, 1,
+					"release with wrong owner must return false", "");
+		}
+		if (coord.release(pid, owner, () -> false) || coord.status(pid) == null) {
+			return new ConcurrencyModelCheckHarness.CheckReport("PlayerSaveCoordinator(CORE_GUARDS)",
+					ConcurrencyModelCheckHarness.activeEngineMode(), false, -1L, 1,
+					"release when remove callback returns false must keep lane alive", "");
+		}
+		coord.freezePayment(pid, owner, new RuntimeException("guard-freeze"));
+		if (coord.release(pid, owner, () -> true)) {
+			return new ConcurrencyModelCheckHarness.CheckReport("PlayerSaveCoordinator(CORE_GUARDS)",
+					ConcurrencyModelCheckHarness.activeEngineMode(), false, -1L, 1,
+					"release on paymentFrozen lane must return false", "");
+		}
+
+		// 2. 沙盒玩家快速路径（lane 创建、capture.at 透传、owner 校验）
+		long sandboxPid = 900_000_000_001L;
+		PlayerData sbData = new PlayerData();
+		sbData.setPlayerId(sandboxPid);
+		PlayerSaveCoordinator.Capture sbCap = new PlayerSaveCoordinator.Capture(1L, 1234L);
+		PlayerSaveCoordinator.Submission sbOk = coord.submit(owner, sbData, false, sbCap);
+		if (!sbOk.result().succeeded() || sbOk.result().result().capturedAt() != 1234L) {
+			return new ConcurrencyModelCheckHarness.CheckReport("PlayerSaveCoordinator(CORE_GUARDS)",
+					ConcurrencyModelCheckHarness.activeEngineMode(), false, -1L, 1,
+					"sandbox submit must preserve capture.at timestamp", String.valueOf(sbOk.result().result()));
+		}
+		PlayerSaveCoordinator.Submission sbWrongOwner = coord.submit(otherOwner, sbData, false);
+		if (!sbWrongOwner.result().failed()
+				|| !(sbWrongOwner.result().cause() instanceof PlayerSaveCoordinator.SaveFailure sbs)
+				|| !"OWNER_CHANGED".equals(sbs.code)) {
+			return new ConcurrencyModelCheckHarness.CheckReport("PlayerSaveCoordinator(CORE_GUARDS)",
+					ConcurrencyModelCheckHarness.activeEngineMode(), false, -1L, 1,
+					"sandbox submit with wrong owner must fail with OWNER_CHANGED", String.valueOf(sbWrongOwner.result().cause()));
+		}
+
+		// 3. timer.schedule 同步完成 waiter 时立即调用 cancelTimer
+		long syncPid = 55_702L;
+		AtomicInteger syncCancelCalls = new AtomicInteger(0);
+		PlayerSaveCoordinator syncCoord = new PlayerSaveCoordinator(
+				2,
+				10L,
+				(data, insert) -> Promise.<PlayerSaveCoordinator.WriteResult>promise().future(),
+				(action, delayMillis) -> {
+					action.run();
+					return syncCancelCalls::incrementAndGet;
+				},
+				() -> 9_000L,
+				PlayerSaveCoordinator.RiskPolicy.defaults(),
+				sample -> {
+				},
+				Runnable::run);
+		syncCoord.register(syncPid, owner, () -> {
+		});
+		PlayerData syncData = new PlayerData();
+		syncData.setPlayerId(syncPid);
+		syncCoord.submit(owner, syncData, false, syncCoord.preparing(owner, syncPid));
+		if (syncCancelCalls.get() <= 0) {
+			return new ConcurrencyModelCheckHarness.CheckReport("PlayerSaveCoordinator(CORE_GUARDS)",
+					ConcurrencyModelCheckHarness.activeEngineMode(), false, -1L, 1,
+					"submit must invoke cancelTimer when waiter already completed during timer.schedule", "");
+		}
+
+		return new ConcurrencyModelCheckHarness.CheckReport("PlayerSaveCoordinator(CORE_GUARDS)",
+				ConcurrencyModelCheckHarness.activeEngineMode(), true, -1L, 1,
+				"Core boundary guards verified", "");
 	}
 
 	private static ConcurrencyModelCheckHarness.CheckReport verifyNotWrittenRecoverability() {

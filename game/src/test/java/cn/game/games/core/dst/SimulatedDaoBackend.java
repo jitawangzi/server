@@ -248,8 +248,9 @@ public final class SimulatedDaoBackend implements DaoSimulationHook {
 	@Override
 	public Future<List<Object>> executeDbTaskListAsync(List<DbTask> tasks) {
 		String capturedNode = currentNodeId();
+		long capturedActorId = DeterministicScheduler.currentActorId();
 		Promise<List<Object>> promise = Promise.promise();
-		enqueueTask(capturedNode, 0L, "dao.taskList", promise, () -> {
+		enqueueTask(capturedNode, 0L, "dao.taskList", promise, () -> DeterministicScheduler.runAsActor(capturedActorId, () -> {
 			try {
 				promise.tryComplete(executeDbTaskListSyncForNode(capturedNode, tasks));
 			} catch (Throwable t) {
@@ -262,7 +263,7 @@ public final class SimulatedDaoBackend implements DaoSimulationHook {
 				log.warn("DST DAO executeDbTaskListAsync 失败", t);
 				promise.tryFail(t);
 			}
-		});
+		}));
 		return promise.future();
 	}
 

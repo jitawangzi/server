@@ -93,13 +93,13 @@ public class LockUtil {
 	 * @return lock，成功获取到锁，只能在获取锁成功情况下才能进行后续处理； null，获取锁失败
 	 */
 	public static RLock tryLockSync(long waitTime, long leaseTime, TimeUnit unit, String... locks) {
+		TimeUnit effectiveUnit = unit != null ? unit : TimeUnit.SECONDS;
 		LockSimulationHook dst = LockSimulationHooks.current();
 		if (dst != null) {
-			return dst.tryLockSync(waitTime, leaseTime, unit, locks);
+			return dst.tryLockSync(waitTime, leaseTime, effectiveUnit, locks);
 		}
 		RLock lock = initLock(locks);
 		try {
-			TimeUnit effectiveUnit = unit != null ? unit : TimeUnit.SECONDS;
 			boolean tryLock = lock.tryLock(waitTime, leaseTime, effectiveUnit);
 			if (tryLock) {
 				return lock;
@@ -186,7 +186,7 @@ public class LockUtil {
 		}
 
 		RLock lock = initLock(locks);
-		long threadId = Thread.currentThread().getId();
+		long threadId = Thread.currentThread().threadId();
 		RFuture<Boolean> future = lock.tryLockAsync(waitTime, leaseTime, TimeUnit.SECONDS);
 
 		future.onComplete((res, e) -> {
@@ -225,7 +225,7 @@ public class LockUtil {
 		}
 
 		RLock lock = initLock(keys);
-		long threadId = Thread.currentThread().getId();
+		long threadId = Thread.currentThread().threadId();
 		RFuture<Boolean> future = lock.tryLockAsync(waitTime, leaseTime, TimeUnit.SECONDS);
 		future.onComplete((res, e) -> {
 			try {

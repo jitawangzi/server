@@ -382,6 +382,15 @@ public class CrossServer {
 	 * @return
 	 */
 	public CrossServerInterface getCrossServerInterfaceForInit(DistributedObjectType objectType, long targetId) {
+		RpcSimulationHook dst = RpcSimulationHooks.current();
+		if (dst != null) {
+			String simServerId = dst.resolveObjectServerId(objectType, targetId);
+			if (!StringUtils.isEmpty(simServerId)) {
+				LoggerType.Stdout.logger.warn("对象[{}]id[{}]已经初始化过了", objectType, targetId);
+				return null;
+			}
+			return dst.resolveProxy(CrossServerInterface.class, CallType.LoadBalancer, null, ServerType.Cross, 0L);
+		}
 
 		String serverId = IdCache.getManager(objectType).selectServerId(targetId);
 		if (!StringUtils.isEmpty(serverId)) {

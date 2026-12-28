@@ -528,6 +528,25 @@ public final class DeterministicScheduler implements AsyncSimulationHook {
 		throw new ExecutionException(cause);
 	}
 
+	/**
+	 * 检查目标虚拟时间戳是否处于当前 {@code maxVirtualMillis} 预算范围内，避免默认混沌注入器在短预算仿真下误触假死锁。
+	 *
+	 * @param targetMs 目标虚拟毫秒时间戳
+	 * @return {@code true} 表示允许推进至 {@code targetMs}
+	 */
+	public boolean canAdvanceTo(long targetMs) {
+		long current = clock.nowMillis();
+		if (targetMs <= current) {
+			return true;
+		}
+		try {
+			return Math.subtractExact(targetMs, startVirtualMillis) <= maxVirtualMillis;
+		} catch (ArithmeticException overflow) {
+			log.warn("DST 虚拟时间预算预检计算溢出 targetMs={} startVirtualMillis={}", targetMs, startVirtualMillis, overflow);
+			return false;
+		}
+	}
+
 	private void advanceClockWithLimit(long targetMs, String label) {
 		long current = clock.nowMillis();
 		if (targetMs <= current) {

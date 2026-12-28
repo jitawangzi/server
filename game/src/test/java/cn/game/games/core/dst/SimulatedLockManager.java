@@ -56,16 +56,14 @@ public final class SimulatedLockManager implements LockSimulationHook {
 	/** 外部模拟持有者专用哨兵节点 ID（避免当前逻辑节点崩溃时误释放外部持锁） */
 	private static final String EXTERNAL_OWNER_NODE = "__EXTERNAL__";
 
-	/** 单把锁在虚拟时间轴上的持有状态（按节点分别记录重入计数，避免跨节点重入时单节点崩溃误清存活节点持锁） */
+	/** 单把锁在虚拟时间轴上的持有状态（严格对齐 Redisson RLock 的 (clientUUID, threadId) 归属语义，禁止跨节点静默重入） */
 	private static final class LockState {
 		/** 当前持锁逻辑主体 ID */
 		private final long ownerActorId;
-		/** 按逻辑节点隔离的重入持锁计数（nodeId -> holdCount） */
-		private final Map<String, Integer> holdsByNode = new LinkedHashMap<>();
-		/** 在 releaseLocksOnNodeCrash=false 模式下已发生断电崩溃的持锁节点集合 */
-		private final Set<String> crashedNodes = new java.util.HashSet<>();
-		/** 全部节点合计的重入计数 */
-		private int totalHoldCount;
+		/** 当前持锁逻辑节点 ID（对齐 Redisson 客户端 UUID，跨节点互斥不可重入） */
+		private final String ownerNodeId;
+		/** 同节点同主体可重入持锁计数 */
+		private int holdCount;
 		/** 虚拟时钟租约到期毫秒时间戳（{@link Long#MAX_VALUE} 表示 Watchdog 自动续期中） */
 		private long expiresAtMs;
 		/** 阻塞等待此锁释放或过期的唤醒回调列表 */
@@ -73,56 +71,13 @@ public final class SimulatedLockManager implements LockSimulationHook {
 
 		private LockState(long ownerActorId, String ownerNodeId, int initialHoldCount, long expiresAtMs) {
 			this.ownerActorId = ownerActorId;
-			this.holdsByNode.put(ownerNodeId, initialHoldCount);
-			this.totalHoldCount = initialHoldCount;
+			this.ownerNodeId = ownerNodeId;
+			this.holdCount = initialHoldCount;
 			this.expiresAtMs = expiresAtMs;
 		}
 
-		private void addHold(String nodeId) {
-			holdsByNode.merge(nodeId, 1, Integer::sum);
-			crashedNodes.remove(nodeId);
-			totalHoldCount++;
-		}
-
-		private boolean hasNode(String nodeId) {
-			return holdsByNode.containsKey(nodeId);
-		}
-
-		private void markNodeCrashed(String nodeId) {
-			if (holdsByNode.containsKey(nodeId)) {
-				crashedNodes.add(nodeId);
-			}
-		}
-
-		private boolean allRemainingHoldersCrashed() {
-			return !holdsByNode.isEmpty() && crashedNodes.containsAll(holdsByNode.keySet());
-		}
-
-		private boolean decrementOne(String preferredNodeId) {
-			String targetNode = holdsByNode.containsKey(preferredNodeId)
-					? preferredNodeId
-					: (holdsByNode.isEmpty() ? null : holdsByNode.keySet().iterator().next());
-			if (targetNode != null) {
-				int next = holdsByNode.get(targetNode) - 1;
-				if (next <= 0) {
-					holdsByNode.remove(targetNode);
-					crashedNodes.remove(targetNode);
-				} else {
-					holdsByNode.put(targetNode, next);
-				}
-			}
-			totalHoldCount = Math.max(0, totalHoldCount - 1);
-			return totalHoldCount <= 0;
-		}
-
-		private int removeNodeHolds(String nodeId) {
-			crashedNodes.remove(nodeId);
-			Integer removed = holdsByNode.remove(nodeId);
-			if (removed == null || removed <= 0) {
-				return 0;
-			}
-			totalHoldCount = Math.max(0, totalHoldCount - removed);
-			return removed;
+		private boolean isOwnedBy(long actorId, String nodeId) {
+			return this.ownerActorId == actorId && this.ownerNodeId.equals(nodeId);
 		}
 	}
 
@@ -251,14 +206,20 @@ public final class SimulatedLockManager implements LockSimulationHook {
 		}
 	}
 
-	/** 显式回调分发的仿真 RFuture 状态载体（防止 CompletableFuture.whenComplete 吞没 ArchitectureInvariantError，且支持 cancel 联动清理） */
+	/** 显式回调分发的仿真 RFuture 状态载体（防止 CompletableFuture.whenComplete 吞没 ArchitectureInvariantError，且支持确定性哈希与 cancel 联动清理） */
 	private static final class SimulatedRFutureState<V> {
+		/** 单调递增的确定性身份编号（替代 System.identityHashCode 保障 INV-01） */
+		private final long id;
 		/** 底层结果容器 */
 		private final CompletableFuture<V> future = new CompletableFuture<>();
 		/** 通过 RFuture#onComplete 注册的回调列表 */
 		private final List<BiConsumer<? super V, ? super Throwable>> listeners = new ArrayList<>();
 		/** 外部主动调用 RFuture#cancel 时的清理句柄（取消排期任务、退订 ContentionWaiter 并注销 pendingNodeOps） */
 		private Runnable onCancel;
+
+		private SimulatedRFutureState(long id) {
+			this.id = id;
+		}
 
 		private void setOnCancel(Runnable onCancel) {
 			this.onCancel = onCancel;
@@ -296,6 +257,11 @@ public final class SimulatedLockManager implements LockSimulationHook {
 					try {
 						hook.run();
 					} catch (Throwable t) {
+						ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(t);
+						if (invariant != null) {
+							log.error("DST RFuture.cancel 联动清理透传架构不变量违背 code={}", invariant.getInvariantCode(), invariant);
+							throw invariant;
+						}
 						log.warn("DST RFuture.cancel 联动清理排期任务与等待者异常", t);
 					}
 				}
@@ -375,8 +341,12 @@ public final class SimulatedLockManager implements LockSimulationHook {
 	private final Map<String, Integer> nodeEpochs = new HashMap<>();
 	/** 按节点登记的在途等待者与异步抢锁取消句柄 */
 	private final Map<String, List<Runnable>> pendingNodeOps = new HashMap<>();
-	/** 节点崩溃时是否立即释放该节点持有的锁与排他租约（默认 true；关闭可用于模拟 TTL 残留窗） */
+	/** 节点崩溃时是否立即释放该节点持有的 RLock 可重入锁（默认 true；关闭可用于模拟 Watchdog 30s TTL 残留窗） */
 	private boolean releaseLocksOnNodeCrash = true;
+	/** 节点崩溃时是否立即释放该节点创建的排他租约桶（默认 false，忠实还原 Redis RBucket.trySet 纯 TTL 租约语义） */
+	private boolean releaseExclusiveBucketsOnNodeCrash = false;
+	/** 仿真 RFuture 确定性单调身份编号计数器（替代 System.identityHashCode 保障 INV-01） */
+	private long nextFutureId = 1L;
 	/** 已触发的锁租约过期次数计数 */
 	private int leaseExpiryCount = 0;
 
@@ -419,12 +389,21 @@ public final class SimulatedLockManager implements LockSimulationHook {
 	}
 
 	/**
-	 * 配置节点崩溃时是否立即释放该节点持有的锁与排他租约（默认 {@code true}；设为 {@code false} 可演练 TTL 到期前持锁残留）。
+	 * 配置节点崩溃时是否立即释放该节点持有的 {@code RLock} 锁（默认 {@code true}；设为 {@code false} 可演练 Watchdog 30s TTL 残留）。
 	 *
-	 * @param releaseOnCrash 是否在崩溃时立即释放
+	 * @param releaseOnCrash 是否在崩溃时立即释放 RLock
 	 */
 	public void setReleaseLocksOnNodeCrash(boolean releaseOnCrash) {
 		this.releaseLocksOnNodeCrash = releaseOnCrash;
+	}
+
+	/**
+	 * 配置节点崩溃时是否立即释放该节点创建的排他租约桶（默认 {@code false}，忠实还原 Redis {@code RBucket.trySet} 纯 TTL 语义）。
+	 *
+	 * @param releaseOnCrash 是否在崩溃时立即释放排他租约桶
+	 */
+	public void setReleaseExclusiveBucketsOnNodeCrash(boolean releaseOnCrash) {
+		this.releaseExclusiveBucketsOnNodeCrash = releaseOnCrash;
 	}
 
 	/**
@@ -561,6 +540,12 @@ public final class SimulatedLockManager implements LockSimulationHook {
 				try {
 					cancel.run();
 				} catch (Throwable t) {
+					ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(t);
+					if (invariant != null) {
+						log.error("取消崩溃节点在途锁任务透传架构不变量违背 node={} code={}",
+								normalizedNode, invariant.getInvariantCode(), invariant);
+						throw invariant;
+					}
 					log.warn("取消崩溃节点在途锁任务异常 node={}", normalizedNode, t);
 				}
 			}
@@ -569,28 +554,46 @@ public final class SimulatedLockManager implements LockSimulationHook {
 		int releasedLocks = 0;
 		int releasedBuckets = 0;
 		int downgradedWatchdogs = 0;
+		long watchdogExpiryAt = DeterministicScheduler.saturatedAdd(clock.nowMillis(), DEFAULT_LEASE_MS);
 		if (releaseLocksOnNodeCrash) {
 			List<Runnable> orderedWakeups = new ArrayList<>();
 			Set<Runnable> seenWakeups = Collections.newSetFromMap(new IdentityHashMap<>());
 			for (Map.Entry<String, LockState> entry : new ArrayList<>(locks.entrySet())) {
 				LockState state = entry.getValue();
-				int removedHolds = state.removeNodeHolds(normalizedNode);
-				if (removedHolds > 0) {
+				if (normalizedNode.equals(state.ownerNodeId)) {
 					releasedLocks++;
-					if (state.totalHoldCount <= 0) {
-						locks.remove(entry.getKey());
-						for (Runnable wakeup : state.releaseListeners) {
-							if (seenWakeups.add(wakeup)) {
-								orderedWakeups.add(wakeup);
-							}
+					locks.remove(entry.getKey());
+					for (Runnable wakeup : state.releaseListeners) {
+						if (seenWakeups.add(wakeup)) {
+							orderedWakeups.add(wakeup);
 						}
-						state.releaseListeners.clear();
 					}
+					state.releaseListeners.clear();
 				}
 			}
 			for (Runnable wakeup : orderedWakeups) {
 				scheduler.enqueueImmediate("lock.nodeCrashWakeup", wakeup);
 			}
+		} else {
+			// Watchdog 失活语义：将崩溃节点持有的无限租约降级为 now + DEFAULT_LEASE_MS (30s) 到期
+			List<Runnable> orderedReschedules = new ArrayList<>();
+			Set<Runnable> seenReschedules = Collections.newSetFromMap(new IdentityHashMap<>());
+			for (LockState state : locks.values()) {
+				if (normalizedNode.equals(state.ownerNodeId) && state.expiresAtMs == Long.MAX_VALUE) {
+					state.expiresAtMs = watchdogExpiryAt;
+					downgradedWatchdogs++;
+					for (Runnable wakeup : state.releaseListeners) {
+						if (seenReschedules.add(wakeup)) {
+							orderedReschedules.add(wakeup);
+						}
+					}
+				}
+			}
+			for (Runnable reschedule : orderedReschedules) {
+				scheduler.enqueueImmediate("lock.watchdogExpirySchedule", reschedule);
+			}
+		}
+		if (releaseExclusiveBucketsOnNodeCrash) {
 			List<String> heldBuckets = new ArrayList<>();
 			for (Map.Entry<String, ExclusiveBucketState> entry : new ArrayList<>(exclusiveBuckets.entrySet())) {
 				if (normalizedNode.equals(entry.getValue().ownerNodeId)) {
@@ -602,27 +605,7 @@ public final class SimulatedLockManager implements LockSimulationHook {
 			}
 			releasedBuckets = heldBuckets.size();
 		} else {
-			// Watchdog 失活语义：记录该崩溃节点；当锁剩余全部持有节点均已崩溃时将无限租约降级为 now + DEFAULT_LEASE_MS (30s) 到期
-			long watchdogExpiryAt = DeterministicScheduler.saturatedAdd(clock.nowMillis(), DEFAULT_LEASE_MS);
-			List<Runnable> orderedReschedules = new ArrayList<>();
-			Set<Runnable> seenReschedules = Collections.newSetFromMap(new IdentityHashMap<>());
-			for (LockState state : locks.values()) {
-				if (state.hasNode(normalizedNode)) {
-					state.markNodeCrashed(normalizedNode);
-					if (state.allRemainingHoldersCrashed() && state.expiresAtMs == Long.MAX_VALUE) {
-						state.expiresAtMs = watchdogExpiryAt;
-						downgradedWatchdogs++;
-						for (Runnable wakeup : state.releaseListeners) {
-							if (seenReschedules.add(wakeup)) {
-								orderedReschedules.add(wakeup);
-							}
-						}
-					}
-				}
-			}
-			for (Runnable reschedule : orderedReschedules) {
-				scheduler.enqueueImmediate("lock.watchdogExpirySchedule", reschedule);
-			}
+			// 默认忠实还原 Redis RBucket.trySet 纯 TTL 租约：节点崩溃不删除未到期桶，仅将非法无限租约收敛为默认 30s
 			for (Map.Entry<String, ExclusiveBucketState> entry : new ArrayList<>(exclusiveBuckets.entrySet())) {
 				ExclusiveBucketState bucket = entry.getValue();
 				if (normalizedNode.equals(bucket.ownerNodeId) && bucket.expiresAtMs == Long.MAX_VALUE) {
@@ -647,7 +630,7 @@ public final class SimulatedLockManager implements LockSimulationHook {
 
 	@Override
 	public RFuture<Boolean> acquireAsync(String key, long leaseTime, TimeUnit unit) {
-		SimulatedRFutureState<Boolean> state = new SimulatedRFutureState<>();
+		SimulatedRFutureState<Boolean> state = new SimulatedRFutureState<>(nextFutureId++);
 		long ownerId = DeterministicScheduler.currentActorId();
 		String ownerNode = currentNodeId();
 		int capturedEpoch = currentNodeEpoch(ownerNode);
@@ -743,7 +726,6 @@ public final class SimulatedLockManager implements LockSimulationHook {
 			}
 			return null;
 		} catch (TimeoutException e) {
-			log.warn("DST 仿真锁等待虚拟超时 keys={} waitMs={}", internalKeys, waitMs, e);
 			waiter.cancelAndDetach();
 			acquiredPromise.tryComplete(Boolean.FALSE);
 			if (currentNodeEpoch(ownerNode) == capturedEpoch
@@ -751,6 +733,7 @@ public final class SimulatedLockManager implements LockSimulationHook {
 					&& tryAcquireKeys(internalKeys, ownerId, ownerNode, leaseMs)) {
 				return createSimulatedRLock(internalKeys);
 			}
+			log.warn("DST 仿真锁等待虚拟超时 keys={} waitMs={}", internalKeys, waitMs, e);
 			trace.record("LOCK", "TRYLOCK_TIMEOUT", "keys=" + internalKeys + ",waitMs=" + waitMs);
 			return null;
 		} catch (InterruptedException e) {
@@ -913,7 +896,7 @@ public final class SimulatedLockManager implements LockSimulationHook {
 			String labelPrefix,
 			boolean jitterInitialDelay) {
 		int capturedEpoch = currentNodeEpoch(ownerNode);
-		SimulatedRFutureState<Boolean> tryState = new SimulatedRFutureState<>();
+		SimulatedRFutureState<Boolean> tryState = new SimulatedRFutureState<>(nextFutureId++);
 		int initialDelay = jitterInitialDelay ? random.nextIntBetween(0, 2) : 0;
 
 		Runnable[] initialCancelRef = new Runnable[1];
@@ -1019,7 +1002,7 @@ public final class SimulatedLockManager implements LockSimulationHook {
 		for (String key : keys) {
 			purgeExpiredLock(key);
 			LockState existing = locks.get(key);
-			if (existing != null && existing.ownerActorId != ownerId) {
+			if (existing != null && !existing.isOwnedBy(ownerId, ownerNode)) {
 				return false;
 			}
 		}
@@ -1029,8 +1012,8 @@ public final class SimulatedLockManager implements LockSimulationHook {
 			if (existing == null) {
 				locks.put(key, new LockState(ownerId, ownerNode, 1, expiresAt));
 			} else {
-				existing.addHold(ownerNode);
-				// 同主体重入保长不缩租约
+				existing.holdCount++;
+				// 同节点同主体重入保长不缩租约
 				existing.expiresAtMs = Math.max(existing.expiresAtMs, expiresAt);
 			}
 		}
@@ -1043,9 +1026,9 @@ public final class SimulatedLockManager implements LockSimulationHook {
 			for (String key : keys) {
 				purgeExpiredLock(key);
 				LockState state = locks.get(key);
-				if (state == null || state.ownerActorId != ownerId) {
+				if (state == null || !state.isOwnedBy(ownerId, releaseNodeId)) {
 					throw new IllegalMonitorStateException(
-							"attempt to unlock lock, not locked by current actorId=" + ownerId + ", key=" + key);
+							"attempt to unlock lock, not locked by current (node=" + releaseNodeId + ", actorId=" + ownerId + "), key=" + key);
 				}
 			}
 		}
@@ -1058,10 +1041,10 @@ public final class SimulatedLockManager implements LockSimulationHook {
 			if (state == null) {
 				continue;
 			}
-			if (!force && state.ownerActorId != ownerId) {
+			if (!force && !state.isOwnedBy(ownerId, releaseNodeId)) {
 				continue;
 			}
-			boolean fullyReleased = force || state.decrementOne(releaseNodeId);
+			boolean fullyReleased = force || (--state.holdCount <= 0);
 			if (fullyReleased) {
 				locks.remove(key);
 				for (Runnable wakeup : state.releaseListeners) {
@@ -1071,19 +1054,10 @@ public final class SimulatedLockManager implements LockSimulationHook {
 				}
 				state.releaseListeners.clear();
 				releasedAny = true;
-			} else if (state.allRemainingHoldersCrashed() && state.expiresAtMs == Long.MAX_VALUE) {
-				// P1-3: 存活节点解锁后若仅剩已崩溃节点持有 Watchdog 无限期锁，立即降级为 30s 默认租约防永久泄漏
-				state.expiresAtMs = DeterministicScheduler.saturatedAdd(clock.nowMillis(), DEFAULT_LEASE_MS);
-				trace.record("LOCK", "WATCHDOG_DOWNGRADED_AFTER_SURVIVOR_UNLOCK", "key=" + key + ",expiresAt=" + state.expiresAtMs);
-				for (Runnable wakeup : state.releaseListeners) {
-					if (seenWakeups.add(wakeup)) {
-						orderedWakeups.add(wakeup);
-					}
-				}
 			}
 		}
 		if (releasedAny) {
-			trace.record("LOCK", "LOCK_RELEASED", "keys=" + keys + ",owner=" + ownerId + ",force=" + force);
+			trace.record("LOCK", "LOCK_RELEASED", "keys=" + keys + ",owner=" + ownerId + ",node=" + releaseNodeId + ",force=" + force);
 		}
 		for (Runnable wakeup : orderedWakeups) {
 			scheduler.enqueueImmediate("lock.wakeup", wakeup);
@@ -1196,11 +1170,11 @@ public final class SimulatedLockManager implements LockSimulationHook {
 					}
 					return false;
 				case "isHeldByCurrentThread":
-					return isHeldBy(keys, callerId);
+					return isHeldBy(keys, callerId, callerNode);
 				case "isHeldByThread":
-					return isHeldBy(keys, ((Number) args[0]).longValue());
+					return isHeldBy(keys, ((Number) args[0]).longValue(), callerNode);
 				case "getHoldCount":
-					return holdCountOf(keys, callerId);
+					return holdCountOf(keys, callerId, callerNode);
 				case "lock":
 					long rawLockLease = (args != null && args.length >= 2) ? ((Number) args[0]).longValue() : -1L;
 					long lockLeaseMs = rawLockLease <= 0L ? -1L : toPositiveMillis(rawLockLease, (TimeUnit) args[1]);
@@ -1246,7 +1220,7 @@ public final class SimulatedLockManager implements LockSimulationHook {
 				case "unlockAsync":
 					long targetOwner = (args != null && args.length >= 1) ? ((Number) args[0]).longValue() : callerId;
 					int unlockEpoch = currentNodeEpoch(callerNode);
-					SimulatedRFutureState<Void> unlockState = new SimulatedRFutureState<>();
+					SimulatedRFutureState<Void> unlockState = new SimulatedRFutureState<>(nextFutureId++);
 					Runnable[] unlockCancelRef = new Runnable[1];
 					Runnable unlockOpCancel = () -> {
 						if (unlockCancelRef[0] != null) {
@@ -1312,21 +1286,21 @@ public final class SimulatedLockManager implements LockSimulationHook {
 		return scheduleAsyncAcquire(keys, effectiveOwner, callerNode, Math.max(0L, asyncWaitMs), asyncLeaseMs, "lock.tryLockAsync", false);
 	}
 
-	private boolean isHeldBy(List<String> keys, long ownerId) {
+	private boolean isHeldBy(List<String> keys, long ownerId, String ownerNode) {
 		if (keys.isEmpty()) {
 			return false;
 		}
 		for (String k : keys) {
 			purgeExpiredLock(k);
 			LockState st = locks.get(k);
-			if (st == null || st.ownerActorId != ownerId) {
+			if (st == null || !st.isOwnedBy(ownerId, ownerNode)) {
 				return false;
 			}
 		}
 		return true;
 	}
 
-	private int holdCountOf(List<String> keys, long ownerId) {
+	private int holdCountOf(List<String> keys, long ownerId, String ownerNode) {
 		if (keys.isEmpty()) {
 			return 0;
 		}
@@ -1334,10 +1308,10 @@ public final class SimulatedLockManager implements LockSimulationHook {
 		for (String k : keys) {
 			purgeExpiredLock(k);
 			LockState st = locks.get(k);
-			if (st == null || st.ownerActorId != ownerId) {
+			if (st == null || !st.isOwnedBy(ownerId, ownerNode)) {
 				return 0;
 			}
-			minHold = Math.min(minHold, st.totalHoldCount);
+			minHold = Math.min(minHold, st.holdCount);
 		}
 		return minHold == Integer.MAX_VALUE ? 0 : minHold;
 	}
@@ -1369,9 +1343,9 @@ public final class SimulatedLockManager implements LockSimulationHook {
 			String name = method.getName();
 			switch (name) {
 				case "toString":
-					return "SimulatedRFuture[" + cf + "]";
+					return "SimulatedRFuture[id=" + state.id + ",done=" + cf.isDone() + "]";
 				case "hashCode":
-					return System.identityHashCode(proxy);
+					return Long.hashCode(state.id);
 				case "equals":
 					return proxy == (args == null || args.length == 0 ? null : args[0]);
 				case "isSuccess":

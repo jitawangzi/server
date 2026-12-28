@@ -581,6 +581,7 @@ public final class PlayerSaveCoordinator {
         Runnable notify = () -> {
             if (effectiveResult.outcome() == Outcome.COMMITTED) {
                 // 先完成回执，再以有界出口发布；指标、日志或注入观察者均不能延迟已提交的结果。
+                // 当 notifier != null（DST 确定性仿真模式）时跳过进程级后台观测线程，严守 DC-05 零线程逃逸约束。
                 job.waiter.tryComplete(receipt.get());
                 if (receipt.get() != null && notifier == null) {
                     PaymentCapacityMonitor.publish(PlayerDataSnapshot.capacity(job.data), capacityObserver);

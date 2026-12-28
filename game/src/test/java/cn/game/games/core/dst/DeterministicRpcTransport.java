@@ -89,18 +89,24 @@ public final class DeterministicRpcTransport implements RpcSimulationHook {
 		private final Runnable cancelHandle;
 		/** 调用结果 Promise */
 		private final Promise<Object> promise;
+		/** 是否有在途远端投递（区分网络丢包与已入网待目标执行的 RPC） */
+		private final boolean hasRemoteDelivery;
+		/** 调用方是否已因单侧崩溃被提前失败化（用于保留目标侧索引以便后续目标崩溃时精准取消） */
+		private boolean callerFailed;
 
 		private PendingRpcCall(
 				String callerId,
 				String targetNodeId,
 				String methodName,
 				Runnable cancelHandle,
-				Promise<Object> promise) {
+				Promise<Object> promise,
+				boolean hasRemoteDelivery) {
 			this.callerId = callerId;
 			this.targetNodeId = targetNodeId;
 			this.methodName = methodName;
 			this.cancelHandle = cancelHandle;
 			this.promise = promise;
+			this.hasRemoteDelivery = hasRemoteDelivery;
 		}
 	}
 
@@ -214,8 +220,16 @@ public final class DeterministicRpcTransport implements RpcSimulationHook {
 		if (callerCalls != null && !callerCalls.isEmpty()) {
 			for (PendingRpcCall call : new ArrayList<>(callerCalls)) {
 				callerCancelled++;
-				removeFromTargetMap(call);
-				// 调用方已崩溃：保留发往健康远端的在途网络包，但立即失败化旧调用方本地 Promise 阻断僵尸回调
+				if (call.hasRemoteDelivery) {
+					// 调用方已崩溃：保留发往健康远端的在途网络包及目标侧索引（若目标随后崩溃可精准取消事件），
+					// 同时立即失败化旧调用方本地 Promise 阻断僵尸回调
+					call.callerFailed = true;
+				} else {
+					removeFromTargetMap(call);
+					if (call.cancelHandle != null) {
+						call.cancelHandle.run();
+					}
+				}
 				call.promise.tryFail(new TimeoutException(
 						"DST_RPC_CALLER_CRASHED from=" + call.callerId + " to=" + call.targetNodeId
 								+ " method=" + call.methodName));
@@ -446,13 +460,15 @@ public final class DeterministicRpcTransport implements RpcSimulationHook {
 		int baseDelay = random.nextIntBetween(chaosPolicy.minRpcDelayMs(), chaosPolicy.maxRpcDelayMs());
 		if (partitioned) {
 			droppedOrPartitionedCount++;
-			int dropDelay = Math.max(1, baseDelay);
+			int dropDelay = chaosPolicy.rpcDropTimeoutMs() > 0
+					? chaosPolicy.rpcDropTimeoutMs()
+					: Math.max(1, baseDelay);
 			trace.record(callerId, "RPC_DROP_PARTITION",
 					"target=" + target.nodeId() + ",method=" + method.getName() + ",delayMs=" + dropDelay);
 			Runnable cancel = scheduler.scheduleAfter(dropDelay, "rpc.drop:" + target.nodeId() + "#" + method.getName(), () ->
 					promise.tryFail(new TimeoutException("DST_RPC_DROP_PARTITION from=" + callerId + " to=" + target.nodeId()
 							+ " method=" + method.getName())));
-			trackPendingRpc(callerId, target.nodeId(), method.getName(), cancel, promise);
+			trackPendingRpc(callerId, target.nodeId(), method.getName(), cancel, promise, false);
 			return finishReturn(returnsFuture, promise, callerId, target.nodeId(), method, cancel, null);
 		}
 		Object[] isolatedArgs = deepCopyArgs(args);
@@ -475,74 +491,81 @@ public final class DeterministicRpcTransport implements RpcSimulationHook {
 		if (committedButTimeout) {
 			trace.record(callerId, "RPC_COMMITTED_BUT_TIMEOUT",
 					"target=" + target.nodeId() + ",method=" + method.getName() + ",delayMs=" + effectiveDelay);
+			PendingRpcCall[] recordRef = new PendingRpcCall[1];
 			Runnable cancel = scheduler.scheduleAfter(effectiveDelay, "rpc.commitThenTimeout:" + target.nodeId() + "#" + method.getName(), () -> {
-				if (!target.isOnline() || target.bootEpoch() != expectedBootEpoch) {
-					if (isCallerAlive(callerNode, expectedCallerEpoch)) {
-						promise.tryFail(new TimeoutException("DST_RPC_TARGET_EPOCH_MISMATCH from=" + callerId
-								+ " to=" + target.nodeId() + " method=" + method.getName()));
-					}
-					return;
-				}
-				Object remoteResult;
 				try {
-					remoteResult = invokeOnTargetNode(target, serviceImpl, method, isolatedArgs);
-				} catch (Throwable t) {
-					ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(t);
-					if (invariant != null) {
-						log.error("DST RPC COMMITTED_BUT_TIMEOUT 远端同步触发架构不变量违背 code={}", invariant.getInvariantCode(), invariant);
-						promise.tryFail(invariant);
-						throw invariant;
-					}
-					log.warn("DST RPC COMMITTED_BUT_TIMEOUT 远端执行失败（未提交），以超时掩码返回调用方 target={} method={}",
-							target.nodeId(), method.getName(), t);
-					if (isCallerAlive(callerNode, expectedCallerEpoch)) {
-						promise.tryFail(new TimeoutException("DST_RPC_REMOTE_FAILED_MASKED_AS_TIMEOUT from=" + callerId
-								+ " to=" + target.nodeId() + " method=" + method.getName()));
-					}
-					return;
-				}
-				if (remoteResult instanceof Future<?> remoteFuture) {
-					// 必须等待远端异步提交完成，并在其失败链携带架构不变量错误时原样透传绝不吞没
-					remoteFuture.onComplete(ar -> {
-						if (!target.isOnline() || target.bootEpoch() != expectedBootEpoch) {
-							if (isCallerAlive(callerNode, expectedCallerEpoch)) {
-								promise.tryFail(new TimeoutException("DST_RPC_TARGET_EPOCH_MISMATCH from=" + callerId
-										+ " to=" + target.nodeId() + " method=" + method.getName()));
-							}
-							return;
-						}
-						if (ar.failed()) {
-							Throwable cause = ar.cause();
-							ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(cause);
-							if (invariant != null) {
-								log.error("DST RPC COMMITTED_BUT_TIMEOUT 远端异步透传架构不变量违背 code={}", invariant.getInvariantCode(), invariant);
-								promise.tryFail(invariant);
-								throw invariant;
-							}
-							log.warn("DST RPC COMMITTED_BUT_TIMEOUT 远端异步执行失败（未提交），以超时掩码返回 target={} method={}",
-									target.nodeId(), method.getName(), cause);
-							if (isCallerAlive(callerNode, expectedCallerEpoch)) {
-								promise.tryFail(new TimeoutException("DST_RPC_REMOTE_FAILED_MASKED_AS_TIMEOUT from=" + callerId
-										+ " to=" + target.nodeId() + " method=" + method.getName()));
-							}
-							return;
-						}
-						committedButTimeoutCount++;
+					if (!target.isOnline() || target.bootEpoch() != expectedBootEpoch) {
 						if (isCallerAlive(callerNode, expectedCallerEpoch)) {
-							promise.tryFail(new TimeoutException("DST_RPC_COMMITTED_BUT_TIMEOUT from=" + callerId
+							promise.tryFail(new TimeoutException("DST_RPC_TARGET_EPOCH_MISMATCH from=" + callerId
 									+ " to=" + target.nodeId() + " method=" + method.getName()));
 						}
-					});
-					return;
-				}
-				// 同步返回：远端已经真实执行并落库，但调用方收到 TimeoutException
-				committedButTimeoutCount++;
-				if (isCallerAlive(callerNode, expectedCallerEpoch)) {
-					promise.tryFail(new TimeoutException("DST_RPC_COMMITTED_BUT_TIMEOUT from=" + callerId + " to=" + target.nodeId()
-							+ " method=" + method.getName()));
+						return;
+					}
+					Object remoteResult;
+					try {
+						remoteResult = invokeOnTargetNode(target, serviceImpl, method, isolatedArgs);
+					} catch (Throwable t) {
+						ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(t);
+						if (invariant != null) {
+							log.error("DST RPC COMMITTED_BUT_TIMEOUT 远端同步触发架构不变量违背 code={}", invariant.getInvariantCode(), invariant);
+							promise.tryFail(invariant);
+							throw invariant;
+						}
+						log.warn("DST RPC COMMITTED_BUT_TIMEOUT 远端执行失败（未提交），以超时掩码返回调用方 target={} method={}",
+								target.nodeId(), method.getName(), t);
+						if (isCallerAlive(callerNode, expectedCallerEpoch)) {
+							promise.tryFail(new TimeoutException("DST_RPC_REMOTE_FAILED_MASKED_AS_TIMEOUT from=" + callerId
+									+ " to=" + target.nodeId() + " method=" + method.getName()));
+						}
+						return;
+					}
+					if (remoteResult instanceof Future<?> remoteFuture) {
+						// 必须等待远端异步提交完成，并在其失败链携带架构不变量错误时原样透传绝不吞没
+						remoteFuture.onComplete(ar -> {
+							if (!target.isOnline() || target.bootEpoch() != expectedBootEpoch) {
+								if (isCallerAlive(callerNode, expectedCallerEpoch)) {
+									promise.tryFail(new TimeoutException("DST_RPC_TARGET_EPOCH_MISMATCH from=" + callerId
+											+ " to=" + target.nodeId() + " method=" + method.getName()));
+								}
+								return;
+							}
+							if (ar.failed()) {
+								Throwable cause = ar.cause();
+								ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(cause);
+								if (invariant != null) {
+									log.error("DST RPC COMMITTED_BUT_TIMEOUT 远端异步透传架构不变量违背 code={}", invariant.getInvariantCode(), invariant);
+									promise.tryFail(invariant);
+									throw invariant;
+								}
+								log.warn("DST RPC COMMITTED_BUT_TIMEOUT 远端异步执行失败（未提交），以超时掩码返回 target={} method={}",
+										target.nodeId(), method.getName(), cause);
+								if (isCallerAlive(callerNode, expectedCallerEpoch)) {
+									promise.tryFail(new TimeoutException("DST_RPC_REMOTE_FAILED_MASKED_AS_TIMEOUT from=" + callerId
+											+ " to=" + target.nodeId() + " method=" + method.getName()));
+								}
+								return;
+							}
+							committedButTimeoutCount++;
+							if (isCallerAlive(callerNode, expectedCallerEpoch)) {
+								promise.tryFail(new TimeoutException("DST_RPC_COMMITTED_BUT_TIMEOUT from=" + callerId
+										+ " to=" + target.nodeId() + " method=" + method.getName()));
+							}
+						});
+						return;
+					}
+					// 同步返回：远端已经真实执行并落库，但调用方收到 TimeoutException
+					committedButTimeoutCount++;
+					if (isCallerAlive(callerNode, expectedCallerEpoch)) {
+						promise.tryFail(new TimeoutException("DST_RPC_COMMITTED_BUT_TIMEOUT from=" + callerId + " to=" + target.nodeId()
+								+ " method=" + method.getName()));
+					}
+				} finally {
+					if (recordRef[0] != null) {
+						removeFromTargetMap(recordRef[0]);
+					}
 				}
 			});
-			trackPendingRpc(callerId, target.nodeId(), method.getName(), cancel, promise);
+			recordRef[0] = trackPendingRpc(callerId, target.nodeId(), method.getName(), cancel, promise, true);
 			// COMMITTED_BUT_TIMEOUT 刻意保留远端提交，故不在调用方超时分支取消远端事件
 			return finishReturn(returnsFuture, promise, callerId, target.nodeId(), method, null, null);
 		}
@@ -550,114 +573,125 @@ public final class DeterministicRpcTransport implements RpcSimulationHook {
 		trace.record(callerId, "RPC_SEND",
 				"target=" + target.nodeId() + ",method=" + method.getName() + ",objectId=" + objectId + ",delayMs=" + effectiveDelay);
 		java.util.concurrent.atomic.AtomicBoolean delivered = new java.util.concurrent.atomic.AtomicBoolean(false);
+		PendingRpcCall[] deliverRecordRef = new PendingRpcCall[1];
 		Runnable cancel = scheduler.scheduleAfter(effectiveDelay, "rpc.deliver:" + target.nodeId() + "#" + method.getName(), () -> {
-			if (!target.isOnline() || target.bootEpoch() != expectedBootEpoch) {
-				if (isCallerAlive(callerNode, expectedCallerEpoch)) {
-					promise.tryFail(new TimeoutException("DST_RPC_TARGET_EPOCH_MISMATCH from=" + callerId
-							+ " to=" + target.nodeId() + " method=" + method.getName()));
-				}
-				return;
-			}
-			delivered.set(true);
 			try {
-				Object result = invokeOnTargetNode(target, serviceImpl, method, isolatedArgs);
-				if (result instanceof Future<?> remoteFuture) {
-					remoteFuture.onComplete(ar -> {
-						if (!target.isOnline() || target.bootEpoch() != expectedBootEpoch) {
-							if (isCallerAlive(callerNode, expectedCallerEpoch)) {
-								promise.tryFail(new TimeoutException("DST_RPC_TARGET_EPOCH_MISMATCH from=" + callerId
-										+ " to=" + target.nodeId() + " method=" + method.getName()));
-							}
-							return;
-						}
-						if (ar.succeeded()) {
-							if (!isCallerAlive(callerNode, expectedCallerEpoch)) {
-								trace.record(target.nodeId(), "RPC_RESPONSE_DROPPED_CALLER_CRASHED",
-										"caller=" + callerId + ",method=" + method.getName());
+				if (!target.isOnline() || target.bootEpoch() != expectedBootEpoch) {
+					if (isCallerAlive(callerNode, expectedCallerEpoch)) {
+						promise.tryFail(new TimeoutException("DST_RPC_TARGET_EPOCH_MISMATCH from=" + callerId
+								+ " to=" + target.nodeId() + " method=" + method.getName()));
+					}
+					return;
+				}
+				delivered.set(true);
+				try {
+					Object result = invokeOnTargetNode(target, serviceImpl, method, isolatedArgs);
+					if (result instanceof Future<?> remoteFuture) {
+						remoteFuture.onComplete(ar -> {
+							if (!target.isOnline() || target.bootEpoch() != expectedBootEpoch) {
+								if (isCallerAlive(callerNode, expectedCallerEpoch)) {
+									promise.tryFail(new TimeoutException("DST_RPC_TARGET_EPOCH_MISMATCH from=" + callerId
+											+ " to=" + target.nodeId() + " method=" + method.getName()));
+								}
 								return;
 							}
-							// 校验非对称网络分区回程方向：远端已执行成功，但 target -> caller 回包被单向分区丢弃
-							if (chaosPolicy.isPartitioned(target.nodeId(), callerId)) {
-								droppedOrPartitionedCount++;
-								trace.record(target.nodeId(), "RPC_RESPONSE_PARTITIONED",
-										"caller=" + callerId + ",method=" + method.getName());
-								promise.tryFail(new TimeoutException("DST_RPC_RESPONSE_PARTITIONED from=" + target.nodeId()
-										+ " to=" + callerId + " method=" + method.getName()));
-								return;
-							}
-							try {
-								promise.tryComplete(deepCopyValue(ar.result()));
-							} catch (Throwable copyErr) {
-								ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(copyErr);
+							if (ar.succeeded()) {
+								if (!isCallerAlive(callerNode, expectedCallerEpoch)) {
+									trace.record(target.nodeId(), "RPC_RESPONSE_DROPPED_CALLER_CRASHED",
+											"caller=" + callerId + ",method=" + method.getName());
+									return;
+								}
+								// 校验非对称网络分区回程方向：远端已执行成功，但 target -> caller 回包被单向分区丢弃
+								if (chaosPolicy.isPartitioned(target.nodeId(), callerId)) {
+									droppedOrPartitionedCount++;
+									trace.record(target.nodeId(), "RPC_RESPONSE_PARTITIONED",
+											"caller=" + callerId + ",method=" + method.getName());
+									promise.tryFail(new TimeoutException("DST_RPC_RESPONSE_PARTITIONED from=" + target.nodeId()
+											+ " to=" + callerId + " method=" + method.getName()));
+									return;
+								}
+								try {
+									promise.tryComplete(deepCopyValue(ar.result()));
+								} catch (Throwable copyErr) {
+									ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(copyErr);
+									if (invariant != null) {
+										log.error("DST RPC 异步响应深拷贝透传架构不变量违背 code={}", invariant.getInvariantCode(), invariant);
+										promise.tryFail(invariant);
+										throw invariant;
+									}
+									log.warn("DST RPC 异步响应深拷贝失败 target={} method={}", target.nodeId(), method.getName(), copyErr);
+									promise.tryFail(copyErr);
+								}
+							} else {
+								Throwable cause = ar.cause();
+								ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(cause);
 								if (invariant != null) {
-									log.error("DST RPC 异步响应深拷贝透传架构不变量违背 code={}", invariant.getInvariantCode(), invariant);
+									log.error("DST RPC 异步响应透传架构不变量违背 code={}", invariant.getInvariantCode(), invariant);
 									promise.tryFail(invariant);
 									throw invariant;
 								}
-								log.warn("DST RPC 异步响应深拷贝失败 target={} method={}", target.nodeId(), method.getName(), copyErr);
-								promise.tryFail(copyErr);
+								if (isCallerAlive(callerNode, expectedCallerEpoch)) {
+									promise.tryFail(cause);
+								}
 							}
-						} else {
-							Throwable cause = ar.cause();
-							ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(cause);
-							if (invariant != null) {
-								log.error("DST RPC 异步响应透传架构不变量违背 code={}", invariant.getInvariantCode(), invariant);
-								promise.tryFail(invariant);
-								throw invariant;
-							}
-							if (isCallerAlive(callerNode, expectedCallerEpoch)) {
-								promise.tryFail(cause);
-							}
+						});
+					} else {
+						if (!isCallerAlive(callerNode, expectedCallerEpoch)) {
+							trace.record(target.nodeId(), "RPC_RESPONSE_DROPPED_CALLER_CRASHED",
+									"caller=" + callerId + ",method=" + method.getName());
+							return;
 						}
-					});
-				} else {
-					if (!isCallerAlive(callerNode, expectedCallerEpoch)) {
-						trace.record(target.nodeId(), "RPC_RESPONSE_DROPPED_CALLER_CRASHED",
-								"caller=" + callerId + ",method=" + method.getName());
-						return;
+						if (chaosPolicy.isPartitioned(target.nodeId(), callerId)) {
+							droppedOrPartitionedCount++;
+							trace.record(target.nodeId(), "RPC_RESPONSE_PARTITIONED",
+									"caller=" + callerId + ",method=" + method.getName());
+							promise.tryFail(new TimeoutException("DST_RPC_RESPONSE_PARTITIONED from=" + target.nodeId()
+									+ " to=" + callerId + " method=" + method.getName()));
+							return;
+						}
+						promise.tryComplete(deepCopyValue(result));
 					}
-					if (chaosPolicy.isPartitioned(target.nodeId(), callerId)) {
-						droppedOrPartitionedCount++;
-						trace.record(target.nodeId(), "RPC_RESPONSE_PARTITIONED",
-								"caller=" + callerId + ",method=" + method.getName());
-						promise.tryFail(new TimeoutException("DST_RPC_RESPONSE_PARTITIONED from=" + target.nodeId()
-								+ " to=" + callerId + " method=" + method.getName()));
-						return;
+				} catch (Throwable t) {
+					ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(t);
+					if (invariant != null) {
+						log.error("DST RPC 远端调用透传架构不变量违背 code={}", invariant.getInvariantCode(), invariant);
+						promise.tryFail(invariant);
+						throw invariant;
 					}
-					promise.tryComplete(deepCopyValue(result));
+					log.warn("DST RPC 远端调用失败 target={} method={}", target.nodeId(), method.getName(), t);
+					if (isCallerAlive(callerNode, expectedCallerEpoch)) {
+						promise.tryFail(t);
+					}
 				}
-			} catch (Throwable t) {
-				ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(t);
-				if (invariant != null) {
-					log.error("DST RPC 远端调用透传架构不变量违背 code={}", invariant.getInvariantCode(), invariant);
-					promise.tryFail(invariant);
-					throw invariant;
-				}
-				log.warn("DST RPC 远端调用失败 target={} method={}", target.nodeId(), method.getName(), t);
-				if (isCallerAlive(callerNode, expectedCallerEpoch)) {
-					promise.tryFail(t);
+			} finally {
+				if (deliverRecordRef[0] != null) {
+					removeFromTargetMap(deliverRecordRef[0]);
 				}
 			}
 		});
-		trackPendingRpc(callerId, target.nodeId(), method.getName(), cancel, promise);
+		deliverRecordRef[0] = trackPendingRpc(callerId, target.nodeId(), method.getName(), cancel, promise, true);
 		return finishReturn(returnsFuture, promise, callerId, target.nodeId(), method, cancel, delivered);
 	}
 
-	private void trackPendingRpc(
+	private PendingRpcCall trackPendingRpc(
 			String callerId,
 			String targetNodeId,
 			String methodName,
 			Runnable cancelHandle,
-			Promise<Object> promise) {
-		PendingRpcCall record = new PendingRpcCall(callerId, targetNodeId, methodName, cancelHandle, promise);
+			Promise<Object> promise,
+			boolean hasRemoteDelivery) {
+		PendingRpcCall record = new PendingRpcCall(callerId, targetNodeId, methodName, cancelHandle, promise, hasRemoteDelivery);
 		pendingByTargetNode.computeIfAbsent(targetNodeId, k -> new ArrayList<>()).add(record);
 		if (callerId != null) {
 			pendingByCallerNode.computeIfAbsent(callerId, k -> new ArrayList<>()).add(record);
 		}
 		promise.future().onComplete(ar -> {
-			removeFromTargetMap(record);
 			removeFromCallerMap(record);
+			if (!record.callerFailed) {
+				removeFromTargetMap(record);
+			}
 		});
+		return record;
 	}
 
 	private Object finishReturn(

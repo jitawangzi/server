@@ -392,10 +392,24 @@ public final class DeterministicClusterSim implements AutoCloseable {
 				log.warn("SimChaosPolicy 配置了业务态 await*Probability (>0) 但未调用 scheduler().setAwaitChaosInjector(...) 注册业务回调，默认仅自动注入纯时钟跨日事件");
 			}
 			if (policy.awaitMidnightProbability() > 0.0 && awaitRng.chance(policy.awaitMidnightProbability())) {
-				sched.scheduleAfter(1L, "defaultChaos.midnight", this::advanceAcrossMidnight);
+				sched.scheduleAfter(1L, "defaultChaos.midnight", () -> {
+					long target = clock.peekNextMidnightMillis();
+					if (!sched.canAdvanceTo(target)) {
+						trace.record("CLOCK", "SKIP_DEFAULT_CHAOS_MIDNIGHT_BUDGET", "targetMs=" + target);
+						return;
+					}
+					advanceAcrossMidnight();
+				});
 			}
 			if (policy.awaitBusinessDay5Probability() > 0.0 && awaitRng.chance(policy.awaitBusinessDay5Probability())) {
-				sched.scheduleAfter(2L, "defaultChaos.businessDay5", this::advanceAcrossBusinessDay5);
+				sched.scheduleAfter(2L, "defaultChaos.businessDay5", () -> {
+					long target = clock.peekNextBusinessDay5Millis();
+					if (!sched.canAdvanceTo(target)) {
+						trace.record("CLOCK", "SKIP_DEFAULT_CHAOS_BUSINESS_DAY5_BUDGET", "targetMs=" + target);
+						return;
+					}
+					advanceAcrossBusinessDay5();
+				});
 			}
 		});
 	}

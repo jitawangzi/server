@@ -73,12 +73,17 @@ public class DeterministicSimulationPlatformTest {
 
 	/** 一键单种子重放系统属性键 */
 	private static final String REPLAY_SEED_PROP = "dst.replay.seed";
+	/** 基线保存协调器单例（用于 @AfterEach 校验零覆写残留） */
+	private static volatile PlayerSaveCoordinator baselineSaveCoordinator;
+	/** 复用常量无害检查器（避免多次测试向只增不删的 DstNonProdGuard 重复追加新实例） */
+	private static final java.util.function.BooleanSupplier NOOP_TEST_CHECKER = () -> false;
 
 	@BeforeAll
 	static void ensureTestRunMode() {
 		System.setProperty(ServerContext.SERVER_RUN_MODE, "TEST");
 		ServerContext.getInstance().setRunMode();
 		ClassManager.getInstance().init();
+		baselineSaveCoordinator = PlayerSaveCoordinator.shared();
 	}
 
 	@AfterEach
@@ -92,6 +97,8 @@ public class DeterministicSimulationPlatformTest {
 		Assertions.assertFalse(DateUtil.isFixedClockActive(), "@AfterEach: DateUtil 固定虚拟时钟不得残留");
 		Assertions.assertFalse(DateUtil.isFixedZoneActive(), "@AfterEach: DateUtil 固定虚拟时区不得残留");
 		Assertions.assertFalse(Rnd.isControlledRandomEnabled(), "@AfterEach: Rnd 受控随机源不得残留");
+		Assertions.assertSame(baselineSaveCoordinator, PlayerSaveCoordinator.shared(),
+				"@AfterEach: PlayerSaveCoordinator.shared() 必须还原至基线实例");
 	}
 
 	private static Long parseReplaySeed() {
@@ -444,8 +451,8 @@ public class DeterministicSimulationPlatformTest {
 			Assertions.assertFalse(subMsLock.isLocked(), "P2-10: 亚毫秒锁在 2ms 后必须正常过期");
 			LockUtil.unlock(subMsLock);
 
-			Assertions.assertTrue(sim.lockManager().acquireForExternalOwner("dst:partial:A", 1L, 10_000L));
-			Assertions.assertTrue(sim.lockManager().acquireForExternalOwner("dst:partial:B", 1L, 2_000L));
+			Assertions.assertNotNull(LockUtil.tryLockSync(0L, 10_000L, TimeUnit.MILLISECONDS, "dst:partial:A"));
+			Assertions.assertNotNull(LockUtil.tryLockSync(0L, 2_000L, TimeUnit.MILLISECONDS, "dst:partial:B"));
 			RLock partialMulti = LockUtil.initLock("dst:partial:A", "dst:partial:B");
 			Assertions.assertTrue(partialMulti.isHeldByCurrentThread());
 			Assertions.assertEquals(1, partialMulti.getHoldCount());
@@ -549,20 +556,28 @@ public class DeterministicSimulationPlatformTest {
 			Assertions.assertFalse(sim.lockManager().isKeyLocked("dst:r3:cancel:contended"),
 					"P1-3: cancel() 后原 ContentionWaiter 绝不得在锁释放时复活抢锁泄漏");
 
-			// P2-4 & P2-5: 同 Actor 跨节点重入锁按节点计数，单节点崩溃不误伤存活节点；外部持有者不随当前节点崩溃被误释
-			sim.runAsNode("GameServer-1", () -> Assertions.assertTrue(LockUtil.initLock("dst:r3:crossreentrant").tryLock()));
-			sim.runAsNode("GameServer-2", () -> Assertions.assertTrue(LockUtil.initLock("dst:r3:crossreentrant").tryLock()));
+			// R5 P1-1 & P2-5: 锁归属严格对齐 Redisson (ownerNodeId, ownerActorId)——不同节点即便是同一默认 Actor 也必须互斥不可重入，同节点同主体允许重入；外部持有者不随当前节点崩溃被误释
+			sim.runAsNode("GameServer-1", () -> {
+				Assertions.assertTrue(LockUtil.initLock("dst:r5:crossmutex").tryLock(), "GameServer-1 首次加锁应成功");
+				Assertions.assertTrue(LockUtil.initLock("dst:r5:crossmutex").tryLock(), "同节点同主体允许重入加锁");
+				Assertions.assertEquals(2, LockUtil.initLock("dst:r5:crossmutex").getHoldCount());
+			});
+			sim.runAsNode("GameServer-2", () -> {
+				Assertions.assertFalse(LockUtil.initLock("dst:r5:crossmutex").tryLock(),
+						"R5 P1-1: 不同节点（即便同为 DEFAULT_ACTOR_ID）绝不得静默重入 GameServer-1 持有的锁");
+				Assertions.assertFalse(LockUtil.initLock("dst:r5:crossmutex").isHeldByCurrentThread());
+				Assertions.assertEquals(0, LockUtil.initLock("dst:r5:crossmutex").getHoldCount());
+				Assertions.assertThrows(IllegalMonitorStateException.class,
+						() -> LockUtil.initLock("dst:r5:crossmutex").unlock(),
+						"R5 P1-1: 跨节点非持有者调用 unlock 必须抛 IllegalMonitorStateException");
+			});
 			sim.runAsNode("GameServer-1", () -> Assertions.assertTrue(
 					sim.lockManager().acquireForExternalOwner("dst:r3:extowner", -102L, 60_000L)));
 			sim.crashAndColdBoot("GameServer-1");
-			Assertions.assertTrue(sim.lockManager().isKeyLocked("dst:r3:crossreentrant"),
-					"P2-4: GameServer-1 崩溃后存活节点 GameServer-2 仍持有的重入锁必须保持锁定");
-			Assertions.assertEquals(1, LockUtil.initLock("dst:r3:crossreentrant").getHoldCount(),
-					"P2-4: 仅应扣减崩溃节点 GameServer-1 的 1 次重入计数");
+			Assertions.assertFalse(sim.lockManager().isKeyLocked("dst:r5:crossmutex"),
+					"默认 releaseLocksOnNodeCrash=true 时崩溃节点独占持有的 RLock 应释放");
 			Assertions.assertTrue(sim.lockManager().isKeyLocked("dst:r3:extowner"),
 					"P2-5: 外部哨兵持有者的锁绝不得随 GameServer-1 崩溃被误释");
-			sim.runAsNode("GameServer-2", () -> LockUtil.initLock("dst:r3:crossreentrant").unlock());
-			Assertions.assertFalse(sim.lockManager().isKeyLocked("dst:r3:crossreentrant"));
 			sim.lockManager().releaseForExternalOwner("dst:r3:extowner", -102L);
 
 			// P2-7: releaseLocksOnNodeCrash=false 时，Watchdog 无限期锁在存活期间 60s 不过期，崩溃后降级 30s 到期释放
@@ -653,23 +668,126 @@ public class DeterministicSimulationPlatformTest {
 			Assertions.assertTrue(sim.db().isCrossTxCommitted("r4-caller-crash-tx"),
 					"R4 P1-2: 已入网的健康远端执行应真实提交，还原分布式调用方崩溃远端已入账语义");
 
-			// R4 P1-3: N1 有限租期加锁 -> N2 重入 Watchdog -> N1 崩溃(releaseLocksOnNodeCrash=false) -> N2 解锁，剩余仅崩溃节点 N1 必须 30s 过期不永久泄漏
+			// R5 P1-1 & R4 P1-3: 同节点有限租期重入 Watchdog 后节点崩溃(releaseLocksOnNodeCrash=false)，锁须在 30s Watchdog TTL 后自动过期不永久泄漏
 			sim.lockManager().setReleaseLocksOnNodeCrash(false);
 			try {
-				sim.runAsNode("GameServer-1", () -> Assertions.assertNotNull(
-						LockUtil.tryLockSync(0L, 10L, TimeUnit.SECONDS, "dst:r4:reentrant:watchdog")));
-				sim.runAsNode("GameServer-2", () -> Assertions.assertNotNull(
-						LockUtil.tryLockNoExpiredNoWaitSync("dst:r4:reentrant:watchdog")));
+				sim.runAsNode("GameServer-1", () -> {
+					Assertions.assertNotNull(LockUtil.tryLockSync(0L, 10L, TimeUnit.SECONDS, "dst:r5:reentrant:watchdog"));
+					Assertions.assertNotNull(LockUtil.tryLockNoExpiredNoWaitSync("dst:r5:reentrant:watchdog"));
+					Assertions.assertEquals(2, LockUtil.initLock("dst:r5:reentrant:watchdog").getHoldCount());
+				});
+				sim.runAsNode("GameServer-2", () -> Assertions.assertNull(
+						LockUtil.tryLockNoWait(5, "dst:r5:reentrant:watchdog"),
+						"R5 P1-1: 跨节点 GameServer-2 必须被 GameServer-1 持有的 Watchdog 锁互斥阻塞"));
 				sim.crashAndColdBoot("GameServer-1");
-				sim.runAsNode("GameServer-2", () -> LockUtil.initLock("dst:r4:reentrant:watchdog").unlock());
-				Assertions.assertTrue(sim.lockManager().isKeyLocked("dst:r4:reentrant:watchdog"),
-						"R4 P1-3: N2 解锁瞬间剩余已崩溃节点 N1 尚未满 30s Watchdog TTL");
+				Assertions.assertTrue(sim.lockManager().isKeyLocked("dst:r5:reentrant:watchdog"),
+						"崩溃瞬间尚未满 30s Watchdog TTL，锁仍应残留");
 				sim.advanceVirtualMillis(30_000L);
-				Assertions.assertFalse(sim.lockManager().isKeyLocked("dst:r4:reentrant:watchdog"),
-						"R4 P1-3: N2 解锁 30s 后仅剩已崩溃节点 N1 持有的 Watchdog 锁必须自动过期，绝不永久泄漏");
+				Assertions.assertFalse(sim.lockManager().isKeyLocked("dst:r5:reentrant:watchdog"),
+						"崩溃 30s 后 Watchdog 锁必须自动过期，绝不永久泄漏");
 			} finally {
 				sim.lockManager().setReleaseLocksOnNodeCrash(true);
 			}
+
+			// R5 P2-5: LockUtil.tryLockSync(wait, lease, null, key) 必须与生产一致按 SECONDS 等待，而非误按 MILLISECONDS
+			Assertions.assertTrue(sim.lockManager().acquireForExternalOwner("dst:r5:nullunit", -105L, 5_000L));
+			long beforeNullUnit = DateUtil.currentTimeMillis();
+			Assertions.assertNull(LockUtil.tryLockSync(1L, 5L, null, "dst:r5:nullunit"));
+			Assertions.assertEquals(1_000L, DateUtil.currentTimeMillis() - beforeNullUnit,
+					"R5 P2-5: unit == null 时 DST 必须与生产对齐按 SECONDS 等待 1000ms 而非 1ms");
+			sim.lockManager().releaseForExternalOwner("dst:r5:nullunit", -105L);
+
+			// R5 P2-6: CrossServer#getCrossServerInterfaceForInit 必须接入 RpcSimulationHooks，未路由返回代理、已路由返回 null
+			sim.node("CrossServer-1").registerService(CrossServerInterface.class,
+					(CrossServerInterface) Proxy.newProxyInstance(CrossServerInterface.class.getClassLoader(),
+							new Class<?>[] { CrossServerInterface.class }, (p, m, a) -> null));
+			CrossServerInterface initProxy = CrossServer.getInstance()
+					.getCrossServerInterfaceForInit(DistributedObjectType.CROSS_ACTIVITY, 8801L);
+			Assertions.assertNotNull(initProxy, "R5 P2-6: 未路由对象应经 DST 返回 CrossServerInterface 仿真代理");
+			sim.rpcTransport().bindObjectRoute(DistributedObjectType.CROSS_ACTIVITY, 8801L, "CrossServer-1");
+			Assertions.assertNull(
+					CrossServer.getInstance().getCrossServerInterfaceForInit(DistributedObjectType.CROSS_ACTIVITY, 8801L),
+					"R5 P2-6: 已在 DST 路由表存在的对象 getCrossServerInterfaceForInit 应与生产一致返回 null");
+
+			// R5 P2-7: SimulatedDaoBackend#executeDbTaskListAsync 必须恢复发起时的 CURRENT_ACTOR_ID 上下文
+			interface TaskListActorMapper {
+			}
+			AtomicLong taskListActorObserved = new AtomicLong(-1L);
+			sim.db().registerMapperHandler(TaskListActorMapper.class, (dbRef, method, args) -> {
+				taskListActorObserved.set(DeterministicScheduler.currentActorId());
+				return 1;
+			});
+			AtomicReference<Future<List<Object>>> taskListFutureRef = new AtomicReference<>();
+			DeterministicScheduler.runAsActor(7373L, () -> taskListFutureRef.set(
+					DAO.executeDbTaskList(List.of(new cn.game.games.net.game.db.DbTask(
+							TaskListActorMapper.class, "insert", new TestOrderEntity("task-list-1", 7373L, 10L))))));
+			AsyncUtils.join(taskListFutureRef.get());
+			Assertions.assertEquals(7373L, taskListActorObserved.get(),
+					"R5 P2-7: executeDbTaskListAsync 必须恢复发起时的 DeterministicScheduler.currentActorId()");
+
+			// R5 P2-8: 调用方先崩溃后目标也崩溃时，pendingByTargetNode 保留的在途事件必须被精准取消并计入 targetCancelled
+			AtomicInteger dualCrashRemoteCalls = new AtomicInteger(0);
+			sim.node("CrossServer-1").registerService(CrossTransferRpc.class, new CrossTransferRpc() {
+				@Override
+				public Future<Boolean> creditIdempotent(String txId, long playerId, long amount) {
+					dualCrashRemoteCalls.incrementAndGet();
+					return Future.succeededFuture(Boolean.TRUE);
+				}
+
+				@Override
+				public Future<Boolean> creditNonIdempotent(String txId, long playerId, long amount) {
+					return Future.succeededFuture(Boolean.TRUE);
+				}
+
+				@Override
+				public Future<Boolean> queryCommitted(String txId) {
+					return Future.succeededFuture(Boolean.FALSE);
+				}
+
+				@Override
+				public Future<String> triggerInvariantError() {
+					return Future.succeededFuture("ok");
+				}
+
+				@Override
+				public Future<String> triggerAsyncInvariantError() {
+					return Future.succeededFuture("ok");
+				}
+			});
+			sim.rpcTransport().setChaosPolicy(SimChaosPolicy.builder().rpcDelayMs(80, 80).build());
+			sim.callAsNode("GameServer-1", () -> {
+				CrossTransferRpc rpc = RpcFactory.getImpl(
+						CrossTransferRpc.class, null, CallType.PointToPoint, "CrossServer-1", ServerType.Cross, 1L);
+				rpc.creditIdempotent("r5-dual-crash-tx", 1L, 10L);
+				return null;
+			});
+			sim.crashAndColdBoot("GameServer-1");
+			int targetDiscardedAfterCallerCrash = sim.rpcTransport().discardPendingForNode("CrossServer-1");
+			Assertions.assertTrue(targetDiscardedAfterCallerCrash >= 1,
+					"R5 P2-8: 调用方崩溃后若目标节点紧接着崩溃，pendingByTargetNode 必须保留条目以便精准取消远端排期事件");
+			sim.advanceVirtualMillis(120L);
+			sim.drainAll();
+			Assertions.assertEquals(0, dualCrashRemoteCalls.get(),
+					"R5 P2-8: 目标节点取消后在途 RPC 绝不得再执行");
+
+			// R5 Opt-1: SimChaosPolicy.rpcDropTimeoutMs 可精确模拟生产 30s 尺度丢包超时
+			sim.rpcTransport().setChaosPolicy(SimChaosPolicy.builder()
+					.rpcDropProbability(1.0)
+					.rpcDropTimeoutMs(25_000)
+					.build());
+			long beforeCustomDrop = DateUtil.currentTimeMillis();
+			sim.callAsNode("GameServer-1", () -> {
+				CrossTransferRpc rpc = RpcFactory.getImpl(
+						CrossTransferRpc.class, null, CallType.PointToPoint, "CrossServer-1", ServerType.Cross, 1L);
+				java.util.concurrent.ExecutionException ex = Assertions.assertThrows(
+						java.util.concurrent.ExecutionException.class,
+						() -> AsyncUtils.awaitWithException(rpc.queryCommitted("drop-scale"), 30_000L, TimeUnit.MILLISECONDS));
+				Assertions.assertInstanceOf(TimeoutException.class, ex.getCause());
+				return null;
+			});
+			Assertions.assertEquals(25_000L, DateUtil.currentTimeMillis() - beforeCustomDrop,
+					"R5 Opt-1: rpcDropTimeoutMs(25_000) 必须在精确 +25_000ms 触发超时");
+			sim.rpcTransport().setChaosPolicy(SimChaosPolicy.clean());
 
 			// R4 P2-5: SimulatedDaoBackend 异步回调必须恢复发起时的 actorId 上下文
 			AtomicLong daoObservedActorId = new AtomicLong(-1L);
@@ -717,6 +835,70 @@ public class DeterministicSimulationPlatformTest {
 			Assertions.assertNotEquals(dayBefore, DateUtil.getDay(),
 					"R4 P2-1: 未显式注册自定义 AwaitChaosInjector 时，默认纯时钟混沌注入器必须自动推进跨日");
 		}
+		// R5 P2-11: 短 maxVirtualMillis 预算下默认跨日混沌注入器必须跳过超预算跨日跳跃，绝不误抛 MAX_VIRTUAL_TIME_EXCEEDED
+		long morningOrigin = LocalDateTime.of(2026, 4, 1, 10, 0, 0)
+				.atZone(DeterministicSimClock.DEFAULT_ZONE_ID).toInstant().toEpochMilli();
+		try (DeterministicClusterSim shortBudgetSim = DeterministicClusterSim.open(
+				20001L,
+				morningOrigin,
+				SimChaosPolicy.builder().awaitMidnightProbability(1.0).awaitBusinessDay5Probability(1.0).build(),
+				5_000,
+				10_000L)) {
+			Promise<String> pending = Promise.promise();
+			shortBudgetSim.scheduler().scheduleAfter(5L, "complete", () -> pending.tryComplete("budget-ok"));
+			Assertions.assertEquals("budget-ok", AsyncUtils.await(pending.future()),
+					"R5 P2-11: 10s 预算下跨日跳跃超预算时默认注入器必须安全跳过而非触发假死锁");
+			Assertions.assertTrue(
+					shortBudgetSim.trace().snapshot().stream().anyMatch(e -> "SKIP_DEFAULT_CHAOS_MIDNIGHT_BUDGET".equals(e.category())),
+					"R5 P2-11: 跳过超预算跨日注入时应留存诊断轨迹");
+		}
+		// R5 P2-10: SimulatedRFuture#hashCode() 跨独立仿真会话同种子完全确定性（告别 System.identityHashCode）
+		int rfHash1;
+		int rfHash2;
+		try (DeterministicClusterSim hSim1 = DeterministicClusterSim.open(20002L)) {
+			RFuture<Boolean> f1 = LockUtil.lockAsync("dst:r5:hash");
+			rfHash1 = f1.hashCode();
+			hSim1.drainAll();
+		}
+		try (DeterministicClusterSim hSim2 = DeterministicClusterSim.open(20002L)) {
+			RFuture<Boolean> f2 = LockUtil.lockAsync("dst:r5:hash");
+			rfHash2 = f2.hashCode();
+			hSim2.drainAll();
+		}
+		Assertions.assertEquals(rfHash1, rfHash2, "R5 P2-10: 同种子下 SimulatedRFuture#hashCode() 必须严格确定性相等");
+
+		// R5 Opt-2: RpcFactory 在 DST 激活态若钩子返回 null 必须 Fail-Closed 抛 DST_RPC_PROXY_NULL，绝不穿透至真实 Vert.x
+		cn.game.core.dst.RpcSimulationHook nullProxyHook = new cn.game.core.dst.RpcSimulationHook() {
+			@Override
+			public String currentCallerServerId() {
+				return "GameServer-1";
+			}
+
+			@Override
+			public String resolveObjectServerId(DistributedObjectType objectType, long targetId) {
+				return null;
+			}
+
+			@Override
+			public <T> T resolveProxy(Class<T> clazz, CallType callType, String serverId, ServerType serverType, long objectId) {
+				return null;
+			}
+
+			@Override
+			public <T> List<T> resolveAllProxies(ServerType serverType, Class<T> clazz) {
+				return List.of();
+			}
+		};
+		RpcSimulationHooks.install(nullProxyHook);
+		try {
+			IllegalStateException proxyNullEx = Assertions.assertThrows(IllegalStateException.class,
+					() -> RpcFactory.getImpl(CrossTransferRpc.class, null, CallType.LoadBalancer, null, ServerType.Cross, 0L));
+			Assertions.assertTrue(proxyNullEx.getMessage().contains("DST_RPC_PROXY_NULL"),
+					"R5 Opt-2: DST 模式下空代理必须 Fail-Closed 报错而非回退真实网络");
+		} finally {
+			RpcSimulationHooks.uninstall(nullProxyHook);
+		}
+
 		Assertions.assertEquals(ZoneId.systemDefault(), DateUtil.currentZoneId(), "关闭仿真后 DateUtil 时区必须恢复系统默认");
 	}
 
@@ -1434,6 +1616,26 @@ public class DeterministicSimulationPlatformTest {
 					"F-04/P1-7: 退款后延迟旧 RPC 晚到与跨崩溃重发均必须被持久墓碑拦截，总账严格守恒");
 			Assertions.assertEquals(0, sim.db().getCrossTxCommitCount(txId), "写入墓碑后滞留旧 RPC 绝不得再次提交入账");
 			Assertions.assertEquals(0L, frozenEscrow.get(), "对账退款后托管余额必须清零");
+
+			// R5 P3-15: 对齐 Quint crashAfterDeductBeforeSend 动作——扣款冻结落盘后、发出 RPC 前 GameServer-1 崩溃冷启，经墓碑对账安全退款守恒
+			String crashBeforeSendTx = "tx-crash-before-send-1";
+			gameBalance.addAndGet(-txAmount);
+			frozenEscrow.addAndGet(txAmount);
+			Assertions.assertEquals(initialTotal, gameBalance.get() + frozenEscrow.get() + sim.db().getCrossAccountBalance(playerId));
+			sim.crashAndColdBoot("GameServer-1");
+			sim.callAsNode("GameServer-1", () -> {
+				CrossTransferRpc rpc = RpcFactory.getImpl(
+						CrossTransferRpc.class, null, CallType.PointToPoint, "CrossServer-1", ServerType.Cross, playerId);
+				Boolean cancelled = AsyncUtils.await(rpc.cancelIfNotCommitted(crashBeforeSendTx));
+				Assertions.assertTrue(Boolean.TRUE.equals(cancelled),
+						"R5 P3-15: 扣款后发 RPC 前崩溃场景对账取消墓碑必须成功并退款");
+				frozenEscrow.addAndGet(-txAmount);
+				gameBalance.addAndGet(txAmount);
+				return null;
+			});
+			Assertions.assertEquals(initialTotal, gameBalance.get() + frozenEscrow.get() + sim.db().getCrossAccountBalance(playerId),
+					"R5 P3-15: crashAfterDeductBeforeSend 恢复后全服总账严格守恒");
+			Assertions.assertEquals(0L, frozenEscrow.get());
 		}
 	}
 
@@ -1460,6 +1662,7 @@ public class DeterministicSimulationPlatformTest {
 			long playerId = sim.requireNonSandboxPlayerId(20088L);
 			long initialTotal = 1_000L;
 			AtomicLong gameBalance = new AtomicLong(initialTotal);
+			AtomicLong frozenEscrow = new AtomicLong(0L);
 			sim.db().initCrossAccount(playerId, 0L);
 			sim.node("CrossServer-1").registerService(CrossTransferRpc.class, createCrossTransferImpl(sim.db()));
 
@@ -1474,6 +1677,7 @@ public class DeterministicSimulationPlatformTest {
 				for (String txId : txIds) {
 					long transferAmount = 100L;
 					gameBalance.addAndGet(-transferAmount);
+					frozenEscrow.addAndGet(transferAmount);
 					boolean settled = false;
 					for (int attempt = 0; attempt < 5 && !settled; attempt++) {
 						try {
@@ -1496,11 +1700,13 @@ public class DeterministicSimulationPlatformTest {
 							}
 						}
 					}
-					if (!settled) {
+					if (settled) {
+						frozenEscrow.addAndGet(-transferAmount);
+					} else {
 						if (idempotent) {
-							// P2-10: 保持混沌策略下重试幂等取消墓碑 RPC，验证取消阶段遇丢包/超时/乱序也能安全收敛
+							// R5 P3-15: 持续混沌策略下最多 12 次幂等取消墓碑重试，仅全部超时（模拟分区恢复）才做最终收敛
 							Boolean cancelled = null;
-							for (int cancelAttempt = 0; cancelAttempt < 5 && cancelled == null; cancelAttempt++) {
+							for (int cancelAttempt = 0; cancelAttempt < 12 && cancelled == null; cancelAttempt++) {
 								try {
 									cancelled = AsyncUtils.awaitWithException(rpc.cancelIfNotCommitted(txId), 1_000L, TimeUnit.MILLISECONDS);
 								} catch (Exception cancelEx) {
@@ -1512,17 +1718,24 @@ public class DeterministicSimulationPlatformTest {
 								cancelled = AsyncUtils.await(rpc.cancelIfNotCommitted(txId));
 								sim.rpcTransport().setChaosPolicy(policy);
 							}
+							frozenEscrow.addAndGet(-transferAmount);
 							if (Boolean.TRUE.equals(cancelled)) {
 								gameBalance.addAndGet(transferAmount);
 							}
 						} else {
 							sim.rpcTransport().setChaosPolicy(SimChaosPolicy.clean());
 							Boolean remoteDone = AsyncUtils.await(rpc.queryCommitted(txId));
+							frozenEscrow.addAndGet(-transferAmount);
 							if (!Boolean.TRUE.equals(remoteDone)) {
 								gameBalance.addAndGet(transferAmount);
 							}
 							sim.rpcTransport().setChaosPolicy(policy);
 						}
+					}
+					if (idempotent) {
+						long midTotal = gameBalance.get() + frozenEscrow.get() + sim.db().getCrossAccountBalance(playerId);
+						Assertions.assertEquals(initialTotal, midTotal,
+								"R5 P3-15: 单笔事务收敛后 gameBalance + frozenEscrow + crossBalance 必须严格守恒");
 					}
 				}
 				return null;
@@ -1535,10 +1748,11 @@ public class DeterministicSimulationPlatformTest {
 			committedButTimeoutAccumulator.addAndGet(sim.rpcTransport().committedButTimeoutCount());
 			dropAccumulator.addAndGet(sim.rpcTransport().droppedOrPartitionedCount());
 			reorderAccumulator.addAndGet(sim.rpcTransport().reorderedCount());
-			long totalAfter = gameBalance.get() + sim.db().getCrossAccountBalance(playerId);
-			if (totalAfter != initialTotal) {
+			long totalAfter = gameBalance.get() + frozenEscrow.get() + sim.db().getCrossAccountBalance(playerId);
+			if (totalAfter != initialTotal || frozenEscrow.get() != 0L) {
 				return sim.trace().formatFailureReport("INV-03",
 						"cross-server ledger mismatch: game=" + gameBalance.get()
+								+ ", escrow=" + frozenEscrow.get()
 								+ ", cross=" + sim.db().getCrossAccountBalance(playerId)
 								+ ", expectedTotal=" + initialTotal,
 						"totalAfter=" + totalAfter);
@@ -1732,7 +1946,7 @@ public class DeterministicSimulationPlatformTest {
 					() -> PlayerSaveCoordinator.shared().status(migratedPid));
 			Assertions.assertNotNull(gs2Status, "F-02/P2-12: 旧节点崩溃绝不得误删存活节点的活跃 Lane");
 
-			// F-11: 节点崩溃自动释放该节点持有的分布式锁与排他桶租约
+			// R5 P1-2 & F-11: 默认 releaseExclusiveBucketsOnNodeCrash=false 忠实还原 Redis RBucket.trySet 纯 TTL 租约；RLock 默认崩溃释放；显式开启排他桶释放开关后崩溃立即释放
 			sim.callAsNode("GameServer-1", () -> {
 				Assertions.assertTrue(LockUtil.acquire("dst:crash:bucket", 60, TimeUnit.SECONDS));
 				Assertions.assertNotNull(LockUtil.tryLockNoWait(60, "dst:crash:rlock"));
@@ -1740,13 +1954,30 @@ public class DeterministicSimulationPlatformTest {
 			});
 			sim.crashAndColdBoot("GameServer-1");
 			sim.callAsNode("GameServer-2", () -> {
-				Assertions.assertTrue(LockUtil.acquire("dst:crash:bucket", 10, TimeUnit.SECONDS),
-						"F-11: 持锁节点崩溃后存活节点应立即成功获取排他桶租约");
+				Assertions.assertFalse(LockUtil.acquire("dst:crash:bucket", 10, TimeUnit.SECONDS),
+						"R5 P1-2: 默认模式必须还原 Redis RBucket.trySet 纯 TTL 语义，节点崩溃后租约未到期前不可抢占");
 				RLock recovered = LockUtil.tryLockNoWait(10, "dst:crash:rlock");
-				Assertions.assertNotNull(recovered, "F-11: 持锁节点崩溃后存活节点应立即成功获取 RLock");
+				Assertions.assertNotNull(recovered, "F-11: 默认 releaseLocksOnNodeCrash=true 时持锁节点崩溃后存活节点应立即获取 RLock");
 				LockUtil.unlock(recovered);
 				return null;
 			});
+			sim.advanceVirtualMillis(60_001L);
+			sim.callAsNode("GameServer-2", () -> {
+				Assertions.assertTrue(LockUtil.acquire("dst:crash:bucket", 10, TimeUnit.SECONDS),
+						"R5 P1-2: 虚拟时钟越过 60s TTL 后存活节点必须可重新获取排他桶租约");
+				return null;
+			});
+			// 显式开启 setReleaseExclusiveBucketsOnNodeCrash(true) 时崩溃立即释放排他桶
+			sim.lockManager().setReleaseExclusiveBucketsOnNodeCrash(true);
+			try {
+				sim.runAsNode("GameServer-1", () -> Assertions.assertTrue(LockUtil.acquire("dst:crash:bucket:optin", 60, TimeUnit.SECONDS)));
+				sim.crashAndColdBoot("GameServer-1");
+				sim.runAsNode("GameServer-2", () -> Assertions.assertTrue(
+						LockUtil.acquire("dst:crash:bucket:optin", 10, TimeUnit.SECONDS),
+						"显式开启 releaseExclusiveBucketsOnNodeCrash=true 时崩溃应立即释放排他桶"));
+			} finally {
+				sim.lockManager().setReleaseExclusiveBucketsOnNodeCrash(false);
+			}
 
 			// F-14 & R4 P2-6: discardUncommittedForNode 清空暂存后，旧调用持 stageToken 与克隆字节调用 commitStagedMainBytes 必须被拒绝
 			PlayerData staleSnap = new PlayerData();
@@ -2035,9 +2266,17 @@ public class DeterministicSimulationPlatformTest {
 		Assertions.assertNotNull(malformedDiag);
 		Assertions.assertTrue(malformedDiag.contains("MALFORMED_HISTORY_INTERVAL"), "P2-15: 畸形区间必须返回 MALFORMED_HISTORY_INTERVAL");
 
-		String budgetDiag = ConcurrencyModelCheckHarness.verifyLinearizability(overlappingIllegal, 0, registerOracle, 1);
+		// R5 Opt-4: 使用合法重叠历史（READ(0) -> SET_ONE -> READ(1) 可线性化）校验搜索预算耗尽分支
+		List<ConcurrencyModelCheckHarness.HistoryEvent> overlappingLegal = List.of(
+				new ConcurrencyModelCheckHarness.HistoryEvent(1, "vt-1", "SET_ONE", 1L, 6L, "OK"),
+				new ConcurrencyModelCheckHarness.HistoryEvent(2, "vt-2", "READ", 2L, 3L, "0"),
+				new ConcurrencyModelCheckHarness.HistoryEvent(3, "vt-3", "READ", 4L, 5L, "1"));
+		Assertions.assertNull(
+				ConcurrencyModelCheckHarness.verifyLinearizability(overlappingLegal, 0, registerOracle, 100),
+				"R5 Opt-4: 合法重叠历史在充足预算下必须判定为线性化通过");
+		String budgetDiag = ConcurrencyModelCheckHarness.verifyLinearizability(overlappingLegal, 0, registerOracle, 1);
 		Assertions.assertNotNull(budgetDiag);
-		Assertions.assertTrue(budgetDiag.contains("LINEARIZABILITY_SEARCH_BUDGET_EXCEEDED"), "P2-15: 搜索预算耗尽必须返回 LINEARIZABILITY_SEARCH_BUDGET_EXCEEDED");
+		Assertions.assertTrue(budgetDiag.contains("LINEARIZABILITY_SEARCH_BUDGET_EXCEEDED"), "P2-15: 合法历史搜索预算耗尽必须返回 LINEARIZABILITY_SEARCH_BUDGET_EXCEEDED");
 
 		// P1-5: 超过 64 个操作的历史使用精确 BitSet 死状态键（零 32 位哈希碰撞假反例）
 		List<ConcurrencyModelCheckHarness.HistoryEvent> largeLegalHistory = new ArrayList<>(66);
@@ -2200,8 +2439,8 @@ public class DeterministicSimulationPlatformTest {
 			Assertions.assertEquals(100L, DateUtil.currentTimeMillis() - beforeMsLock, "tryLockSync 必须精确按 MILLISECONDS 等待 100ms");
 		}
 
-		// F-17: DstNonProdGuard 多检查器列表——先注册 () -> false 绝不得屏蔽生产阻断检查器
-		DstNonProdGuard.registerProductionChecker(() -> false);
+		// F-17 & R5 P2-12: DstNonProdGuard 多检查器列表——复用静态常量无害检查器（addIfAbsent 零重复增长），绝不得屏蔽生产阻断检查器
+		DstNonProdGuard.registerProductionChecker(NOOP_TEST_CHECKER);
 		System.setProperty(ServerContext.SERVER_RUN_MODE, "PRODUCTION");
 		ServerContext.getInstance().setRunMode();
 		try {

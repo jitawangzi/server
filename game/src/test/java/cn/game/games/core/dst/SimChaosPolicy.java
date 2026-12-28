@@ -25,6 +25,8 @@ public final class SimChaosPolicy {
 	private final double rpcCommittedButTimeoutProbability;
 	/** RPC 丢包/临时故障超时概率 */
 	private final double rpcDropProbability;
+	/** RPC 丢包/分区触发超时的虚拟毫秒尺度（0 表示沿用 max(1, baseDelay) 快速超时） */
+	private final int rpcDropTimeoutMs;
 	/** 异步等待挂起窗口注入重入请求概率 */
 	private final double awaitReentrancyProbability;
 	/** 异步等待挂起窗口注入跨 00:00 自然日事件概率 */
@@ -44,6 +46,7 @@ public final class SimChaosPolicy {
 		this.rpcReorderProbability = builder.rpcReorderProbability;
 		this.rpcCommittedButTimeoutProbability = builder.rpcCommittedButTimeoutProbability;
 		this.rpcDropProbability = builder.rpcDropProbability;
+		this.rpcDropTimeoutMs = builder.rpcDropTimeoutMs;
 		this.awaitReentrancyProbability = builder.awaitReentrancyProbability;
 		this.awaitMidnightProbability = builder.awaitMidnightProbability;
 		this.awaitBusinessDay5Probability = builder.awaitBusinessDay5Probability;
@@ -113,6 +116,15 @@ public final class SimChaosPolicy {
 	 */
 	public double rpcDropProbability() {
 		return rpcDropProbability;
+	}
+
+	/**
+	 * 获取 RPC 丢包/分区触发超时的虚拟毫秒尺度（0 表示沿用 {@code max(1, baseDelay)} 快速超时）。
+	 *
+	 * @return 丢包超时虚拟毫秒尺度
+	 */
+	public int rpcDropTimeoutMs() {
+		return rpcDropTimeoutMs;
 	}
 
 	/**
@@ -193,6 +205,8 @@ public final class SimChaosPolicy {
 		private double rpcCommittedButTimeoutProbability = 0.0;
 		/** 待配置的 RPC 丢包概率 */
 		private double rpcDropProbability = 0.0;
+		/** 待配置的 RPC 丢包/分区触发超时虚拟毫秒尺度（0 表示沿用 max(1, baseDelay)） */
+		private int rpcDropTimeoutMs = 0;
 		/** 待配置的挂起窗口重入请求概率 */
 		private double awaitReentrancyProbability = 0.0;
 		/** 待配置的挂起窗口自然日跨天概率 */
@@ -252,6 +266,21 @@ public final class SimChaosPolicy {
 		 */
 		public Builder rpcDropProbability(double p) {
 			this.rpcDropProbability = validateProbability("rpcDropProbability", p);
+			return this;
+		}
+
+		/**
+		 * 设置 RPC 丢包/分区触发超时的虚拟毫秒尺度（0 表示沿用 {@code max(1, baseDelay)} 快速超时；
+		 * 设为正整数如 {@code 30_000} 可精确测试 30s RPC 超时与分布式锁租约边界交错）。
+		 *
+		 * @param timeoutMs 丢包超时毫秒（必须 {@code >= 0}）
+		 * @return 当前构造器
+		 */
+		public Builder rpcDropTimeoutMs(int timeoutMs) {
+			if (timeoutMs < 0) {
+				throw new IllegalArgumentException("rpcDropTimeoutMs must be >= 0, actual=" + timeoutMs);
+			}
+			this.rpcDropTimeoutMs = timeoutMs;
 			return this;
 		}
 
