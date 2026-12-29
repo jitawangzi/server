@@ -6,6 +6,8 @@ import java.util.HashMap;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import javax.xml.parsers.DocumentBuilderFactory;
+import cn.game.core.guard.ExemptionReason;
+import cn.game.core.guard.MailboxExecutionScope;
 import cn.game.games.cache.entity.Mail;
 import cn.game.games.cache.entity.Player;
 import cn.game.games.net.client.GameClient;
@@ -51,7 +53,10 @@ public final class MailFilterFixture implements AutoCloseable {
     /** @param rows 新MailMapper会话或单元用例准备的实体；不调用有写副作用的登录清理阶段 */
     public void load(List<Mail> rows) throws Exception {
         var loader = MailModule.class.getDeclaredMethod("initFromDb", java.util.ListIterator.class); loader.setAccessible(true);
-        loader.invoke(module, List.of(rows).listIterator());
+        MailboxExecutionScope.callWithExemption(ExemptionReason.INIT_AND_LOAD, () -> {
+            loader.invoke(module, List.of(rows).listIterator());
+            return null;
+        });
     }
 
     /** @param id 邮件ID @param owner 归属 @param time 创建秒 @return 独立实体，无写入 */

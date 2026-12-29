@@ -191,8 +191,10 @@ class MailFilterTest {
     @Test void invalidReceiveIsReadOnlyAndAgreesWithFilter() throws Exception {
         try(var f=new MailFilterFixture(91234001)){
             Mail mail=rows(1).getFirst();mail.setMailId(900); f.load(List.of(mail));
-            Assertions.assertTrue(f.module.receive(mail.getId()).isEmpty());Assertions.assertFalse(mail.getReceive());Assertions.assertFalse(mail.getSee());
-            Assertions.assertTrue(f.module.page(2,10,"").mails().isEmpty());
+            cn.game.core.guard.MailboxExecutionScope.runWithEntity(91234001L, () -> {
+                Assertions.assertTrue(f.module.receive(mail.getId()).isEmpty());Assertions.assertFalse(mail.getReceive());Assertions.assertFalse(mail.getSee());
+                Assertions.assertTrue(f.module.page(2,10,"").mails().isEmpty());
+            });
         }
     }
     /** @param count 邮件数 @return 同秒有序ID的独立实体 */

@@ -346,7 +346,7 @@ public class Mail implements Serializable, DbEntity {
 				mail.setContent(MessageFormat.format(mailConfig.Content, contentArguments));
 			}
 		}
-		mail.setCreateTime((int) (System.currentTimeMillis() / 1000));
+		mail.setCreateTime(DateUtil.currentTimeSeconds());
 		mail.setId(IdUtil.getId());
 		mail.setPlayerId(receiverId);
 		mail.setReceive(false);

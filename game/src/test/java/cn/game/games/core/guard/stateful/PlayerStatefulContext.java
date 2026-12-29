@@ -209,6 +209,8 @@ public final class PlayerStatefulContext implements AutoCloseable {
     private final List<Long> registeredTimeBoundaries = new ArrayList<>();
     /** 供纯测试夹具 BasePlayerModule（未扫描入 Player.allModuleClass）同步接受真实 CBOR 冷重载的扩展槽位 */
     private final Map<String, BasePlayerModule> extraColdReloadModules = new LinkedHashMap<>();
+    /** 独立分表模块冷重载数据源（如 MailModule -> 仿真分表持久化行），冷重载时走真实 loadFromDb 链路 */
+    private final Map<Class<? extends BasePlayerModule>, java.util.function.Supplier<List<?>>> standaloneTableRehydrators = new LinkedHashMap<>();
     /** 声明在冷重载/重登生命周期中严禁吞没任何异常的目标生产模块类集合 */
     private final Set<Class<? extends BasePlayerModule>> strictModuleClasses = new LinkedHashSet<>();
     /** 声明在离线重登事件分发中严禁吞没异常的伴生 Helper / 业务协作类集合 */
@@ -423,6 +425,21 @@ public final class PlayerStatefulContext implements AutoCloseable {
      *
      * @param helperClass 伴生协作类
      */
+    /**
+     * 为独立分表模块注册冷重载持久化数据源，使 {@link #flushAndColdReload()} 在冷重建新实例时
+     * 执行真实 {@code BasePlayerModule#loadFromDb}（含 {@code initFromDb} 与 {@code initFromDbAfter}）。
+     *
+     * @param moduleClass           独立分表模块类（如 {@code MailModule.class}）
+     * @param persistedRowsSupplier 仿真分表冷读行提供器
+     */
+    public void registerStandaloneTableRehydrator(
+            Class<? extends BasePlayerModule> moduleClass,
+            java.util.function.Supplier<List<?>> persistedRowsSupplier) {
+        Objects.requireNonNull(moduleClass, "moduleClass");
+        Objects.requireNonNull(persistedRowsSupplier, "persistedRowsSupplier");
+        standaloneTableRehydrators.put(moduleClass, persistedRowsSupplier);
+    }
+
     public void registerStrictHelperClass(Class<?> helperClass) {
         Objects.requireNonNull(helperClass, "helperClass");
         strictHelperClasses.add(helperClass);
@@ -750,7 +767,17 @@ public final class PlayerStatefulContext implements AutoCloseable {
                 if (loadedModules != null) {
                     for (BasePlayerModule m : loadedModules) {
                         if (m != null) {
-                            invokeInitFromDbAfter(m, isStrictModule(m));
+                            java.util.function.Supplier<List<?>> rehydrator = standaloneTableRehydrators.get(m.getClass());
+                            if (rehydrator != null) {
+                                List<?> persistedRows = rehydrator.get();
+                                List<Object> tableBatch = new ArrayList<>(1);
+                                tableBatch.add(persistedRows != null ? persistedRows : new ArrayList<>());
+                                List<cn.game.games.net.game.db.DbTask> dbTasks = new ArrayList<>();
+                                m.initDbTasks(dbTasks);
+                                m.loadFromDb(tableBatch.listIterator());
+                            } else {
+                                invokeInitFromDbAfter(m, isStrictModule(m));
+                            }
                         }
                     }
                 }

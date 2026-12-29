@@ -86,13 +86,33 @@ public class MailHandler extends GameBaseHandler {
 		putInvoker(PbProtocol.MailDeleteRequest_12000007, this::delete);
 	}
 
+	/**
+	 * 严格解析客户端传入的邮件 UID：空字符串或 "0" 表示批量操作；负数、非数字或溢出字符串统一以参数错误拒绝，
+	 * 防止负数 UID 落入批量分支误触发全量删邮/全量领奖，或抛出未拦截 NumberFormatException。
+	 */
+	private long parseMailUid(Player player, String uid) {
+		if (StringUtils.isEmpty(uid)) {
+			return 0L;
+		}
+		try {
+			long id = Long.parseLong(uid);
+			if (id < 0L) {
+				player.fail(ErrorMsgEnum.request_parameter_error);
+			}
+			return id;
+		} catch (NumberFormatException e) {
+			log.warn("邮件请求携带非法 UID playerId={} uid={}", player.getPlayerId(), uid, e);
+			player.fail(ErrorMsgEnum.request_parameter_error);
+			return 0L;
+		}
+	}
+
 	private void see(NetClient client, Object message) {
 		MailSeeRequest_12000003 req = (MailSeeRequest_12000003) message;
 		MailSeeResponse_12000004.Builder resp = MailSeeResponse_12000004.newBuilder();
 
-		String uid = req.getUid();
-		long id = StringUtils.isEmpty(uid) ? 0 : Long.parseLong(uid);
 		Player player = PlayerManager.getInstance().getPlayer(client.getPlayerId());
+		long id = parseMailUid(player, req.getUid());
 
 		MailModule mailModule = player.getMailModule();
 
@@ -113,9 +133,8 @@ public class MailHandler extends GameBaseHandler {
 		MailReceiveRequest_12000005 req = (MailReceiveRequest_12000005) message;
 		MailReceiveResponse_12000006.Builder resp = MailReceiveResponse_12000006.newBuilder();
 
-		String uid = req.getUid();
-		long id = StringUtils.isEmpty(uid) ? 0 : Long.parseLong(uid);
 		Player player = PlayerManager.getInstance().getPlayer(client.getPlayerId());
+		long id = parseMailUid(player, req.getUid());
 		MailModule mailModule = player.getMailModule();
 		List<RewardInfo> ret = null;
 		if (id > 0) {
@@ -129,17 +148,19 @@ public class MailHandler extends GameBaseHandler {
 
 	private void delete(NetClient client, Object message) {
 		MailDeleteRequest_12000007 req = (MailDeleteRequest_12000007) message;
-		String uid = req.getUid();
-		int type = req.getType(); 
-		long id = StringUtils.isEmpty(uid) ? 0 : Long.parseLong(uid);
+		int type = req.getType();
 		Player player = PlayerManager.getInstance().getPlayer(client.getPlayerId());
+		long id = parseMailUid(player, req.getUid());
+		if (type < 0) {
+			player.fail(ErrorMsgEnum.request_parameter_error);
+		}
 		MailModule mailModule = player.getMailModule();
 		if (id > 0) {
 			mailModule.delete(id);
 		} else {
 			if (type > 0) {
 				mailModule.deleteByType(type);
-			}else {
+			} else {
 				mailModule.deleteAll();
 			}
 		}

@@ -12,10 +12,12 @@ import java.util.concurrent.ConcurrentHashMap;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 
+import cn.game.core.guard.ArchitectureInvariantError;
 import cn.game.games.cache.entity.Mail;
 import cn.game.games.core.BasePlayerModule;
 import cn.game.games.core.event.EventTypeEnum;
 import cn.game.games.core.event.PlayerEvent;
+import cn.game.games.core.guard.RequestInvariantAuditor;
 import cn.game.games.net.data.mapper.MailMapper;
 import cn.game.games.net.game.helper.MailHelper;
 import cn.game.games.net.game.helper.PlayerHelper;
@@ -95,7 +97,7 @@ public class MailModule extends BasePlayerModule  {
 	private void putMailInMemory(Mail mail) {
 		if (MailHelper.isNoticeMail(mail)) {
 			if (notice != null) {
-				delete(notice.getId());
+				forceDeleteSystemMail(notice);
 				notice = mail;
 			} else {
 				notice = mail;
@@ -124,9 +126,14 @@ public class MailModule extends BasePlayerModule  {
 				// 未查看邮件不能删除
 				return false; 
 			}
-			this.mails.remove(mail.getId()) ; 
+			if (MailRewards.claimable(mail, DateUtil.currentTimeSeconds())) {
+				// 仍有未领取的有效附件邮件不得被删除，防止玩家一键删已读误销毁未领奖励
+				return false;
+			}
+			this.mails.remove(mail.getId());
 			if (mail == notice) {
 				mail.setIsDeleted(true);
+				mail.update();
 			} else {
 				mail.delete();
 			}
@@ -134,6 +141,23 @@ public class MailModule extends BasePlayerModule  {
 		}
 		return false;
 	}
+
+	/**
+	 * 系统级邮件清理（用于过期邮件回收、超上限淘汰与公告版本替换），不受玩家未读守卫阻塞并确保持久化落盘。
+	 */
+	private void forceDeleteSystemMail(Mail mail) {
+		if (mail == null) {
+			return;
+		}
+		this.mails.remove(mail.getId());
+		if (mail == notice) {
+			mail.setIsDeleted(true);
+			mail.update();
+		} else {
+			mail.delete();
+		}
+	}
+
 	/** 
 	 * 按类型删除邮件
 	 * @param type
@@ -202,7 +226,7 @@ public class MailModule extends BasePlayerModule  {
 		}
 		if (!mail.getSee()) {
 			mail.setSee(true);
-			mail.setSeeTime((int) (System.currentTimeMillis() / 1000));
+			mail.setSeeTime(DateUtil.currentTimeSeconds());
 			mail.update();
 		}
 		return mail ; 
@@ -303,27 +327,37 @@ public class MailModule extends BasePlayerModule  {
 	}
 	@Override
 	public void initFromDbAfter() {
-		// 检查过期的
+		// 恢复公告引用、移除已软删公告与清理已过期邮件（不依赖玩家已读标记，防过期未读邮件永久堆积）
 		int nowTimeSeconds = DateUtil.currentTimeSeconds();
-		List<Long> deleteIds = new ArrayList<>();
+		List<Mail> expiredMails = new ArrayList<>();
+		List<Long> softDeletedIds = new ArrayList<>();
 		for (Mail mail : this.mails.values()) {
-			int expireTime = mail.getExpireTime(); 
-			if (expireTime <= 0) {
-				continue; 
-			}
 			MailConfig mailConfig = MailManager.instance().getNullable(mail.getMailId());
-			if (mailConfig != null) {
-				if (mailConfig.Type == 1) {
-					notice = mail;
-					continue; 
+			boolean isNotice = mail.getType() == 1 || (mailConfig != null && mailConfig.Type == 1);
+			if (isNotice) {
+				notice = mail;
+				if (mail.getIsDeleted()) {
+					softDeletedIds.add(mail.getId());
 				}
-				if (nowTimeSeconds  > expireTime) {
-					deleteIds.add(mail.getId());
-				}
+				continue;
+			}
+			if (mail.getIsDeleted()) {
+				softDeletedIds.add(mail.getId());
+				continue;
+			}
+			int expireTime = mail.getExpireTime();
+			if (expireTime <= 0) {
+				continue;
+			}
+			if (mailConfig != null && nowTimeSeconds > expireTime) {
+				expiredMails.add(mail);
 			}
 		}
-		for (Long id : deleteIds) {
-			delete(id);
+		for (Long softDeletedId : softDeletedIds) {
+			this.mails.remove(softDeletedId);
+		}
+		for (Mail expired : expiredMails) {
+			forceDeleteSystemMail(expired);
 		}
 		if (mails.size() > GlobalConst.MailMax) {
 			int delCount = mails.size() - GlobalConst.MailMax;
@@ -336,7 +370,7 @@ public class MailModule extends BasePlayerModule  {
 			});
 
 			for (int i = 0; i < delCount; i++) {
-				delete(list.get(i).getId());
+				forceDeleteSystemMail(list.get(i));
 			}
 		}
 	}
@@ -402,5 +436,61 @@ public class MailModule extends BasePlayerModule  {
 			return item;
 		}, snapshot, "mails", "mailsTruncated");
 		return snapshot;
+	}
+
+	/**
+	 * 只读自检邮件模块内生业务不变量，拦截跨玩家串号、键与实体 ID 失配、负版本号/负时间戳、
+	 * 已领奖却未读非法态以及未删公告邮件脱离主索引。
+	 */
+	@Override
+	public void checkModuleInvariants() {
+		if (this.mails == null) {
+			failMailInvariant("mails 容器为 null");
+		}
+		if (this.globalMailId < 0L) {
+			failMailInvariant("globalMailId 为负数 globalMailId=" + this.globalMailId);
+		}
+		Mail currentNotice = this.notice;
+		if (currentNotice != null) {
+			if (this.playerId != 0L && currentNotice.getPlayerId() != 0L
+					&& currentNotice.getPlayerId() != this.playerId) {
+				failMailInvariant("公告邮件归属玩家不一致 owner=" + this.playerId
+						+ ", noticePlayerId=" + currentNotice.getPlayerId());
+			}
+			if (!currentNotice.getIsDeleted() && this.mails.get(currentNotice.getId()) != currentNotice) {
+				failMailInvariant("未删除的公告邮件未挂载于 mails 索引 mailId=" + currentNotice.getId());
+			}
+		}
+		for (Map.Entry<Long, Mail> entry : this.mails.entrySet()) {
+			Long key = entry.getKey();
+			Mail mail = entry.getValue();
+			if (key == null || mail == null) {
+				failMailInvariant("mails 存在空键值条目 key=" + key + ", mail=" + mail);
+			}
+			if (mail.getId() <= 0L || mail.getId() != key) {
+				failMailInvariant("邮件主键非法或与索引键不一致 key=" + key + ", entityId=" + mail.getId());
+			}
+			if (this.playerId != 0L && mail.getPlayerId() != 0L && mail.getPlayerId() != this.playerId) {
+				failMailInvariant("邮件归属 playerId 与当前模块不一致 mailId=" + key
+						+ ", owner=" + this.playerId + ", mailPlayerId=" + mail.getPlayerId());
+			}
+			if (mail.getCreateTime() < 0 || mail.getSeeTime() < 0 || mail.getReceiveTime() < 0) {
+				failMailInvariant("邮件时间戳为负数 mailId=" + key
+						+ ", createTime=" + mail.getCreateTime()
+						+ ", seeTime=" + mail.getSeeTime()
+						+ ", receiveTime=" + mail.getReceiveTime());
+			}
+			if (mail.getReceive() && mail.getReceiveTime() > 0 && !mail.getSee()) {
+				failMailInvariant("已领取邮件处于未读非法状态 mailId=" + key
+						+ ", receiveTime=" + mail.getReceiveTime());
+			}
+		}
+	}
+
+	private void failMailInvariant(String detail) {
+		throw new ArchitectureInvariantError(
+				RequestInvariantAuditor.CODE_MODULE_INVARIANT_VIOLATION,
+				this.playerId,
+				"MailModule: " + detail);
 	}
 }
