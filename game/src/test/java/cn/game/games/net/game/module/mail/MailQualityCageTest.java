@@ -363,10 +363,10 @@ public class MailQualityCageTest {
 		}
 	}
 
-	// ==================== 3. 红队 EXP-01 & EXP-04：负 UID 防劫持批量删除/领取 + 非数字 UID 防崩溃 ====================
+	// ==================== 3. 红队 EXP-01 & EXP-04：非数字畸形 UID 防崩溃 + uid="-1" 批量删除约定校验 ====================
 
 	@Test
-	public void testLiveRedTeamExp01Exp04MalformedAndNegativeUidHijack() {
+	public void testLiveRedTeamExp01Exp04MalformedUidAndBatchSentinelContract() {
 		long playerId = SANDBOX_BASE_ID + 3L;
 		try (PlayerStatefulContext ctx = new PlayerStatefulContext(
 				playerId, MAIL_MODULE_ID, 2026123013L, BASE_CLOCK_MILLIS)) {
@@ -379,45 +379,54 @@ public class MailQualityCageTest {
 			HostClockAndRngAdapter clockAdapter = new HostClockAndRngAdapter(ctx);
 			HostProtocolAndViewAdapter<MailAndInventoryClientView> spi = createMailViewAdapter(ctx, scopeAdapter);
 
-			// 先把普通无附件邮件标记已读（用于验证负 UID 删除是否误劫持成 deleteAll）
 			Assertions.assertEquals(0, spi.sendProtocol(playerId, PbProtocol.MailSeeRequest_12000003,
 					MailSeeRequest_12000003.newBuilder().setUid(String.valueOf(readPlainMail.getId())).build()).errorCode());
 
-			List<String> maliciousUids = List.of("-1", String.valueOf(Long.MIN_VALUE), "abc", "999999999999999999999999");
-			for (String badUid : maliciousUids) {
-				// 1. MailDeleteRequest 传负/非数字 UID 绝不得崩溃或误触发 deleteAll
+			// 1. 非数字/超长溢出 UID 必须返回 request_parameter_error，禁止抛未捕获 NumberFormatException 或误修改状态
+			List<String> malformedUids = List.of("abc", "12.3", "999999999999999999999999");
+			for (String badUid : malformedUids) {
 				ProtocolDispatchResult delRes = spi.sendProtocol(playerId, PbProtocol.MailDeleteRequest_12000007,
 						MailDeleteRequest_12000007.newBuilder().setUid(badUid).build());
 				Assertions.assertEquals(ErrorMsgEnum.request_parameter_error.getId(), delRes.errorCode(),
-						"MailDeleteRequest 非法 uid=" + badUid + " 必须返回 request_parameter_error");
-				Assertions.assertNotNull(ctx.callInMailbox(p -> p.getMailModule().get(readPlainMail.getId())),
-						"非法 uid=" + badUid + " 绝不得误触发 deleteAll 删除已读邮件");
+						"MailDeleteRequest 非数字 uid=" + badUid + " 必须返回 request_parameter_error");
+				Assertions.assertNotNull(ctx.callInMailbox(p -> p.getMailModule().get(readPlainMail.getId())));
 
-				// 2. MailReceiveRequest 传负/非数字 UID 绝不得崩溃或误触发 receiveBatch
 				ProtocolDispatchResult recRes = spi.sendProtocol(playerId, PbProtocol.MailReceiveRequest_12000005,
 						MailReceiveRequest_12000005.newBuilder().setUid(badUid).build());
 				Assertions.assertEquals(ErrorMsgEnum.request_parameter_error.getId(), recRes.errorCode(),
-						"MailReceiveRequest 非法 uid=" + badUid + " 必须返回 request_parameter_error");
-				Assertions.assertEquals(0L, getCurrencyCount(ctx, Asset.diamond.ID),
-						"非法 uid=" + badUid + " 绝不得误触发 receiveBatch 领取附件");
+						"MailReceiveRequest 非数字 uid=" + badUid + " 必须返回 request_parameter_error");
+				Assertions.assertEquals(0L, getCurrencyCount(ctx, Asset.diamond.ID));
 
-				// 3. MailSeeRequest 传负/非数字 UID 绝不得崩溃或误触发 seeBatch
 				ProtocolDispatchResult seeRes = spi.sendProtocol(playerId, PbProtocol.MailSeeRequest_12000003,
 						MailSeeRequest_12000003.newBuilder().setUid(badUid).build());
 				Assertions.assertEquals(ErrorMsgEnum.request_parameter_error.getId(), seeRes.errorCode(),
-						"MailSeeRequest 非法 uid=" + badUid + " 必须返回 request_parameter_error");
-				Assertions.assertFalse(Boolean.TRUE.equals(ctx.callInMailbox(p -> p.getMailModule().get(unreadRewardMail.getId()).getSee())),
-						"非法 uid=" + badUid + " 绝不得误触发 seeBatch 标红点已读");
+						"MailSeeRequest 非数字 uid=" + badUid + " 必须返回 request_parameter_error");
+				Assertions.assertFalse(Boolean.TRUE.equals(ctx.callInMailbox(p -> p.getMailModule().get(unreadRewardMail.getId()).getSee())));
 			}
 
-			// 4. EXP-04：利用 ProtocolExploitFuzzer 全排列乱序轰炸非法/越权邮件协议流
+			// 2. 负 type 参数拒绝校验
+			ProtocolDispatchResult negTypeRes = spi.sendProtocol(playerId, PbProtocol.MailDeleteRequest_12000007,
+					MailDeleteRequest_12000007.newBuilder().setUid("-1").setType(-1).build());
+			Assertions.assertEquals(ErrorMsgEnum.request_parameter_error.getId(), negTypeRes.errorCode(),
+					"MailDeleteRequest 传入负数 type 必须返回 request_parameter_error");
+
+			// 3. 保留 uid="-1" 批量删除协议设计约定：可删已读无附件邮件，同时绝不误删未读/未领附件邮件
+			ProtocolDispatchResult batchDelRes = spi.sendProtocol(playerId, PbProtocol.MailDeleteRequest_12000007,
+					MailDeleteRequest_12000007.newBuilder().setUid("-1").build());
+			Assertions.assertEquals(0, batchDelRes.errorCode(), "uid=\"-1\" 按批量删除约定应返回成功");
+			Assertions.assertNull(ctx.callInMailbox(p -> p.getMailModule().get(readPlainMail.getId())),
+					"uid=\"-1\" 批量删除应清理已读无附件邮件");
+			Assertions.assertNotNull(ctx.callInMailbox(p -> p.getMailModule().get(unreadRewardMail.getId())),
+					"uid=\"-1\" 批量删除不得删除未读/未领附件邮件");
+
+			// 4. EXP-04：利用 ProtocolExploitFuzzer 全排列乱序轰炸非法邮件协议流
 			ProtocolExploitFuzzer<MailAndInventoryClientView> fuzzer = new ProtocolExploitFuzzer<>(
 					spi, clockAdapter, null, () -> sampleMailLedger(ctx), true);
 			List<ProtocolExploitFuzzer.ProtocolStep> badSteps = List.of(
 					new ProtocolExploitFuzzer.ProtocolStep("badListFilter", PbProtocol.MailListRequest_12000001,
 							MailListRequest_12000001.newBuilder().setFilterValue(99).build()),
 					new ProtocolExploitFuzzer.ProtocolStep("badDeleteUid", PbProtocol.MailDeleteRequest_12000007,
-							MailDeleteRequest_12000007.newBuilder().setUid("-999").build()),
+							MailDeleteRequest_12000007.newBuilder().setUid("bad_del_uid").build()),
 					new ProtocolExploitFuzzer.ProtocolStep("badReceiveUid", PbProtocol.MailReceiveRequest_12000005,
 							MailReceiveRequest_12000005.newBuilder().setUid("not_a_number").build()));
 			Assertions.assertTrue(
@@ -833,12 +842,12 @@ public class MailQualityCageTest {
 					@Override public String name() { return "SeeMail"; }
 					@Override public ActionKind kind() { return ActionKind.BUSINESS; }
 					@Override public String describe() {
-						return badUid ? "SeeMail(badUid=-1)" : (batch ? "SeeMail(batch)" : "SeeMail(uid=" + targetUid + ")");
+						return badUid ? "SeeMail(badUid=bad_see)" : (batch ? "SeeMail(batch)" : "SeeMail(uid=" + targetUid + ")");
 					}
 
 					@Override
 					public ActionOutcome applyToSut(PlayerStatefulContext ctx) {
-						String uidStr = badUid ? "-1" : (batch ? "" : String.valueOf(targetUid));
+						String uidStr = badUid ? "bad_see" : (batch ? "" : String.valueOf(targetUid));
 						return ctx.invokeProto(PbProtocol.MailSeeRequest_12000003, Map.of("uid", uidStr));
 					}
 
@@ -911,12 +920,12 @@ public class MailQualityCageTest {
 					@Override public String name() { return "DeleteMail"; }
 					@Override public ActionKind kind() { return ActionKind.BUSINESS; }
 					@Override public String describe() {
-						return badUid ? "DeleteMail(badUid=-5)" : (batch ? "DeleteMail(all)" : "DeleteMail(uid=" + targetUid + ")");
+						return badUid ? "DeleteMail(badUid=bad_del)" : (batch ? "DeleteMail(all,-1)" : "DeleteMail(uid=" + targetUid + ")");
 					}
 
 					@Override
 					public ActionOutcome applyToSut(PlayerStatefulContext ctx) {
-						String uidStr = badUid ? "-5" : (batch ? "" : String.valueOf(targetUid));
+						String uidStr = badUid ? "bad_del" : (batch ? "-1" : String.valueOf(targetUid));
 						return ctx.invokeProto(PbProtocol.MailDeleteRequest_12000007, Map.of("uid", uidStr, "type", 0));
 					}
 

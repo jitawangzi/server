@@ -87,21 +87,17 @@ public class MailHandler extends GameBaseHandler {
 	}
 
 	/**
-	 * 严格解析客户端传入的邮件 UID：空字符串或 "0" 表示批量操作；负数、非数字或溢出字符串统一以参数错误拒绝，
-	 * 防止负数 UID 落入批量分支误触发全量删邮/全量领奖，或抛出未拦截 NumberFormatException。
+	 * 解析客户端传入的邮件 UID：空字符串及 {@code <= 0}（如 {@code "0"}、{@code "-1"}）按既定协议约定走批量操作；
+	 * 非数字或超范围字符串统一以参数错误拒绝，防止抛出未拦截 {@link NumberFormatException}。
 	 */
 	private long parseMailUid(Player player, String uid) {
 		if (StringUtils.isEmpty(uid)) {
 			return 0L;
 		}
 		try {
-			long id = Long.parseLong(uid);
-			if (id < 0L) {
-				player.fail(ErrorMsgEnum.request_parameter_error);
-			}
-			return id;
+			return Long.parseLong(uid);
 		} catch (NumberFormatException e) {
-			log.warn("邮件请求携带非法 UID playerId={} uid={}", player.getPlayerId(), uid, e);
+			log.warn("邮件请求携带非数字 UID playerId={} uid={}", player.getPlayerId(), uid, e);
 			player.fail(ErrorMsgEnum.request_parameter_error);
 			return 0L;
 		}
