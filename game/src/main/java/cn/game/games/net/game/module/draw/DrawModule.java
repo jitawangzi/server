@@ -83,6 +83,7 @@ public class DrawModule extends BasePlayerModule {
 		switch (event.getType()) {
 
 		case PLAYER_CREATE: {
+			heroRecruit.setPlayer(player);
 			heroRecruit.initHeros();
 			break;
 		}
@@ -91,19 +92,34 @@ public class DrawModule extends BasePlayerModule {
 			break;
 		}
 		case LoginSuccess: {
-	      	}
+			break;
+		}
+		}
+	}
+
+	@Override
+	public void initFromDbAfter() {
+		if (heroRecruit == null) {
+			heroRecruit = new HeroRecruit();
+		}
+		// 冷重载与反序列化后立即回绑 transient player 引用，防止未触发 onLogin 时访问保底模块空指针
+		heroRecruit.setPlayer(player);
+		if (wishHeroTimes < 1) {
+			wishHeroTimes = Math.max(1, GlobalConst.OrientationFrequency);
 		}
 	}
 
 	@Override
 	public void onLogin() {
+		if (heroRecruit == null) {
+			heroRecruit = new HeroRecruit();
+		}
 		heroRecruit.setPlayer(player);
 	}
 
 	@Override
 	public void buildPlayerAllInfo(Builder builder) {
-		// TODO Auto-generated method stub
-
+		// 抽卡详情由客户端打开卡池界面按需请求 DrawList / DrawHeroInfo
 	}
 
 	public int getNextFreeTime(int id) {
@@ -111,25 +127,16 @@ public class DrawModule extends BasePlayerModule {
 		if (freeTime == 0) {
 			return 0;
 		}
-		int nextTime = (int) (freeTime + DateUtil.DAY_SECONDS - DateUtil.currentTimeSeconds());
-		return nextTime < 0 ? 0 : nextTime;
+		long nextTime = (long) freeTime + DateUtil.DAY_SECONDS - DateUtil.currentTimeSeconds();
+		if (nextTime <= 0L) {
+			return 0;
+		}
+		return nextTime > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) nextTime;
 	}
 
 	public DrawInfo buildDrawInfo(int id) {
 		cn.game.protocol.protobuf.DrawMsg.DrawInfo.Builder newBuilder = DrawInfo.newBuilder();
 		newBuilder.setNextFreeTime(getNextFreeTime(id));
-		/*		Map<Integer, Integer> map = new HashMap<Integer, Integer>();
-				Map<Integer, Integer> mapMax = new HashMap<Integer, Integer>();
-				List<GiftCardConfig> drawIdList = GiftCardManager.instance().getDrawIdList(id);
-				for (GiftCardConfig giftCardConfig : drawIdList) {
-					int curTimes = drawTimes.getValue(giftCardConfig.ID);
-					int maxTimes = giftCardConfig.GiftCardCount[giftIndex.getValue(giftCardConfig.ID)];
-					mapMax.put(giftCardConfig.GiftCardQuality, maxTimes);
-					map.put(giftCardConfig.GiftCardQuality, maxTimes - curTimes);
-				}
-		
-				newBuilder.putAllGiftRemainingTimes(map);
-				newBuilder.putAllGiftMaxTimes(mapMax);*/
 		newBuilder.setWishHeroId(wishHeroId);
 		newBuilder.setWishHeroTimes(wishHeroTimes);
 		newBuilder.setFreeDrawCount(freeDrawCount.getValue(id));
@@ -144,7 +151,6 @@ public class DrawModule extends BasePlayerModule {
 	 */
 	public List<List<RewardInfo>> draw(int id, int count, boolean freeOnce) {
 		List<List<RewardInfo>> allRewards = new ArrayList<>();
-//		List<GiftCardConfig> giftCardList = GiftCardManager.instance().getDrawIdList(id);
 
 		List<RewardInfo> ret = new ArrayList<>();
 		List<RewardInfo> giftList = new ArrayList<>();
@@ -159,13 +165,12 @@ public class DrawModule extends BasePlayerModule {
 		if (id == 2) { // 至尊抽卡走特殊逻辑。首次十连给指定的卡，接下来走特殊卡池
 			Map<Integer, List<GuidanceRandomGroupConfig>> randomParameterGroupIds = GuidanceRandomGroupManager.instance().getRandomParameterGroupIds();
 			int guidanceDrawMax = 0;
-			Iterator<Entry<Integer, List<GuidanceRandomGroupConfig>>> iterator = randomParameterGroupIds.entrySet().iterator(); 
+			Iterator<Entry<Integer, List<GuidanceRandomGroupConfig>>> iterator = randomParameterGroupIds.entrySet().iterator();
 			while (iterator.hasNext()) {
-				Map.Entry<java.lang.Integer, java.util.List<cn.game.protocol.generated.config.GuidanceRandomGroupConfig>> entry = (Map.Entry<java.lang.Integer, java.util.List<cn.game.protocol.generated.config.GuidanceRandomGroupConfig>>) iterator
-						.next();
+				Entry<Integer, List<GuidanceRandomGroupConfig>> entry = iterator.next();
 				guidanceDrawMax += entry.getValue().size();
 			}
-			
+
 			Set<Integer> guidanceKeySet = randomParameterGroupIds.keySet();
 			if (count == 10 && isFirstTen) {
 				for (int i = 0; i < count; i++) {
@@ -185,11 +190,16 @@ public class DrawModule extends BasePlayerModule {
 							curGuidanceGroupIndex = 0;
 							List<GuidanceRandomGroupConfig> curList = randomParameterGroupIds.get(curGuidanceGroup);
 							guidanceRandomGroupConfig = curList.get(curGuidanceGroupIndex);
+							if (curGuidanceGroupIndex >= curList.size() - 1) {
+								guidanceGroupList.add(curGuidanceGroup);
+								curGuidanceGroup = 0;
+								curGuidanceGroupIndex = -1;
+							}
 						} else {
 							curGuidanceGroupIndex++;
 							List<GuidanceRandomGroupConfig> curList = randomParameterGroupIds.get(curGuidanceGroup);
 							guidanceRandomGroupConfig = curList.get(curGuidanceGroupIndex);
-							if (curGuidanceGroupIndex == curList.size() - 1) {
+							if (curGuidanceGroupIndex >= curList.size() - 1) {
 								guidanceGroupList.add(curGuidanceGroup);
 								curGuidanceGroup = 0;
 								curGuidanceGroupIndex = -1;
@@ -221,8 +231,12 @@ public class DrawModule extends BasePlayerModule {
 			}
 		}
 
+		// 附赠货币/积分通过 RewardPush 显式通知客户端，既不混入抽卡卡面展示也确保客户端钱包增量同步
 		for (int[] money : drawConfig.DrawMoney) {
-			PlayerHelper.addResources(player, money[0], money[1] * count, OpType.Draw);
+			if (money != null && money.length >= 2 && money[1] > 0) {
+				int totalBonus = Math.multiplyExact(money[1], count);
+				PlayerHelper.addResources(player, money[0], totalBonus, OpType.Draw, true);
+			}
 		}
 		if (freeOnce) {
 			freeDrawTime.setValue(id, DateUtil.currentTimeSeconds());
@@ -235,7 +249,6 @@ public class DrawModule extends BasePlayerModule {
 
 		return allRewards;
 	}
-
 
 	private List<String> getMarqueeHeroNames(List<Goods> reward, int quality) {
 		List<String> heroNames = new ArrayList<>();
@@ -258,13 +271,14 @@ public class DrawModule extends BasePlayerModule {
 			return randomReward;
 		}
 
+		int orientationFreq = Math.max(1, GlobalConst.OrientationFrequency);
 		// 检查里面有几个非心愿红卡
 		int redHeroCount = 0;
 		for (Goods goods : randomReward) {
 			int hid = goods.getId();
 			if (ItemHelper.getGoodsType(hid) == GoodsTypeEnum.Hero.getId()) {
 				if (hid == wishHeroId) {
-					wishHeroTimes = GlobalConst.OrientationFrequency;
+					wishHeroTimes = orientationFreq;
 				} else {
 					HeroConfig heroConfig = HeroManager.instance().get(hid);
 					if (heroConfig.InitialQuality == 6) {
@@ -274,12 +288,18 @@ public class DrawModule extends BasePlayerModule {
 			}
 		}
 		if (wishHeroTimes - redHeroCount <= 0) {
-			wishHeroTimes = GlobalConst.OrientationFrequency - Math.abs(wishHeroTimes - redHeroCount);
-			// 换心愿卡
+			int overflow = Math.abs(wishHeroTimes - redHeroCount);
+			int nextTimes = orientationFreq - (overflow % orientationFreq);
+			wishHeroTimes = Math.max(1, nextTimes);
+			// 仅替换非心愿红卡英雄，禁止将掉落包中的非英雄道具改写为心愿英雄
 			for (Goods goods : randomReward) {
-				if (goods.getId() != wishHeroId) {
-					goods.setId(wishHeroId);
-					break;
+				int hid = goods.getId();
+				if (hid != wishHeroId && ItemHelper.getGoodsType(hid) == GoodsTypeEnum.Hero.getId()) {
+					HeroConfig heroConfig = HeroManager.instance().get(hid);
+					if (heroConfig != null && heroConfig.InitialQuality == 6) {
+						goods.setId(wishHeroId);
+						break;
+					}
 				}
 			}
 		} else {
@@ -378,6 +398,70 @@ public class DrawModule extends BasePlayerModule {
 
 	public HeroRecruit getHeroRecruit() {
 		return heroRecruit;
+	}
+
+	/**
+	 * 只读校验抽卡模块及英雄招募子状态的内生不变量，供架构守卫在三大检查点自动调用。
+	 */
+	@Override
+	public void checkModuleInvariants() {
+		if (freeDrawTime == null || freeDrawCount == null || guidanceGroupList == null
+				|| supremeRandomGroupMap == null || heroRecruit == null) {
+			throw new IllegalStateException("DrawModule 内部容器不允许为 null");
+		}
+		for (Entry<Integer, Integer> entry : freeDrawTime.getMap().entrySet()) {
+			if (entry.getKey() == null || entry.getValue() == null || entry.getValue() < 0) {
+				throw new IllegalStateException("DrawModule.freeDrawTime 存在非法键值: " + entry);
+			}
+		}
+		for (Entry<Integer, Integer> entry : freeDrawCount.getMap().entrySet()) {
+			if (entry.getKey() == null || entry.getValue() == null || entry.getValue() < 0) {
+				throw new IllegalStateException("DrawModule.freeDrawCount 存在非法键值: " + entry);
+			}
+		}
+		if (guidanceDrawCount < 0) {
+			throw new IllegalStateException("DrawModule.guidanceDrawCount 不能为负数: " + guidanceDrawCount);
+		}
+		if (curGuidanceGroup < 0 || curGuidanceGroupIndex < -1) {
+			throw new IllegalStateException("DrawModule 新手卡池游标非法: group=" + curGuidanceGroup
+					+ ", index=" + curGuidanceGroupIndex);
+		}
+		if (wishHeroTimes < 1) {
+			throw new IllegalStateException("DrawModule.wishHeroTimes 最小应为 1: " + wishHeroTimes);
+		}
+		if (wishHeroId != 0 && HeroManager.instance().getNullable(wishHeroId) == null) {
+			throw new IllegalStateException("DrawModule.wishHeroId 指向不存在的配置英雄: " + wishHeroId);
+		}
+		if (heroRecruit.getRecruitCount() < 0 || heroRecruit.getNoHighQualityRecruitCount() < 0
+				|| heroRecruit.getHeroRefreshTime() < 0) {
+			throw new IllegalStateException("HeroRecruit 计数或刷新时间不能为负数: recruitCount="
+					+ heroRecruit.getRecruitCount() + ", noHigh=" + heroRecruit.getNoHighQualityRecruitCount()
+					+ ", refreshTime=" + heroRecruit.getHeroRefreshTime());
+		}
+		if (heroRecruit.getMultiple() < 1 || heroRecruit.getMultiple() > 3) {
+			throw new IllegalStateException("HeroRecruit.multiple 超出合法范围[1,3]: " + heroRecruit.getMultiple());
+		}
+		List<DrawHeroInPool> poolList = heroRecruit.getDrawHeroInPoolList();
+		if (poolList == null) {
+			throw new IllegalStateException("HeroRecruit.drawHeroInPoolList 不允许为 null");
+		}
+		for (int i = 0; i < poolList.size(); i++) {
+			DrawHeroInPool slot = poolList.get(i);
+			if (slot == null) {
+				throw new IllegalStateException("HeroRecruit.drawHeroInPoolList 存在 null 槽位: index=" + i);
+			}
+			if (slot.getPosition() != i) {
+				throw new IllegalStateException("HeroRecruit 槽位 position 与列表下标不一致: expected=" + i
+						+ ", actual=" + slot.getPosition());
+			}
+			if (slot.getItemId() <= 0 || slot.getItemCount() <= 0 || slot.getItemWeight() <= 0) {
+				throw new IllegalStateException("HeroRecruit 槽位数值非法: pos=" + i + ", itemId=" + slot.getItemId()
+						+ ", count=" + slot.getItemCount() + ", weight=" + slot.getItemWeight());
+			}
+			if (slot.getIsDraw() != 0 && slot.getIsDraw() != 1) {
+				throw new IllegalStateException("HeroRecruit 槽位 isDraw 非法: pos=" + i + ", isDraw=" + slot.getIsDraw());
+			}
+		}
 	}
 
 }
