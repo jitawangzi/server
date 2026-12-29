@@ -374,9 +374,15 @@ public final class HostSwarmConfigAdapter implements SwarmConfigSpi {
 					restorePristineBaseline(baseline);
 				} else {
 					SwarmScopeFrame top = ACTIVE_FRAMES.get(ACTIVE_FRAMES.size() - 1);
-					frame.ownerAdapter.lastAppliedLimits = (top.ownerAdapter == frame.ownerAdapter)
-							? top.appliedLimits
-							: frame.previousAdapterLimits;
+					Map<String, Integer> ownerRemaining = Map.of();
+					for (int i = ACTIVE_FRAMES.size() - 1; i >= 0; i--) {
+						SwarmScopeFrame active = ACTIVE_FRAMES.get(i);
+						if (active.ownerAdapter == frame.ownerAdapter) {
+							ownerRemaining = active.appliedLimits;
+							break;
+						}
+					}
+					frame.ownerAdapter.lastAppliedLimits = ownerRemaining;
 					applyFrameFromPristine(pristineBaseline, top);
 				}
 			}

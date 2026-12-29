@@ -270,7 +270,13 @@ public final class SnapshotCompatCorpusVerifier {
 								+ expBoxCount + ", actual=" + shopModule.getFreeOpenBoxCount());
 					}
 				}
-				if (expected.containsKey("expectedHeishiShopId") && expected.containsKey("expectedHeishiRefreshTimes")) {
+				boolean hasHeishiShopId = expected.containsKey("expectedHeishiShopId");
+				boolean hasHeishiTimes = expected.containsKey("expectedHeishiRefreshTimes");
+				if (hasHeishiShopId != hasHeishiTimes) {
+					throw new IllegalStateException(
+							"INCOMPLETE_HEISHI_SEMANTIC_PAIR: expectedHeishiShopId 与 expectedHeishiRefreshTimes 必须成对声明");
+				}
+				if (hasHeishiShopId) {
 					int shopId = expected.getIntValue("expectedHeishiShopId");
 					int expTimes = expected.getIntValue("expectedHeishiRefreshTimes");
 					int actualTimes = shopModule.getHeishiRefreshTimesMap().getValue(shopId);

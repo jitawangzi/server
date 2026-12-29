@@ -108,6 +108,15 @@ public final class ExhaustiveFaultCampaign {
 			try {
 				faultSpi.runWithFaultAt(k, faultKind, targetScenario);
 			} catch (Throwable caught) {
+				// 致命 JVM Error 与架构不变量违背（含退栈抑制异常）必须优先穿透，严禁因异常链中同时含注入故障而被静默吞没
+				VirtualMachineError vme = findVirtualMachineErrorInChain(caught);
+				if (vme != null) {
+					throw vme;
+				}
+				ArchitectureInvariantError aie = ArchitectureInvariantError.findInChain(caught);
+				if (aie != null) {
+					throw aie;
+				}
 				HostPersistenceAndFaultAdapter.InjectedCutPointFaultException expectedFault = HostPersistenceAndFaultAdapter
 						.findInjectedFaultInChain(caught);
 				if (expectedFault != null) {
@@ -198,6 +207,10 @@ public final class ExhaustiveFaultCampaign {
 							+ ", detail=" + aie.getContextSummary(),
 					aie);
 		} catch (Throwable t) {
+			VirtualMachineError vme = findVirtualMachineErrorInChain(t);
+			if (vme != null) {
+				throw vme;
+			}
 			log.error("第 {}/{} 切点总账与状态守恒对账失败 seed={} label={} kind={}",
 					cutPoint, totalCutPoints, seed, cutLabel, faultKind, t);
 			throw new ArchitectureInvariantError(
@@ -209,5 +222,29 @@ public final class ExhaustiveFaultCampaign {
 							+ ", detail=" + t.getMessage(),
 					t);
 		}
+	}
+
+	private static VirtualMachineError findVirtualMachineErrorInChain(Throwable root) {
+		java.util.Set<Throwable> visited = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+		java.util.ArrayDeque<Throwable> stack = new java.util.ArrayDeque<>();
+		stack.push(root);
+		while (!stack.isEmpty()) {
+			Throwable cur = stack.pop();
+			if (cur == null || !visited.add(cur)) {
+				continue;
+			}
+			if (cur instanceof VirtualMachineError vme) {
+				return vme;
+			}
+			if (cur.getCause() != null) {
+				stack.push(cur.getCause());
+			}
+			for (Throwable sup : cur.getSuppressed()) {
+				if (sup != null) {
+					stack.push(sup);
+				}
+			}
+		}
+		return null;
 	}
 }

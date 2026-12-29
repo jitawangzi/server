@@ -511,6 +511,10 @@ public final class RequestInvariantAuditor {
 				}
 				// 无论是抛出异常还是发送了非零错误码，均须校验半截事务发奖与出站奖励不得突破入账上限
 				if (thrown != null || session.lastErrorCode != 0) {
+					// 致命 JVM 错误（如 OOM / StackOverflowError）立即放行，避免分配检查结构或降级覆盖原致命错误
+					if (thrown != null && isVirtualMachineErrorInChain(thrown)) {
+						return;
+					}
 					if (!session.totalCreditedLedger.isEmpty()) {
 						String reason = thrown != null
 								? "thrown=" + thrown.getClass().getSimpleName()
@@ -537,6 +541,33 @@ public final class RequestInvariantAuditor {
 		} finally {
 			ACTIVE_SESSION.remove();
 		}
+	}
+
+	/**
+	 * 沿异常 cause 与 suppressed 图安全检测是否包含致命 {@link VirtualMachineError}（防循环引用）。
+	 */
+	private static boolean isVirtualMachineErrorInChain(Throwable root) {
+		java.util.Set<Throwable> visited = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+		java.util.ArrayDeque<Throwable> stack = new java.util.ArrayDeque<>();
+		stack.push(root);
+		while (!stack.isEmpty()) {
+			Throwable cur = stack.pop();
+			if (cur == null || !visited.add(cur)) {
+				continue;
+			}
+			if (cur instanceof VirtualMachineError) {
+				return true;
+			}
+			if (cur.getCause() != null) {
+				stack.push(cur.getCause());
+			}
+			for (Throwable sup : cur.getSuppressed()) {
+				if (sup != null) {
+					stack.push(sup);
+				}
+			}
+		}
+		return false;
 	}
 
 	/**

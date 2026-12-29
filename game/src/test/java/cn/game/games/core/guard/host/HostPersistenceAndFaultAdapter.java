@@ -197,12 +197,11 @@ public final class HostPersistenceAndFaultAdapter implements PersistenceAndFault
 						"SNAPSHOT_INVALID_MODULE_VALUE: 模块键 '" + keyStr + "' 的值不是 BasePlayerModule，actual="
 								+ (val != null ? val.getClass().getName() : "null") + ", entityId=" + entityId);
 			}
-			String simpleName = mod.getClass().getSimpleName();
 			String fullName = mod.getClass().getName();
-			if (!keyStr.equals(simpleName) && !keyStr.equals(fullName)) {
+			if (!keyStr.equals(fullName)) {
 				throw new IllegalStateException(
-						"SNAPSHOT_MODULE_KEY_MISMATCH: 模块键 '" + keyStr + "' 与实际类型 '" + fullName
-								+ "' 不匹配，entityId=" + entityId);
+						"SNAPSHOT_MODULE_KEY_MISMATCH: 模块键 '" + keyStr + "' 与实际全限定类名 '" + fullName
+								+ "' 不匹配（Player 仅按 clazz.getName() 读取），entityId=" + entityId);
 			}
 			decodedModuleClasses.add(mod.getClass());
 		}

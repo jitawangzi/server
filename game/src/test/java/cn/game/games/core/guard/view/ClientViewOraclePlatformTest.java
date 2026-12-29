@@ -652,6 +652,13 @@ public class ClientViewOraclePlatformTest {
 					Assertions.assertDoesNotThrow(
 							() -> RequestInvariantAuditor.endRequestAndVerify(s3, primaryArchErr),
 							"已存在 ArchitectureInvariantError 根因时失败收尾不得再抛二次 MODULE_INVARIANT_VIOLATION 覆盖原错");
+
+					// R2-CTL-01：请求已抛出致命 VirtualMachineError（如 StackOverflowError）时必须直接放行，严禁降级覆盖为 ArchitectureInvariantError
+					RequestInvariantAuditor.RequestAuditSession s4 = RequestInvariantAuditor.beginRequest(shopHandler, player, proto);
+					RequestInvariantAuditor.markInvokerEntered(true);
+					Assertions.assertDoesNotThrow(
+							() -> RequestInvariantAuditor.endRequestAndVerify(s4, new StackOverflowError("simulated SOE")),
+							"抛出致命 VirtualMachineError 时 endRequestAndVerify 必须直接短路放行");
 				} finally {
 					player.getShopModule().setFreeOpenBoxCount(0);
 				}

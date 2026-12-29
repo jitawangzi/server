@@ -392,6 +392,26 @@ public class ActorEvictionAndSnapshotCompatTest {
 				ArchitectureInvariantError.class,
 				() -> verifier.verifyCorpus(tempDir, S7_SANDBOX_BASE_ID + 209L));
 		Assertions.assertEquals(SnapshotCompatCorpusVerifier.CODE_SNAPSHOT_BACKWARD_COMPAT_BROKEN, minModErr.getInvariantCode());
+
+		// 8. R2-AVS-02：使用 simpleName（如 "ShopModule"）而非全限定类名作为模块键时必须拒绝（Player 仅按 clazz.getName() 加载）
+		byte[] simpleNameKeySnapshot = CborSnappyUtil.compress(
+				Map.of("ShopModule", new cn.game.games.net.game.module.shop.ShopModule()));
+		ArchitectureInvariantError simpleKeyErr = Assertions.assertThrows(
+				ArchitectureInvariantError.class,
+				() -> verifier.verifyRawSnapshotBytes("simple_name_key.cbor.snappy", S7_SANDBOX_BASE_ID + 210L, simpleNameKeySnapshot));
+		Assertions.assertEquals(SnapshotCompatCorpusVerifier.CODE_SNAPSHOT_BACKWARD_COMPAT_BROKEN, simpleKeyErr.getInvariantCode());
+
+		// 9. R2-AVS-03：仅声明 expectedHeishiRefreshTimes 而漏填 expectedHeishiShopId 的半截配置必须 Fail-Closed 拒绝
+		Files.writeString(
+				tempDir.resolve(SnapshotCompatCorpusVerifier.MANIFEST_FILE_NAME),
+				"{\"schemaVersion\":\"1.0\",\"snapshots\":[{\"file\":\"valid_copy.cbor.snappy\",\"schemaVersion\":\"v1\",\"sha256\":\""
+						+ realSha + "\",\"expectedSemantics\":{\"expectedHeishiRefreshTimes\":9999}}]}",
+				StandardCharsets.UTF_8);
+		ArchitectureInvariantError halfPairErr = Assertions.assertThrows(
+				ArchitectureInvariantError.class,
+				() -> verifier.verifyCorpus(tempDir, S7_SANDBOX_BASE_ID + 211L));
+		Assertions.assertEquals(SnapshotCompatCorpusVerifier.CODE_SNAPSHOT_BACKWARD_COMPAT_BROKEN, halfPairErr.getInvariantCode());
+		Assertions.assertTrue(halfPairErr.getContextSummary().contains("INCOMPLETE_HEISHI_SEMANTIC_PAIR"));
 	}
 
 	private static void initializeShopSandbox(PlayerStatefulContext ctx) {

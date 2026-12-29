@@ -537,6 +537,54 @@ public class SwarmAndExhaustiveFaultTest {
 				});
 		Assertions.assertEquals(1, wrappedSummary.totalCutPoints());
 		Assertions.assertEquals(1, wrappedSummary.executedPasses());
+
+		// R2-AVS-01：Pass 1 故障注入退栈过程中（如 try-with-resources close）触发 ArchitectureInvariantError 作为 suppressed 附着到注入故障上时，必须直接穿透，严禁被注入故障掩盖
+		java.util.concurrent.atomic.AtomicInteger unwindPass = new java.util.concurrent.atomic.AtomicInteger();
+		ArchitectureInvariantError unwindAie = Assertions.assertThrows(
+				ArchitectureInvariantError.class,
+				() -> campaign.runExhaustive(
+						DEFAULT_SEED + 12L,
+						200_102L,
+						HostPersistenceAndFaultAdapter.FAULT_TIMEOUT,
+						pass -> unwindPass.set(pass),
+						() -> {
+							try (AutoCloseable guard = () -> {
+								if (unwindPass.get() > 0) {
+									throw new ArchitectureInvariantError("MAILBOX_WRITE_VIOLATION", 200_102L, "unwinding breach");
+								}
+							}) {
+								HostPersistenceAndFaultAdapter.executeAtCutPoint("UNWIND_CUT", () -> {
+								});
+							} catch (Exception e) {
+								throw new RuntimeException(e);
+							}
+						},
+						() -> {
+						},
+						() -> {
+						}),
+				"切点退栈触发 ArchitectureInvariantError 时绝不可被当作预期注入故障吞没");
+		Assertions.assertEquals("MAILBOX_WRITE_VIOLATION", unwindAie.getInvariantCode());
+
+		// R2-NA-06：多适配器交错非 LIFO 关闭后各实例 lastAppliedLimits 精确同步且绝不残留过期快照
+		HostSwarmConfigAdapter adapterA = new HostSwarmConfigAdapter();
+		HostSwarmConfigAdapter adapterB = new HostSwarmConfigAdapter();
+		try {
+			AutoCloseable h1 = adapterA.applyMinimalLimits(DEFAULT_SEED + 20L, Map.of(HostSwarmConfigAdapter.KEY_BOX_ADVERT_NUM, 1));
+			AutoCloseable h2 = adapterA.applyMinimalLimits(DEFAULT_SEED + 21L, Map.of(HostSwarmConfigAdapter.KEY_BOX_ADVERT_NUM, 2));
+			AutoCloseable h3 = adapterB.applyMinimalLimits(DEFAULT_SEED + 22L, Map.of(HostSwarmConfigAdapter.KEY_BOX_ADVERT_NUM, 3));
+			h1.close();
+			Assertions.assertEquals(2, adapterA.lastAppliedLimits().get(HostSwarmConfigAdapter.KEY_BOX_ADVERT_NUM),
+					"关闭 adapterA 外层 h1 时，adapterA 仍持有活跃内层 h2");
+			h2.close();
+			Assertions.assertTrue(adapterA.lastAppliedLimits().isEmpty(),
+					"关闭 adapterA 全部句柄后，adapterA.lastAppliedLimits 必须归空而非回退到已关 h1");
+			h3.close();
+			Assertions.assertTrue(adapterA.lastAppliedLimits().isEmpty());
+			Assertions.assertTrue(adapterB.lastAppliedLimits().isEmpty());
+		} catch (Exception e) {
+			Assertions.fail("多适配器交错非 LIFO 关闭不应抛异常: " + e.getMessage(), e);
+		}
 	}
 
 	// ==================== 内部跨服转账 4 切点仿真模型 ====================
