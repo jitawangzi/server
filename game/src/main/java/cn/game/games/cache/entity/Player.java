@@ -199,6 +199,9 @@ public class Player {
 		if (delay <= 0) {
 			ServerContext.getInstance().getProcessor().process(playerId,()-> runBusinessTimer(epoch, token, handler, true), false);
 		} else {
+			if (VxHolder.vertx == null && ServerContext.getInstance().getRunMode() != null && !ServerContext.getInstance().getRunMode().isProduction()) {
+				return 0;
+			}
 			long timer = VxHolder.vertx.setTimer(delay, r -> {
 				ServerContext.getInstance().getProcessor().process(playerId, () -> {
 					runBusinessTimer(epoch, token, handler, true);
@@ -222,7 +225,9 @@ public class Player {
         var token = timerTokens.remove(id); if (token != null) { token.set(false); }
 //		log.info("player : " + playerId + "取消定时器：" + id);
 		timerTask.remove(id);
-		VxHolder.vertx.cancelTimer(id);
+		if (VxHolder.vertx != null) {
+			VxHolder.vertx.cancelTimer(id);
+		}
 	}
     /** 在实际执行时同时校验取消代次；一次性动作可因写保护延期。 */
     private void runBusinessTimer(long epoch, java.util.concurrent.atomic.AtomicBoolean token, Handler<Player> handler, boolean once) {

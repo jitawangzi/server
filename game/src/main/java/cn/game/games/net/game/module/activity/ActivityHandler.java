@@ -787,16 +787,29 @@ public class ActivityHandler extends GameBaseHandler {
         FundPassSignBuyRequest_11000301 req = (FundPassSignBuyRequest_11000301) message;
         int id = req.getId();
         FundPassSignBuyResponse_11000302 defaultInstance = FundPassSignBuyResponse_11000302.getDefaultInstance();
-        FundPassSignBuyResponse_11000302.Builder resp = FundPassSignBuyResponse_11000302.newBuilder();
         Player player = PlayerManager.getInstance().getPlayer(client.getPlayerId());
         int activityId = req.getActivityId();
-        FundPassConfig fundPassConfig = FundPassManager.instance().get(id);
+        FundPassConfig fundPassConfig = FundPassManager.instance().getNullable(id);
+        if (fundPassConfig == null || (fundPassConfig.ActivityiD > 0 && (fundPassConfig.Price == null || fundPassConfig.Price.length == 0))) {
+            client.sendProtocol(defaultInstance, ErrorMsgEnum.request_parameter_error.getId());
+            return;
+        }
+        ActivityBase rawBeforePay = player.getActivityModule().get(activityId);
+        if (!(rawBeforePay instanceof FundPassSignActivity signBeforePay)) {
+            client.sendProtocol(defaultInstance, ErrorMsgEnum.activity_not_found.getId());
+            return;
+        }
+        if (signBeforePay.isTierUnlocked(id)) {
+            client.sendProtocol(defaultInstance, ErrorMsgEnum.repeat_request.getId());
+            return;
+        }
         PaymentReply reply = new PaymentReply(client);
         Future<Boolean> pay = player.pay(PayType.FundPassSignActivity, id, fundPassConfig.Price, activityId);
         PaymentCompletion.reward(player, pay, () -> {
-            FundPassSignActivity activity = player.getActivityModule().get(activityId);
-            if (activity == null) {
+            ActivityBase rawActivity = player.getActivityModule().get(activityId);
+            if (!(rawActivity instanceof FundPassSignActivity activity)) {
                 player.fail(ErrorMsgEnum.activity_not_found);
+                return defaultInstance;
             }
             return activity.buy(id);
         }).onSuccess(reply::send).onFailure(error -> reply.fail(defaultInstance, error, ErrorMsgEnum.unknown.getId()));
@@ -805,11 +818,10 @@ public class ActivityHandler extends GameBaseHandler {
     private void fundPassSignAll(NetClient client, Object message) {
         FundPassSignAllRequest_11000303 req = (FundPassSignAllRequest_11000303) message;
         FundPassSignAllResponse_11000304 defaultInstance = FundPassSignAllResponse_11000304.getDefaultInstance();
-        FundPassSignAllResponse_11000304.Builder resp = FundPassSignAllResponse_11000304.newBuilder();
         Player player = PlayerManager.getInstance().getPlayer(client.getPlayerId());
         int id = req.getActivityId();
-        FundPassSignActivity activity = player.getActivityModule().get(id);
-        if (activity == null) {
+        ActivityBase rawActivity = player.getActivityModule().get(id);
+        if (!(rawActivity instanceof FundPassSignActivity activity)) {
             client.sendProtocol(defaultInstance, ErrorMsgEnum.activity_not_found.getId());
             return;
         }
@@ -823,12 +835,18 @@ public class ActivityHandler extends GameBaseHandler {
         Player player = PlayerManager.getInstance().getPlayer(client.getPlayerId());
         int activityId = req.getActivityId();
         int id = req.getId();
-        FundPassSignActivity activity = player.getActivityModule().get(activityId);
-        if (activity == null) {
+        ActivityBase rawActivity = player.getActivityModule().get(activityId);
+        if (!(rawActivity instanceof FundPassSignActivity activity)) {
             client.sendProtocol(defaultInstance, ErrorMsgEnum.activity_not_found.getId());
             return;
         }
-        client.sendProtocol(activity.receive(id));
+        List<RewardInfo> rewards = activity.receive(id);
+        if (rewards == null) {
+            client.sendProtocol(defaultInstance, ErrorMsgEnum.player_check_error.getId());
+            return;
+        }
+        resp.addAllRewards(rewards);
+        client.sendProtocol(resp.build());
     }
 
     /**

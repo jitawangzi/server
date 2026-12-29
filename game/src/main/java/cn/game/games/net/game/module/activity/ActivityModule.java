@@ -243,4 +243,19 @@ public class ActivityModule extends BasePlayerModule {
 			initAfter();
 		}
 	}
+
+	@Override
+	public void checkModuleInvariants() {
+		if (playerActivityManager == null) {
+			throw new IllegalStateException("ActivityModule.playerActivityManager 不允许为 null");
+		}
+		for (ActivityBase activityBase : playerActivityManager.list()) {
+			if (activityBase == null) {
+				throw new IllegalStateException("ActivityModule 存在 null 活动实例");
+			}
+			if (activityBase instanceof cn.game.games.net.game.module.activity.impl.player.FundPassSignActivity signActivity) {
+				signActivity.checkActivityInvariants();
+			}
+		}
+	}
 }

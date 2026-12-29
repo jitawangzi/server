@@ -278,17 +278,22 @@ public class ShopHandler extends GameBaseHandler {
             client.sendProtocol(resp.build(), ErrorMsgEnum.func_not_open.getId());
             return;
         }
+        FundPassConfig fundPassConfig = FundPassManager.instance().getNullable(id);
+        if (fundPassConfig == null || fundPassConfig.Price == null || fundPassConfig.Price.length == 0
+                || fundPassConfig.ActivityiD == 6) {
+            client.sendProtocol(resp.build(), ErrorMsgEnum.request_parameter_error.getId());
+            return;
+        }
         ShopModule shopModule = player.getShopModule();
         Map<Integer, List<Integer>> fundPassRewardsMap = shopModule.getFundPassRewardsMap();
         if (fundPassRewardsMap.containsKey(id)) {
             client.sendProtocol(resp, ErrorMsgEnum.repeat_request.getId());
             return;
         }
-        FundPassConfig fundPassConfig = FundPassManager.instance().get(id);
         PaymentReply reply = new PaymentReply(client);
         Future<Boolean> pay = player.pay(PayType.FundPass, id, fundPassConfig.Price);
         PaymentCompletion.reward(player, pay, () -> {
-            fundPassRewardsMap.put(id, new ArrayList<Integer>());
+            fundPassRewardsMap.putIfAbsent(id, new ArrayList<Integer>());
             return resp.build();
         }).onSuccess(reply::send).onFailure(error -> reply.fail(resp.getDefaultInstanceForType(), error, ErrorMsgEnum.unknown.getId()));
     }
@@ -302,31 +307,56 @@ public class ShopHandler extends GameBaseHandler {
             client.sendProtocol(resp.build(), ErrorMsgEnum.func_not_open.getId());
             return;
         }
+        if (idList.isEmpty()) {
+            client.sendProtocol(resp.build(), ErrorMsgEnum.request_parameter_error.getId());
+            return;
+        }
         ShopModule shopModule = player.getShopModule();
         Map<Integer, List<Integer>> fundPassRewardsMap = shopModule.getFundPassRewardsMap();
+
+        // Phase 1：全批只读前置校验（存在性、防重键、防跨表领取30天活动通行证、解锁与等级条件），失败零脏写
+        java.util.Set<Integer> seenIds = java.util.HashSet.newHashSet(idList.size());
+        List<FundPassRewardsConfig> validatedConfigs = new ArrayList<>(idList.size());
         for (int id : idList) {
-            FundPassRewardsConfig fundPassRewardsConfig = FundPassRewardsManager.instance().get(id);
+            if (!seenIds.add(id)) {
+                client.sendProtocol(resp.build(), ErrorMsgEnum.repeat_request.getId());
+                return;
+            }
+            FundPassRewardsConfig fundPassRewardsConfig = FundPassRewardsManager.instance().getNullable(id);
+            if (fundPassRewardsConfig == null) {
+                client.sendProtocol(resp.build(), ErrorMsgEnum.request_parameter_error.getId());
+                return;
+            }
+            FundPassConfig fundPassConfig = FundPassManager.instance().getNullable(fundPassRewardsConfig.Index);
+            if (fundPassConfig == null || fundPassConfig.ActivityiD == 6) {
+                client.sendProtocol(resp.build(), ErrorMsgEnum.request_parameter_error.getId());
+                return;
+            }
             if (!fundPassRewardsMap.containsKey(fundPassRewardsConfig.Index)) {
-                client.sendProtocol(resp, ErrorMsgEnum.fundpass_not_buy.getId());
+                client.sendProtocol(resp.build(), ErrorMsgEnum.fundpass_not_buy.getId());
                 return;
             }
-            List<Integer> list = fundPassRewardsMap.get(fundPassRewardsConfig.Index);
-            if (list.contains(id)) {
-                client.sendProtocol(resp, ErrorMsgEnum.repeat_request.getId());
+            List<Integer> claimedList = fundPassRewardsMap.get(fundPassRewardsConfig.Index);
+            if (claimedList.contains(id)) {
+                client.sendProtocol(resp.build(), ErrorMsgEnum.repeat_request.getId());
                 return;
             }
-            FundPassConfig fundPassConfig = FundPassManager.instance().get(fundPassRewardsConfig.Index);
-            if (fundPassRewardsConfig.LvCondition > 0 && player.getPlayerModule().getExpLevelMap().getValue(fundPassConfig.ExpType) < fundPassRewardsConfig.LvCondition) {
-                client.sendProtocol(resp, ErrorMsgEnum.level_not_enough.getId());
+            if (fundPassRewardsConfig.LvCondition > 0
+                    && player.getPlayerModule().getExpLevelMap().getValue(fundPassConfig.ExpType) < fundPassRewardsConfig.LvCondition) {
+                client.sendProtocol(resp.build(), ErrorMsgEnum.level_not_enough.getId());
                 return;
             }
-            boolean checkCondition = PlayerHelper.checkCondition(player, fundPassRewardsConfig.Condition);
-            if (!checkCondition) {
-                client.sendProtocol(resp, ErrorMsgEnum.condition_check_error.getId());
+            if (!PlayerHelper.checkCondition(player, fundPassRewardsConfig.Condition)) {
+                client.sendProtocol(resp.build(), ErrorMsgEnum.condition_check_error.getId());
                 return;
             }
-            list.add(id);
-            resp.addAllRewards(PlayerHelper.addResources(player, fundPassRewardsConfig.Reward, OpType.FundPass));
+            validatedConfigs.add(fundPassRewardsConfig);
+        }
+
+        // Phase 2：全部校验通过后再原子记账与发放奖励，杜绝部分发奖脏写
+        for (FundPassRewardsConfig cfg : validatedConfigs) {
+            fundPassRewardsMap.get(cfg.Index).add(cfg.ID);
+            resp.addAllRewards(PlayerHelper.addResources(player, cfg.Reward, OpType.FundPass));
         }
         client.sendProtocol(resp.build());
     }

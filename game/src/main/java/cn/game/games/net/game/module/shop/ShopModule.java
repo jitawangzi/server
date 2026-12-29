@@ -21,6 +21,7 @@ import cn.game.games.core.guard.RequestInvariantAuditor;
 import cn.game.games.net.game.helper.PlayerHelper;
 import cn.game.protocol.generated.config.FixItemStoreConfig;
 import cn.game.protocol.generated.config.FundPassConfig;
+import cn.game.protocol.generated.config.FundPassRewardsConfig;
 import cn.game.protocol.generated.config.GlobalConst;
 import cn.game.protocol.generated.config.HeishiConfig;
 import cn.game.protocol.generated.config.HunhuoConfig;
@@ -33,6 +34,7 @@ import cn.game.protocol.generated.enume.InitialUI;
 import cn.game.protocol.generated.manager.DragonStoreManager;
 import cn.game.protocol.generated.manager.FixItemStoreManager;
 import cn.game.protocol.generated.manager.FundPassManager;
+import cn.game.protocol.generated.manager.FundPassRewardsManager;
 import cn.game.protocol.generated.manager.HeishiManager;
 import cn.game.protocol.generated.manager.HunhuoManager;
 import cn.game.protocol.generated.manager.RSGTreeShopManager;
@@ -108,7 +110,8 @@ public class ShopModule extends BasePlayerModule {
 	private void initFundPass() {
 		Collection<FundPassConfig> list = FundPassManager.instance().list();
 		for (FundPassConfig fundPassConfig : list) {
-			if (fundPassConfig.Price.length == 0) {
+			// ActivityiD == 6 为 30 天活动登录通行证专属，由 FundPassSignActivity 独立管控，不混入常驻商店通行证
+			if (fundPassConfig.Price.length == 0 && fundPassConfig.ActivityiD != 6) {
 				if (!this.fundPassRewardsMap.containsKey(fundPassConfig.ID)) {
 					this.fundPassRewardsMap.put(fundPassConfig.ID, new ArrayList<Integer>());
 				}
@@ -574,6 +577,9 @@ public class ShopModule extends BasePlayerModule {
 		// 校验通行证已领奖励表列表引用非空、元素非空且无重复已领 ID（允许合法空列表）
 		if (this.fundPassRewardsMap != null) {
 			for (Map.Entry<Integer, List<Integer>> entry : this.fundPassRewardsMap.entrySet()) {
+				if (entry.getKey() == null || FundPassManager.instance().getNullable(entry.getKey()) == null) {
+					failShopInvariant("通行证记录指向不存在的 FundPass 配置 passId=" + entry.getKey());
+				}
 				List<Integer> rewardIds = entry.getValue();
 				if (rewardIds == null) {
 					failShopInvariant("通行证已领奖励列表为 null passId=" + entry.getKey());
@@ -586,6 +592,13 @@ public class ShopModule extends BasePlayerModule {
 					if (!seenRewardIds.add(rewardId)) {
 						failShopInvariant("通行证已领奖励存在重复 ID passId=" + entry.getKey()
 								+ ", rewardId=" + rewardId);
+					}
+					FundPassRewardsConfig rewardCfg = FundPassRewardsManager.instance().getNullable(rewardId);
+					if (rewardCfg == null) {
+						failShopInvariant("通行证已领奖励指向不存在配置 passId=" + entry.getKey() + ", rewardId=" + rewardId);
+					}
+					if (rewardCfg.Index != entry.getKey().intValue()) {
+						failShopInvariant("通行证已领奖励归属档位错位 passId=" + entry.getKey() + ", rewardId=" + rewardId + ", configIndex=" + rewardCfg.Index);
 					}
 				}
 			}
