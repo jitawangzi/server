@@ -93,6 +93,15 @@ public final class HostPersistenceAndFaultAdapter implements PersistenceAndFault
 			commitAction.run();
 			return;
 		}
+		// 严格校验 Pass k 切点标签与 Pass 0 录制序列一致，阻断非确定性重排导致的切点漂移假绿灯
+		if (session.expectedLabels != null && (index - 1) < session.expectedLabels.size()) {
+			String expectedLabel = session.expectedLabels.get(index - 1);
+			if (!expectedLabel.equals(label)) {
+				throw new IllegalStateException(
+						"CUT_POINT_DRIFT_DETECTED: 第 " + index + " 个切点发生非确定性漂移，expectedLabel="
+								+ expectedLabel + ", actualLabel=" + label);
+			}
+		}
 		if (index != session.targetCutPointIndex) {
 			commitAction.run();
 			return;
@@ -169,6 +178,34 @@ public final class HostPersistenceAndFaultAdapter implements PersistenceAndFault
 		if (decoded == null) {
 			throw new IllegalStateException("SNAPSHOT_DECODED_NULL: 反序列化结果为 null entityId=" + entityId);
 		}
+		// 严格校验 CBOR 解压结果必须为非空 Map<String, BasePlayerModule>，防空 Map/重命名模块/脏键值被 Player 默认 newInstance() 静默掩盖假绿
+		if (!(decoded instanceof java.util.Map<?, ?> rawMap) || rawMap.isEmpty()) {
+			throw new IllegalStateException(
+					"SNAPSHOT_EMPTY_OR_INVALID_ROOT_MAP: 反序列化根对象必须为非空模块 Map，actual="
+							+ decoded.getClass().getName() + ", entityId=" + entityId);
+		}
+		java.util.List<Class<? extends BasePlayerModule>> decodedModuleClasses = new ArrayList<>(rawMap.size());
+		for (java.util.Map.Entry<?, ?> entry : rawMap.entrySet()) {
+			Object key = entry.getKey();
+			Object val = entry.getValue();
+			if (!(key instanceof String keyStr) || keyStr.isBlank()) {
+				throw new IllegalStateException(
+						"SNAPSHOT_INVALID_MODULE_KEY: 快照模块键必须为非空字符串，actual=" + key + ", entityId=" + entityId);
+			}
+			if (!(val instanceof BasePlayerModule mod)) {
+				throw new IllegalStateException(
+						"SNAPSHOT_INVALID_MODULE_VALUE: 模块键 '" + keyStr + "' 的值不是 BasePlayerModule，actual="
+								+ (val != null ? val.getClass().getName() : "null") + ", entityId=" + entityId);
+			}
+			String simpleName = mod.getClass().getSimpleName();
+			String fullName = mod.getClass().getName();
+			if (!keyStr.equals(simpleName) && !keyStr.equals(fullName)) {
+				throw new IllegalStateException(
+						"SNAPSHOT_MODULE_KEY_MISMATCH: 模块键 '" + keyStr + "' 与实际类型 '" + fullName
+								+ "' 不匹配，entityId=" + entityId);
+			}
+			decodedModuleClasses.add(mod.getClass());
+		}
 
 		// 重新装配为独立 Player 实例（Player(PlayerData) 构造器内部完成 initPlayerModule 与 CBOR 反序列化）并执行内生不变量校验
 		try {
@@ -184,6 +221,13 @@ public final class HostPersistenceAndFaultAdapter implements PersistenceAndFault
 				Player rebuilt = MailboxExecutionScope.callWithExemption(
 						ExemptionReason.INIT_AND_LOAD,
 						() -> new Player(probeData));
+				for (Class<? extends BasePlayerModule> modClass : decodedModuleClasses) {
+					if (rebuilt.getModule(modClass) == null) {
+						throw new IllegalStateException(
+								"SNAPSHOT_UNREGISTERED_MODULE_CLASS: 历史快照模块未注册到当前 Player 运行时: "
+										+ modClass.getName() + ", entityId=" + entityId);
+					}
+				}
 				MailboxExecutionScope.runWithExemption(ExemptionReason.INIT_AND_LOAD, () -> {
 					List<BasePlayerModule> modules = rebuilt.getModuleSorted();
 					if (modules != null) {
@@ -218,7 +262,7 @@ public final class HostPersistenceAndFaultAdapter implements PersistenceAndFault
 		if (previous != null) {
 			throw new IllegalStateException("CUT_POINT_SESSION_NESTED: 禁止嵌套开启切点录制会话");
 		}
-		CutPointSession session = new CutPointSession(true, -1, null, null);
+		CutPointSession session = new CutPointSession(true, -1, null, null, null);
 		ACTIVE_SESSION.set(session);
 		try {
 			scenario.run();
@@ -243,7 +287,9 @@ public final class HostPersistenceAndFaultAdapter implements PersistenceAndFault
 		if (previous != null) {
 			throw new IllegalStateException("CUT_POINT_SESSION_NESTED: 禁止嵌套开启切点注入会话");
 		}
-		CutPointSession session = new CutPointSession(false, cutPointIndex, faultKind, powerLossHook);
+		List<String> expectedLabelsSnapshot = this.lastRecordedCutPointLabels;
+		CutPointSession session = new CutPointSession(
+				false, cutPointIndex, faultKind, powerLossHook, expectedLabelsSnapshot);
 		ACTIVE_SESSION.set(session);
 		try {
 			scenario.run();
@@ -257,11 +303,45 @@ public final class HostPersistenceAndFaultAdapter implements PersistenceAndFault
 		}
 	}
 
+	/**
+	 * 沿异常因果链与 suppressed 链检索首个受控切点注入异常（兼容业务层包装成 RuntimeException/CompletionException 后重抛）。
+	 *
+	 * @param root 异常根节点
+	 * @return 命中的 {@link InjectedCutPointFaultException}，未命中返回 null
+	 */
+	public static InjectedCutPointFaultException findInjectedFaultInChain(Throwable root) {
+		if (root == null) {
+			return null;
+		}
+		java.util.Set<Throwable> visited = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+		java.util.ArrayDeque<Throwable> stack = new java.util.ArrayDeque<>();
+		stack.push(root);
+		while (!stack.isEmpty()) {
+			Throwable cur = stack.pop();
+			if (cur == null || !visited.add(cur)) {
+				continue;
+			}
+			if (cur instanceof InjectedCutPointFaultException injected) {
+				return injected;
+			}
+			if (cur.getCause() != null) {
+				stack.push(cur.getCause());
+			}
+			for (Throwable sup : cur.getSuppressed()) {
+				if (sup != null) {
+					stack.push(sup);
+				}
+			}
+		}
+		return null;
+	}
+
 	private static final class CutPointSession {
 		private final boolean recordingMode;
 		private final int targetCutPointIndex;
 		private final String faultKind;
 		private final Runnable powerLossHook;
+		private final List<String> expectedLabels;
 		private final List<String> recordedLabels = new ArrayList<>();
 		private int currentIndex;
 		private boolean faultTriggered;
@@ -270,11 +350,13 @@ public final class HostPersistenceAndFaultAdapter implements PersistenceAndFault
 				boolean recordingMode,
 				int targetCutPointIndex,
 				String faultKind,
-				Runnable powerLossHook) {
+				Runnable powerLossHook,
+				List<String> expectedLabels) {
 			this.recordingMode = recordingMode;
 			this.targetCutPointIndex = targetCutPointIndex;
 			this.faultKind = faultKind;
 			this.powerLossHook = powerLossHook;
+			this.expectedLabels = expectedLabels;
 		}
 	}
 

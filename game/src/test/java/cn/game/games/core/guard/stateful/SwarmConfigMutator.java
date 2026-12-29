@@ -103,6 +103,12 @@ public final class SwarmConfigMutator {
 				if (primaryFailure != null) {
 					primaryFailure.addSuppressed(closeErr);
 				} else {
+					if (closeErr instanceof Error err) {
+						throw err;
+					}
+					if (closeErr instanceof RuntimeException re) {
+						throw re;
+					}
 					throw new IllegalStateException("关闭 Swarm 配置还原句柄失败 seed=" + seed, closeErr);
 				}
 			}

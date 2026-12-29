@@ -107,22 +107,39 @@ public final class ExhaustiveFaultCampaign {
 			boolean caughtExpectedFault = false;
 			try {
 				faultSpi.runWithFaultAt(k, faultKind, targetScenario);
-			} catch (HostPersistenceAndFaultAdapter.InjectedCutPointFaultException expectedFault) {
-				// 预期命中第 k 个切点故障，记录调试日志后进入恢复与重试阶段
-				log.debug("穷举循环命中第 {}/{} 切点故障 label={} kind={}",
-						k, totalCutPoints, cutLabel, faultKind, expectedFault);
-				caughtExpectedFault = true;
-			} catch (Throwable unexpected) {
-				log.error("穷举循环在第 {}/{} 切点执行阶段抛出非预期异常 label={} kind={}",
-						k, totalCutPoints, cutLabel, faultKind, unexpected);
-				throw new ArchitectureInvariantError(
-						CODE_EXHAUSTIVE_FAULT_RECONCILIATION_FAILED,
-						entityId,
-						"seed=" + seed + ", faultKind=" + faultKind
-								+ ", cutPoint=" + k + "/" + totalCutPoints
-								+ ", label=" + cutLabel
-								+ ", phase=FAULT_INJECTION, detail=" + unexpected.getMessage(),
-						unexpected);
+			} catch (Throwable caught) {
+				HostPersistenceAndFaultAdapter.InjectedCutPointFaultException expectedFault = HostPersistenceAndFaultAdapter
+						.findInjectedFaultInChain(caught);
+				if (expectedFault != null) {
+					if (expectedFault.cutPointIndex() != k
+							|| (k - 1 < labels.size() && !cutLabel.equals(expectedFault.cutPointLabel()))) {
+						throw new ArchitectureInvariantError(
+								CODE_EXHAUSTIVE_FAULT_RECONCILIATION_FAILED,
+								entityId,
+								"seed=" + seed + ", faultKind=" + faultKind
+										+ ", cutPoint=" + k + "/" + totalCutPoints
+										+ ", expectedLabel=" + cutLabel
+										+ ", actualIndex=" + expectedFault.cutPointIndex()
+										+ ", actualLabel=" + expectedFault.cutPointLabel()
+										+ ", phase=FAULT_INJECTION, detail=切点注入漂移",
+								expectedFault);
+					}
+					// 预期命中第 k 个切点故障（兼容业务层包装后重抛），进入恢复与重试阶段
+					log.debug("穷举循环命中第 {}/{} 切点故障 label={} kind={}",
+							k, totalCutPoints, cutLabel, faultKind, expectedFault);
+					caughtExpectedFault = true;
+				} else {
+					log.error("穷举循环在第 {}/{} 切点执行阶段抛出非预期异常 label={} kind={}",
+							k, totalCutPoints, cutLabel, faultKind, caught);
+					throw new ArchitectureInvariantError(
+							CODE_EXHAUSTIVE_FAULT_RECONCILIATION_FAILED,
+							entityId,
+							"seed=" + seed + ", faultKind=" + faultKind
+									+ ", cutPoint=" + k + "/" + totalCutPoints
+									+ ", label=" + cutLabel
+									+ ", phase=FAULT_INJECTION, detail=" + caught.getMessage(),
+							caught);
+				}
 			}
 			if (!caughtExpectedFault) {
 				throw new ArchitectureInvariantError(

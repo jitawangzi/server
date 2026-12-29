@@ -523,6 +523,10 @@ public final class RequestInvariantAuditor {
 										+ ", creditedLedger=" + session.totalCreditedLedger);
 					}
 					verifyOutboundNotExceedCredited(session);
+					// 失败/抛异常分支同样校验模块内生不变量，拦截报错前已改坏内存态但未发奖的半截事务（已有架构错误时不覆盖原根因）
+					if (thrown == null || ArchitectureInvariantError.findInChain(thrown) == null) {
+						verifyModuleInvariants(session.player, session.enforcementMode, "REQUEST_END_FAILED", session.msgId);
+					}
 					return;
 				}
 				verifyRewardConservation(session);

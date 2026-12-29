@@ -199,6 +199,69 @@ public class SwarmAndExhaustiveFaultTest {
 				}));
 		Assertions.assertEquals("INJECTED_SWARM_BODY_FAILURE", boom.getMessage());
 		assertConfigRestored(originalQuotas, originalBoxAdvertNum, originalHeishiFreeRefresh);
+
+		// 3. 未知覆写键必须 Fail-Closed 拒绝（NA-07），避免拼写错误造成静默假绿
+		IllegalArgumentException unknownKeyErr = Assertions.assertThrows(
+				IllegalArgumentException.class,
+				() -> adapter.applyMinimalLimits(seed, Map.of("shop.unknownLimitKey", 1)),
+				"未知 Swarm 覆写键必须立即抛出 IllegalArgumentException");
+		Assertions.assertTrue(unknownKeyErr.getMessage().contains("SWARM_UNKNOWN_OVERRIDE_KEY"));
+
+		// 4. 同线程嵌套（含子层放大 quota 且非 LIFO 关闭）及跨线程并发作用域拒绝（NA-02）
+		try {
+			AutoCloseable outer = adapter.applyMinimalLimits(seed, Map.of(
+					HostSwarmConfigAdapter.KEY_BOX_ADVERT_NUM, 1,
+					HostSwarmConfigAdapter.KEY_SHOP_QUOTA, 1));
+			Assertions.assertEquals(1, GlobalConst.BoxAdvertNum);
+			// 跨线程并发调用必须被进程级 SWARM_LOCK 拒绝
+			AtomicReference<Throwable> crossThreadErr = new AtomicReference<>();
+			Thread concurrentThread = Thread.startVirtualThread(() -> {
+				try (AutoCloseable ignored = adapter.applyMinimalLimits(seed, Map.of(HostSwarmConfigAdapter.KEY_BOX_ADVERT_NUM, 2))) {
+					// 不应进入
+				} catch (Throwable t) {
+					crossThreadErr.set(t);
+				}
+			});
+			concurrentThread.join(5_000L);
+			Assertions.assertInstanceOf(IllegalStateException.class, crossThreadErr.get(),
+					"其他线程并发申请 Swarm 作用域必须抛 IllegalStateException");
+			Assertions.assertTrue(crossThreadErr.get().getMessage().contains("SWARM_CONCURRENT_SCOPE_FORBIDDEN"));
+
+			AutoCloseable inner = adapter.applyMinimalLimits(seed, Map.of(
+					HostSwarmConfigAdapter.KEY_BOX_ADVERT_NUM, 2,
+					HostSwarmConfigAdapter.KEY_SHOP_QUOTA, 3));
+			Assertions.assertEquals(2, GlobalConst.BoxAdvertNum);
+			// 校验内层 quota=3 是基于原始正式配表（而非外层已压缩的 1）计算，且非 LIFO 先关 outer 仍保持内层生效
+			boolean foundQuotaGt1 = false;
+			for (ShopItemConfig cfg : ShopItemManager.instance().list()) {
+				if (cfg != null && originalQuotas.getOrDefault(cfg.ID, 0) >= 3 && cfg.ShopItemQuota == 3) {
+					foundQuotaGt1 = true;
+					break;
+				}
+			}
+			Assertions.assertTrue(foundQuotaGt1, "嵌套内层覆写 KEY_SHOP_QUOTA=3 必须基于原始基线而非外层已压缩值计算");
+			outer.close();
+			Assertions.assertEquals(2, GlobalConst.BoxAdvertNum, "非 LIFO 先关闭外层句柄时内层配置必须继续生效");
+			inner.close();
+		} catch (Exception e) {
+			Assertions.fail("嵌套/非 LIFO 关闭不应抛出异常: " + e.getMessage(), e);
+		}
+		assertConfigRestored(originalQuotas, originalBoxAdvertNum, originalHeishiFreeRefresh);
+		Assertions.assertTrue(adapter.lastAppliedLimits().isEmpty(), "全部 Swarm 作用域退出后 lastAppliedLimits 必须归位为空");
+
+		// 5. restoreHandle.close() 抛出 ArchitectureInvariantError 时必须原错穿透而非二次包装（NA-09）
+		ArchitectureInvariantError closeInvariantErr = new ArchitectureInvariantError(
+				"SWARM_CLOSE_INVARIANT_PROBE", 0L, "injected close invariant error");
+		SwarmConfigMutator throwingCloseMutator = new SwarmConfigMutator(
+				(ignoredSeed, ignoredOverrides) -> () -> {
+					throw closeInvariantErr;
+				});
+		ArchitectureInvariantError propagated = Assertions.assertThrows(
+				ArchitectureInvariantError.class,
+				() -> throwingCloseMutator.runWithMinimalLimits(seed, Map.of(), () -> {
+				}),
+				"restoreHandle.close() 抛出的 ArchitectureInvariantError 必须原错穿透");
+		Assertions.assertSame(closeInvariantErr, propagated);
 	}
 
 	/**
@@ -428,6 +491,52 @@ public class SwarmAndExhaustiveFaultTest {
 						}));
 		Assertions.assertTrue(ex.getMessage().contains("NO_FAULT_CUT_POINTS_RECORDED"),
 				"零切点场景必须 Fail-Closed 报错: " + ex.getMessage());
+
+		// AVS-02：Pass k 切点标签相对 Pass 0 发生漂移时必须 Fail-Closed 抛出 EXHAUSTIVE_FAULT_RECONCILIATION_FAILED（根因为 CUT_POINT_DRIFT_DETECTED）
+		java.util.concurrent.atomic.AtomicInteger driftPassCounter = new java.util.concurrent.atomic.AtomicInteger();
+		ArchitectureInvariantError driftErr = Assertions.assertThrows(
+				ArchitectureInvariantError.class,
+				() -> campaign.runExhaustive(
+						DEFAULT_SEED + 10L,
+						200_100L,
+						HostPersistenceAndFaultAdapter.FAULT_TIMEOUT,
+						pass -> driftPassCounter.set(pass),
+						() -> {
+							String label = driftPassCounter.get() == 0 ? "CUT_A" : "CUT_DRIFTED";
+							HostPersistenceAndFaultAdapter.executeAtCutPoint(label, () -> {
+							});
+						},
+						() -> {
+						},
+						() -> {
+						}),
+				"Pass k 切点标签相对 Pass 0 漂移必须 Fail-Closed 拒绝");
+		Assertions.assertEquals(ExhaustiveFaultCampaign.CODE_EXHAUSTIVE_FAULT_RECONCILIATION_FAILED,
+				driftErr.getInvariantCode());
+		Assertions.assertTrue(driftErr.getContextSummary().contains("CUT_POINT_DRIFT_DETECTED"),
+				"漂移异常诊断摘要必须包含 CUT_POINT_DRIFT_DETECTED: " + driftErr.getContextSummary());
+
+		// AVS-04：业务链路将 InjectedCutPointFaultException 包装进 RuntimeException 时仍能沿异常链解包识别为预期注入故障
+		ExhaustiveFaultCampaign.CampaignSummary wrappedSummary = campaign.runExhaustive(
+				DEFAULT_SEED + 11L,
+				200_101L,
+				HostPersistenceAndFaultAdapter.FAULT_TIMEOUT,
+				pass -> {
+				},
+				() -> {
+					try {
+						HostPersistenceAndFaultAdapter.executeAtCutPoint("WRAPPED_CUT_POINT", () -> {
+						});
+					} catch (RuntimeException inner) {
+						throw new RuntimeException("simulated DAO/Future wrapper", inner);
+					}
+				},
+				() -> {
+				},
+				() -> {
+				});
+		Assertions.assertEquals(1, wrappedSummary.totalCutPoints());
+		Assertions.assertEquals(1, wrappedSummary.executedPasses());
 	}
 
 	// ==================== 内部跨服转账 4 切点仿真模型 ====================

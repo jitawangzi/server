@@ -609,18 +609,28 @@ public class ClientViewOraclePlatformTest {
 					shop -> shop.getFundPassRewardsMap().put(syntheticPassId, new ArrayList<>(Arrays.asList(101, 101))),
 					shop -> shop.getFundPassRewardsMap().remove(syntheticPassId));
 
-			// 验证失败请求（抛出 LogicException 或记录非零错误码）跳过无关模块自检
+			// 验证失败请求（抛出 LogicException 或回包非零错误码）若留下模块非法态仍被拦截（F-CTL-10），
+			// 而干净失败请求不误报、且已有 ArchitectureInvariantError 异常不被二次覆盖
 			ctx.runInMailbox(player -> {
+				IProtocol<?> proto = new ProtobufProtocol(
+						PbProtocol.ShopItemListRequest_15000001,
+						ShopItemListRequest_15000001.newBuilder().setShopId(1).build(), 1);
+				// 健康状态下的失败请求不得误报
+				RequestInvariantAuditor.RequestAuditSession cleanFail = RequestInvariantAuditor.beginRequest(shopHandler, player, proto);
+				RequestInvariantAuditor.markInvokerEntered(true);
+				Assertions.assertDoesNotThrow(
+						() -> RequestInvariantAuditor.endRequestAndVerify(cleanFail, new LogicException(ErrorMsgEnum.unknown.getId())),
+						"健康玩家抛出业务异常的失败请求不得误报");
+
 				player.getShopModule().setFreeOpenBoxCount(-1);
 				try {
-					IProtocol<?> proto = new ProtobufProtocol(
-							PbProtocol.ShopItemListRequest_15000001,
-							ShopItemListRequest_15000001.newBuilder().setShopId(1).build(), 1);
 					RequestInvariantAuditor.RequestAuditSession s1 = RequestInvariantAuditor.beginRequest(shopHandler, player, proto);
 					RequestInvariantAuditor.markInvokerEntered(true);
-					Assertions.assertDoesNotThrow(
+					ArchitectureInvariantError logicFailErr = Assertions.assertThrows(
+							ArchitectureInvariantError.class,
 							() -> RequestInvariantAuditor.endRequestAndVerify(s1, new LogicException(ErrorMsgEnum.unknown.getId())),
-							"抛出业务异常的失败请求应跳过模块不变量自检");
+							"抛出业务异常却遗留模块非法态的半截事务必须触发 MODULE_INVARIANT_VIOLATION");
+					Assertions.assertEquals(RequestInvariantAuditor.CODE_MODULE_INVARIANT_VIOLATION, logicFailErr.getInvariantCode());
 
 					RequestInvariantAuditor.RequestAuditSession s2 = RequestInvariantAuditor.beginRequest(shopHandler, player, proto);
 					RequestInvariantAuditor.markInvokerEntered(true);
@@ -628,9 +638,20 @@ public class ClientViewOraclePlatformTest {
 							playerId, PbProtocol.ShopItemListResponse_15000002, 1,
 							ShopItemListResponse_15000002.getDefaultInstance().toByteArray(),
 							ErrorMsgEnum.request_parameter_error.getId());
-					Assertions.assertDoesNotThrow(
+					ArchitectureInvariantError errCodeFailErr = Assertions.assertThrows(
+							ArchitectureInvariantError.class,
 							() -> RequestInvariantAuditor.endRequestAndVerify(s2, null),
-							"回包非零错误码的失败请求应跳过模块不变量自检");
+							"回包非零错误码却遗留模块非法态的半截事务必须触发 MODULE_INVARIANT_VIOLATION");
+					Assertions.assertEquals(RequestInvariantAuditor.CODE_MODULE_INVARIANT_VIOLATION, errCodeFailErr.getInvariantCode());
+
+					// 请求已抛出 ArchitectureInvariantError 时不得触发二次模块检查覆盖原根因
+					RequestInvariantAuditor.RequestAuditSession s3 = RequestInvariantAuditor.beginRequest(shopHandler, player, proto);
+					RequestInvariantAuditor.markInvokerEntered(true);
+					ArchitectureInvariantError primaryArchErr = new ArchitectureInvariantError(
+							"PRIMARY_ROOT_CAUSE", playerId, "original failure");
+					Assertions.assertDoesNotThrow(
+							() -> RequestInvariantAuditor.endRequestAndVerify(s3, primaryArchErr),
+							"已存在 ArchitectureInvariantError 根因时失败收尾不得再抛二次 MODULE_INVARIANT_VIOLATION 覆盖原错");
 				} finally {
 					player.getShopModule().setFreeOpenBoxCount(0);
 				}
@@ -908,6 +929,18 @@ public class ClientViewOraclePlatformTest {
 		List<String> deepDiffs = differ.diff(deepLeft, deepRight);
 		Assertions.assertTrue(deepDiffs.stream().anyMatch(d -> d.contains("<maxDepth>")),
 				"超过 MAX_DIFF_DEPTH=32 应产出 <maxDepth> 截断条目: " + deepDiffs);
+
+		// AVS-06：基本类型数组与装箱数组不可误判全等；第 32 层嵌套空 Protobuf 消息不应误报 <maxDepth>
+		List<String> arrayTypeDiffs = differ.diff(new int[] { 1, 2 }, new Integer[] { 1, 2 });
+		Assertions.assertFalse(arrayTypeDiffs.isEmpty(),
+				"基本类型数组 int[] 与装箱数组 Integer[] 必须检出组件类型差异");
+		Map<String, Object> exactDepthLeft = buildNestedMapWithLeaf(
+				ClientViewDiffer.DefaultStructuralViewDiffer.MAX_DIFF_DEPTH, PlayerAllInfo.getDefaultInstance());
+		Map<String, Object> exactDepthRight = buildNestedMapWithLeaf(
+				ClientViewDiffer.DefaultStructuralViewDiffer.MAX_DIFF_DEPTH, PlayerAllInfo.getDefaultInstance());
+		List<String> emptyProtoAtDepthDiffs = differ.diff(exactDepthLeft, exactDepthRight);
+		Assertions.assertTrue(emptyProtoAtDepthDiffs.isEmpty(),
+				"恰好位于 MAX_DIFF_DEPTH 的全空 Protobuf 消息等价比对不应误报 <maxDepth>: " + emptyProtoAtDepthDiffs);
 
 		// 校验 TreeMap / TreeSet 与含异构键/null 键的 HashMap / HashSet 比较不抛 CCE/NPE 并产出可读差异
 		TreeMap<Integer, String> orderedMap = new TreeMap<>();
@@ -1697,6 +1730,10 @@ public class ClientViewOraclePlatformTest {
 	}
 
 	private static Map<String, Object> buildNestedMap(int depth, String leafValue) {
+		return buildNestedMapWithLeaf(depth, leafValue);
+	}
+
+	private static Map<String, Object> buildNestedMapWithLeaf(int depth, Object leafValue) {
 		Map<String, Object> root = new LinkedHashMap<>();
 		Map<String, Object> current = root;
 		for (int i = 0; i < depth; i++) {
@@ -1734,6 +1771,53 @@ public class ClientViewOraclePlatformTest {
 				ArchitectureInvariantError.class, fallbackOracle::verifyTriStateEquivalence);
 		Assertions.assertTrue(fallbackErr.getContextSummary().contains(ClientViewEquivalenceOracle.MISMATCH_A_VS_C),
 				"非传递差分器兜底分支必须标记 VIEW_A_VS_C_MISMATCH: " + fallbackErr.getContextSummary());
+
+		// AVS-05：即使 View A == View B == View C，冷重载重建实例后必须复核 assertEntityInvariants 以检出非视图内生状态腐化
+		AtomicInteger invariantChecks = new AtomicInteger();
+		boolean[] coldReloaded = new boolean[] { false };
+		ProtocolAndViewSpi<String> postReloadCorruptSpi = new ProtocolAndViewSpi<>() {
+			@Override
+			public ProtocolDispatchResult sendProtocol(long entityId, int msgId, Message request) {
+				return new ProtocolDispatchResult(msgId, 0, null, List.of());
+			}
+
+			@Override
+			public List<ProtocolDispatchResult> sendProtocolConcurrent(long entityId, int msgId, Message request, int concurrency) {
+				return List.of();
+			}
+
+			@Override
+			public String captureReloginFullView(long entityId) {
+				return "SAME_VIEW";
+			}
+
+			@Override
+			public String coldReloadAndCaptureFullView(long entityId) {
+				coldReloaded[0] = true;
+				return "SAME_VIEW";
+			}
+
+			@Override
+			public void assertEntityInvariants(long entityId) {
+				invariantChecks.incrementAndGet();
+				if (coldReloaded[0]) {
+					throw new ArchitectureInvariantError(
+							RequestInvariantAuditor.CODE_MODULE_INVARIANT_VIOLATION,
+							entityId,
+							"post-cold-reload non-view state corrupted");
+				}
+			}
+		};
+		ClientViewEquivalenceOracle<String> postReloadOracle = new ClientViewEquivalenceOracle<>(
+				postReloadCorruptSpi, (cur, msgId, req, res) -> cur);
+		postReloadOracle.initialize(1004L, "SAME_VIEW");
+		Assertions.assertEquals(1004L, postReloadOracle.getEntityId());
+		ArchitectureInvariantError postReloadErr = Assertions.assertThrows(
+				ArchitectureInvariantError.class,
+				postReloadOracle::verifyTriStateEquivalence,
+				"冷重载后非视图持久化态违背内生不变量必须在 verifyTriStateEquivalence 中被检出");
+		Assertions.assertEquals(RequestInvariantAuditor.CODE_MODULE_INVARIANT_VIOLATION, postReloadErr.getInvariantCode());
+		Assertions.assertEquals(2, invariantChecks.get(), "三态校验必须分别在冷重载前后各执行一次 assertEntityInvariants");
 	}
 
 	// ==================== 运行模式切换与还原辅助 ====================

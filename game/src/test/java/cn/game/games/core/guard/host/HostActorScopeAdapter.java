@@ -36,6 +36,13 @@ public final class HostActorScopeAdapter implements ActorScopeSpi {
 		if (player == null) {
 			return;
 		}
+		// 驱逐前在合法生命周期豁免下标记离线与登出态，防止持有旧引用的在途回调按在线态判活继续脏写
+		player.setOnline(false);
+		player.setIslogouting(true);
 		SandboxExecutionGuard.releaseSandboxPlayer(player);
+		if (PlayerManager.getInstance().getPlayer(entityId) == player) {
+			throw new IllegalStateException(
+					"EVICT_FAILED_STILL_RESIDENT: 驱逐后旧 Player 仍驻留 PlayerManager，entityId=" + entityId);
+		}
 	}
 }

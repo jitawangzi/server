@@ -197,25 +197,65 @@ public final class SnapshotCompatCorpusVerifier {
 					CODE_SNAPSHOT_BACKWARD_COMPAT_BROKEN, probeId, "CORPUS_READ_FAILED: " + fileName, t);
 		}
 		String actualSha256 = sha256Hex(rawBytes);
-		if (expectedSha256 != null && !expectedSha256.isBlank() && !expectedSha256.equalsIgnoreCase(actualSha256)) {
+		if (expectedSha256 == null || expectedSha256.isBlank()) {
+			throw new ArchitectureInvariantError(
+					CODE_SNAPSHOT_BACKWARD_COMPAT_BROKEN,
+					probeId,
+					"CORPUS_SHA256_MISSING: file=" + fileName + " 缺少必填 sha256 完整性摘要");
+		}
+		if (!expectedSha256.equalsIgnoreCase(actualSha256)) {
 			throw new ArchitectureInvariantError(
 					CODE_SNAPSHOT_BACKWARD_COMPAT_BROKEN,
 					probeId,
 					"CORPUS_SHA256_MISMATCH: file=" + fileName + ", expected=" + expectedSha256 + ", actual=" + actualSha256);
 		}
 
+		int rawDecodedModuleCount = countRawDecodedModules(fileName, probeId, rawBytes);
 		Player rebuilt = verifyRawSnapshotBytes(fileName, probeId, rawBytes);
-		verifySemanticExpectations(fileName, probeId, rebuilt, spec.getJSONObject("expectedSemantics"));
+		verifySemanticExpectations(fileName, probeId, rebuilt, rawDecodedModuleCount, spec.getJSONObject("expectedSemantics"));
 		return new VerifiedSnapshotEntry(fileName, schemaVersion != null ? schemaVersion : "unknown", rawBytes.length, actualSha256);
 	}
+
+	private static int countRawDecodedModules(String fileName, long probeId, byte[] rawBytes) {
+		try {
+			Object rawObj = CborSnappyUtil.decompress(rawBytes, Object.class);
+			if (rawObj instanceof java.util.Map<?, ?> rawMap) {
+				return rawMap.size();
+			}
+			throw new IllegalStateException("快照根对象不是模块 Map: " + (rawObj != null ? rawObj.getClass().getName() : "null"));
+		} catch (Throwable t) {
+			throw new ArchitectureInvariantError(
+					CODE_SNAPSHOT_BACKWARD_COMPAT_BROKEN,
+					probeId,
+					"RAW_DECODE_COUNT_FAILED: file=" + fileName + ", detail=" + t.getMessage(),
+					t);
+		}
+	}
+
+	private static final java.util.Set<String> SUPPORTED_SEMANTIC_KEYS = java.util.Set.of(
+			"expectedFreeOpenBoxCount",
+			"expectedHeishiShopId",
+			"expectedHeishiRefreshTimes",
+			"expectedMinGold",
+			"expectedMinModuleCount");
 
 	private static void verifySemanticExpectations(
 			String fileName,
 			long probeId,
 			Player rebuilt,
+			int rawDecodedModuleCount,
 			JSONObject expected) {
 		if (expected == null || expected.isEmpty()) {
 			return;
+		}
+		for (String key : expected.keySet()) {
+			if (!SUPPORTED_SEMANTIC_KEYS.contains(key)) {
+				throw new ArchitectureInvariantError(
+						CODE_SNAPSHOT_BACKWARD_COMPAT_BROKEN,
+						probeId,
+						"UNSUPPORTED_SEMANTIC_KEY: file=" + fileName + ", unknownKey=" + key
+								+ ", supported=" + SUPPORTED_SEMANTIC_KEYS);
+			}
 		}
 		try {
 			MailboxExecutionScope.callWithEntity(probeId, () -> {
@@ -249,10 +289,10 @@ public final class SnapshotCompatCorpusVerifier {
 				}
 				if (expected.containsKey("expectedMinModuleCount")) {
 					int minModules = expected.getIntValue("expectedMinModuleCount");
-					int actualModules = rebuilt.getModuleSorted() != null ? rebuilt.getModuleSorted().size() : 0;
-					if (actualModules < minModules) {
-						throw new IllegalStateException("已装配模块总数不足: expectedMin="
-								+ minModules + ", actual=" + actualModules);
+					// 统计原始 CBOR 快照中真实反序列化出的模块数（而非 Player 构造器默认 newInstance() 补齐后的总数）
+					if (rawDecodedModuleCount < minModules) {
+						throw new IllegalStateException("原始快照反序列化模块数不足: expectedMin="
+								+ minModules + ", actualRawDecoded=" + rawDecodedModuleCount);
 					}
 				}
 				return null;

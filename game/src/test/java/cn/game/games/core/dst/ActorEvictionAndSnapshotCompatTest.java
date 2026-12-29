@@ -169,6 +169,15 @@ public class ActorEvictionAndSnapshotCompatTest {
 					"诊断摘要必须记录幽灵写入事实: " + err.getContextSummary());
 			Assertions.assertTrue(err.getContextSummary().contains("expectedNodeBGold=1500"),
 					"诊断摘要必须记录目标节点预期余额: " + err.getContextSummary());
+
+			// AVS-03：纯离线驱逐（不重登新节点）窗口下无围栏滞后回调同样必须被检出为幽灵写入
+			ArchitectureInvariantError pureOfflineErr = Assertions.assertThrows(
+					ArchitectureInvariantError.class,
+					() -> harness.runPureOfflineEvictionInFlightCollision(cluster, playerId + 10L, 1_000L, -200L, false),
+					"纯离线驱逐窗口下无围栏滞后回调必须抛出 ACTOR_EVICTION_INFLIGHT_CORRUPTION");
+			Assertions.assertEquals(
+					ActorEvictionCollisionHarness.CODE_ACTOR_EVICTION_INFLIGHT_CORRUPTION,
+					pureOfflineErr.getInvariantCode());
 		}
 	}
 
@@ -188,6 +197,12 @@ public class ActorEvictionAndSnapshotCompatTest {
 			Assertions.assertFalse(result.staleCallbackApplied(), "滞后旧回调必须被代次围栏安全拦截");
 			Assertions.assertEquals(1_500L, result.expectedNodeBGold());
 			Assertions.assertEquals(1_500L, result.actualPersistedGold(), "新节点持久化余额必须完整保留");
+
+			// AVS-03：纯离线驱逐开启围栏后滞后回调被丢弃，离线持久化余额完整保留
+			ActorEvictionCollisionHarness.EvictionCollisionResult offlineFenced = harness.runPureOfflineEvictionInFlightCollision(
+					cluster, playerId + 10L, 1_000L, -200L, true);
+			Assertions.assertFalse(offlineFenced.staleCallbackApplied(), "纯离线驱逐围栏必须丢弃滞后回调");
+			Assertions.assertEquals(1_000L, offlineFenced.actualPersistedGold(), "纯离线驱逐围栏下持久化余额必须保持 1000");
 		}
 	}
 
@@ -212,6 +227,10 @@ public class ActorEvictionAndSnapshotCompatTest {
 			scopeAdapter.evictEntity(playerId);
 			Assertions.assertNull(PlayerManager.getInstance().getPlayer(playerId),
 					"HostActorScopeAdapter#evictEntity 必须将旧玩家从 PlayerManager 卸载");
+			Assertions.assertFalse(evictedRef.isOnline(),
+					"HostActorScopeAdapter#evictEntity 必须先将旧 Player 标记为离线状态（AVS-03）");
+			Assertions.assertTrue(evictedRef.isIslogouting(),
+					"HostActorScopeAdapter#evictEntity 必须先将旧 Player 标记为登出态以阻断遗留在线态判断（AVS-03）");
 			// 重复驱逐保持幂等不抛错
 			Assertions.assertDoesNotThrow(() -> scopeAdapter.evictEntity(playerId));
 		}
@@ -315,6 +334,64 @@ public class ActorEvictionAndSnapshotCompatTest {
 				SnapshotCompatCorpusVerifier.CODE_SNAPSHOT_BACKWARD_COMPAT_BROKEN,
 				shaErr.getInvariantCode());
 		Assertions.assertTrue(shaErr.getContextSummary().contains("CORPUS_SHA256_MISMATCH"));
+
+		// 5. AVS-01：空模块 Map 与重命名模块键 Map 快照不得静默通过冷反序列化校验
+		byte[] emptyMapSnapshot = CborSnappyUtil.compress(Map.of());
+		ArchitectureInvariantError emptyMapErr = Assertions.assertThrows(
+				ArchitectureInvariantError.class,
+				() -> verifier.verifyRawSnapshotBytes("empty_map.cbor.snappy", S7_SANDBOX_BASE_ID + 205L, emptyMapSnapshot));
+		Assertions.assertEquals(SnapshotCompatCorpusVerifier.CODE_SNAPSHOT_BACKWARD_COMPAT_BROKEN, emptyMapErr.getInvariantCode());
+
+		byte[] renamedKeySnapshot = CborSnappyUtil.compress(
+				Map.of("RenamedShopModuleKey", new cn.game.games.net.game.module.shop.ShopModule()));
+		ArchitectureInvariantError renamedKeyErr = Assertions.assertThrows(
+				ArchitectureInvariantError.class,
+				() -> verifier.verifyRawSnapshotBytes("renamed_key.cbor.snappy", S7_SANDBOX_BASE_ID + 206L, renamedKeySnapshot));
+		Assertions.assertEquals(SnapshotCompatCorpusVerifier.CODE_SNAPSHOT_BACKWARD_COMPAT_BROKEN, renamedKeyErr.getInvariantCode());
+
+		// 6. AVS-01：清单缺失 sha256 或声明未支持 semantic key 时必须 Fail-Closed 拒绝
+		Files.writeString(
+				tempDir.resolve(SnapshotCompatCorpusVerifier.MANIFEST_FILE_NAME),
+				"{\"schemaVersion\":\"1.0\",\"snapshots\":[{\"file\":\"tampered.cbor.snappy\",\"schemaVersion\":\"v1\"}]}",
+				StandardCharsets.UTF_8);
+		ArchitectureInvariantError missingShaErr = Assertions.assertThrows(
+				ArchitectureInvariantError.class,
+				() -> verifier.verifyCorpus(tempDir, S7_SANDBOX_BASE_ID + 207L));
+		Assertions.assertEquals(SnapshotCompatCorpusVerifier.CODE_SNAPSHOT_BACKWARD_COMPAT_BROKEN, missingShaErr.getInvariantCode());
+		Assertions.assertTrue(missingShaErr.getContextSummary().contains("CORPUS_SHA256_MISSING"));
+
+		Path realCorpusDir = SnapshotCompatCorpusVerifier.resolveDefaultCorpusDir();
+		Path realSample = Files.list(realCorpusDir)
+				.filter(p -> p.getFileName().toString().endsWith(".cbor.snappy"))
+				.sorted()
+				.findFirst()
+				.orElseThrow();
+		byte[] realBytes = Files.readAllBytes(realSample);
+		String realSha = SnapshotCompatCorpusVerifier.sha256Hex(realBytes);
+		Path copiedSample = tempDir.resolve("valid_copy.cbor.snappy");
+		Files.write(copiedSample, realBytes);
+
+		Files.writeString(
+				tempDir.resolve(SnapshotCompatCorpusVerifier.MANIFEST_FILE_NAME),
+				"{\"schemaVersion\":\"1.0\",\"snapshots\":[{\"file\":\"valid_copy.cbor.snappy\",\"schemaVersion\":\"v1\",\"sha256\":\""
+						+ realSha + "\",\"expectedSemantics\":{\"unknownSemanticKey\":1}}]}",
+				StandardCharsets.UTF_8);
+		ArchitectureInvariantError unknownSemanticErr = Assertions.assertThrows(
+				ArchitectureInvariantError.class,
+				() -> verifier.verifyCorpus(tempDir, S7_SANDBOX_BASE_ID + 208L));
+		Assertions.assertEquals(SnapshotCompatCorpusVerifier.CODE_SNAPSHOT_BACKWARD_COMPAT_BROKEN, unknownSemanticErr.getInvariantCode());
+		Assertions.assertTrue(unknownSemanticErr.getContextSummary().contains("UNSUPPORTED_SEMANTIC_KEY"));
+
+		// 7. AVS-01：expectedMinModuleCount 超过真实 CBOR 解码模块数时必须失败（不得拿新建空 Player 默认模块数凑数）
+		Files.writeString(
+				tempDir.resolve(SnapshotCompatCorpusVerifier.MANIFEST_FILE_NAME),
+				"{\"schemaVersion\":\"1.0\",\"snapshots\":[{\"file\":\"valid_copy.cbor.snappy\",\"schemaVersion\":\"v1\",\"sha256\":\""
+						+ realSha + "\",\"expectedSemantics\":{\"expectedMinModuleCount\":999}}]}",
+				StandardCharsets.UTF_8);
+		ArchitectureInvariantError minModErr = Assertions.assertThrows(
+				ArchitectureInvariantError.class,
+				() -> verifier.verifyCorpus(tempDir, S7_SANDBOX_BASE_ID + 209L));
+		Assertions.assertEquals(SnapshotCompatCorpusVerifier.CODE_SNAPSHOT_BACKWARD_COMPAT_BROKEN, minModErr.getInvariantCode());
 	}
 
 	private static void initializeShopSandbox(PlayerStatefulContext ctx) {

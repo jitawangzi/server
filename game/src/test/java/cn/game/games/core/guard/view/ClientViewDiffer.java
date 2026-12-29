@@ -155,6 +155,11 @@ public interface ClientViewDiffer<TView> {
 			}
 
 			if (expected.getClass().isArray() && actual.getClass().isArray()) {
+				if (!expected.getClass().getComponentType().equals(actual.getClass().getComponentType())) {
+					diffs.add(displayPath + ": expectedArrayType=" + expected.getClass().getComponentType().getName()
+							+ "[], actualArrayType=" + actual.getClass().getComponentType().getName() + "[]");
+					return;
+				}
 				if (recordCycleIfPresent(displayPath, expected, actual, expectedAncestors, actualAncestors, diffs)) {
 					return;
 				}
@@ -375,22 +380,28 @@ public interface ClientViewDiffer<TView> {
 			for (Descriptors.FieldDescriptor field : expDesc.getFields()) {
 				String fieldPath = joinFieldPath(path, field.getName());
 				if (field.isMapField()) {
-					// 展开 map 前核验深度上限；传给 diffMaps 使用当前 depth，由其内部 diffNode 统一 +1 防双倍消耗深度
+					Map<Object, Object> expProtoMap = extractProtoMap(expMsg, field);
+					Map<Object, Object> actProtoMap = extractProtoMap(actMsg, field);
+					if (expProtoMap.isEmpty() && actProtoMap.isEmpty()) {
+						continue;
+					}
+					// 展开非空 map 前核验深度上限；传给 diffMaps 使用当前 depth，由其内部 diffNode 统一 +1 防双倍消耗深度
 					if (depth >= MAX_DIFF_DEPTH) {
 						diffs.add(fieldPath + ".<maxDepth>: 达到最大比较深度 " + MAX_DIFF_DEPTH);
 						continue;
 					}
-					Map<Object, Object> expProtoMap = extractProtoMap(expMsg, field);
-					Map<Object, Object> actProtoMap = extractProtoMap(actMsg, field);
 					diffMaps(fieldPath, expProtoMap, actProtoMap, depth,
 							expectedAncestors, actualAncestors, diffs);
 				} else if (field.isRepeated()) {
+					List<Object> expList = extractProtoRepeated(expMsg, field);
+					List<Object> actList = extractProtoRepeated(actMsg, field);
+					if (expList.isEmpty() && actList.isEmpty()) {
+						continue;
+					}
 					if (depth >= MAX_DIFF_DEPTH) {
 						diffs.add(fieldPath + ".<maxDepth>: 达到最大比较深度 " + MAX_DIFF_DEPTH);
 						continue;
 					}
-					List<Object> expList = extractProtoRepeated(expMsg, field);
-					List<Object> actList = extractProtoRepeated(actMsg, field);
 					diffLists(fieldPath, expList, actList, depth,
 							expectedAncestors, actualAncestors, diffs);
 				} else if (field.getJavaType() == Descriptors.FieldDescriptor.JavaType.MESSAGE) {

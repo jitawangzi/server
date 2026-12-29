@@ -174,6 +174,8 @@ public final class ClientViewEquivalenceOracle<TView> {
 				: List.of();
 
 		if (diffsAB.isEmpty() && diffsBC.isEmpty() && diffsAC.isEmpty()) {
+			// 三态视图表面全等时，对冷重载重建后的新实体复检内生不变量，防止非视图持久/瞬态字段破损形成假绿灯
+			protocolSpi.assertEntityInvariants(entityId);
 			return new TriStateComparisonReport<>(entityId, stepCount, viewA, viewB, viewC);
 		}
 
@@ -198,6 +200,15 @@ public final class ClientViewEquivalenceOracle<TView> {
 	 */
 	public int getStepCount() {
 		return stepCount;
+	}
+
+	/**
+	 * 获取当前预言机绑定的目标实体 ID。
+	 *
+	 * @return 实体 ID
+	 */
+	public long getEntityId() {
+		return entityId;
 	}
 
 	private void ensureInitialized() {

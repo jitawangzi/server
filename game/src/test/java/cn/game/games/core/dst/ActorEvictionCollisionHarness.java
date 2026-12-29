@@ -34,6 +34,7 @@ public final class ActorEvictionCollisionHarness {
 		private int persistedWrites;
 		private String activeNodeId;
 		private long activeEpoch;
+		private ActorActivation activeActivation;
 		private long activeMemoryGold;
 		private boolean ghostWriteDetected;
 
@@ -44,17 +45,22 @@ public final class ActorEvictionCollisionHarness {
 		}
 
 		/**
-		 * 在指定节点激活玩家并返回新激活句柄（递增全局激活代次）。
+		 * 在指定节点激活玩家并返回新激活句柄（自动将旧活跃句柄标记为已驱逐并递增全局激活代次）。
 		 *
 		 * @param nodeId 目标节点 ID
 		 * @return 激活句柄
 		 */
 		public ActorActivation activateOnNode(String nodeId) {
 			Objects.requireNonNull(nodeId, "nodeId 不允许为 null");
+			if (this.activeActivation != null) {
+				this.activeActivation.evicted = true;
+			}
 			this.activeEpoch++;
 			this.activeNodeId = nodeId;
 			this.activeMemoryGold = this.persistedGold;
-			return new ActorActivation(nodeId, this.activeEpoch, this.persistedGold, this.persistedVersion);
+			ActorActivation next = new ActorActivation(nodeId, this.activeEpoch, this.persistedGold, this.persistedVersion);
+			this.activeActivation = next;
+			return next;
 		}
 
 		/**
@@ -70,23 +76,32 @@ public final class ActorEvictionCollisionHarness {
 				this.persistedWrites++;
 				activation.evicted = true;
 				this.activeNodeId = null;
+				this.activeActivation = null;
 			}
 		}
 
 		/**
-		 * 在当前活跃激活句柄上执行一次合法业务写并提交落盘。
+		 * 在当前活跃激活句柄上执行一次合法业务写并提交落盘；
+		 * 若句柄已驱逐或代次过期则标记幽灵写入并强制拒绝，堵死代次围栏绕过窗口。
 		 *
 		 * @param activation 目标激活句柄
 		 * @param deltaGold 金币增量
 		 */
 		public void applyAndPersist(ActorActivation activation, long deltaGold) {
+			Objects.requireNonNull(activation, "activation 不允许为 null");
+			if (activation.evicted || activation.epoch != this.activeEpoch
+					|| !activation.nodeId.equals(this.activeNodeId)) {
+				this.ghostWriteDetected = true;
+				throw new IllegalStateException(
+						"STALE_ACTIVATION_WRITE_REJECTED: evicted=" + activation.evicted
+								+ ", staleEpoch=" + activation.epoch + ", activeEpoch=" + this.activeEpoch
+								+ ", staleNode=" + activation.nodeId + ", activeNode=" + this.activeNodeId);
+			}
 			activation.memoryGold += deltaGold;
 			this.persistedGold = activation.memoryGold;
 			this.persistedVersion++;
 			this.persistedWrites++;
-			if (activation.epoch == this.activeEpoch && activation.nodeId.equals(this.activeNodeId)) {
-				this.activeMemoryGold = activation.memoryGold;
-			}
+			this.activeMemoryGold = activation.memoryGold;
 		}
 
 		/**
@@ -286,5 +301,54 @@ public final class ActorEvictionCollisionHarness {
 				expectedNodeBGold,
 				actualPersistedGold,
 				staleApplied[0]);
+	}
+
+	/**
+	 * 纯离线驱逐（无新节点重登）在途回调对撞：校验已驱逐旧实例收到迟到回调时绝不唤醒落盘产生僵尸写。
+	 *
+	 * @param cluster 已打开的多节点确定性仿真集群
+	 * @param playerId 玩家 ID
+	 * @param initialGold 初始余额
+	 * @param inFlightDelta 源节点迟到回调携带的增量
+	 * @param fenced 是否启用代次围栏
+	 * @return 合法收敛结果；若发生僵尸唤醒落盘则抛出 {@link ArchitectureInvariantError}
+	 */
+	public EvictionCollisionResult runPureOfflineEvictionInFlightCollision(
+			DeterministicClusterSim cluster,
+			long playerId,
+			long initialGold,
+			long inFlightDelta,
+			boolean fenced) {
+		Objects.requireNonNull(cluster, "cluster 不允许为 null");
+		String sourceNode = "GameServer-1";
+		SimulatedActorStore store = new SimulatedActorStore(initialGold);
+		ActorActivation nodeAActivation = store.activateOnNode(sourceNode);
+		int writesAfterEvictRef[] = new int[] { 0 };
+		boolean staleApplied[] = new boolean[] { false };
+
+		cluster.scheduler().scheduleAfter(10L, "EVIL_PURE_OFFLINE_EVICT", () -> {
+			store.evict(nodeAActivation);
+			writesAfterEvictRef[0] = store.persistedWrites();
+		});
+		cluster.scheduler().scheduleAfter(50L, "EVIL_PURE_OFFLINE_STALE_CALLBACK", () -> {
+			staleApplied[0] = store.onInFlightCallbackArrived(nodeAActivation, inFlightDelta, fenced);
+		});
+		cluster.drainAll();
+
+		if (store.ghostWriteDetected() || store.persistedGold() != initialGold
+				|| store.persistedWrites() != writesAfterEvictRef[0]) {
+			String summary = "seed=" + cluster.seed()
+					+ ", playerId=" + playerId
+					+ ", mode=PURE_OFFLINE_EVICT"
+					+ ", ghostWriteDetected=" + store.ghostWriteDetected()
+					+ ", staleCallbackApplied=" + staleApplied[0]
+					+ ", expectedGold=" + initialGold
+					+ ", actualPersistedGold=" + store.persistedGold();
+			log.error("EVIL_PURE_OFFLINE_EVICT 检出僵尸唤醒落盘: {}", summary);
+			throw new ArchitectureInvariantError(CODE_ACTOR_EVICTION_INFLIGHT_CORRUPTION, playerId, summary);
+		}
+		return new EvictionCollisionResult(
+				cluster.seed(), playerId, sourceNode, "<OFFLINE>",
+				initialGold, store.persistedGold(), staleApplied[0]);
 	}
 }
