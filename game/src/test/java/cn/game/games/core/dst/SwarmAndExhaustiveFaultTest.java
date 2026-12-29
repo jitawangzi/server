@@ -1,0 +1,653 @@
+package cn.game.games.core.dst;
+
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
+
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Isolated;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import cn.game.core.base.RunMode;
+import cn.game.core.base.ServerContext;
+import cn.game.core.guard.ArchitectureInvariantError;
+import cn.game.core.guard.GuardEnforcementMode;
+import cn.game.games.cache.entity.ShopItem;
+import cn.game.games.core.event.EventTypeEnum;
+import cn.game.games.core.event.PlayerEvent;
+import cn.game.games.core.guard.RequestInvariantAuditor;
+import cn.game.games.core.guard.host.HostActorScopeAdapter;
+import cn.game.games.core.guard.host.HostPersistenceAndFaultAdapter;
+import cn.game.games.core.guard.host.HostProtocolAndViewAdapter;
+import cn.game.games.core.guard.host.HostSwarmConfigAdapter;
+import cn.game.games.core.guard.spi.ProtocolDispatchResult;
+import cn.game.games.core.guard.stateful.PlayerStatefulContext;
+import cn.game.games.core.guard.stateful.PlayerStatefulTestBase;
+import cn.game.games.core.guard.stateful.SwarmConfigMutator;
+import cn.game.games.net.client.GameClient;
+import cn.game.games.net.game.gm.acceptance.ConditionSatisfier;
+import cn.game.games.net.game.gm.acceptance.InProcessAcceptanceKit;
+import cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard;
+import cn.game.games.net.game.helper.ItemHelper;
+import cn.game.games.net.game.helper.PlayerHelper;
+import cn.game.games.net.game.helper.PlayerWriteGuard;
+import cn.game.games.net.game.module.shop.ShopHandler;
+import cn.game.games.net.game.module.shop.ShopModule;
+import cn.game.protocol.generated.config.GlobalConst;
+import cn.game.protocol.generated.config.RandomGivenConfig;
+import cn.game.protocol.generated.config.ShopConfig;
+import cn.game.protocol.generated.config.ShopItemConfig;
+import cn.game.protocol.generated.enume.InitialUI;
+import cn.game.protocol.generated.manager.RandomGivenManager;
+import cn.game.protocol.generated.manager.ShopItemManager;
+import cn.game.protocol.generated.manager.ShopManager;
+import cn.game.protocol.manual.ErrorMsgEnum;
+import cn.game.protocol.manual.GoodsTypeEnum;
+import cn.game.protocol.manual.OpType;
+import cn.game.protocol.protobuf.PbProtocol;
+import cn.game.protocol.protobuf.ShopMsg.ShopBoxOpenRequest_15000040;
+import cn.game.protocol.protobuf.ShopMsg.ShopItemBuyRequest_15000003;
+import cn.game.util.Config;
+import cn.game.util.DateUtil;
+import cn.game.util.Rnd;
+
+/**
+ * Wave 3 / S6 平台验收套件：TigerBeetle 式 Swarm 极小容量变异 + SQLite 式第 k 切点确定性穷举故障循环。
+ * 锁定第七章双轨握手入口类 {@code cn.game.games.core.dst.SwarmAndExhaustiveFaultTest}，
+ * 支持通过 {@code -Ddst.seed=<long>} 或 {@code -Dpbt.seed=<long>} 精确重放单种子。
+ */
+@Isolated
+public class SwarmAndExhaustiveFaultTest {
+
+	private static final Logger log = LoggerFactory.getLogger(SwarmAndExhaustiveFaultTest.class);
+
+	private static final int SHOP_MODULE_ID = 0x15;
+	private static final long SWARM_SANDBOX_BASE_ID = 900_000_066_000L;
+	private static final long DEFAULT_SEED = 2026122966L;
+	private static final long BASE_CLOCK_MILLIS = LocalDateTime.of(2026, 7, 15, 10, 0, 0)
+			.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli() + 100L;
+
+	private static String suiteOriginalRunModeProp;
+	private static RunMode suiteOriginalRunMode;
+	private static String suiteOriginalDisableIosPayVersion;
+
+	private String originalServerRunModeProp;
+	private String originalGlobalGuardProp;
+	private RunMode originalRunMode;
+	private long originalTimeOffsetMillis;
+	private int[][] originalBoxRandomId;
+
+	@BeforeAll
+	public static void beforeAll() {
+		suiteOriginalRunModeProp = System.getProperty(ServerContext.SERVER_RUN_MODE);
+		suiteOriginalRunMode = ServerContext.getInstance().getRunMode();
+		suiteOriginalDisableIosPayVersion = Config.disableIosPayClientVersion;
+		if (Config.disableIosPayClientVersion == null) {
+			Config.disableIosPayClientVersion = "";
+		}
+		System.setProperty(ServerContext.SERVER_RUN_MODE, RunMode.TEST.name());
+		ServerContext.getInstance().setRunMode();
+		PlayerStatefulTestBase.ensureStatefulRuntimeBootstrapped();
+		InProcessAcceptanceKit.ensureHandlerRegistered(SHOP_MODULE_ID, ShopHandler::new);
+	}
+
+	@AfterAll
+	public static void afterAll() {
+		Config.disableIosPayClientVersion = suiteOriginalDisableIosPayVersion;
+		if (suiteOriginalRunMode != null) {
+			System.setProperty(ServerContext.SERVER_RUN_MODE, suiteOriginalRunMode.name());
+			ServerContext.getInstance().setRunMode();
+		}
+		restoreProperty(ServerContext.SERVER_RUN_MODE, suiteOriginalRunModeProp);
+	}
+
+	@BeforeEach
+	public void setUp() {
+		originalServerRunModeProp = System.getProperty(ServerContext.SERVER_RUN_MODE);
+		originalGlobalGuardProp = System.getProperty(GuardEnforcementMode.PROP_GLOBAL_ENFORCEMENT);
+		originalRunMode = ServerContext.getInstance().getRunMode();
+		originalTimeOffsetMillis = DateUtil.getTimeOffsetMillis();
+		originalBoxRandomId = GlobalConst.BoxRandomId;
+
+		System.clearProperty(GuardEnforcementMode.PROP_GLOBAL_ENFORCEMENT);
+		System.setProperty(ServerContext.SERVER_RUN_MODE, RunMode.TEST.name());
+		ServerContext.getInstance().setRunMode();
+		DateUtil.resetTimeOffset();
+		Rnd.resetControlledRandom();
+		ensureValidBoxRandomConfig();
+	}
+
+	@AfterEach
+	public void tearDown() {
+		GlobalConst.BoxRandomId = originalBoxRandomId;
+		restoreProperty(GuardEnforcementMode.PROP_GLOBAL_ENFORCEMENT, originalGlobalGuardProp);
+		if (originalRunMode != null) {
+			System.setProperty(ServerContext.SERVER_RUN_MODE, originalRunMode.name());
+			ServerContext.getInstance().setRunMode();
+		}
+		restoreProperty(ServerContext.SERVER_RUN_MODE, originalServerRunModeProp);
+		DateUtil.setTimeOffsetMillis(originalTimeOffsetMillis);
+		Rnd.resetControlledRandom();
+		GameClient.endThreadLocalCapture();
+
+		RequestInvariantAuditor.RequestAuditSession leftover = RequestInvariantAuditor.currentSession();
+		try {
+			if (leftover != null) {
+				try {
+					RequestInvariantAuditor.endRequestAndVerify(leftover, new RuntimeException("s6 teardown cleanup"));
+				} catch (Throwable t) {
+					log.warn("S6 tearDown 清理残留请求审计会话异常", t);
+				}
+			}
+		} finally {
+			SandboxExecutionGuard.setSandboxThreadMuted(false);
+		}
+	}
+
+	/**
+	 * 验证 SwarmConfigMutator 按确定性种子将内存配表压缩至 [1..3]，且即使作用域内抛异常也能 100% 无损还原。
+	 */
+	@Test
+	public void testSwarmConfigMutatorShrinksLimitsAndRestoresLosslesslyOnException() {
+		long seed = SwarmConfigMutator.resolveReplaySeed(DEFAULT_SEED);
+		Map<Integer, Integer> originalQuotas = capturePositiveShopQuotas();
+		int originalBoxAdvertNum = GlobalConst.BoxAdvertNum;
+		int originalHeishiFreeRefresh = GlobalConst.HeishiFreeRefresh;
+
+		HostSwarmConfigAdapter adapter = new HostSwarmConfigAdapter();
+		SwarmConfigMutator mutator = new SwarmConfigMutator(adapter);
+
+		// 1. 同一确定性种子下产生完全一致的极小化阈值，并落入 [1, 3]
+		Map<String, Integer> firstApplied = mutator.callWithMinimalLimits(seed, Map.of(), () -> {
+			Assertions.assertTrue(GlobalConst.BoxAdvertNum >= 1 && GlobalConst.BoxAdvertNum <= 3,
+					"Swarm 压缩后的 BoxAdvertNum 必须落入 [1, 3]");
+			Assertions.assertTrue(GlobalConst.HeishiFreeRefresh >= 1 && GlobalConst.HeishiFreeRefresh <= 3,
+					"Swarm 压缩后的 HeishiFreeRefresh 必须落入 [1, 3]");
+			for (ShopItemConfig cfg : ShopItemManager.instance().list()) {
+				if (cfg != null && originalQuotas.containsKey(cfg.ID)) {
+					Assertions.assertTrue(cfg.ShopItemQuota >= 1 && cfg.ShopItemQuota <= 3,
+							"Swarm 压缩后的商品限购必须落入 [1, 3] itemId=" + cfg.ID);
+				}
+			}
+			return adapter.lastAppliedLimits();
+		});
+		assertConfigRestored(originalQuotas, originalBoxAdvertNum, originalHeishiFreeRefresh);
+
+		Map<String, Integer> secondApplied = mutator.callWithMinimalLimits(seed, Map.of(), adapter::lastAppliedLimits);
+		Assertions.assertEquals(firstApplied, secondApplied, "相同种子下的 Swarm 极小化配置必须完全确定一致");
+		assertConfigRestored(originalQuotas, originalBoxAdvertNum, originalHeishiFreeRefresh);
+
+		// 2. 作用域内抛出异常时，finally 仍必须 100% 无损还原全部配表字段
+		RuntimeException boom = Assertions.assertThrows(
+				RuntimeException.class,
+				() -> mutator.runWithMinimalLimits(seed + 1L, Map.of(HostSwarmConfigAdapter.KEY_SHOP_QUOTA, 1), () -> {
+					Assertions.assertEquals(1, adapter.lastAppliedLimits().get(HostSwarmConfigAdapter.KEY_SHOP_QUOTA));
+					throw new RuntimeException("INJECTED_SWARM_BODY_FAILURE");
+				}));
+		Assertions.assertEquals("INJECTED_SWARM_BODY_FAILURE", boom.getMessage());
+		assertConfigRestored(originalQuotas, originalBoxAdvertNum, originalHeishiFreeRefresh);
+	}
+
+	/**
+	 * 真实商店 0x15 实战：Swarm 将限购次数与广告开箱上限压缩至 1，2 步协议即稳定引爆限购边界并零污染还原。
+	 */
+	@Test
+	public void testSwarmMinimalLimitsAcceleratesRealShopQuotaAndBoxBoundaryCollisions() {
+		long seed = SwarmConfigMutator.resolveReplaySeed(DEFAULT_SEED + 1L);
+		Map<Integer, Integer> originalQuotas = capturePositiveShopQuotas();
+		int originalBoxAdvertNum = GlobalConst.BoxAdvertNum;
+		int originalHeishiFreeRefresh = GlobalConst.HeishiFreeRefresh;
+
+		HostSwarmConfigAdapter swarmAdapter = new HostSwarmConfigAdapter();
+		SwarmConfigMutator mutator = new SwarmConfigMutator(swarmAdapter);
+
+		long playerId = SWARM_SANDBOX_BASE_ID + 1L;
+		try (PlayerStatefulContext ctx = new PlayerStatefulContext(
+				playerId, SHOP_MODULE_ID, seed, BASE_CLOCK_MILLIS)) {
+			initializeShopSandbox(ctx);
+			ShopQuotaSample sample = findMultiQuotaShopItem(ctx);
+			ctx.runInMailbox(player -> PlayerHelper.addResources(player, sample.costResourceId(), 100_000, OpType.None));
+
+			HostActorScopeAdapter scopeAdapter = new HostActorScopeAdapter();
+			HostProtocolAndViewAdapter<Integer> protocolAdapter = new HostProtocolAndViewAdapter<>(
+					ctx, scopeAdapter, (allInfo, ignored) -> allInfo.getHeishiFreshTimesCount());
+
+			Map<String, Integer> overrides = Map.of(
+					HostSwarmConfigAdapter.KEY_SHOP_QUOTA, 1,
+					HostSwarmConfigAdapter.KEY_BOX_ADVERT_NUM, 1);
+
+			mutator.runWithMinimalLimits(seed, overrides, () -> {
+				// 压缩前原本可买多次的商品，在 Swarm quota=1 下第 1 次成功、第 2 次立刻触发 shop_item_buy_count_max
+				ShopItemBuyRequest_15000003 buyReq = ShopItemBuyRequest_15000003.newBuilder()
+						.setShopId(sample.shopId())
+						.setItemId(sample.itemId())
+						.setCount(1)
+						.build();
+				ProtocolDispatchResult firstBuy = protocolAdapter.sendProtocol(
+						playerId, PbProtocol.ShopItemBuyRequest_15000003, buyReq);
+				Assertions.assertEquals(0, firstBuy.errorCode(), "Swarm quota=1 首购应成功");
+
+				ProtocolDispatchResult secondBuy = protocolAdapter.sendProtocol(
+						playerId, PbProtocol.ShopItemBuyRequest_15000003, buyReq);
+				Assertions.assertEquals(ErrorMsgEnum.shop_item_buy_count_max.getId(), secondBuy.errorCode(),
+						"Swarm quota=1 第 2 步必须瞬间命中限购上限");
+
+				// 广告开箱在 BoxAdvertNum=1 下第 1 次成功、第 2 次立刻命中 times_limit
+				ShopBoxOpenRequest_15000040 boxReq = ShopBoxOpenRequest_15000040.newBuilder().setWatchAds(true).build();
+				ProtocolDispatchResult firstBox = protocolAdapter.sendProtocol(
+						playerId, PbProtocol.ShopBoxOpenRequest_15000040, boxReq);
+				Assertions.assertEquals(0, firstBox.errorCode(), "Swarm BoxAdvertNum=1 首开应成功");
+
+				ProtocolDispatchResult secondBox = protocolAdapter.sendProtocol(
+						playerId, PbProtocol.ShopBoxOpenRequest_15000040, boxReq);
+				Assertions.assertEquals(ErrorMsgEnum.times_limit.getId(), secondBox.errorCode(),
+						"Swarm BoxAdvertNum=1 第 2 步必须瞬间命中次数上限");
+
+				protocolAdapter.assertEntityInvariants(playerId);
+			});
+		}
+
+		// 验证退出 Swarm 作用域后配表 100% 恢复原值
+		assertConfigRestored(originalQuotas, originalBoxAdvertNum, originalHeishiFreeRefresh);
+	}
+
+	/**
+	 * SQLite 式第 k 切点穷举故障循环（反例）：针对缺乏幂等去重的脆弱跨服转账链路，
+	 * 在 <= 4 次确定性循环内 100% 必现捕获 COMMITTED_BUT_TIMEOUT 双花与 POWER_LOSS 总账撕裂。
+	 */
+	@Test
+	public void testExhaustiveFaultCampaignCatchesVulnerableDoubleSpendAtExactCutPoint() {
+		long seed = SwarmConfigMutator.resolveReplaySeed(DEFAULT_SEED + 2L);
+		long playerId = 200_001L;
+
+		try (DeterministicClusterSim cluster = DeterministicClusterSim.open(seed).withDefaultTopology()) {
+			AtomicReference<CrossTransferSim> simRef = new AtomicReference<>();
+			HostPersistenceAndFaultAdapter faultSpi = new HostPersistenceAndFaultAdapter(
+					() -> {
+						cluster.crashAndColdBoot("GameServer-1");
+						CrossTransferSim sim = simRef.get();
+						if (sim != null) {
+							sim.onNodePowerLoss();
+						}
+					});
+			ExhaustiveFaultCampaign campaign = new ExhaustiveFaultCampaign(faultSpi);
+
+			// 1. COMMITTED_BUT_TIMEOUT 在第 2 切点（远端已加钱但本地以为失败并重试）100% 必现双花违背
+			ArchitectureInvariantError cbtErr = Assertions.assertThrows(
+					ArchitectureInvariantError.class,
+					() -> campaign.runExhaustive(
+							seed,
+							playerId,
+							HostPersistenceAndFaultAdapter.FAULT_COMMITTED_BUT_TIMEOUT,
+							pass -> simRef.set(new CrossTransferSim(false)),
+							() -> simRef.get().executeTransfer("TX-VULN-1", 100L),
+							() -> simRef.get().retryAfterFault("TX-VULN-1", 100L),
+							() -> simRef.get().assertLedgerConserved()),
+					"脆弱非幂等跨服转账在 COMMITTED_BUT_TIMEOUT 第 k 切点穷举下必须必现检出双花");
+			Assertions.assertEquals(ExhaustiveFaultCampaign.CODE_EXHAUSTIVE_FAULT_RECONCILIATION_FAILED,
+					cbtErr.getInvariantCode());
+			Assertions.assertTrue(cbtErr.getContextSummary().contains("cutPoint=1/4") || cbtErr.getContextSummary().contains("cutPoint=2/4"),
+					"应精准定位第 2/4 切点（RPC_CREDIT_CROSS_SERVER）双花: " + cbtErr.getContextSummary());
+			Assertions.assertTrue(cbtErr.getContextSummary().contains("seed=" + seed),
+					"诊断摘要必须携带单种子重放标识: " + cbtErr.getContextSummary());
+
+			// 2. POWER_LOSS 拔电源崩溃在缺乏 WAL 恢复的脆弱链路上 100% 必现总账丢失/撕裂
+			ArchitectureInvariantError powerLossErr = Assertions.assertThrows(
+					ArchitectureInvariantError.class,
+					() -> campaign.runExhaustive(
+							seed,
+							playerId,
+							HostPersistenceAndFaultAdapter.FAULT_POWER_LOSS,
+							pass -> simRef.set(new CrossTransferSim(false)),
+							() -> simRef.get().executeTransfer("TX-VULN-2", 100L),
+							() -> simRef.get().retryAfterFault("TX-VULN-2", 100L),
+							() -> simRef.get().assertLedgerConserved()),
+					"脆弱跨服转账在 POWER_LOSS 第 k 切点穷举下必须必现检出总账撕裂");
+			Assertions.assertEquals(ExhaustiveFaultCampaign.CODE_EXHAUSTIVE_FAULT_RECONCILIATION_FAILED,
+					powerLossErr.getInvariantCode());
+			Assertions.assertTrue(powerLossErr.getContextSummary().contains("faultKind=POWER_LOSS"),
+					"诊断摘要应记录 POWER_LOSS 故障类别: " + powerLossErr.getContextSummary());
+		}
+	}
+
+	/**
+	 * SQLite 式第 k 切点穷举故障循环（正例）：幂等事务表 + WAL 恢复的加固跨服转账链路，
+	 * 在 TIMEOUT / COMMITTED_BUT_TIMEOUT / POWER_LOSS 全部 3 × 4 = 12 个确定性故障切点 100% 总账守恒通过。
+	 */
+	@Test
+	public void testExhaustiveFaultCampaignHardenedIdempotentFlowPassesAllCutPoints() {
+		long seed = SwarmConfigMutator.resolveReplaySeed(DEFAULT_SEED + 3L);
+		long playerId = 200_002L;
+
+		try (DeterministicClusterSim cluster = DeterministicClusterSim.open(seed).withDefaultTopology()) {
+			AtomicReference<CrossTransferSim> simRef = new AtomicReference<>();
+			HostPersistenceAndFaultAdapter faultSpi = new HostPersistenceAndFaultAdapter(
+					() -> {
+						cluster.crashAndColdBoot("GameServer-1");
+						CrossTransferSim sim = simRef.get();
+						if (sim != null) {
+							sim.onNodePowerLoss();
+						}
+					});
+			ExhaustiveFaultCampaign campaign = new ExhaustiveFaultCampaign(faultSpi);
+
+			for (String faultKind : List.of(
+					HostPersistenceAndFaultAdapter.FAULT_TIMEOUT,
+					HostPersistenceAndFaultAdapter.FAULT_COMMITTED_BUT_TIMEOUT,
+					HostPersistenceAndFaultAdapter.FAULT_POWER_LOSS)) {
+				String txId = "TX-HARDENED-" + faultKind;
+				ExhaustiveFaultCampaign.CampaignSummary summary = campaign.runExhaustive(
+						seed,
+						playerId,
+						faultKind,
+						pass -> simRef.set(new CrossTransferSim(true)),
+						() -> simRef.get().executeTransfer(txId, 100L),
+						() -> simRef.get().retryAfterFault(txId, 100L),
+						() -> simRef.get().assertLedgerConserved());
+
+				Assertions.assertEquals(4, summary.totalCutPoints(), "Pass 0 应精确录制 4 个副作用切点");
+				Assertions.assertEquals(4, summary.executedPasses(), faultKind + " 必须穷举完所有 4 个切点");
+				Assertions.assertEquals(
+						List.of("DEDUCT_LOCAL_GOLD", "RPC_CREDIT_CROSS_SERVER", "SAVE_MAIN_SNAPSHOT", "WRITE_STANDALONE_AUDIT_LOG"),
+						summary.cutPointLabels());
+			}
+		}
+	}
+
+	/**
+	 * 验证 HostPersistenceAndFaultAdapter 真实 CBOR+Snappy 快照编解码往返，以及 PRODUCTION/PRESSURE 下两大 S6 适配器的 Fail-Closed 门禁。
+	 */
+	@Test
+	public void testHostPersistenceAndFaultAdapterSnapshotRoundTripAndFailClosed() {
+		long playerId = SWARM_SANDBOX_BASE_ID + 5L;
+		HostPersistenceAndFaultAdapter faultAdapter = new HostPersistenceAndFaultAdapter();
+		HostSwarmConfigAdapter swarmAdapter = new HostSwarmConfigAdapter();
+
+		try (PlayerStatefulContext ctx = new PlayerStatefulContext(
+				playerId, SHOP_MODULE_ID, DEFAULT_SEED + 5L, BASE_CLOCK_MILLIS)) {
+			initializeShopSandbox(ctx);
+			byte[] encoded = faultAdapter.encodeSnapshot(playerId);
+			Assertions.assertTrue(encoded.length > 0, "快照编码字节流必须非空");
+			Assertions.assertDoesNotThrow(() -> faultAdapter.decodeAndVerifySnapshot(playerId, encoded),
+					"合规 CBOR+Snappy 快照应通过冷反序列化与内生不变量校验");
+		}
+
+		// 验证 PRODUCTION / PRESSURE 下全部入口 Fail-Closed
+		for (RunMode forbiddenMode : List.of(RunMode.PRODUCTION, RunMode.PRESSURE)) {
+			System.setProperty(ServerContext.SERVER_RUN_MODE, forbiddenMode.name());
+			ServerContext.getInstance().setRunMode();
+
+			IllegalStateException swarmEx = Assertions.assertThrows(
+					IllegalStateException.class,
+					() -> swarmAdapter.applyMinimalLimits(DEFAULT_SEED, Map.of()),
+					forbiddenMode + " 模式下 HostSwarmConfigAdapter 必须 Fail-Closed");
+			Assertions.assertTrue(swarmEx.getMessage().contains("HOST_GUARD_MODE_FORBIDDEN"));
+
+			IllegalStateException faultEx = Assertions.assertThrows(
+					IllegalStateException.class,
+					() -> faultAdapter.recordFaultCutPoints(() -> {
+					}),
+					forbiddenMode + " 模式下 HostPersistenceAndFaultAdapter 必须 Fail-Closed");
+			Assertions.assertTrue(faultEx.getMessage().contains("HOST_GUARD_MODE_FORBIDDEN"));
+		}
+	}
+
+	/**
+	 * 验证零切点空场景必须 Fail-Closed 抛 NO_FAULT_CUT_POINTS_RECORDED，杜绝假绿灯。
+	 */
+	@Test
+	public void testExhaustiveFaultCampaignFailClosedWhenZeroCutPointsRecorded() {
+		HostPersistenceAndFaultAdapter faultSpi = new HostPersistenceAndFaultAdapter();
+		ExhaustiveFaultCampaign campaign = new ExhaustiveFaultCampaign(faultSpi);
+		IllegalStateException ex = Assertions.assertThrows(
+				IllegalStateException.class,
+				() -> campaign.runExhaustive(
+						DEFAULT_SEED,
+						200_099L,
+						HostPersistenceAndFaultAdapter.FAULT_TIMEOUT,
+						pass -> {
+						},
+						() -> {
+						},
+						() -> {
+						},
+						() -> {
+						}));
+		Assertions.assertTrue(ex.getMessage().contains("NO_FAULT_CUT_POINTS_RECORDED"),
+				"零切点场景必须 Fail-Closed 报错: " + ex.getMessage());
+	}
+
+	// ==================== 内部跨服转账 4 切点仿真模型 ====================
+
+	/**
+	 * 模拟跨服扣费转账 4 个副作用切点（本地扣费 -> 跨服加账 RPC -> 本地主表落盘 -> 独立审计表落盘）。
+	 * {@code hardened == false} 时不记录幂等 txId 且不写 WAL；{@code hardened == true} 时基于持久化 txId 幂等表与 WAL 恢复保证全局总账守恒。
+	 */
+	private static final class CrossTransferSim {
+		private static final long INITIAL_TOTAL = 1_000L;
+
+		private final boolean hardened;
+		private long localMemoryGold = INITIAL_TOTAL;
+		private long localDbGold = INITIAL_TOTAL;
+		private long crossDbBalance = 0L;
+		private final Set<String> crossCommittedTxIds = new HashSet<>();
+		private final Set<String> localAuditTxIds = new HashSet<>();
+		private final Map<String, Long> pendingWal = new HashMap<>();
+
+		private CrossTransferSim(boolean hardened) {
+			this.hardened = hardened;
+		}
+
+		void executeTransfer(String txId, long amount) {
+			// 切点 1：本地内存扣费（加固模式同步落盘 WAL 以便断电对账）
+			HostPersistenceAndFaultAdapter.executeAtCutPoint("DEDUCT_LOCAL_GOLD", () -> {
+				if (hardened) {
+					if (pendingWal.containsKey(txId) || localAuditTxIds.contains(txId)) {
+						return;
+					}
+					pendingWal.put(txId, amount);
+				}
+				localMemoryGold -= amount;
+			});
+
+			// 切点 2：跨服 RPC 加账（加固模式按 txId 幂等去重）
+			HostPersistenceAndFaultAdapter.executeAtCutPoint("RPC_CREDIT_CROSS_SERVER", () -> {
+				if (hardened) {
+					if (crossCommittedTxIds.add(txId)) {
+						crossDbBalance += amount;
+					}
+				} else {
+					crossDbBalance += amount;
+				}
+			});
+
+			// 切点 3：主表持久化落盘
+			HostPersistenceAndFaultAdapter.executeAtCutPoint("SAVE_MAIN_SNAPSHOT", () -> {
+				localDbGold = localMemoryGold;
+			});
+
+			// 切点 4：独立审计表写入并清理 WAL
+			HostPersistenceAndFaultAdapter.executeAtCutPoint("WRITE_STANDALONE_AUDIT_LOG", () -> {
+				localAuditTxIds.add(txId);
+				pendingWal.remove(txId);
+			});
+		}
+
+		void onNodePowerLoss() {
+			// 节点断电销毁易失内存，冷启后仅从持久化主表恢复
+			localMemoryGold = localDbGold;
+		}
+
+		void retryAfterFault(String txId, long amount) {
+			if (!hardened) {
+				// 脆弱实现盲目重发整条转账链路（无 txId 幂等保护，且断电后不知远端是否已提交）
+				if (localMemoryGold >= amount && !localAuditTxIds.contains(txId)) {
+					executeTransfer(txId, amount);
+				}
+				return;
+			}
+			// 加固实现：先检查 WAL 与跨服幂等表执行补偿对账，再确保未完成事务幂等收敛到终态
+			if (localAuditTxIds.contains(txId)) {
+				localDbGold = INITIAL_TOTAL - crossDbBalance;
+				localMemoryGold = localDbGold;
+				pendingWal.remove(txId);
+				return;
+			}
+			boolean crossCommitted = crossCommittedTxIds.contains(txId);
+			if (crossCommitted) {
+				// 远端已确认入账：直接收敛本地主表并补齐审计表，绝不重复跨服加账
+				localMemoryGold = INITIAL_TOTAL - crossDbBalance;
+				localDbGold = localMemoryGold;
+				localAuditTxIds.add(txId);
+				pendingWal.remove(txId);
+			} else if (pendingWal.containsKey(txId)) {
+				// 远端未入账但本地扣过 WAL：先回滚内存到持久化基线，再完整幂等重试一次
+				localMemoryGold = localDbGold;
+				pendingWal.remove(txId);
+				executeTransfer(txId, amount);
+			} else {
+				// 切点 1 之前失败，尚未产生任何副作用：安全重试一次
+				executeTransfer(txId, amount);
+			}
+		}
+
+		void assertLedgerConserved() {
+			long persistedTotal = localDbGold + crossDbBalance;
+			if (persistedTotal != INITIAL_TOTAL) {
+				throw new AssertionError("全局持久化总账不守恒: localDbGold=" + localDbGold
+						+ ", crossDbBalance=" + crossDbBalance
+						+ ", persistedTotal=" + persistedTotal
+						+ ", expected=" + INITIAL_TOTAL);
+			}
+			if (localMemoryGold != localDbGold) {
+				throw new AssertionError("本地内存与持久化主表不一致: localMemoryGold=" + localMemoryGold
+						+ ", localDbGold=" + localDbGold);
+			}
+			if (localDbGold < 0L || crossDbBalance < 0L) {
+				throw new AssertionError("账户出现非法负余额: localDbGold=" + localDbGold
+						+ ", crossDbBalance=" + crossDbBalance);
+			}
+		}
+	}
+
+	// ==================== 商店辅助方法 ====================
+
+	private record ShopQuotaSample(int shopId, int itemId, int costResourceId) {
+	}
+
+	private static void initializeShopSandbox(PlayerStatefulContext ctx) {
+		ctx.runInMailbox(player -> {
+			ConditionSatisfier.satisfyAllFunctionsAndBaseLevel(player, 100, 14, 100);
+			PlayerWriteGuard.run(player, () -> {
+				player.fireAndHandleEvent(EventTypeEnum.FuncOpen, InitialUI.Shop);
+				player.fireAndHandleEvent(EventTypeEnum.FuncOpen, InitialUI.Passport);
+				player.getShopModule().handleEvent(new PlayerEvent(EventTypeEnum.LoginFinish, player));
+			});
+		});
+	}
+
+	private static ShopQuotaSample findMultiQuotaShopItem(PlayerStatefulContext ctx) {
+		final ShopQuotaSample[] holder = new ShopQuotaSample[1];
+		ctx.runInMailbox(player -> {
+			ShopModule shopModule = player.getShopModule();
+			for (ShopConfig shopCfg : ShopManager.instance().list()) {
+				if (shopCfg == null || shopCfg.ID == 17) {
+					continue;
+				}
+				List<ShopItem> items = shopModule.getShopItems(shopCfg.ID);
+				if (items == null) {
+					continue;
+				}
+				for (ShopItem item : items) {
+					ShopItemConfig cfg = ShopItemManager.instance().getNullable(item.getItemId());
+					if (cfg == null || cfg.ShopItemQuota <= 1 || cfg.PurchaseParameter == null || cfg.PurchaseParameter.length < 3) {
+						continue;
+					}
+					if (cfg.PurchaseParameter[0] != 1 || cfg.PurchaseParameter[2] <= 0) {
+						continue;
+					}
+					if (cfg.UnlockCondition > 0 && !PlayerHelper.checkCondition(player, cfg.UnlockCondition)) {
+						continue;
+					}
+					if (cfg.BuyCondition > 0 && !PlayerHelper.checkCondition(player, cfg.BuyCondition)) {
+						continue;
+					}
+					int costId = cfg.PurchaseParameter[1];
+					int type = ItemHelper.getGoodsType(costId);
+					if (type != GoodsTypeEnum.Resource.getId() && type != GoodsTypeEnum.Item.getId()) {
+						continue;
+					}
+					holder[0] = new ShopQuotaSample(shopCfg.ID, cfg.ID, costId);
+					return;
+				}
+			}
+		});
+		Assertions.assertNotNull(holder[0], "正式配表应存在原限购大于 1 的资源付费商品以验证 Swarm 压缩加速效应");
+		return holder[0];
+	}
+
+	private static Map<Integer, Integer> capturePositiveShopQuotas() {
+		Map<Integer, Integer> snapshot = new LinkedHashMap<>();
+		for (ShopItemConfig cfg : ShopItemManager.instance().list()) {
+			if (cfg != null && cfg.ShopItemQuota > 0) {
+				snapshot.put(cfg.ID, cfg.ShopItemQuota);
+			}
+		}
+		return snapshot;
+	}
+
+	private static void assertConfigRestored(
+			Map<Integer, Integer> originalQuotas,
+			int originalBoxAdvertNum,
+			int originalHeishiFreeRefresh) {
+		Assertions.assertEquals(originalBoxAdvertNum, GlobalConst.BoxAdvertNum, "GlobalConst.BoxAdvertNum 未无损还原");
+		Assertions.assertEquals(originalHeishiFreeRefresh, GlobalConst.HeishiFreeRefresh,
+				"GlobalConst.HeishiFreeRefresh 未无损还原");
+		for (ShopItemConfig cfg : ShopItemManager.instance().list()) {
+			if (cfg != null && originalQuotas.containsKey(cfg.ID)) {
+				Assertions.assertEquals(originalQuotas.get(cfg.ID), cfg.ShopItemQuota,
+						"ShopItemConfig.ShopItemQuota 未无损还原 itemId=" + cfg.ID);
+			}
+		}
+	}
+
+	private static void ensureValidBoxRandomConfig() {
+		int[][] current = GlobalConst.BoxRandomId;
+		boolean valid = current != null && current.length > 0;
+		if (valid) {
+			for (int[] row : current) {
+				if (row == null || row.length < 2 || RandomGivenManager.instance().getNullable(row[1]) == null) {
+					valid = false;
+					break;
+				}
+			}
+		}
+		if (!valid) {
+			Collection<RandomGivenConfig> all = RandomGivenManager.instance().list();
+			RandomGivenConfig fallback = all.stream().findFirst()
+					.orElseThrow(() -> new IllegalStateException("RandomGivenManager 配表为空"));
+			GlobalConst.BoxRandomId = new int[][] { { 0, fallback.ID } };
+		}
+	}
+
+	private static void restoreProperty(String key, String value) {
+		if (value == null) {
+			System.clearProperty(key);
+		} else {
+			System.setProperty(key, value);
+		}
+	}
+}

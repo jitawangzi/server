@@ -1,0 +1,323 @@
+package cn.game.games.core.guard.host;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import cn.game.core.guard.ArchitectureInvariantError;
+import cn.game.core.guard.ExemptionReason;
+import cn.game.core.guard.GuardEnforcementMode;
+import cn.game.core.guard.MailboxExecutionScope;
+import cn.game.games.cache.entity.Player;
+import cn.game.games.cache.entity.PlayerData;
+import cn.game.games.core.BasePlayerModule;
+import cn.game.games.core.guard.RequestInvariantAuditor;
+import cn.game.games.core.guard.spi.PersistenceAndFaultSpi;
+import cn.game.games.net.game.helper.PlayerDataSnapshotTestBridge;
+import cn.game.games.net.game.manager.PlayerManager;
+import cn.game.util.CborSnappyUtil;
+import cn.game.util.ObjUtil;
+
+/**
+ * 持久化快照编解码与第 k 切点确定性故障注入的本服薄适配实现（实现 {@link PersistenceAndFaultSpi}）。
+ * <ul>
+ *   <li>快照编解码：对接 {@link PlayerDataSnapshotTestBridge} 与 {@link CborSnappyUtil} 完成真实 CBOR+Snappy 往返，并触发内生不变量校验；</li>
+ *   <li>切点故障注入：通过线程级 {@link CutPointSession} 在 Pass 0 探测记录全部副作用切点序号与名称，在 Pass k 精确且仅在第 k 个切点注入
+ *       {@code TIMEOUT}、{@code COMMITTED_BUT_TIMEOUT} 或 {@code POWER_LOSS} 故障。</li>
+ * </ul>
+ */
+public final class HostPersistenceAndFaultAdapter implements PersistenceAndFaultSpi {
+
+	private static final Logger log = LoggerFactory.getLogger(HostPersistenceAndFaultAdapter.class);
+
+	/** 标准故障类型：远端/存储未提交即超时失败 */
+	public static final String FAULT_TIMEOUT = "TIMEOUT";
+	/** 标准故障类型：远端/存储已真实提交落盘但调用方收到超时异常 */
+	public static final String FAULT_COMMITTED_BUT_TIMEOUT = "COMMITTED_BUT_TIMEOUT";
+	/** 标准故障类型：节点在当前切点“拔电源”断电崩溃 */
+	public static final String FAULT_POWER_LOSS = "POWER_LOSS";
+
+	/** 线程级活跃切点追踪/注入上下文 */
+	private static final ThreadLocal<CutPointSession> ACTIVE_SESSION = new ThreadLocal<>();
+
+	/** 注入 POWER_LOSS 故障时可选触发的节点断电回调（如 DeterministicClusterSim#crashAndColdBoot） */
+	private final Runnable powerLossHook;
+	/** 最近一次 Pass 0 探测记录到的有序切点标签列表 */
+	private volatile List<String> lastRecordedCutPointLabels = List.of();
+
+	/**
+	 * 构造无额外断电回调的默认适配器。
+	 */
+	public HostPersistenceAndFaultAdapter() {
+		this(null);
+	}
+
+	/**
+	 * 构造绑定节点断电回调的适配器。
+	 *
+	 * @param powerLossHook 在注入 {@code POWER_LOSS} 时执行的节点崩溃回调（如调用 {@code clusterSim.crashAndColdBoot(nodeId)}）
+	 */
+	public HostPersistenceAndFaultAdapter(Runnable powerLossHook) {
+		this.powerLossHook = powerLossHook;
+	}
+
+	/**
+	 * 返回最近一次 {@link #recordFaultCutPoints(Runnable)} 探测到的有序切点名称列表（1-based 对应下标 0..N-1）。
+	 *
+	 * @return 有序切点标签列表
+	 */
+	public List<String> lastRecordedCutPointLabels() {
+		return lastRecordedCutPointLabels;
+	}
+
+	/**
+	 * 在业务仿真场景的副作用边界埋设确定性切点（供 Pass 0 录制与 Pass k 精准狙击）。
+	 *
+	 * @param label 切点名称（如 {@code RPC_CREDIT_CROSS_SERVER}）
+	 * @param commitAction 该切点对应的真实副作用动作
+	 */
+	public static void executeAtCutPoint(String label, Runnable commitAction) {
+		Objects.requireNonNull(label, "label 不允许为 null");
+		Objects.requireNonNull(commitAction, "commitAction 不允许为 null");
+		CutPointSession session = ACTIVE_SESSION.get();
+		if (session == null) {
+			commitAction.run();
+			return;
+		}
+		int index = ++session.currentIndex;
+		if (session.recordingMode) {
+			session.recordedLabels.add(label);
+			commitAction.run();
+			return;
+		}
+		if (index != session.targetCutPointIndex) {
+			commitAction.run();
+			return;
+		}
+
+		// 精确命中第 k 个切点
+		session.faultTriggered = true;
+		String faultKind = session.faultKind;
+		if (FAULT_TIMEOUT.equals(faultKind)) {
+			throw new InjectedCutPointFaultException(index, label, faultKind, false);
+		}
+		if (FAULT_COMMITTED_BUT_TIMEOUT.equals(faultKind)) {
+			// 先真实提交副作用，再向调用方抛出超时，精确模拟远端已落盘但调用方以为失败的窗口
+			commitAction.run();
+			throw new InjectedCutPointFaultException(index, label, faultKind, true);
+		}
+		if (FAULT_POWER_LOSS.equals(faultKind)) {
+			if (session.powerLossHook != null) {
+				session.powerLossHook.run();
+			}
+			throw new InjectedCutPointFaultException(index, label, faultKind, false);
+		}
+		throw new IllegalArgumentException("UNKNOWN_FAULT_KIND: 不支持的故障注入类型=" + faultKind);
+	}
+
+	@Override
+	public byte[] encodeSnapshot(long entityId) {
+		HostGuardPreconditions.requireNonProdNonPressure("HostPersistenceAndFaultAdapter#encodeSnapshot");
+		if (entityId <= 0L) {
+			throw new IllegalArgumentException("entityId 必须大于 0，实际值=" + entityId);
+		}
+		Player player = PlayerManager.getInstance().getPlayer(entityId);
+		if (player == null) {
+			throw new IllegalStateException("PLAYER_NOT_LOADED: 无法对未加载玩家编码快照 entityId=" + entityId);
+		}
+		try {
+			return MailboxExecutionScope.callWithEntity(entityId, () -> {
+				PlayerData snapshot = PlayerDataSnapshotTestBridge.capture(player);
+				byte[] bytes = snapshot != null ? snapshot.getModules() : null;
+				if (bytes == null || bytes.length == 0) {
+					throw new IllegalStateException("SNAPSHOT_BYTES_EMPTY: 快照编码结果为空 entityId=" + entityId);
+				}
+				return bytes.clone();
+			});
+		} catch (RuntimeException | Error e) {
+			if (e instanceof Error) {
+				log.error("编码玩家快照触发严重错误 entityId={}", entityId, e);
+			} else {
+				log.warn("编码玩家快照触发运行期异常 entityId={}", entityId, e);
+			}
+			throw e;
+		} catch (Exception e) {
+			log.warn("编码玩家快照触发受检异常 entityId={}", entityId, e);
+			throw new IllegalStateException("编码玩家快照失败 entityId=" + entityId, e);
+		}
+	}
+
+	@Override
+	public void decodeAndVerifySnapshot(long entityId, byte[] rawBytes) {
+		HostGuardPreconditions.requireNonProdNonPressure("HostPersistenceAndFaultAdapter#decodeAndVerifySnapshot");
+		if (entityId <= 0L) {
+			throw new IllegalArgumentException("entityId 必须大于 0，实际值=" + entityId);
+		}
+		if (rawBytes == null || rawBytes.length == 0) {
+			throw new IllegalArgumentException("rawBytes 不允许为空 entityId=" + entityId);
+		}
+		Object decoded;
+		try {
+			decoded = CborSnappyUtil.decompress(rawBytes, Object.class);
+		} catch (Throwable t) {
+			log.warn("CBOR+Snappy 冷反序列化历史快照失败 entityId={} len={}", entityId, rawBytes.length, t);
+			throw new IllegalStateException("SNAPSHOT_DECOMPRESS_FAILED: entityId=" + entityId, t);
+		}
+		if (decoded == null) {
+			throw new IllegalStateException("SNAPSHOT_DECODED_NULL: 反序列化结果为 null entityId=" + entityId);
+		}
+
+		// 重新装配为独立 Player 实例（Player(PlayerData) 构造器内部完成 initPlayerModule 与 CBOR 反序列化）并执行内生不变量校验
+		try {
+			MailboxExecutionScope.callWithEntity(entityId, () -> {
+				PlayerData probeData = new PlayerData();
+				ObjUtil.setDefaultValue(probeData);
+				probeData.setPlayerId(entityId);
+				probeData.setUid(entityId);
+				probeData.setAccountId("snapshot_probe_" + entityId);
+				probeData.setName("SnapshotProbe_" + entityId);
+				probeData.setModules(rawBytes.clone());
+
+				Player rebuilt = MailboxExecutionScope.callWithExemption(
+						ExemptionReason.INIT_AND_LOAD,
+						() -> new Player(probeData));
+				MailboxExecutionScope.runWithExemption(ExemptionReason.INIT_AND_LOAD, () -> {
+					List<BasePlayerModule> modules = rebuilt.getModuleSorted();
+					if (modules != null) {
+						for (BasePlayerModule m : modules) {
+							// 跳过其他测试类留在 test-classes classpath 上的故障注入内部夹具模块，仅对真实业务模块执行 initFromDbAfter
+							if (m != null && !m.getClass().getName().contains("Test$")) {
+								m.initFromDbAfter();
+							}
+						}
+					}
+				});
+				RequestInvariantAuditor.verifyModuleInvariants(
+						rebuilt, GuardEnforcementMode.FAIL_FAST, "SNAPSHOT_COMPAT_VERIFY", 0);
+				return null;
+			});
+		} catch (ArchitectureInvariantError aie) {
+			log.error("快照冷反序列化后触发模块内生不变量违背 entityId={} code={}",
+					entityId, aie.getInvariantCode(), aie);
+			throw aie;
+		} catch (Throwable t) {
+			log.warn("快照冷反序列化装配 Player 失败 entityId={}", entityId, t);
+			throw new IllegalStateException(
+					"SNAPSHOT_INIT_FROM_DB_FAILED: entityId=" + entityId + ", cause=" + t.getMessage(), t);
+		}
+	}
+
+	@Override
+	public int recordFaultCutPoints(Runnable scenario) {
+		HostGuardPreconditions.requireNonProdNonPressure("HostPersistenceAndFaultAdapter#recordFaultCutPoints");
+		Objects.requireNonNull(scenario, "scenario 不允许为 null");
+		CutPointSession previous = ACTIVE_SESSION.get();
+		if (previous != null) {
+			throw new IllegalStateException("CUT_POINT_SESSION_NESTED: 禁止嵌套开启切点录制会话");
+		}
+		CutPointSession session = new CutPointSession(true, -1, null, null);
+		ACTIVE_SESSION.set(session);
+		try {
+			scenario.run();
+			this.lastRecordedCutPointLabels = List.copyOf(session.recordedLabels);
+			return session.currentIndex;
+		} finally {
+			ACTIVE_SESSION.remove();
+		}
+	}
+
+	@Override
+	public void runWithFaultAt(int cutPointIndex, String faultKind, Runnable scenario) {
+		HostGuardPreconditions.requireNonProdNonPressure("HostPersistenceAndFaultAdapter#runWithFaultAt");
+		Objects.requireNonNull(scenario, "scenario 不允许为 null");
+		if (cutPointIndex <= 0) {
+			throw new IllegalArgumentException("cutPointIndex 必须从 1 开始，实际值=" + cutPointIndex);
+		}
+		if (faultKind == null || faultKind.isBlank()) {
+			throw new IllegalArgumentException("faultKind 不允许为空");
+		}
+		CutPointSession previous = ACTIVE_SESSION.get();
+		if (previous != null) {
+			throw new IllegalStateException("CUT_POINT_SESSION_NESTED: 禁止嵌套开启切点注入会话");
+		}
+		CutPointSession session = new CutPointSession(false, cutPointIndex, faultKind, powerLossHook);
+		ACTIVE_SESSION.set(session);
+		try {
+			scenario.run();
+		} finally {
+			ACTIVE_SESSION.remove();
+		}
+		if (!session.faultTriggered) {
+			throw new IllegalStateException(
+					"CUT_POINT_NOT_REACHED: 预期在第 " + cutPointIndex + " 个切点注入 " + faultKind
+							+ "，但本次运行仅经过 " + session.currentIndex + " 个切点");
+		}
+	}
+
+	private static final class CutPointSession {
+		private final boolean recordingMode;
+		private final int targetCutPointIndex;
+		private final String faultKind;
+		private final Runnable powerLossHook;
+		private final List<String> recordedLabels = new ArrayList<>();
+		private int currentIndex;
+		private boolean faultTriggered;
+
+		private CutPointSession(
+				boolean recordingMode,
+				int targetCutPointIndex,
+				String faultKind,
+				Runnable powerLossHook) {
+			this.recordingMode = recordingMode;
+			this.targetCutPointIndex = targetCutPointIndex;
+			this.faultKind = faultKind;
+			this.powerLossHook = powerLossHook;
+		}
+	}
+
+	/**
+	 * 第 k 切点确定性注入产生的受控仿真故障异常。
+	 */
+	public static final class InjectedCutPointFaultException extends RuntimeException {
+		private static final long serialVersionUID = 1L;
+
+		private final int cutPointIndex;
+		private final String cutPointLabel;
+		private final String faultKind;
+		private final boolean committedBeforeFailure;
+
+		public InjectedCutPointFaultException(
+				int cutPointIndex,
+				String cutPointLabel,
+				String faultKind,
+				boolean committedBeforeFailure) {
+			super("INJECTED_CUT_POINT_FAULT: cutPoint=" + cutPointIndex
+					+ ", label=" + cutPointLabel
+					+ ", faultKind=" + faultKind
+					+ ", committedBeforeFailure=" + committedBeforeFailure);
+			this.cutPointIndex = cutPointIndex;
+			this.cutPointLabel = cutPointLabel;
+			this.faultKind = faultKind;
+			this.committedBeforeFailure = committedBeforeFailure;
+		}
+
+		public int cutPointIndex() {
+			return cutPointIndex;
+		}
+
+		public String cutPointLabel() {
+			return cutPointLabel;
+		}
+
+		public String faultKind() {
+			return faultKind;
+		}
+
+		public boolean committedBeforeFailure() {
+			return committedBeforeFailure;
+		}
+	}
+}
