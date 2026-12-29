@@ -118,6 +118,16 @@ public abstract class BasePlayerModule implements Comparable<BasePlayerModule>, 
 		return this.defaultDbMapperClass == null ? null : this.defaultDbMapperClass.clone();
 	}
 
+	/**
+	 * 模块内生业务不变量只读自检钩子，默认空实现以确保全部存量模块与存档格式零破坏兼容。
+	 * 仅在非生产、非压测模式下由运行时审计器、保存快照及测试 SPI 在受控作用域内触发；
+	 * 实现方不得在此方法内修改任何业务状态、触发发奖/扣费或执行 IO 操作。
+	 * 违背不变量时应抛出 {@link cn.game.core.guard.ArchitectureInvariantError}（不变量码推荐使用
+	 * {@code MODULE_INVARIANT_VIOLATION}），其他断言或运行期异常将由框架统一标准化封装。
+	 */
+	public void checkModuleInvariants() {
+	}
+
 	public void init() {
 	};
 	protected void initAfter() {

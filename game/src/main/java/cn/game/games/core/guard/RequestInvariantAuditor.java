@@ -57,6 +57,8 @@ public final class RequestInvariantAuditor {
 	public static final String CODE_REWARD_OMITTED = "REWARD_RESPONSE_OMITTED";
 	/** 奖励数量出现负数的不变量码 */
 	public static final String CODE_REWARD_NEGATIVE_COUNT = "REWARD_NEGATIVE_COUNT";
+	/** 模块内生不变量自检违背不变量码 */
+	public static final String CODE_MODULE_INVARIANT_VIOLATION = "MODULE_INVARIANT_VIOLATION";
 
 	/** 明确属于写库语义的 Mapper 方法名前缀白名单（替代易误判 batchSelect/batchGet 的裸 batch 前缀；executeSql 实际用于 DataFixManager DDL 写入） */
 	private static final String[] DAO_WRITE_METHOD_PREFIXES = {
@@ -525,10 +527,84 @@ public final class RequestInvariantAuditor {
 				}
 				verifyRewardConservation(session);
 				verifyDualDomainPersistence(session);
+				// 后置于双域持久化检查，确保未进 PlayerWriteGuard 的主表变更仍优先抛出 PERSISTENCE_ROUNDTRIP_MISMATCH
+				verifyModuleInvariants(session.player, session.enforcementMode, "REQUEST_END", session.msgId);
 			}
 		} finally {
 			ACTIVE_SESSION.remove();
 		}
+	}
+
+	/**
+	 * 按当前运行模式解析出的请求审计强度执行玩家已初始化模块的内生不变量自检。
+	 *
+	 * @param player 目标玩家实例
+	 * @param triggerSource 触发来源标识（如保存快照、请求收尾或测试 SPI）
+	 * @throws ArchitectureInvariantError 在非生产态且生效强度为 FAIL_FAST（或触发不可降级的写越界守卫）时，若任一已初始化模块违背内生不变量则抛出
+	 */
+	public static void verifyModuleInvariants(Player player, String triggerSource) {
+		RunMode runMode = ServerContext.getInstance().getRunMode();
+		if (runMode == null || runMode.isProduction() || runMode.isPressure() || player == null) {
+			return;
+		}
+		verifyModuleInvariants(player, GuardEnforcementMode.resolveRequestMode(runMode), triggerSource, 0);
+	}
+
+	/**
+	 * 执行玩家全部已初始化模块的内生不变量只读自检。
+	 * 生产、压测、运行模式未初始化或审计关闭时首行物理短路，零模块遍历与零对象分配；
+	 * 非生产态在 {@link ExemptionReason#GM_AND_INSPECT} 只读豁免作用域内逐模块执行，
+	 * 避免读取字段时误触发跨线程读告警，同时保持对意外写操作的拦截。
+	 *
+	 * @param player 目标玩家实例
+	 * @param enforcementMode 本次自检生效的守卫强度
+	 * @param triggerSource 触发来源标识
+	 * @param msgId 关联协议 ID，非协议触发时传 0
+	 * @throws ArchitectureInvariantError 在非生产态且生效强度为 FAIL_FAST（或触发不可降级的写越界守卫）时，若任一已初始化模块违背内生不变量则抛出
+	 */
+	public static void verifyModuleInvariants(
+			Player player,
+			GuardEnforcementMode enforcementMode,
+			String triggerSource,
+			int msgId) {
+		RunMode runMode = ServerContext.getInstance().getRunMode();
+		if (runMode == null || runMode.isProduction() || runMode.isPressure()
+				|| enforcementMode == null || enforcementMode == GuardEnforcementMode.DISABLED
+				|| player == null) {
+			return;
+		}
+		Map<String, BasePlayerModule> modules = player.getModules();
+		if (modules == null || modules.isEmpty()) {
+			return;
+		}
+		String effectiveTrigger = (triggerSource == null || triggerSource.isBlank()) ? "UNKNOWN" : triggerSource;
+		long playerId = player.getPlayerId();
+		// 使用 GM_AND_INSPECT 只读豁免避免外层 SAVE_SNAPSHOT 或测试入口误报读违背，同时保持对非邮箱写操作的拦截
+		MailboxExecutionScope.runWithExemption(ExemptionReason.GM_AND_INSPECT, () -> {
+			for (BasePlayerModule module : modules.values()) {
+				// 仅校验已完成 initDefault 的模块，保护未初始化的存量测试桩模块
+				if (module == null || !module.isInitializedForGuard()) {
+					continue;
+				}
+				try {
+					module.checkModuleInvariants();
+				} catch (VirtualMachineError vmError) {
+					log.error("模块内生不变量自检遇到 JVM 致命错误 playerId={}, trigger={}, module={}",
+							playerId, effectiveTrigger, module.getClass().getSimpleName(), vmError);
+					throw vmError;
+				} catch (Throwable t) {
+					ArchitectureInvariantError existing = ArchitectureInvariantError.findInChain(t);
+					ArchitectureInvariantError error;
+					if (existing != null) {
+						error = existing;
+					} else {
+						String summary = buildModuleInvariantSummary(effectiveTrigger, module, msgId, t);
+						error = new ArchitectureInvariantError(CODE_MODULE_INVARIANT_VIOLATION, playerId, summary, t);
+					}
+					handleModuleInvariantViolation(enforcementMode, playerId, effectiveTrigger, msgId, module, error);
+				}
+			}
+		});
 	}
 
 	/**
@@ -780,9 +856,61 @@ public final class RequestInvariantAuditor {
 		if (session.enforcementMode == GuardEnforcementMode.FAIL_FAST) {
 			throw new ArchitectureInvariantError(invariantCode, playerId, summary);
 		}
-		long nowNanos = System.nanoTime();
-		// 按 invariantCode:msgId 分桶限频（容量上限 1024），避免不同协议互相吞掉 DEV 告警
 		String bucketKey = invariantCode + ":" + HexUtil.toHexString(session.msgId);
+		logRateLimitedDevViolation(bucketKey, invariantCode, playerId, summary, null);
+	}
+
+	private static String buildModuleInvariantSummary(
+			String triggerSource,
+			BasePlayerModule module,
+			int msgId,
+			Throwable cause) {
+		StringBuilder sb = new StringBuilder();
+		sb.append("trigger=").append(triggerSource);
+		sb.append(", module=").append(module.getClass().getSimpleName());
+		sb.append(", msg=").append(msgId != 0 ? HexUtil.toHexString(msgId) : "0");
+		sb.append(", cause=").append(cause.getClass().getSimpleName());
+		if (cause.getMessage() != null && !cause.getMessage().isBlank()) {
+			sb.append(": ").append(cause.getMessage());
+		}
+		return sb.toString();
+	}
+
+	private static void handleModuleInvariantViolation(
+			GuardEnforcementMode enforcementMode,
+			long playerId,
+			String triggerSource,
+			int msgId,
+			BasePlayerModule module,
+			ArchitectureInvariantError error) {
+		String moduleName = module.getClass().getSimpleName();
+		// 写越界违背在非生产态按架构红线不可降级，即使 WARN_ONLY 也必须记录日志并立即阻断
+		if (enforcementMode == GuardEnforcementMode.FAIL_FAST
+				|| ModuleFieldAccessGuard.CODE_MAILBOX_WRITE_VIOLATION.equals(error.getInvariantCode())) {
+			log.error("[ARCHITECTURE_INVARIANT_VIOLATION] code={}, playerId={}, trigger={}, module={}, context={}",
+					error.getInvariantCode(), playerId, triggerSource, moduleName,
+					error.getContextSummary(), error);
+			throw error;
+		}
+		// WARN_ONLY 模式下按模块细分限频桶并逐一留痕且不提前中断循环，避免多模块同码违背时相互抑制
+		String bucketKey = error.getInvariantCode()
+				+ ":" + (msgId != 0 ? HexUtil.toHexString(msgId) : triggerSource)
+				+ ":" + moduleName;
+		String rawSummary = error.getContextSummary();
+		String contextSummary = (rawSummary != null && rawSummary.contains("trigger="))
+				? rawSummary
+				: "trigger=" + triggerSource + ", module=" + moduleName + ", context=" + rawSummary;
+		logRateLimitedDevViolation(bucketKey, error.getInvariantCode(), playerId, contextSummary, error);
+	}
+
+	private static void logRateLimitedDevViolation(
+			String bucketKey,
+			String invariantCode,
+			long playerId,
+			String summary,
+			Throwable error) {
+		long nowNanos = System.nanoTime();
+		// 按业务分桶键限频（容量上限 1024），避免不同协议或触发点互相吞掉 DEV 告警
 		DevLogBucket bucket = DEV_LOG_BUCKETS.get(bucketKey);
 		if (bucket == null) {
 			String effectiveKey = DEV_LOG_BUCKETS.size() >= MAX_DEV_LOG_BUCKETS
@@ -796,8 +924,13 @@ public final class RequestInvariantAuditor {
 			return;
 		}
 		long suppressed = bucket.suppressedCount.getAndSet(0L);
-		log.error("[ARCHITECTURE_INVARIANT_VIOLATION] code={}, playerId={}, suppressedSinceLast={}, context={}",
-				invariantCode, playerId, suppressed, summary);
+		if (error != null) {
+			log.error("[ARCHITECTURE_INVARIANT_VIOLATION] code={}, playerId={}, suppressedSinceLast={}, context={}",
+					invariantCode, playerId, suppressed, summary, error);
+		} else {
+			log.error("[ARCHITECTURE_INVARIANT_VIOLATION] code={}, playerId={}, suppressedSinceLast={}, context={}",
+					invariantCode, playerId, suppressed, summary);
+		}
 	}
 
 	/**

@@ -3,6 +3,7 @@ package cn.game.games.net.game.module.shop;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -11,10 +12,12 @@ import com.google.common.collect.ArrayListMultimap;
 import com.google.common.collect.Multimap;
 
 import cn.game.core.base.ServerContext;
+import cn.game.core.guard.ArchitectureInvariantError;
 import cn.game.games.cache.entity.ShopItem;
 import cn.game.games.core.BasePlayerModule;
 import cn.game.games.core.event.EventTypeEnum;
 import cn.game.games.core.event.PlayerEvent;
+import cn.game.games.core.guard.RequestInvariantAuditor;
 import cn.game.games.net.game.helper.PlayerHelper;
 import cn.game.protocol.generated.config.FixItemStoreConfig;
 import cn.game.protocol.generated.config.FundPassConfig;
@@ -515,6 +518,85 @@ public class ShopModule extends BasePlayerModule {
 		}
 		initShop();
 		initFundPass();
+	}
+
+	/**
+	 * 只读自检商店模块四项内生业务不变量，防止限购计数、开箱次数、黑市刷新次数或通行证已领记录出现非法状态。
+	 */
+	@Override
+	public void checkModuleInvariants() {
+		// 校验各商店商品条目非空、购买次数非负且不超出配表限购上限
+		if (this.shopItemsMap != null) {
+			ShopItemManager shopItemManager = ShopItemManager.instance();
+			for (Map.Entry<Integer, ShopItem> entry : this.shopItemsMap.entries()) {
+				ShopItem shopItem = entry.getValue();
+				if (shopItem == null) {
+					failShopInvariant("shopItemsMap 存在空商品条目 shopId=" + entry.getKey());
+				}
+				int buyTimes = shopItem.getItemBuyTimes();
+				if (buyTimes < 0) {
+					failShopInvariant("商品购买次数为负数 shopId=" + entry.getKey()
+							+ ", itemId=" + shopItem.getItemId() + ", buyTimes=" + buyTimes);
+				}
+				if (shopItemManager != null) {
+					ShopItemConfig config = shopItemManager.getNullable(shopItem.getItemId());
+					if (config != null && config.ShopItemQuota > 0 && buyTimes > config.ShopItemQuota) {
+						failShopInvariant("商品购买次数超出配表限购上限 shopId=" + entry.getKey()
+								+ ", itemId=" + shopItem.getItemId()
+								+ ", buyTimes=" + buyTimes + ", quota=" + config.ShopItemQuota);
+					}
+				}
+			}
+		}
+
+		// 校验每日免费看广告开箱次数非负不超上限及上次开箱时间戳非负
+		if (this.freeOpenBoxCount < 0) {
+			failShopInvariant("免费看广告开箱次数为负数 freeOpenBoxCount=" + this.freeOpenBoxCount);
+		}
+		if (GlobalConst.BoxAdvertNum > 0 && this.freeOpenBoxCount > GlobalConst.BoxAdvertNum) {
+			failShopInvariant("免费看广告开箱次数超出上限 freeOpenBoxCount=" + this.freeOpenBoxCount
+					+ ", limit=" + GlobalConst.BoxAdvertNum);
+		}
+		if (this.lastFreeOpenBoxTime < 0) {
+			failShopInvariant("上次免费看广告开箱时间为负数 lastFreeOpenBoxTime=" + this.lastFreeOpenBoxTime);
+		}
+
+		// 校验黑市刷新次数映射值非空且非负
+		if (this.heishiRefreshTimesMap != null && this.heishiRefreshTimesMap.getMap() != null) {
+			for (Map.Entry<Integer, Integer> entry : this.heishiRefreshTimesMap.getMap().entrySet()) {
+				Integer times = entry.getValue();
+				if (times == null || times < 0) {
+					failShopInvariant("黑市刷新次数非法 shopId=" + entry.getKey() + ", refreshTimes=" + times);
+				}
+			}
+		}
+
+		// 校验通行证已领奖励表列表引用非空、元素非空且无重复已领 ID（允许合法空列表）
+		if (this.fundPassRewardsMap != null) {
+			for (Map.Entry<Integer, List<Integer>> entry : this.fundPassRewardsMap.entrySet()) {
+				List<Integer> rewardIds = entry.getValue();
+				if (rewardIds == null) {
+					failShopInvariant("通行证已领奖励列表为 null passId=" + entry.getKey());
+				}
+				Set<Integer> seenRewardIds = HashSet.newHashSet(rewardIds.size());
+				for (Integer rewardId : rewardIds) {
+					if (rewardId == null) {
+						failShopInvariant("通行证已领奖励包含 null 元素 passId=" + entry.getKey());
+					}
+					if (!seenRewardIds.add(rewardId)) {
+						failShopInvariant("通行证已领奖励存在重复 ID passId=" + entry.getKey()
+								+ ", rewardId=" + rewardId);
+					}
+				}
+			}
+		}
+	}
+
+	private void failShopInvariant(String detail) {
+		throw new ArchitectureInvariantError(
+				RequestInvariantAuditor.CODE_MODULE_INVARIANT_VIOLATION,
+				this.playerId,
+				"ShopModule: " + detail);
 	}
 
 }

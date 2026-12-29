@@ -50,6 +50,17 @@ final class PlayerDataSnapshot {
     private static PlayerData captureInternal(Player player) {
         PlayerData source = player.getData();
         source.beforeSave();
+
+        // 在序列化压缩之前拦截损坏的模块内存态，避免脏状态静默刷入快照且不提前释放 source.modules
+        cn.game.core.base.RunMode runMode = cn.game.core.base.ServerContext.getInstance().getRunMode();
+        if (runMode != null && !runMode.isProduction() && !runMode.isPressure()) {
+            cn.game.games.core.guard.RequestInvariantAuditor.verifyModuleInvariants(
+                    player,
+                    cn.game.core.guard.GuardEnforcementMode.resolveRequestMode(runMode),
+                    "PLAYER_DATA_SNAPSHOT",
+                    0);
+        }
+
         TimingMetrics.Span serialization = TimingMetrics.start(TimingMetrics.Stage.SNAPSHOT);
         byte[] modules;
         boolean serialized = false;
