@@ -24,7 +24,7 @@ import cn.game.games.cache.entity.Player;
 import cn.game.games.cache.entity.PlayerData;
 import cn.game.games.core.BasePlayerModule;
 import cn.game.games.core.guard.RequestInvariantAuditor;
-import cn.game.games.core.guard.spi.PersistenceAndFaultSpi;
+import io.agentsop.zerobug.spi.PersistenceAndFaultSpi;
 import cn.game.games.net.game.module.shop.ShopModule;
 import cn.game.util.CborSnappyUtil;
 import cn.game.util.ObjUtil;

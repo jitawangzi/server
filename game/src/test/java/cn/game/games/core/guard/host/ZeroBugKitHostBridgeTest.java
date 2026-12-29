@@ -118,46 +118,9 @@ public class ZeroBugKitHostBridgeTest {
 
 	@Test
 	void testZeroBugKitExhaustiveFaultAndActorEvictionOnHost() {
-		// 1. 桥接 HostPersistenceAndFaultAdapter 至 zero-bug-game-kit ExhaustiveFaultCampaign
+		// 1. 直接将 HostPersistenceAndFaultAdapter 注入 zero-bug-game-kit ExhaustiveFaultCampaign（零包装）
 		HostPersistenceAndFaultAdapter hostFaultAdapter = new HostPersistenceAndFaultAdapter();
-		PersistenceAndFaultSpi bridgingSpi = new PersistenceAndFaultSpi() {
-			@Override
-			public byte[] encodeSnapshot(long entityId) {
-				return hostFaultAdapter.encodeSnapshot(entityId);
-			}
-
-			@Override
-			public void decodeAndVerifySnapshot(long entityId, byte[] rawBytes) {
-				hostFaultAdapter.decodeAndVerifySnapshot(entityId, rawBytes);
-			}
-
-			@Override
-			public int recordFaultCutPoints(Runnable scenario) {
-				return hostFaultAdapter.recordFaultCutPoints(scenario);
-			}
-
-			@Override
-			public void runWithFaultAt(int cutPointIndex, String faultKind, Runnable scenario) {
-				try {
-					hostFaultAdapter.runWithFaultAt(cutPointIndex, faultKind, scenario);
-				} catch (Throwable t) {
-					HostPersistenceAndFaultAdapter.InjectedCutPointFaultException hostEx =
-							HostPersistenceAndFaultAdapter.findInjectedFaultInChain(t);
-					if (hostEx != null) {
-						throw new InjectedCutPointFaultException(
-								hostEx.cutPointIndex(), hostEx.cutPointLabel(), hostEx.faultKind());
-					}
-					throw t;
-				}
-			}
-
-			@Override
-			public List<String> lastRecordedCutPointLabels() {
-				return hostFaultAdapter.lastRecordedCutPointLabels();
-			}
-		};
-
-		ExhaustiveFaultCampaign kitCampaign = new ExhaustiveFaultCampaign(bridgingSpi);
+		ExhaustiveFaultCampaign kitCampaign = new ExhaustiveFaultCampaign(hostFaultAdapter);
 		long[] sender = new long[1];
 		long[] receiver = new long[1];
 		Set<String> applied = new java.util.LinkedHashSet<>();

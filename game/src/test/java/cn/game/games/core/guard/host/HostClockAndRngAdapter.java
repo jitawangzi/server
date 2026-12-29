@@ -6,7 +6,7 @@ import java.util.function.LongSupplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import cn.game.games.core.guard.spi.ClockAndRngSpi;
+import io.agentsop.zerobug.spi.ClockAndRngSpi;
 import cn.game.games.core.guard.stateful.PlayerStatefulContext;
 import cn.game.util.DateUtil;
 import cn.game.util.Rnd;

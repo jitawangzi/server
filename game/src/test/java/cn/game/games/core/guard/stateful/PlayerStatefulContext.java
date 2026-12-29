@@ -53,6 +53,10 @@ import cn.game.games.net.game.module.account.Account;
 import cn.game.util.CborSnappyUtil;
 import cn.game.util.DateUtil;
 import cn.game.util.Rnd;
+import io.agentsop.zerobug.stateful.ActionKind;
+import io.agentsop.zerobug.stateful.ActionOutcome;
+import io.agentsop.zerobug.stateful.ShadowModel;
+import io.agentsop.zerobug.stateful.StatefulRunConfig;
 
 /**
  * 面向本 Java 游戏服务端的有状态属性测试沙盒上下文。

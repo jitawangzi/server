@@ -5,7 +5,7 @@ import java.util.concurrent.Callable;
 
 import cn.game.core.guard.MailboxExecutionScope;
 import cn.game.games.cache.entity.Player;
-import cn.game.games.core.guard.spi.ActorScopeSpi;
+import io.agentsop.zerobug.spi.ActorScopeSpi;
 import cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard;
 import cn.game.games.net.game.helper.PlayerSaveCoordinator;
 import cn.game.games.net.game.manager.PlayerManager;

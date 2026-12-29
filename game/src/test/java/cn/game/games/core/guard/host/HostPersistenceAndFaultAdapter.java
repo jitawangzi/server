@@ -15,7 +15,8 @@ import cn.game.games.cache.entity.Player;
 import cn.game.games.cache.entity.PlayerData;
 import cn.game.games.core.BasePlayerModule;
 import cn.game.games.core.guard.RequestInvariantAuditor;
-import cn.game.games.core.guard.spi.PersistenceAndFaultSpi;
+import io.agentsop.zerobug.spi.InjectedCutPointFaultException;
+import io.agentsop.zerobug.spi.PersistenceAndFaultSpi;
 import cn.game.games.net.game.helper.PlayerDataSnapshotTestBridge;
 import cn.game.games.net.game.manager.PlayerManager;
 import cn.game.util.CborSnappyUtil;
@@ -111,18 +112,18 @@ public final class HostPersistenceAndFaultAdapter implements PersistenceAndFault
 		session.faultTriggered = true;
 		String faultKind = session.faultKind;
 		if (FAULT_TIMEOUT.equals(faultKind)) {
-			throw new InjectedCutPointFaultException(index, label, faultKind, false);
+			throw new InjectedCutPointFaultException(index, label, faultKind);
 		}
 		if (FAULT_COMMITTED_BUT_TIMEOUT.equals(faultKind)) {
 			// 先真实提交副作用，再向调用方抛出超时，精确模拟远端已落盘但调用方以为失败的窗口
 			commitAction.run();
-			throw new InjectedCutPointFaultException(index, label, faultKind, true);
+			throw new InjectedCutPointFaultException(index, label, faultKind);
 		}
 		if (FAULT_POWER_LOSS.equals(faultKind)) {
 			if (session.powerLossHook != null) {
 				session.powerLossHook.run();
 			}
-			throw new InjectedCutPointFaultException(index, label, faultKind, false);
+			throw new InjectedCutPointFaultException(index, label, faultKind);
 		}
 		throw new IllegalArgumentException("UNKNOWN_FAULT_KIND: 不支持的故障注入类型=" + faultKind);
 	}
@@ -303,36 +304,13 @@ public final class HostPersistenceAndFaultAdapter implements PersistenceAndFault
 	}
 
 	/**
-	 * 沿异常因果链与 suppressed 链检索首个受控切点注入异常（兼容业务层包装成 RuntimeException/CompletionException 后重抛）。
+	 * 沿异常因果链与 suppressed 链检索首个受控切点注入异常（委托至 {@link InjectedCutPointFaultException#findInChain(Throwable)}）。
 	 *
 	 * @param root 异常根节点
 	 * @return 命中的 {@link InjectedCutPointFaultException}，未命中返回 null
 	 */
 	public static InjectedCutPointFaultException findInjectedFaultInChain(Throwable root) {
-		if (root == null) {
-			return null;
-		}
-		java.util.Set<Throwable> visited = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
-		java.util.ArrayDeque<Throwable> stack = new java.util.ArrayDeque<>();
-		stack.push(root);
-		while (!stack.isEmpty()) {
-			Throwable cur = stack.pop();
-			if (cur == null || !visited.add(cur)) {
-				continue;
-			}
-			if (cur instanceof InjectedCutPointFaultException injected) {
-				return injected;
-			}
-			if (cur.getCause() != null) {
-				stack.push(cur.getCause());
-			}
-			for (Throwable sup : cur.getSuppressed()) {
-				if (sup != null) {
-					stack.push(sup);
-				}
-			}
-		}
-		return null;
+		return InjectedCutPointFaultException.findInChain(root);
 	}
 
 	private static final class CutPointSession {
@@ -356,49 +334,6 @@ public final class HostPersistenceAndFaultAdapter implements PersistenceAndFault
 			this.faultKind = faultKind;
 			this.powerLossHook = powerLossHook;
 			this.expectedLabels = expectedLabels;
-		}
-	}
-
-	/**
-	 * 第 k 切点确定性注入产生的受控仿真故障异常。
-	 */
-	public static final class InjectedCutPointFaultException extends RuntimeException {
-		private static final long serialVersionUID = 1L;
-
-		private final int cutPointIndex;
-		private final String cutPointLabel;
-		private final String faultKind;
-		private final boolean committedBeforeFailure;
-
-		public InjectedCutPointFaultException(
-				int cutPointIndex,
-				String cutPointLabel,
-				String faultKind,
-				boolean committedBeforeFailure) {
-			super("INJECTED_CUT_POINT_FAULT: cutPoint=" + cutPointIndex
-					+ ", label=" + cutPointLabel
-					+ ", faultKind=" + faultKind
-					+ ", committedBeforeFailure=" + committedBeforeFailure);
-			this.cutPointIndex = cutPointIndex;
-			this.cutPointLabel = cutPointLabel;
-			this.faultKind = faultKind;
-			this.committedBeforeFailure = committedBeforeFailure;
-		}
-
-		public int cutPointIndex() {
-			return cutPointIndex;
-		}
-
-		public String cutPointLabel() {
-			return cutPointLabel;
-		}
-
-		public String faultKind() {
-			return faultKind;
-		}
-
-		public boolean committedBeforeFailure() {
-			return committedBeforeFailure;
 		}
 	}
 }

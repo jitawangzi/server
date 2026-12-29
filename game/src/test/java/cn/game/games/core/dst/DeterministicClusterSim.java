@@ -625,4 +625,30 @@ public final class DeterministicClusterSim implements AutoCloseable {
 			sessionAcquired = false;
 		}
 	}
+
+	/**
+	 * 将当前多节点确定性仿真集群包装为 {@code zero-bug-game-kit} 标准 {@link io.agentsop.zerobug.dst.SimEventScheduler}。
+	 *
+	 * @return 标准离散事件调度器视图
+	 */
+	public io.agentsop.zerobug.dst.SimEventScheduler asSimEventScheduler() {
+		return new io.agentsop.zerobug.dst.SimEventScheduler() {
+			@Override
+			public long seed() {
+				return DeterministicClusterSim.this.seed();
+			}
+
+			@Override
+			public long scheduleAfter(long delayMillis, String label, Runnable task) {
+				DeterministicClusterSim.this.scheduler().scheduleAfter(delayMillis, label, task);
+				return 0L;
+			}
+
+			@Override
+			public int drainAll() {
+				DeterministicClusterSim.this.drainAll();
+				return 0;
+			}
+		};
+	}
 }

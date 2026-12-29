@@ -17,7 +17,7 @@ import org.slf4j.LoggerFactory;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 
-import cn.game.games.core.guard.spi.SwarmConfigSpi;
+import io.agentsop.zerobug.spi.SwarmConfigSpi;
 import cn.game.protocol.generated.config.GlobalConst;
 import cn.game.protocol.generated.config.ShopItemConfig;
 import cn.game.protocol.generated.manager.ShopItemManager;

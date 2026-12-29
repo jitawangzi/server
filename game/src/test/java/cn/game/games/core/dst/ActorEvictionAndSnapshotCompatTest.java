@@ -34,7 +34,9 @@ import cn.game.games.core.guard.host.HostActorScopeAdapter;
 import cn.game.games.core.guard.host.HostPersistenceAndFaultAdapter;
 import cn.game.games.core.guard.stateful.PlayerStatefulContext;
 import cn.game.games.core.guard.stateful.PlayerStatefulTestBase;
-import cn.game.games.core.guard.stateful.SwarmConfigMutator;
+import io.agentsop.zerobug.core.QualityInvariantError;
+import io.agentsop.zerobug.dst.ActorEvictionCollisionHarness;
+import io.agentsop.zerobug.stateful.SwarmConfigMutator;
 import cn.game.games.net.client.GameClient;
 import cn.game.games.net.game.gm.acceptance.ConditionSatisfier;
 import cn.game.games.net.game.gm.acceptance.InProcessAcceptanceKit;
@@ -158,9 +160,9 @@ public class ActorEvictionAndSnapshotCompatTest {
 		ActorEvictionCollisionHarness harness = new ActorEvictionCollisionHarness();
 
 		try (DeterministicClusterSim cluster = DeterministicClusterSim.open(seed).withDefaultTopology()) {
-			ArchitectureInvariantError err = Assertions.assertThrows(
-					ArchitectureInvariantError.class,
-					() -> harness.runEvictionInFlightCollision(cluster, playerId, 1_000L, -200L, 500L, false),
+			QualityInvariantError err = Assertions.assertThrows(
+					QualityInvariantError.class,
+					() -> harness.runEvictionInFlightCollision(cluster.asSimEventScheduler(), playerId, 1_000L, -200L, 500L, false),
 					"无代次围栏的旧回调覆写新节点持久化状态必须抛出 ACTOR_EVICTION_INFLIGHT_CORRUPTION");
 			Assertions.assertEquals(
 					ActorEvictionCollisionHarness.CODE_ACTOR_EVICTION_INFLIGHT_CORRUPTION,
@@ -171,9 +173,9 @@ public class ActorEvictionAndSnapshotCompatTest {
 					"诊断摘要必须记录目标节点预期余额: " + err.getContextSummary());
 
 			// AVS-03：纯离线驱逐（不重登新节点）窗口下无围栏滞后回调同样必须被检出为幽灵写入
-			ArchitectureInvariantError pureOfflineErr = Assertions.assertThrows(
-					ArchitectureInvariantError.class,
-					() -> harness.runPureOfflineEvictionInFlightCollision(cluster, playerId + 10L, 1_000L, -200L, false),
+			QualityInvariantError pureOfflineErr = Assertions.assertThrows(
+					QualityInvariantError.class,
+					() -> harness.runPureOfflineEvictionInFlightCollision(cluster.asSimEventScheduler(), playerId + 10L, 1_000L, -200L, false),
 					"纯离线驱逐窗口下无围栏滞后回调必须抛出 ACTOR_EVICTION_INFLIGHT_CORRUPTION");
 			Assertions.assertEquals(
 					ActorEvictionCollisionHarness.CODE_ACTOR_EVICTION_INFLIGHT_CORRUPTION,
@@ -193,14 +195,14 @@ public class ActorEvictionAndSnapshotCompatTest {
 
 		try (DeterministicClusterSim cluster = DeterministicClusterSim.open(seed).withDefaultTopology()) {
 			ActorEvictionCollisionHarness.EvictionCollisionResult result = harness.runEvictionInFlightCollision(
-					cluster, playerId, 1_000L, -200L, 500L, true);
+					cluster.asSimEventScheduler(), playerId, 1_000L, -200L, 500L, true);
 			Assertions.assertFalse(result.staleCallbackApplied(), "滞后旧回调必须被代次围栏安全拦截");
 			Assertions.assertEquals(1_500L, result.expectedNodeBGold());
 			Assertions.assertEquals(1_500L, result.actualPersistedGold(), "新节点持久化余额必须完整保留");
 
 			// AVS-03：纯离线驱逐开启围栏后滞后回调被丢弃，离线持久化余额完整保留
 			ActorEvictionCollisionHarness.EvictionCollisionResult offlineFenced = harness.runPureOfflineEvictionInFlightCollision(
-					cluster, playerId + 10L, 1_000L, -200L, true);
+					cluster.asSimEventScheduler(), playerId + 10L, 1_000L, -200L, true);
 			Assertions.assertFalse(offlineFenced.staleCallbackApplied(), "纯离线驱逐围栏必须丢弃滞后回调");
 			Assertions.assertEquals(1_000L, offlineFenced.actualPersistedGold(), "纯离线驱逐围栏下持久化余额必须保持 1000");
 		}

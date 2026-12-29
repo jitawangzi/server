@@ -61,14 +61,18 @@ import cn.game.games.core.guard.host.HostActorScopeAdapter;
 import cn.game.games.core.guard.host.HostClockAndRngAdapter;
 import cn.game.games.core.guard.host.HostGuardPreconditions;
 import cn.game.games.core.guard.host.HostProtocolAndViewAdapter;
-import cn.game.games.core.guard.spi.ActorScopeSpi;
-import cn.game.games.core.guard.spi.ClockAndRngSpi;
-import cn.game.games.core.guard.spi.PersistenceAndFaultSpi;
-import cn.game.games.core.guard.spi.ProtocolAndViewSpi;
-import cn.game.games.core.guard.spi.ProtocolDispatchResult;
-import cn.game.games.core.guard.spi.SwarmConfigSpi;
 import cn.game.games.core.guard.stateful.PlayerStatefulContext;
 import cn.game.games.core.guard.stateful.PlayerStatefulTestBase;
+import io.agentsop.zerobug.core.QualityInvariantError;
+import io.agentsop.zerobug.spi.ActorScopeSpi;
+import io.agentsop.zerobug.spi.ClockAndRngSpi;
+import io.agentsop.zerobug.spi.PersistenceAndFaultSpi;
+import io.agentsop.zerobug.spi.ProtocolAndViewSpi;
+import io.agentsop.zerobug.spi.ProtocolDispatchResult;
+import io.agentsop.zerobug.spi.SwarmConfigSpi;
+import io.agentsop.zerobug.view.ClientViewDiffer;
+import io.agentsop.zerobug.view.ClientViewEquivalenceOracle;
+import io.agentsop.zerobug.view.TriStateComparisonReport;
 import cn.game.games.net.client.GameClient;
 import cn.game.games.net.game.gm.acceptance.ConditionSatisfier;
 import cn.game.games.net.game.gm.acceptance.InProcessAcceptanceKit;
@@ -380,8 +384,8 @@ public class ClientViewOraclePlatformTest {
 					.setCount(1)
 					.build();
 
-			ArchitectureInvariantError err = Assertions.assertThrows(
-					ArchitectureInvariantError.class,
+			QualityInvariantError err = Assertions.assertThrows(
+					QualityInvariantError.class,
 					() -> oracle.dispatchAndVerify(PbProtocol.ShopItemBuyRequest_15000003, buyReq),
 					"丢弃扣费 GoodsUpdatePush 后三态校验必须失败");
 
@@ -487,8 +491,8 @@ public class ClientViewOraclePlatformTest {
 					PbProtocol.ShopHeishiRefreshRequest_15000005,
 					ShopHeishiRefreshRequest_15000005.newBuilder().setShopId(heishiShopId).build());
 			Assertions.assertEquals(0, refreshRes.errorCode());
-			ArchitectureInvariantError heishiErr = Assertions.assertThrows(
-					ArchitectureInvariantError.class,
+			QualityInvariantError heishiErr = Assertions.assertThrows(
+					QualityInvariantError.class,
 					heishiOracle::verifyTriStateEquivalence);
 			assertViewBVsCMismatch(heishiErr, "heishiFreshTimes");
 
@@ -502,8 +506,8 @@ public class ClientViewOraclePlatformTest {
 					PbProtocol.ShopBoxOpenRequest_15000040,
 					ShopBoxOpenRequest_15000040.newBuilder().setWatchAds(true).build());
 			Assertions.assertEquals(0, boxRes.errorCode());
-			ArchitectureInvariantError boxErr = Assertions.assertThrows(
-					ArchitectureInvariantError.class,
+			QualityInvariantError boxErr = Assertions.assertThrows(
+					QualityInvariantError.class,
 					boxOracle::verifyTriStateEquivalence);
 			assertViewBVsCMismatch(boxErr, "nextFreeOpenBoxTime");
 
@@ -529,8 +533,8 @@ public class ClientViewOraclePlatformTest {
 			});
 			probeOracle.applyExternalViewUpdate(prev -> new TransientProbeView(7, 42));
 
-			ArchitectureInvariantError transientErr = Assertions.assertThrows(
-					ArchitectureInvariantError.class,
+			QualityInvariantError transientErr = Assertions.assertThrows(
+					QualityInvariantError.class,
 					probeOracle::verifyTriStateEquivalence);
 			assertViewBVsCMismatch(transientErr, "volatileCounter");
 
@@ -859,14 +863,25 @@ public class ClientViewOraclePlatformTest {
 	 */
 	@Test
 	public void testSpiAndViewPackageZeroBusinessCoupling() throws Exception {
-		// 兼容仓库根与 game/ 子模块双路径扫描 spi/ 与 view/ 非测试引擎源码
-		Path spiDir = resolveGuardTestPackageDir("spi");
-		Path viewDir = resolveGuardTestPackageDir("view");
+		// S8 物理瘦身防回流：宿主 guard/spi 必须已清空、guard/view 仅保留测试入口，通用引擎全部源自 zero-bug-game-kit
+		Path hostViewDir = resolveGuardTestPackageDir("view");
+		Path hostSpiDir = hostViewDir.getParent().resolve("spi");
+		Assertions.assertFalse(Files.exists(hostSpiDir),
+				"S8 物理瘦身后宿主不应再保留重复 guard/spi 目录: " + hostSpiDir);
+		List<Path> localViewEngineFiles = listJavaFilesExcluding(hostViewDir, Set.of("ClientViewOraclePlatformTest.java"));
+		Assertions.assertTrue(localViewEngineFiles.isEmpty(),
+				"S8 物理瘦身后宿主 guard/view 仅保留测试入口类，不得残留重复引擎文件: " + localViewEngineFiles);
 
-		List<Path> spiFiles = listJavaFilesExcluding(spiDir, Set.of());
-		List<Path> viewEngineFiles = listJavaFilesExcluding(viewDir, Set.of("ClientViewOraclePlatformTest.java"));
-		Assertions.assertEquals(6, spiFiles.size(), "spi 包应精确包含 6 个源码文件");
-		Assertions.assertEquals(4, viewEngineFiles.size(), "view 包排除测试入口后应精确包含 4 个引擎源码文件");
+		Assertions.assertTrue(ClockAndRngSpi.class.getName().startsWith("io.agentsop.zerobug.spi."),
+				"ClockAndRngSpi 必须来自独立组件库 io.agentsop.zerobug.spi");
+		Assertions.assertTrue(ClientViewEquivalenceOracle.class.getName().startsWith("io.agentsop.zerobug.view."),
+				"ClientViewEquivalenceOracle 必须来自独立组件库 io.agentsop.zerobug.view");
+
+		Path kitRoot = resolveZeroBugKitMainSourceDir();
+		List<Path> spiFiles = listJavaFilesExcluding(kitRoot.resolve("spi"), Set.of());
+		List<Path> viewEngineFiles = listJavaFilesExcluding(kitRoot.resolve("view"), Set.of());
+		Assertions.assertTrue(spiFiles.size() >= 6, "zero-bug-game-kit spi 包应包含至少 6 个源码文件");
+		Assertions.assertEquals(4, viewEngineFiles.size(), "zero-bug-game-kit view 包应精确包含 4 个引擎源码文件");
 
 		List<Path> allProtectedFiles = new ArrayList<>();
 		allProtectedFiles.addAll(spiFiles);
@@ -1457,8 +1472,8 @@ public class ClientViewOraclePlatformTest {
 		ClientViewEquivalenceOracle<ShopClientView> defectiveOracle = new ClientViewEquivalenceOracle<>(
 				defectiveSpi, (cur, msgId, req, res) -> foldShopView(cur, msgId, req, res, trackedShopIds));
 		defectiveOracle.initialize(playerId, expectedViewA);
-		ArchitectureInvariantError err = Assertions.assertThrows(
-				ArchitectureInvariantError.class,
+		QualityInvariantError err = Assertions.assertThrows(
+				QualityInvariantError.class,
 				defectiveOracle::verifyTriStateEquivalence,
 				"重登全量漏填字段必须被三态预言机拦截 field=" + expectedFieldName);
 		Assertions.assertEquals(ClientViewEquivalenceOracle.CODE_CLIENT_VIEW_TRI_STATE_MISMATCH, err.getInvariantCode());
@@ -1468,7 +1483,7 @@ public class ClientViewOraclePlatformTest {
 				"诊断摘要必须精准定位缺失字段 " + expectedFieldName + ": " + err.getContextSummary());
 	}
 
-	private static void assertViewBVsCMismatch(ArchitectureInvariantError err, String expectedFieldName) {
+	private static void assertViewBVsCMismatch(QualityInvariantError err, String expectedFieldName) {
 		Assertions.assertEquals(
 				ClientViewEquivalenceOracle.CODE_CLIENT_VIEW_TRI_STATE_MISMATCH,
 				err.getInvariantCode());
@@ -1544,6 +1559,18 @@ public class ClientViewOraclePlatformTest {
 	}
 
 	// ==================== 静态包隔离与 SPI 签名核验辅助 ====================
+
+	private static Path resolveZeroBugKitMainSourceDir() {
+		Path fromRoot = Path.of(".ai-stack", "zero-bug-game-kit", "src", "main", "java", "io", "agentsop", "zerobug");
+		if (Files.isDirectory(fromRoot)) {
+			return fromRoot;
+		}
+		Path fromGameModule = Path.of("..", ".ai-stack", "zero-bug-game-kit", "src", "main", "java", "io", "agentsop", "zerobug");
+		if (Files.isDirectory(fromGameModule)) {
+			return fromGameModule;
+		}
+		throw new IllegalStateException("无法定位 .ai-stack/zero-bug-game-kit 主源码目录");
+	}
 
 	private static Path resolveGuardTestPackageDir(String subPackage) {
 		Path fromRoot = Path.of("game", "src", "test", "java", "cn", "game", "games", "core", "guard", subPackage);
@@ -1757,8 +1784,8 @@ public class ClientViewOraclePlatformTest {
 		ClientViewEquivalenceOracle<String> dualOracle = new ClientViewEquivalenceOracle<>(
 				dualMismatchSpi, (cur, msgId, req, res) -> cur);
 		dualOracle.initialize(1001L, "VIEW_A");
-		ArchitectureInvariantError dualErr = Assertions.assertThrows(
-				ArchitectureInvariantError.class, dualOracle::verifyTriStateEquivalence);
+		QualityInvariantError dualErr = Assertions.assertThrows(
+				QualityInvariantError.class, dualOracle::verifyTriStateEquivalence);
 		Assertions.assertTrue(dualErr.getContextSummary().contains(ClientViewEquivalenceOracle.MISMATCH_A_VS_B),
 				"双差场景必须包含 VIEW_A_VS_B_MISMATCH: " + dualErr.getContextSummary());
 		Assertions.assertTrue(dualErr.getContextSummary().contains(ClientViewEquivalenceOracle.MISMATCH_B_VS_C),
@@ -1774,8 +1801,8 @@ public class ClientViewOraclePlatformTest {
 		ClientViewEquivalenceOracle<String> fallbackOracle = new ClientViewEquivalenceOracle<>(
 				fallbackSpi, (cur, msgId, req, res) -> cur, nonTransitiveDiffer);
 		fallbackOracle.initialize(1002L, "VIEW_A");
-		ArchitectureInvariantError fallbackErr = Assertions.assertThrows(
-				ArchitectureInvariantError.class, fallbackOracle::verifyTriStateEquivalence);
+		QualityInvariantError fallbackErr = Assertions.assertThrows(
+				QualityInvariantError.class, fallbackOracle::verifyTriStateEquivalence);
 		Assertions.assertTrue(fallbackErr.getContextSummary().contains(ClientViewEquivalenceOracle.MISMATCH_A_VS_C),
 				"非传递差分器兜底分支必须标记 VIEW_A_VS_C_MISMATCH: " + fallbackErr.getContextSummary());
 

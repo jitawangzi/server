@@ -33,10 +33,12 @@ import cn.game.games.core.guard.host.HostActorScopeAdapter;
 import cn.game.games.core.guard.host.HostPersistenceAndFaultAdapter;
 import cn.game.games.core.guard.host.HostProtocolAndViewAdapter;
 import cn.game.games.core.guard.host.HostSwarmConfigAdapter;
-import cn.game.games.core.guard.spi.ProtocolDispatchResult;
 import cn.game.games.core.guard.stateful.PlayerStatefulContext;
 import cn.game.games.core.guard.stateful.PlayerStatefulTestBase;
-import cn.game.games.core.guard.stateful.SwarmConfigMutator;
+import io.agentsop.zerobug.core.QualityInvariantError;
+import io.agentsop.zerobug.dst.ExhaustiveFaultCampaign;
+import io.agentsop.zerobug.spi.ProtocolDispatchResult;
+import io.agentsop.zerobug.stateful.SwarmConfigMutator;
 import cn.game.games.net.client.GameClient;
 import cn.game.games.net.game.gm.acceptance.ConditionSatisfier;
 import cn.game.games.net.game.gm.acceptance.InProcessAcceptanceKit;
@@ -349,8 +351,8 @@ public class SwarmAndExhaustiveFaultTest {
 			ExhaustiveFaultCampaign campaign = new ExhaustiveFaultCampaign(faultSpi);
 
 			// 1. COMMITTED_BUT_TIMEOUT 在第 2 切点（远端已加钱但本地以为失败并重试）100% 必现双花违背
-			ArchitectureInvariantError cbtErr = Assertions.assertThrows(
-					ArchitectureInvariantError.class,
+			QualityInvariantError cbtErr = Assertions.assertThrows(
+					QualityInvariantError.class,
 					() -> campaign.runExhaustive(
 							seed,
 							playerId,
@@ -368,8 +370,8 @@ public class SwarmAndExhaustiveFaultTest {
 					"诊断摘要必须携带单种子重放标识: " + cbtErr.getContextSummary());
 
 			// 2. POWER_LOSS 拔电源崩溃在缺乏 WAL 恢复的脆弱链路上 100% 必现总账丢失/撕裂
-			ArchitectureInvariantError powerLossErr = Assertions.assertThrows(
-					ArchitectureInvariantError.class,
+			QualityInvariantError powerLossErr = Assertions.assertThrows(
+					QualityInvariantError.class,
 					() -> campaign.runExhaustive(
 							seed,
 							playerId,
@@ -494,8 +496,8 @@ public class SwarmAndExhaustiveFaultTest {
 
 		// AVS-02：Pass k 切点标签相对 Pass 0 发生漂移时必须 Fail-Closed 抛出 EXHAUSTIVE_FAULT_RECONCILIATION_FAILED（根因为 CUT_POINT_DRIFT_DETECTED）
 		java.util.concurrent.atomic.AtomicInteger driftPassCounter = new java.util.concurrent.atomic.AtomicInteger();
-		ArchitectureInvariantError driftErr = Assertions.assertThrows(
-				ArchitectureInvariantError.class,
+		QualityInvariantError driftErr = Assertions.assertThrows(
+				QualityInvariantError.class,
 				() -> campaign.runExhaustive(
 						DEFAULT_SEED + 10L,
 						200_100L,

@@ -22,7 +22,7 @@ import cn.game.games.core.event.PlayerEvent;
 import cn.game.games.core.guard.host.HostActorScopeAdapter;
 import cn.game.games.core.guard.host.HostPersistenceAndFaultAdapter;
 import cn.game.games.core.guard.host.HostProtocolAndViewAdapter;
-import cn.game.games.core.guard.spi.ProtocolDispatchResult;
+import io.agentsop.zerobug.spi.ProtocolDispatchResult;
 import cn.game.games.core.guard.stateful.PlayerStatefulContext;
 import cn.game.games.core.guard.stateful.PlayerStatefulTestBase;
 import cn.game.games.net.game.gm.acceptance.ConditionSatisfier;

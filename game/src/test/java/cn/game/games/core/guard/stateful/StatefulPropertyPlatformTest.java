@@ -57,6 +57,21 @@ import cn.game.protocol.protobuf.PbProtocol;
 import cn.game.protocol.protobuf.PlayerMsg.PlayerAllInfo;
 import cn.game.util.DateUtil;
 import cn.game.util.Rnd;
+import cn.game.games.core.guard.host.HostGuardPreconditions;
+import io.agentsop.zerobug.stateful.ActionKind;
+import io.agentsop.zerobug.stateful.ActionOutcome;
+import io.agentsop.zerobug.stateful.DeterministicRng;
+import io.agentsop.zerobug.stateful.RecordedStep;
+import io.agentsop.zerobug.stateful.SequenceShrinker;
+import io.agentsop.zerobug.stateful.ShadowInvariant;
+import io.agentsop.zerobug.stateful.ShadowModel;
+import io.agentsop.zerobug.stateful.StatefulAction;
+import io.agentsop.zerobug.stateful.StatefulActionFactory;
+import io.agentsop.zerobug.stateful.StatefulFailureReport;
+import io.agentsop.zerobug.stateful.StatefulPropertyAssertionError;
+import io.agentsop.zerobug.stateful.StatefulPropertyEngine;
+import io.agentsop.zerobug.stateful.StatefulPropertyReport;
+import io.agentsop.zerobug.stateful.StatefulRunConfig;
 
 /**
  * 第三阶段零缺陷质量铁笼平台核心门禁测试套件（Profile: {@code stateful-pbt}）。

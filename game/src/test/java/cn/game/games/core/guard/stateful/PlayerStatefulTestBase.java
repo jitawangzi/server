@@ -15,8 +15,19 @@ import cn.game.core.base.ServerContext;
 import cn.game.games.core.clazz.ClassManager;
 import cn.game.games.core.event.server.ServerEventBus;
 import cn.game.games.core.guard.ModuleMailboxGuardInstaller;
+import cn.game.games.core.guard.host.HostGuardPreconditions;
 import cn.game.games.net.game.gm.acceptance.InProcessAcceptanceKit;
 import cn.game.protocol.generated.helper.ManagerHelper;
+import io.agentsop.zerobug.stateful.ActionKind;
+import io.agentsop.zerobug.stateful.ActionOutcome;
+import io.agentsop.zerobug.stateful.DeterministicRng;
+import io.agentsop.zerobug.stateful.ShadowInvariant;
+import io.agentsop.zerobug.stateful.ShadowModel;
+import io.agentsop.zerobug.stateful.StatefulAction;
+import io.agentsop.zerobug.stateful.StatefulActionFactory;
+import io.agentsop.zerobug.stateful.StatefulPropertyEngine;
+import io.agentsop.zerobug.stateful.StatefulPropertyReport;
+import io.agentsop.zerobug.stateful.StatefulRunConfig;
 
 /**
  * 面向本服业务模块的有状态属性测试抽象基座（对标 {@code jqwik ActionChain} + 极简影子参考模型模式）。
@@ -75,6 +86,7 @@ public abstract class PlayerStatefulTestBase<M extends ShadowModel> {
                 }
                 InProcessAcceptanceKit.ensureIdUtilInitialized();
                 ModuleMailboxGuardInstaller.installIfEligible();
+                HostGuardPreconditions.registerHostInvariantBridge();
                 RUNTIME_BOOTSTRAPPED.set(true);
             } catch (RuntimeException | Error e) {
                 throw e;
@@ -232,8 +244,10 @@ public abstract class PlayerStatefulTestBase<M extends ShadowModel> {
                     }
                 };
 
+        HostGuardPreconditions.registerHostInvariantBridge();
         StatefulPropertyEngine<PlayerStatefulContext, M> engine =
-                new StatefulPropertyEngine<>(config, harness, registry, invariants);
+                new StatefulPropertyEngine<>(config, harness, registry, invariants,
+                        () -> HostGuardPreconditions.requireNonProdNonPressure("StatefulPropertyEngine#run"));
         return engine.run();
     }
 
