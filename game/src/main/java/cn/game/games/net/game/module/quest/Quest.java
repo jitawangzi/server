@@ -18,6 +18,7 @@ import cn.game.protocol.generated.manager.QuestManager;
 import cn.game.protocol.protobuf.BaseMsg.UpdateType;
 import cn.game.protocol.protobuf.QuestMsg.QuestConditionCompletePush_20500001;
 import cn.game.protocol.protobuf.QuestMsg.QuestInfo;
+import cn.game.util.DateUtil;
 
 public class Quest implements Serializable, DbEntity {
 
@@ -190,8 +191,8 @@ public class Quest implements Serializable, DbEntity {
 	}
 
 	public boolean receive() {
-		this.finishedTimes += 1;
-		endTime = System.currentTimeMillis();
+		this.finishedTimes = (this.finishedTimes == null ? 0 : this.finishedTimes) + 1;
+		endTime = DateUtil.currentTimeMillis();
 		return true;
 	}
 
@@ -218,7 +219,7 @@ public class Quest implements Serializable, DbEntity {
 		Player player = PlayerManager.getInstance().getPlayer(getPlayerId());
 		QuestModule questModule = player.getQuestModule();
 		questModule.setState(this, QuestHelper.CAN_ACCEPT, true);
-		setStartTime(System.currentTimeMillis());
+		setStartTime(DateUtil.currentTimeMillis());
 		// 检查任务是否可以完成
 		checkFinish();
 
@@ -227,7 +228,7 @@ public class Quest implements Serializable, DbEntity {
 	public Quest(long playerId, int id) {
 
 		setId(id);
-		setStartTime(System.currentTimeMillis());
+		setStartTime(DateUtil.currentTimeMillis());
 		setFinishedTimes(0);
 		setEndTime(0L);
 		setPlayerId(playerId);
@@ -249,9 +250,10 @@ public class Quest implements Serializable, DbEntity {
 		Player player = PlayerManager.getInstance().getPlayer(playerId);
 
 		if (this.state > QuestHelper.ACCEPTED) {
-			List<Condition> requires = conditionContainer.getRequires();
-			for (Condition condition : requires) {
-				condition.init(player);
+			if (conditionContainer != null && conditionContainer.getRequires() != null) {
+				for (Condition condition : conditionContainer.getRequires()) {
+					condition.init(player);
+				}
 			}
 			return;
 		}

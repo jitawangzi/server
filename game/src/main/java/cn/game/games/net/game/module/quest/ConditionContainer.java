@@ -184,7 +184,7 @@ public class ConditionContainer {
 	 * @param count
 	 */
 	public void addCount(int index, int count) {
-		if (count <= 0) {
+		if (count <= 0 || requires == null || index < 0 || index >= requires.size()) {
 			return;
 		}
 		Condition condition = requires.get(index);

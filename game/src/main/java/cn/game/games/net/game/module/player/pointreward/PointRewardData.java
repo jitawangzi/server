@@ -22,12 +22,13 @@ public class PointRewardData {
 	public static PointRewardData valueOf(Player player, PointRewardType type, int subType) {
 		PointRewardData data = new PointRewardData();
 		if (type == PointRewardType.QUEST) {
-			QuestPointRewardConfig questPointRewardConfig = QuestPointRewardManager.instance().get(subType);
-			data.pointType = questPointRewardConfig.PointType;
-
-			data.conditionStage = questPointRewardConfig.Stage;
-			data.fixRewardStage = questPointRewardConfig.Reward;
-			data.opType = OpType.QuestActiveReward;
+			QuestPointRewardConfig questPointRewardConfig = QuestPointRewardManager.instance().getNullable(subType);
+			if (questPointRewardConfig != null) {
+				data.pointType = questPointRewardConfig.PointType;
+				data.conditionStage = questPointRewardConfig.Stage;
+				data.fixRewardStage = questPointRewardConfig.Reward;
+				data.opType = OpType.QuestActiveReward;
+			}
 		} else if (type == PointRewardType.DAY_CHALLENGE) {
 			HCBattleConfig battleConfig = HCBattleManager.instance().get(subType);
 			data.pointType = Asset.dailyIntegral.ID;

@@ -793,4 +793,60 @@ public class QuestModule extends BasePlayerModule {
 		}
 		}
 	}
+
+	/**
+	 * 只读校验任务模块内生不变量：分组容器非空、任务索引与配置分组匹配、状态合法且已完成领奖状态计数一致。
+	 */
+	@Override
+	public void checkModuleInvariants() {
+		if (quests == null) {
+			throw new IllegalStateException("QuestModule.quests 不允许为 null");
+		}
+		for (Entry<Integer, Map<Integer, Quest>> groupEntry : quests.entrySet()) {
+			Integer groupType = groupEntry.getKey();
+			Map<Integer, Quest> groupMap = groupEntry.getValue();
+			if (groupType == null || groupMap == null) {
+				throw new IllegalStateException("QuestModule 任务分组存在 null 键值: group=" + groupType);
+			}
+			for (Entry<Integer, Quest> questEntry : groupMap.entrySet()) {
+				Integer questId = questEntry.getKey();
+				Quest quest = questEntry.getValue();
+				if (questId == null || questId <= 0 || quest == null) {
+					throw new IllegalStateException("QuestModule 存在非法任务条目: group=" + groupType + ", id=" + questId);
+				}
+				if (!questId.equals(quest.getId())) {
+					throw new IllegalStateException("Quest 主键与索引不一致: mapKey=" + questId + ", quest.id=" + quest.getId());
+				}
+				if (quest.getPlayerId() == null || quest.getPlayerId().longValue() != this.playerId) {
+					throw new IllegalStateException("Quest 归属玩家串号: expected=" + this.playerId
+							+ ", actual=" + quest.getPlayerId() + ", questId=" + questId);
+				}
+				QuestConfig cfg = QuestManager.instance().getNullable(questId);
+				if (cfg == null) {
+					throw new IllegalStateException("Quest 指向不存在的配置表 ID: " + questId);
+				}
+				if (cfg.Type != groupType.intValue()) {
+					throw new IllegalStateException("Quest 分组错位: questId=" + questId
+							+ ", configType=" + cfg.Type + ", groupKey=" + groupType);
+				}
+				Byte state = quest.getState();
+				if (state == null || (state != QuestHelper.DISABLED && (state < QuestHelper.INIT || state > QuestHelper.REWARDED))) {
+					throw new IllegalStateException("Quest 状态值非法: questId=" + questId + ", state=" + state);
+				}
+				Integer finishedTimes = quest.getFinishedTimes();
+				if (finishedTimes == null || finishedTimes < 0) {
+					throw new IllegalStateException("Quest 完成次数非法: questId=" + questId + ", finishedTimes=" + finishedTimes);
+				}
+				if (state == QuestHelper.REWARDED && finishedTimes <= 0) {
+					throw new IllegalStateException("Quest 已领奖状态(REWARDED)完成次数必须 > 0: questId=" + questId);
+				}
+				if (quest.getStartTime() != null && quest.getStartTime() < 0L) {
+					throw new IllegalStateException("Quest.startTime 不能为负数: questId=" + questId);
+				}
+				if (quest.getEndTime() != null && quest.getEndTime() < 0L) {
+					throw new IllegalStateException("Quest.endTime 不能为负数: questId=" + questId);
+				}
+			}
+		}
+	}
 }

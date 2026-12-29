@@ -274,4 +274,35 @@ public class PointRewardModule extends BasePlayerModule {
 		return INIT_PRIORITY_LOW;
 	}
 
+	/**
+	 * 只读校验积分宝箱领取记录内生不变量：容器非空、无负索引且同一分组内无重复领取索引。
+	 */
+	@Override
+	public void checkModuleInvariants() {
+		if (activeRewardMap == null) {
+			throw new IllegalStateException("PointRewardModule.activeRewardMap 不允许为 null");
+		}
+		for (Map.Entry<PointRewardType, Map<Integer, List<Integer>>> typeEntry : activeRewardMap.entrySet()) {
+			if (typeEntry.getKey() == null || typeEntry.getValue() == null) {
+				throw new IllegalStateException("PointRewardModule 顶层映射存在 null 键值");
+			}
+			for (Map.Entry<Integer, List<Integer>> subEntry : typeEntry.getValue().entrySet()) {
+				if (subEntry.getKey() == null || subEntry.getValue() == null) {
+					throw new IllegalStateException("PointRewardModule 子分组存在 null 键值: type=" + typeEntry.getKey());
+				}
+				java.util.Set<Integer> seen = new java.util.HashSet<>(subEntry.getValue().size());
+				for (Integer idx : subEntry.getValue()) {
+					if (idx == null || idx < 0) {
+						throw new IllegalStateException("PointRewardModule 已领索引非法: type=" + typeEntry.getKey()
+								+ ", subType=" + subEntry.getKey() + ", idx=" + idx);
+					}
+					if (!seen.add(idx)) {
+						throw new IllegalStateException("PointRewardModule 存在重复已领索引: type=" + typeEntry.getKey()
+								+ ", subType=" + subEntry.getKey() + ", idx=" + idx);
+					}
+				}
+			}
+		}
+	}
+
 }
