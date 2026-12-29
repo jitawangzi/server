@@ -77,14 +77,11 @@ public class ItemModuleAcceptanceSuite implements ModuleAcceptanceSuite {
         InProcessAcceptanceKit.ensureHandlerRegistered(MODULE_ID, ItemHandler::new);
         Player player = ctx.getSandboxPlayer();
 
-        // 1. 契约用例：背包不足拦截
+        // 1. 契约用例：背包不足拦截（选取真实可使用的道具，验证前置合法性校验通过后准确返回资源不足）
         ctx.executeContractCase("CONTRACT:item_use_not_enough", "使用未拥有的道具应返回余额不足拦截", () -> {
             SandboxResetter.resetModules(player, "item");
-            int existingItemId = 1001;
-            if (ItemManager.instance() != null && !ItemManager.instance().list().isEmpty()) {
-                existingItemId = ItemManager.instance().list().iterator().next().ID;
-            }
-            Map<String, Object> req = Map.of("itemUse", List.of(Map.of("id", existingItemId, "count", 1, "param", 0)));
+            int usableItemId = findFirstUsableItemId();
+            Map<String, Object> req = Map.of("itemUse", List.of(Map.of("id", usableItemId, "count", 1, "param", 0)));
             Map<String, Object> res = InProcessAcceptanceKit.invokeProto(player.getPlayerId(), PbProtocol.ItemUseRequest_0b000003, req);
             InProcessAcceptanceKit.assertErrorCode(res, ErrorMsgEnum.resource_not_enough.getId());
         });
@@ -138,17 +135,49 @@ public class ItemModuleAcceptanceSuite implements ModuleAcceptanceSuite {
             }
         });
 
-        // 5. 契约用例：背包无该道具时出售拦截
+        // 5. 契约用例：背包无该道具时出售拦截（选取真实可分解道具，验证前置合法性校验通过后准确返回资源不足）
         ctx.executeContractCase("CONTRACT:item_sell_not_enough", "未拥有道具出售应返回资源不足拦截", () -> {
             SandboxResetter.resetModules(player, "item");
-            int existingItemId = 1001;
-            if (ItemManager.instance() != null && !ItemManager.instance().list().isEmpty()) {
-                existingItemId = ItemManager.instance().list().iterator().next().ID;
-            }
-            Map<String, Object> req = Map.of("id", List.of(existingItemId), "count", List.of(1));
+            int sellableItemId = findFirstDecomposableItemId();
+            Map<String, Object> req = Map.of("id", List.of(sellableItemId), "count", List.of(1));
             Map<String, Object> res = InProcessAcceptanceKit.invokeProto(player.getPlayerId(), PbProtocol.ItemSellRequest_0b000007, req);
             InProcessAcceptanceKit.assertErrorCode(res, ErrorMsgEnum.resource_not_enough.getId());
         });
+    }
+
+    private static int findFirstUsableItemId() {
+        if (ItemManager.instance() != null) {
+            for (ItemConfig item : ItemManager.instance().list()) {
+                if (ItemUse.valueOf(item.ItemType) != null) {
+                    if (item.ItemType == 4 && (item.Para1 == null || item.Para1.length == 0)) {
+                        continue;
+                    }
+                    if (item.ItemType == 7 && (item.Para == null || item.Para.length == 0)) {
+                        continue;
+                    }
+                    return item.ID;
+                }
+            }
+            if (!ItemManager.instance().list().isEmpty()) {
+                return ItemManager.instance().list().iterator().next().ID;
+            }
+        }
+        return 1001;
+    }
+
+    private static int findFirstDecomposableItemId() {
+        if (ItemManager.instance() != null) {
+            for (ItemConfig item : ItemManager.instance().list()) {
+                if (item.Decompose != null && item.Decompose.length == 2
+                        && item.Decompose[0] > 0 && item.Decompose[1] > 0) {
+                    return item.ID;
+                }
+            }
+            if (!ItemManager.instance().list().isEmpty()) {
+                return ItemManager.instance().list().iterator().next().ID;
+            }
+        }
+        return 1001;
     }
 
     @Override

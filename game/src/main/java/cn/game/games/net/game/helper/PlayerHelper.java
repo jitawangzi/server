@@ -217,12 +217,27 @@ public class PlayerHelper {
 		if (list == null || list.isEmpty()) {
 			return true;
 		}
+		if (list.size() == 1) {
+			Entry<Integer, Integer> only = list.iterator().next();
+			return isEnough(player, only.getKey(), only.getValue());
+		}
+		// 聚合重复 ID 消耗量，防批量列表出现同 ID 重复项时逐项校验通过但扣费阶段半提交失败
+		Map<Integer, Long> aggregated = new HashMap<>(list.size() * 2);
 		for (Entry<Integer, Integer> entry : list) {
-			if (!isEnough(player, entry.getKey(), entry.getValue())) {
+			Integer count = entry.getValue();
+			if (count == null || count < 0) {
 				return false;
 			}
+			if (count == 0) {
+				continue;
+			}
+			long prev = aggregated.getOrDefault(entry.getKey(), 0L);
+			if (prev > Long.MAX_VALUE - count) {
+				return false;
+			}
+			aggregated.put(entry.getKey(), prev + count);
 		}
-		return true;
+		return isAggregatedEnough(player, aggregated);
 	}
 
 	/** 
@@ -271,12 +286,34 @@ public class PlayerHelper {
 		if (list == null || list.length == 0) {
 			return true;
 		}
+		if (list.length == 1) {
+			return isEnough(player, list[0]);
+		}
+		Map<Integer, Long> aggregated = new HashMap<>(list.length * 2);
 		for (int i = 0; i < list.length; i++) {
-			if (!isEnough(player, list[i])) {
+			int[] row = list[i];
+			if (row == null || row.length == 0) {
+				continue;
+			}
+			if ((row.length & 1) != 0) {
 				return false;
 			}
+			for (int j = 0; j < row.length; j += 2) {
+				int count = row[j + 1];
+				if (count < 0) {
+					return false;
+				}
+				if (count == 0) {
+					continue;
+				}
+				long prev = aggregated.getOrDefault(row[j], 0L);
+				if (prev > Long.MAX_VALUE - count) {
+					return false;
+				}
+				aggregated.put(row[j], prev + count);
+			}
 		}
-		return true;
+		return isAggregatedEnough(player, aggregated);
 	}
 
 	/** 
@@ -290,8 +327,34 @@ public class PlayerHelper {
 		if (list == null || list.length == 0) {
 			return true;
 		}
+		if ((list.length & 1) != 0) {
+			return false;
+		}
+		if (list.length == 2) {
+			return isEnough(player, list[0], list[1]);
+		}
+		// 聚合重复 ID 消耗量，防批量数组出现重复键导致逐项检查通过但扣减半提交
+		Map<Integer, Long> aggregated = new HashMap<>(list.length);
 		for (int i = 0; i < list.length; i += 2) {
-			if (!isEnough(player, list[i], list[i + 1])) {
+			int count = list[i + 1];
+			if (count < 0) {
+				return false;
+			}
+			if (count == 0) {
+				continue;
+			}
+			long prev = aggregated.getOrDefault(list[i], 0L);
+			if (prev > Long.MAX_VALUE - count) {
+				return false;
+			}
+			aggregated.put(list[i], prev + count);
+		}
+		return isAggregatedEnough(player, aggregated);
+	}
+
+	private static boolean isAggregatedEnough(Player player, Map<Integer, Long> aggregated) {
+		for (Entry<Integer, Long> entry : aggregated.entrySet()) {
+			if (player.getGoodsModule(entry.getKey()).getCount(entry.getKey()) < entry.getValue()) {
 				return false;
 			}
 		}

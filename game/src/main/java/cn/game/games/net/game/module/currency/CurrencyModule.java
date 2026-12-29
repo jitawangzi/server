@@ -2,11 +2,14 @@ package cn.game.games.net.game.module.currency;
 
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 
+import cn.game.core.guard.ArchitectureInvariantError;
 import cn.game.games.cache.entity.Chapter;
 import cn.game.games.core.GoodsModule;
 import cn.game.games.core.event.EventTypeEnum;
 import cn.game.games.core.event.PlayerEvent;
+import cn.game.games.core.guard.RequestInvariantAuditor;
 import cn.game.games.core.log.GameLogger;
 import cn.game.games.net.game.helper.PlayerHelper;
 import cn.game.games.net.game.module.battle.BattleModule;
@@ -229,5 +232,35 @@ public class CurrencyModule extends GoodsModule<Currency> {
 		if (currencyMap == null) {
 			currencyMap = new cn.game.util.MapWrapper();
 		}
+	}
+
+	/**
+	 * 只读自检货币模块内生业务不变量，拦截负余额、空键值与非资产表跨表幽灵条目。
+	 */
+	@Override
+	public void checkModuleInvariants() {
+		if (this.currencyMap == null || this.currencyMap.getMap() == null) {
+			failCurrencyInvariant("currencyMap 容器为 null");
+		}
+		for (Map.Entry<Integer, Long> entry : this.currencyMap.getMap().entrySet()) {
+			Integer assetId = entry.getKey();
+			Long amount = entry.getValue();
+			if (assetId == null || amount == null) {
+				failCurrencyInvariant("存在空键值条目 assetId=" + assetId + ", amount=" + amount);
+			}
+			if (amount < 0L) {
+				failCurrencyInvariant("货币余额为负数 assetId=" + assetId + ", amount=" + amount);
+			}
+			if (Asset.getNullable(assetId) == null) {
+				failCurrencyInvariant("货币容器混入非 Asset 配置表 ID assetId=" + assetId + ", amount=" + amount);
+			}
+		}
+	}
+
+	private void failCurrencyInvariant(String detail) {
+		throw new ArchitectureInvariantError(
+				RequestInvariantAuditor.CODE_MODULE_INVARIANT_VIOLATION,
+				this.playerId,
+				"CurrencyModule: " + detail);
 	}
 }
