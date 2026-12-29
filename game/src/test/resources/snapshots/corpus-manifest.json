@@ -1,0 +1,42 @@
+{
+	"schemaVersion":"1.0",
+	"description":"Wave 3 / S7 历史版本 CBOR+Snappy 存档二进制兼容回归语料清单",
+	"snapshots":[
+		{
+			"file":"v1_minimal_legacy_player.cbor.snappy",
+			"schemaVersion":"v1.0-minimal-subset",
+			"description":"仅含核心基础模块的旧版存档子集，验证当前版本能为缺失新模块无损补齐默认值并通过不变量校验",
+			"byteLength":1190,
+			"sha256":"093ce6965975447891d9f3ff3218e6e6dc62195397b830335326ba3ca1e61eff",
+			"expectedSemantics":{
+				"expectedMinGold":1500,
+				"expectedMinModuleCount":3
+			}
+		},
+		{
+			"file":"v1_shop_active_state.cbor.snappy",
+			"schemaVersion":"v1.0-shop-active",
+			"description":"包含真实黑市刷新计数与广告开箱冷却计数的商店模块活跃态历史快照",
+			"byteLength":6739,
+			"sha256":"28ff63d558576914f17882b2aa559b31bd8643e0c1b846b5ad8627a2ca52e346",
+			"expectedSemantics":{
+				"expectedHeishiShopId":2,
+				"expectedHeishiRefreshTimes":1,
+				"expectedFreeOpenBoxCount":1,
+				"expectedMinGold":5000
+			}
+		},
+		{
+			"file":"v1_full_baseline_player.cbor.snappy",
+			"schemaVersion":"v1.0-full-baseline",
+			"description":"完整初始化后的全模块基线玩家历史快照，用于守护全模块向后兼容反序列化",
+			"byteLength":6724,
+			"sha256":"f5e123af0250838fe28ea068c633967d97f52037f9898d0c5e6a5c66f584f984",
+			"expectedSemantics":{
+				"expectedFreeOpenBoxCount":0,
+				"expectedMinGold":12000,
+				"expectedMinModuleCount":10
+			}
+		}
+	]
+}

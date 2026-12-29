@@ -1,0 +1,318 @@
+package cn.game.games.core.dst;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Objects;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import com.alibaba.fastjson2.JSON;
+import com.alibaba.fastjson2.JSONArray;
+import com.alibaba.fastjson2.JSONObject;
+
+import cn.game.core.guard.ArchitectureInvariantError;
+import cn.game.core.guard.ExemptionReason;
+import cn.game.core.guard.GuardEnforcementMode;
+import cn.game.core.guard.MailboxExecutionScope;
+import cn.game.games.cache.entity.Player;
+import cn.game.games.cache.entity.PlayerData;
+import cn.game.games.core.BasePlayerModule;
+import cn.game.games.core.guard.RequestInvariantAuditor;
+import cn.game.games.core.guard.spi.PersistenceAndFaultSpi;
+import cn.game.games.net.game.module.shop.ShopModule;
+import cn.game.util.CborSnappyUtil;
+import cn.game.util.ObjUtil;
+
+/**
+ * 历史版本存档二进制兼容语料库校验器（S7 核心）。
+ * <p>
+ * 固定读取 {@code game/src/test/resources/snapshots/} 目录下的 {@code corpus-manifest.json} 与历史版本
+ * {@code *.cbor.snappy} 二进制样本：
+ * <ol>
+ *   <li>Fail-Closed 核验语料目录与清单非空，并比对每份二进制样本的 SHA-256 摘要防损坏；</li>
+ *   <li>通过 {@link PersistenceAndFaultSpi#decodeAndVerifySnapshot} 与真实 {@link CborSnappyUtil} 冷反序列化装配 {@link Player}，
+ *       验证缺省字段/新增模块自动幂等补齐且全部通过 {@code BasePlayerModule#checkModuleInvariants()}；</li>
+ *   <li>逐项比对清单声明的历史关键业务语义（如商店黑市刷新次数、免费开箱计数、基础货币等），防静默丢字段或字段语义回退；</li>
+ *   <li>任一样本失败统一抛出握手锁定的标准不变量码 {@link #CODE_SNAPSHOT_BACKWARD_COMPAT_BROKEN}。</li>
+ * </ol>
+ */
+public final class SnapshotCompatCorpusVerifier {
+
+	private static final Logger log = LoggerFactory.getLogger(SnapshotCompatCorpusVerifier.class);
+
+	/** 第七章双轨握手约定的标准历史存档兼容破坏不变量码 */
+	public static final String CODE_SNAPSHOT_BACKWARD_COMPAT_BROKEN = "SNAPSHOT_BACKWARD_COMPAT_BROKEN";
+
+	/** 语料清单文件名 */
+	public static final String MANIFEST_FILE_NAME = "corpus-manifest.json";
+
+	private final PersistenceAndFaultSpi persistenceSpi;
+
+	/**
+	 * 构造历史存档兼容校验器。
+	 *
+	 * @param persistenceSpi 持久化编解码 SPI 实现
+	 */
+	public SnapshotCompatCorpusVerifier(PersistenceAndFaultSpi persistenceSpi) {
+		this.persistenceSpi = Objects.requireNonNull(persistenceSpi, "persistenceSpi 不允许为 null");
+	}
+
+	/**
+	 * 单份语料校验通过记录。
+	 *
+	 * @param fileName 二进制样本文件名
+	 * @param schemaVersion 样本 schema 版本标识
+	 * @param byteLength 样本字节长度
+	 * @param sha256 实际 SHA-256 十六进制摘要
+	 */
+	public record VerifiedSnapshotEntry(
+			String fileName,
+			String schemaVersion,
+			int byteLength,
+			String sha256) {
+	}
+
+	/**
+	 * 定位并解析默认历史快照语料目录（兼容仓库根与 {@code game/} 子模块两种运行工作目录）。
+	 *
+	 * @return 语料目录路径
+	 */
+	public static Path resolveDefaultCorpusDir() {
+		List<Path> candidates = List.of(
+				Path.of("game/src/test/resources/snapshots"),
+				Path.of("src/test/resources/snapshots"));
+		for (Path candidate : candidates) {
+			if (Files.isDirectory(candidate)) {
+				return candidate;
+			}
+		}
+		throw new ArchitectureInvariantError(
+				CODE_SNAPSHOT_BACKWARD_COMPAT_BROKEN,
+				0L,
+				"SNAPSHOT_CORPUS_DIR_MISSING: 未找到历史快照语料目录 game/src/test/resources/snapshots");
+	}
+
+	/**
+	 * 校验语料目录下的全部历史二进制快照样本。
+	 *
+	 * @param corpusDir 语料目录
+	 * @param probeBasePlayerId 探针玩家基址
+	 * @return 全部校验通过的样本列表
+	 */
+	public List<VerifiedSnapshotEntry> verifyCorpus(Path corpusDir, long probeBasePlayerId) {
+		Objects.requireNonNull(corpusDir, "corpusDir 不允许为 null");
+		Path manifestPath = corpusDir.resolve(MANIFEST_FILE_NAME);
+		if (!Files.isRegularFile(manifestPath)) {
+			throw new ArchitectureInvariantError(
+					CODE_SNAPSHOT_BACKWARD_COMPAT_BROKEN,
+					probeBasePlayerId,
+					"CORPUS_MANIFEST_MISSING: 缺少语料清单 " + manifestPath);
+		}
+		JSONObject manifest;
+		try {
+			manifest = JSON.parseObject(Files.readString(manifestPath, StandardCharsets.UTF_8));
+		} catch (Throwable t) {
+			log.error("解析历史快照语料清单失败 path={}", manifestPath, t);
+			throw new ArchitectureInvariantError(
+					CODE_SNAPSHOT_BACKWARD_COMPAT_BROKEN,
+					probeBasePlayerId,
+					"CORPUS_MANIFEST_PARSE_FAILED: path=" + manifestPath + ", err=" + t.getMessage(),
+					t);
+		}
+		JSONArray entries = manifest != null ? manifest.getJSONArray("snapshots") : null;
+		if (entries == null || entries.isEmpty()) {
+			throw new ArchitectureInvariantError(
+					CODE_SNAPSHOT_BACKWARD_COMPAT_BROKEN,
+					probeBasePlayerId,
+					"CORPUS_EMPTY: 语料清单未声明任何历史快照样本，拒绝假绿灯");
+		}
+
+		List<VerifiedSnapshotEntry> verified = new ArrayList<>(entries.size());
+		for (int i = 0; i < entries.size(); i++) {
+			JSONObject spec = entries.getJSONObject(i);
+			long probeId = probeBasePlayerId + i + 1L;
+			verified.add(verifySingleEntry(corpusDir, spec, probeId));
+		}
+		return List.copyOf(verified);
+	}
+
+	/**
+	 * 对单份原始二进制快照执行冷反序列化兼容校验，任何解压缩失败、装配异常或不变量违背均升级为 {@link #CODE_SNAPSHOT_BACKWARD_COMPAT_BROKEN}。
+	 *
+	 * @param sampleName 样本标识
+	 * @param probePlayerId 探针玩家 ID
+	 * @param rawBytes 历史 CBOR+Snappy 二进制快照
+	 * @return 冷反序列化重建后的独立 {@link Player} 实例（供调用方做额外语义断言）
+	 */
+	public Player verifyRawSnapshotBytes(String sampleName, long probePlayerId, byte[] rawBytes) {
+		try {
+			persistenceSpi.decodeAndVerifySnapshot(probePlayerId, rawBytes);
+			return rebuildIsolatedPlayer(probePlayerId, rawBytes);
+		} catch (ArchitectureInvariantError aie) {
+			if (CODE_SNAPSHOT_BACKWARD_COMPAT_BROKEN.equals(aie.getInvariantCode())) {
+				throw aie;
+			}
+			log.error("历史快照样本 {} 触发底层架构不变量违背 code={}", sampleName, aie.getInvariantCode(), aie);
+			throw new ArchitectureInvariantError(
+					CODE_SNAPSHOT_BACKWARD_COMPAT_BROKEN,
+					probePlayerId,
+					"sample=" + sampleName + ", innerCode=" + aie.getInvariantCode() + ", detail=" + aie.getContextSummary(),
+					aie);
+		} catch (Throwable t) {
+			log.error("历史快照样本 {} 冷反序列化兼容校验失败", sampleName, t);
+			throw new ArchitectureInvariantError(
+					CODE_SNAPSHOT_BACKWARD_COMPAT_BROKEN,
+					probePlayerId,
+					"sample=" + sampleName + ", detail=" + t.getMessage(),
+					t);
+		}
+	}
+
+	private VerifiedSnapshotEntry verifySingleEntry(Path corpusDir, JSONObject spec, long probeId) {
+		String fileName = spec.getString("file");
+		String schemaVersion = spec.getString("schemaVersion");
+		String expectedSha256 = spec.getString("sha256");
+		if (fileName == null || fileName.isBlank()) {
+			throw new ArchitectureInvariantError(
+					CODE_SNAPSHOT_BACKWARD_COMPAT_BROKEN, probeId, "CORPUS_ENTRY_MISSING_FILE_NAME");
+		}
+		Path filePath = corpusDir.resolve(fileName);
+		if (!Files.isRegularFile(filePath)) {
+			throw new ArchitectureInvariantError(
+					CODE_SNAPSHOT_BACKWARD_COMPAT_BROKEN, probeId, "CORPUS_SNAPSHOT_FILE_MISSING: " + filePath);
+		}
+
+		byte[] rawBytes;
+		try {
+			rawBytes = Files.readAllBytes(filePath);
+		} catch (Throwable t) {
+			log.error("读取历史快照样本失败 path={}", filePath, t);
+			throw new ArchitectureInvariantError(
+					CODE_SNAPSHOT_BACKWARD_COMPAT_BROKEN, probeId, "CORPUS_READ_FAILED: " + fileName, t);
+		}
+		String actualSha256 = sha256Hex(rawBytes);
+		if (expectedSha256 != null && !expectedSha256.isBlank() && !expectedSha256.equalsIgnoreCase(actualSha256)) {
+			throw new ArchitectureInvariantError(
+					CODE_SNAPSHOT_BACKWARD_COMPAT_BROKEN,
+					probeId,
+					"CORPUS_SHA256_MISMATCH: file=" + fileName + ", expected=" + expectedSha256 + ", actual=" + actualSha256);
+		}
+
+		Player rebuilt = verifyRawSnapshotBytes(fileName, probeId, rawBytes);
+		verifySemanticExpectations(fileName, probeId, rebuilt, spec.getJSONObject("expectedSemantics"));
+		return new VerifiedSnapshotEntry(fileName, schemaVersion != null ? schemaVersion : "unknown", rawBytes.length, actualSha256);
+	}
+
+	private static void verifySemanticExpectations(
+			String fileName,
+			long probeId,
+			Player rebuilt,
+			JSONObject expected) {
+		if (expected == null || expected.isEmpty()) {
+			return;
+		}
+		try {
+			MailboxExecutionScope.callWithEntity(probeId, () -> {
+				ShopModule shopModule = rebuilt.getShopModule();
+				if (shopModule == null) {
+					throw new IllegalStateException("反序列化后缺少 ShopModule");
+				}
+				if (expected.containsKey("expectedFreeOpenBoxCount")) {
+					int expBoxCount = expected.getIntValue("expectedFreeOpenBoxCount");
+					if (shopModule.getFreeOpenBoxCount() != expBoxCount) {
+						throw new IllegalStateException("ShopModule.freeOpenBoxCount 语义回退: expected="
+								+ expBoxCount + ", actual=" + shopModule.getFreeOpenBoxCount());
+					}
+				}
+				if (expected.containsKey("expectedHeishiShopId") && expected.containsKey("expectedHeishiRefreshTimes")) {
+					int shopId = expected.getIntValue("expectedHeishiShopId");
+					int expTimes = expected.getIntValue("expectedHeishiRefreshTimes");
+					int actualTimes = shopModule.getHeishiRefreshTimesMap().getValue(shopId);
+					if (actualTimes != expTimes) {
+						throw new IllegalStateException("ShopModule.heishiRefreshTimesMap[" + shopId
+								+ "] 语义回退: expected=" + expTimes + ", actual=" + actualTimes);
+					}
+				}
+				if (expected.containsKey("expectedMinGold")) {
+					long expMinGold = expected.getLongValue("expectedMinGold");
+					long actualGold = rebuilt.getCurrencyModule().getCount(cn.game.protocol.generated.enume.Asset.gold.ID);
+					if (actualGold < expMinGold) {
+						throw new IllegalStateException("CurrencyModule.gold 语义回退: expectedMin="
+								+ expMinGold + ", actual=" + actualGold);
+					}
+				}
+				if (expected.containsKey("expectedMinModuleCount")) {
+					int minModules = expected.getIntValue("expectedMinModuleCount");
+					int actualModules = rebuilt.getModuleSorted() != null ? rebuilt.getModuleSorted().size() : 0;
+					if (actualModules < minModules) {
+						throw new IllegalStateException("已装配模块总数不足: expectedMin="
+								+ minModules + ", actual=" + actualModules);
+					}
+				}
+				return null;
+			});
+		} catch (Throwable t) {
+			log.error("历史快照语义对账失败 file={}", fileName, t);
+			throw new ArchitectureInvariantError(
+					CODE_SNAPSHOT_BACKWARD_COMPAT_BROKEN,
+					probeId,
+					"SEMANTIC_REGRESSION: file=" + fileName + ", detail=" + t.getMessage(),
+					t);
+		}
+	}
+
+	private static Player rebuildIsolatedPlayer(long probePlayerId, byte[] rawBytes) throws Exception {
+		// 先确认 CBOR+Snappy 原始压缩流可无损解压
+		Object rawObj = CborSnappyUtil.decompress(rawBytes, Object.class);
+		if (rawObj == null) {
+			throw new IllegalStateException("CBOR 解压结果为 null");
+		}
+		return MailboxExecutionScope.callWithEntity(probePlayerId, () -> {
+			PlayerData data = new PlayerData();
+			ObjUtil.setDefaultValue(data);
+			data.setPlayerId(probePlayerId);
+			data.setUid(probePlayerId);
+			data.setAccountId("compat_probe_" + probePlayerId);
+			data.setName("CompatProbe_" + probePlayerId);
+			data.setModules(rawBytes.clone());
+
+			Player rebuilt = MailboxExecutionScope.callWithExemption(
+					ExemptionReason.INIT_AND_LOAD, () -> new Player(data));
+			MailboxExecutionScope.runWithExemption(ExemptionReason.INIT_AND_LOAD, () -> {
+				List<BasePlayerModule> modules = rebuilt.getModuleSorted();
+				if (modules != null) {
+					for (BasePlayerModule m : modules) {
+						if (m != null && !m.getClass().getName().contains("Test$")) {
+							m.initFromDbAfter();
+						}
+					}
+				}
+			});
+			RequestInvariantAuditor.verifyModuleInvariants(
+					rebuilt, GuardEnforcementMode.FAIL_FAST, "CORPUS_REBUILD_CHECK", 0);
+			return rebuilt;
+		});
+	}
+
+	/**
+	 * 计算字节数组的 SHA-256 小写十六进制摘要。
+	 *
+	 * @param bytes 字节数组
+	 * @return 64 位小写 SHA-256 字符串
+	 */
+	public static String sha256Hex(byte[] bytes) {
+		try {
+			MessageDigest md = MessageDigest.getInstance("SHA-256");
+			return HexFormat.of().formatHex(md.digest(bytes));
+		} catch (Exception e) {
+			log.error("计算 SHA-256 摘要失败", e);
+			throw new IllegalStateException("SHA-256 不可用", e);
+		}
+	}
+}
