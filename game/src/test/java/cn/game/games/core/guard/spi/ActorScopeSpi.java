@@ -6,7 +6,7 @@ import java.util.concurrent.Callable;
  * 单实体串行域与生命周期 SPI。
  * 抽象实体的邮箱串行执行作用域绑定与内存驱逐释放动作，供三态视图预言机与驱逐对撞引擎消费。
  */
-public interface ActorScopeSpi {
+public interface ActorScopeSpi extends io.agentsop.zerobug.spi.ActorScopeSpi {
 
 	/**
 	 * 在指定实体的串行执行作用域内执行给定动作并返回结果。

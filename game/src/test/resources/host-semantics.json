@@ -1,0 +1,75 @@
+{
+  "schemaVersion": "1.0",
+  "hostProject": "party-game-server",
+  "scanModules": [
+    "core",
+    "game"
+  ],
+  "exemptAnnotationDescriptor": "Lcn/game/core/guard/ArchitectureGuardExempt;",
+  "playerModuleBaseInternalName": "cn/game/games/core/BasePlayerModule",
+  "standaloneEntityInterfaceInternalNames": [
+    "cn/game/games/cache/base/DbEntity"
+  ],
+  "handlerBaseInternalNames": [
+    "cn/game/core/net/socket/handler/BaseHandler"
+  ],
+  "costDeductMethodMatchers": [
+    {
+      "ownerSuffix": "PlayerHelper",
+      "methodNames": ["delResources", "delResourcesWithConsume"]
+    }
+  ],
+  "rewardGrantMethodMatchers": [
+    {
+      "ownerSuffix": "PlayerHelper",
+      "methodNames": ["addResources", "addReward", "addRewardAndPush"]
+    }
+  ],
+  "guardFailMethodMatchers": [
+    {
+      "ownerSuffix": "GameClient",
+      "methodNames": ["sendProtocol"]
+    }
+  ],
+  "persistenceAndResetMethodMatchers": [
+    {
+      "ownerSuffix": "BasePlayerModule",
+      "methodNames": ["markDirty", "onNewDay", "onNewDay5"]
+    }
+  ],
+  "forbiddenClockCalls": [
+    {
+      "owner": "java/lang/System",
+      "methodNames": ["currentTimeMillis"]
+    },
+    {
+      "owner": "java/time/Instant",
+      "methodNames": ["now"]
+    },
+    {
+      "owner": "java/time/LocalDateTime",
+      "methodNames": ["now"]
+    }
+  ],
+  "forbiddenWildThreadCalls": [
+    {
+      "owner": "java/lang/Thread",
+      "methodNames": ["<init>", "startVirtualThread", "ofPlatform", "ofVirtual"]
+    },
+    {
+      "owner": "java/util/concurrent/Executors",
+      "methodNames": ["newFixedThreadPool", "newCachedThreadPool", "newSingleThreadExecutor", "newScheduledThreadPool", "newVirtualThreadPerTaskExecutor"]
+    }
+  ],
+  "allowedClockOwnerPackages": [
+    "cn/game/util/DateUtil",
+    "cn/game/core/guard/",
+    "cn/game/games/core/guard/"
+  ],
+  "allowedThreadOwnerPackages": [
+    "cn/game/core/task/",
+    "cn/game/core/guard/",
+    "cn/game/games/core/guard/",
+    "cn/game/util/"
+  ]
+}

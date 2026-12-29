@@ -6,7 +6,7 @@ import java.util.Map;
  * Swarm 配置极小化变异 SPI。
  * 预留供后续配置极小化压榨引擎动态缩小限购上限、背包容量或冷却窗口，以加速逼出边界缺陷。
  */
-public interface SwarmConfigSpi {
+public interface SwarmConfigSpi extends io.agentsop.zerobug.spi.SwarmConfigSpi {
 
 	/**
 	 * 按给定随机种子与覆盖参数临时缩小运行期内存配置上限。

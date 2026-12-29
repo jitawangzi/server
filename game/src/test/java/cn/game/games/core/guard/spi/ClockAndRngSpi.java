@@ -5,7 +5,7 @@ package cn.game.games.core.guard.spi;
  * 为通用验证引擎提供与具体业务宿主解耦的确定性虚拟时钟推进、固定时钟控制与随机种子重置能力，
  * 严禁包含任何宿主业务类型或持久化实现细节。
  */
-public interface ClockAndRngSpi {
+public interface ClockAndRngSpi extends io.agentsop.zerobug.spi.ClockAndRngSpi {
 
 	/**
 	 * 获取当前虚拟时钟毫秒时间戳。

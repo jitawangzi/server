@@ -55,6 +55,13 @@
 			<groupId>org.xerial.snappy</groupId>
 			<artifactId>snappy-java</artifactId>
 		</dependency>
+		<!-- S8 跨项目零缺陷质量保障独立组件库（仅测试期依赖，严禁进入生产运行态） -->
+		<dependency>
+			<groupId>io.agentsop</groupId>
+			<artifactId>zero-bug-game-kit</artifactId>
+			<version>1.0.0-SNAPSHOT</version>
+			<scope>test</scope>
+		</dependency>
 	</dependencies>
 
 	<build>

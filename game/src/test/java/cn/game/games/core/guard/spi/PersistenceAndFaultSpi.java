@@ -4,7 +4,7 @@ package cn.game.games.core.guard.spi;
  * 持久化编解码与第 k 切点穷举故障注入 SPI。
  * 预留供后续故障切点穷举验证与历史存档二进制兼容语料库引擎消费，不耦合具体序列化框架。
  */
-public interface PersistenceAndFaultSpi {
+public interface PersistenceAndFaultSpi extends io.agentsop.zerobug.spi.PersistenceAndFaultSpi {
 
 	/**
 	 * 将指定实体的持久化状态编码为二进制快照字节数组。
