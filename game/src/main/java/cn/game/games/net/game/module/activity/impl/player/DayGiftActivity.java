@@ -1,6 +1,7 @@
 package cn.game.games.net.game.module.activity.impl.player;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -32,12 +33,6 @@ public class DayGiftActivity extends PlayerActivityBase {
 
 	@Override
 	public boolean hasRed() {
-//		List<Pair<Integer, Integer>> status = getStatus();
-//		for (Pair<Integer, Integer> pair : status) {
-//			if (pair.second == 1) {
-//				return true;
-//			}
-//		}
 		return false;
 	}
 
@@ -50,12 +45,15 @@ public class DayGiftActivity extends PlayerActivityBase {
 	public List<RewardInfo> packageBuy() {
 		List<RewardInfo> ret = new ArrayList<>();
 		for (ActivityMeiRiTeHuiConfig meiRiTeHuiConfig : ActivityMeiRiTeHuiManager.instance().list()) {
-			if (meiRiTeHuiConfig.ID == 1 && buyCountMap.get(meiRiTeHuiConfig.ID) != null) {
+			if (meiRiTeHuiConfig.ID == 99) {
+				if (meiRiTeHuiConfig.Item2 != null && meiRiTeHuiConfig.Item2.length > 0) {
+					List<RewardInfo> reward = PlayerHelper.addResources(player, meiRiTeHuiConfig.Item2, OpType.ActivityMeiRiTeHui);
+					ret.addAll(reward);
+				}
 				continue;
 			}
-			if (meiRiTeHuiConfig.ID == 99) {
-				List<RewardInfo> reward = PlayerHelper.addResources(player, meiRiTeHuiConfig.Item2, OpType.ActivityMeiRiTeHui);
-				ret.addAll(reward);
+			// 跳过当日已达到限购的子礼包，避免先单买再一键打包导致双倍领取
+			if (getBuyCount(meiRiTeHuiConfig.ID) >= meiRiTeHuiConfig.Quota) {
 				continue;
 			}
 			List<RewardInfo> reward = PlayerHelper.addResources(player, meiRiTeHuiConfig.Item1, OpType.ActivityMeiRiTeHui);
@@ -72,7 +70,10 @@ public class DayGiftActivity extends PlayerActivityBase {
 	}
 
 	public List<RewardInfo> buy(int giftId) {
-		ActivityMeiRiTeHuiConfig meiRiTeHuiConfig = ActivityMeiRiTeHuiManager.instance().get(giftId);
+		ActivityMeiRiTeHuiConfig meiRiTeHuiConfig = ActivityMeiRiTeHuiManager.instance().getNullable(giftId);
+		if (meiRiTeHuiConfig == null) {
+			return Collections.emptyList();
+		}
 		List<RewardInfo> reward = PlayerHelper.addResources(player, meiRiTeHuiConfig.Item1, OpType.ActivityMeiRiTeHui);
 		buyCountMap.compute(giftId, (k, v) -> v == null ? 1 : v + 1);
 		return reward;

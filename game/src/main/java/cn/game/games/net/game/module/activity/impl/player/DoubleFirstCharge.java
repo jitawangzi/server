@@ -5,8 +5,8 @@ import java.util.List;
 import com.google.protobuf.Message;
 
 import cn.game.games.core.event.EventTypeEnum;
-import cn.game.games.net.game.module.activity.ActivityType;
 import cn.game.games.net.game.helper.PlayerHelper;
+import cn.game.games.net.game.module.activity.ActivityType;
 import cn.game.games.net.game.module.activity.PlayerActivityBase;
 import cn.game.protocol.generated.config.SevenDaysSigninConfig;
 import cn.game.protocol.generated.enume.ActivityTypeEnum;
@@ -14,8 +14,6 @@ import cn.game.protocol.generated.manager.SevenDaysSigninManager;
 import cn.game.protocol.manual.OpType;
 import cn.game.protocol.protobuf.ActivityMsg.ActivitySevenDaysSigninInfoResponse_11000025;
 import cn.game.protocol.protobuf.RewardMsg.RewardInfo;
-import io.vertx.core.Future;
-import io.vertx.core.Promise;
 
 @ActivityType(type = ActivityTypeEnum.DoubleFirstCharge)
 public class DoubleFirstCharge extends PlayerActivityBase {
@@ -38,9 +36,16 @@ public class DoubleFirstCharge extends PlayerActivityBase {
 		isSignin = false;
 		return true;
 	}
+
 	@Override
-	public  List<RewardInfo> receive(int id) {
+	public List<RewardInfo> receive(int id) {
+		if (isSignin) {
+			return null;
+		}
 		SevenDaysSigninConfig config = SevenDaysSigninManager.instance().getNullable(day + 1);
+		if (config == null) {
+			return null;
+		}
 		List<RewardInfo> resources = PlayerHelper.addResources(player, config.Item, OpType.SevenDaysSignin);
 		day++;
 		isSignin = true;

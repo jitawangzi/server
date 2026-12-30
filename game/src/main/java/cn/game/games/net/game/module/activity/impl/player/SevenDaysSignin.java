@@ -8,7 +8,6 @@ import com.google.protobuf.Message;
 import cn.game.games.core.event.EventTypeEnum;
 import cn.game.games.core.event.PlayerEvent;
 import cn.game.games.core.log.GameLogger;
-import cn.game.games.net.game.helper.MailHelper;
 import cn.game.games.net.game.helper.PlayerHelper;
 import cn.game.games.net.game.module.activity.ActivityType;
 import cn.game.games.net.game.module.activity.PlayerActivityBase;
@@ -30,14 +29,25 @@ public class SevenDaysSignin extends PlayerActivityBase {
 	private static transient EventTypeEnum[] events = new EventTypeEnum[] {EventTypeEnum.LoginSuccess };
 	/** 今天登陆是否签到了 */
 	private boolean isSignin;
+	/** 最近一次签到的自然日标识，用于跨 00:00 后 NewDay 事件尚未到达时的惰性重置 */
+	private int lastSigninDay;
 	/** 已经签到的天数   1 - 7 */
 	private int day;
 	/** 领取过的额外奖励 */
 	private List<Integer> rewardExtra = new ArrayList<>();
 
+	/**
+	 * 防卫性跨天惰性重置：若已跨自然日且上次签到记录明确属于前一日，则即时释放当日签到锁
+	 */
+	public void ensureDailyReset() {
+		if (isSignin && lastSigninDay > 0 && lastSigninDay != DateUtil.getDay()) {
+			isSignin = false;
+		}
+	}
 
 	@Override
 	public Message buildActivityShowInfo() {
+		ensureDailyReset();
 		ActivitySevenDaysSigninInfoResponse_11000025.Builder builder = ActivitySevenDaysSigninInfoResponse_11000025.newBuilder();
 		builder.setActivityId(id);
 		builder.setDay(day);
@@ -62,7 +72,12 @@ public class SevenDaysSignin extends PlayerActivityBase {
 
 	@Override
 	public boolean newDay() {
+		// 若今日已通过惰性跨天完成签到，延迟到达的 NewDay 事件绝不可二次解锁今日签到
+		if (isSignin && lastSigninDay == DateUtil.getDay()) {
+			return false;
+		}
 		isSignin = false;
+		lastSigninDay = 0;
 		return true;
 	}
 
@@ -85,7 +100,14 @@ public class SevenDaysSignin extends PlayerActivityBase {
 
 	@Override
 	public List<RewardInfo> receive(int taskId) {
+		ensureDailyReset();
+		if (isSignin) {
+			return null;
+		}
 		SevenDaysSigninConfig config = getSevenDaysSigninConfig(day);
+		if (config == null) {
+			return null;
+		}
 		int addRadio = 0;
 		if (getSevenDaysSigninConfigList(this.getId()).size() > 7 ){//月卡才有加成，7日的 没有加成
 			addRadio = player.getWelfareValue(WelfareTypeEnum.MonthClock);
@@ -95,6 +117,7 @@ public class SevenDaysSignin extends PlayerActivityBase {
 		List<RewardInfo> resources = PlayerHelper.addResources(player, drops, OpType.SevenDaysSignin);
 		day++;
 		isSignin = true;
+		lastSigninDay = DateUtil.getDay();
 		GameLogger.activity(player, super.id, day);
 		checkIsOver();
 		return resources;
@@ -112,14 +135,13 @@ public class SevenDaysSignin extends PlayerActivityBase {
 	}
 
 	public List<RewardInfo> rewardExtra(SevenDaysSigninConfig config) {
-		//月卡加成额外掉落
-		if (config.Reward1.length > 0){
-			rewardExtra.add(config.ID);
-			GameLogger.activity(player, super.id, day);
-			List<RewardInfo> resources = PlayerHelper.addResources(player, config.Reward1, OpType.SevenDaysSignin);
-			return resources;
+		if (config == null || config.ActivityID != this.id || config.Reward1 == null || config.Reward1.length == 0
+				|| this.day < config.Days || rewardExtra.contains(config.ID)) {
+			return null;
 		}
-		return new ArrayList<>();
+		rewardExtra.add(config.ID);
+		GameLogger.activity(player, super.id, day);
+		return PlayerHelper.addResources(player, config.Reward1, OpType.SevenDaysSignin);
 	}
 
 	public List<Integer> getRewardExtra() {
@@ -132,6 +154,7 @@ public class SevenDaysSignin extends PlayerActivityBase {
 	}
 
 	public boolean isSignin() {
+		ensureDailyReset();
 		return isSignin;
 	}
 

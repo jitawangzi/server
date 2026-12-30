@@ -1,20 +1,21 @@
 package cn.game.games.net.game.module.activity.impl.player;
 
-import cn.game.games.net.game.module.recharge.PaymentCompletion;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 import com.google.protobuf.Message;
 
 import cn.game.games.core.event.EventTypeEnum;
 import cn.game.games.core.log.GameLogger;
-import cn.game.games.net.game.module.activity.ActivityType;
 import cn.game.games.net.game.helper.PlayerHelper;
 import cn.game.games.net.game.helper.QuestHelper;
+import cn.game.games.net.game.module.activity.ActivityType;
 import cn.game.games.net.game.module.activity.PlayerActivityBase;
 import cn.game.games.net.game.module.quest.Quest;
 import cn.game.games.net.game.module.quest.QuestModule;
 import cn.game.games.net.game.module.recharge.PayType;
+import cn.game.games.net.game.module.recharge.PaymentCompletion;
 import cn.game.protocol.generated.config.ActivityJQBConfig;
 import cn.game.protocol.generated.config.QuestConfig;
 import cn.game.protocol.generated.enume.ActivityTypeEnum;
@@ -25,7 +26,6 @@ import cn.game.protocol.manual.OpType;
 import cn.game.protocol.protobuf.ActivityMsg;
 import cn.game.protocol.protobuf.RewardMsg.RewardInfo;
 import io.vertx.core.Future;
-import io.vertx.core.Promise;
 
 @ActivityType(type = ActivityTypeEnum.ActivityJQB)
 public class ActivityJQB extends PlayerActivityBase {
@@ -35,6 +35,7 @@ public class ActivityJQB extends PlayerActivityBase {
 	 */
 	int curId;
 	List<Integer> rewardIdList = new ArrayList<>();
+
 	@Override
 	public Message buildActivityShowInfo() {
 		ActivityMsg.ActivityJQBInfoResponse_11000082.Builder res = ActivityMsg.ActivityJQBInfoResponse_11000082.newBuilder();
@@ -81,9 +82,12 @@ public class ActivityJQB extends PlayerActivityBase {
 	}
 
 	public void checkRefresh() {
-		ActivityJQBConfig jqbConfig = ActivityJQBManager.instance().get(curId);
-    	Quest quest = player.getQuestModule().get(jqbConfig.taskID);
-		if (quest.getState() == QuestHelper.REWARDED){
+		ActivityJQBConfig jqbConfig = ActivityJQBManager.instance().getNullable(curId);
+		if (jqbConfig == null) {
+			return;
+		}
+		Quest quest = player.getQuestModule().get(jqbConfig.taskID);
+		if (quest != null && quest.getState() == QuestHelper.REWARDED) {
 			quest.setState(QuestHelper.DISABLED);
 			refreshActivity(10);
 		}
@@ -93,31 +97,37 @@ public class ActivityJQB extends PlayerActivityBase {
 	public boolean newDay() {
 		return true;
 	}
+
 	@Override
 	public Future<List<RewardInfo>> asyncReceive(int id) {
-        QuestModule questModule = player.getQuestModule();
-        ActivityJQBConfig activityJQBConfig = ActivityJQBManager.instance().get(curId);
-        Quest quest = questModule.get(activityJQBConfig.taskID);
-        Future<Boolean> payment = player.pay(PayType.ActivityJQB, curId, activityJQBConfig.price);
-        return PaymentCompletion.reward(player, payment, () -> {
-            QuestConfig config = QuestManager.instance().get(quest.getId());
-            List<RewardInfo> rewards = new ArrayList<>(PlayerHelper.addReward(player, config.Reward, OpType.ActivityJQB));
-            checkRefreshActivity();
-            return rewards;
-        });
+		QuestModule questModule = player.getQuestModule();
+		ActivityJQBConfig activityJQBConfig = ActivityJQBManager.instance().getNullable(curId);
+		if (activityJQBConfig == null) {
+			return Future.failedFuture(new cn.game.core.exception.LogicException(ErrorMsgEnum.config_data_not_found.ID));
+		}
+		Quest quest = questModule.get(activityJQBConfig.taskID);
+		if (quest == null) {
+			return Future.failedFuture(new cn.game.core.exception.LogicException(ErrorMsgEnum.activity_task_not_finish.ID));
+		}
+		Future<Boolean> payment = player.pay(PayType.ActivityJQB, curId, activityJQBConfig.price);
+		return PaymentCompletion.reward(player, payment, () -> {
+			QuestConfig config = QuestManager.instance().get(quest.getId());
+			List<RewardInfo> rewards = new ArrayList<>(PlayerHelper.addReward(player, config.Reward, OpType.ActivityJQB));
+			checkRefreshActivity();
+			return rewards;
+		});
 	}
 
 	@Override
 	public int canReceive(List<Integer> ids) {
-		int errcode = canReceive(ids, rewardIdList);
-		if (errcode != ErrorMsgEnum.ok.getId()){
-			return errcode;
+		ActivityJQBConfig activityJQBConfig = ActivityJQBManager.instance().getNullable(curId);
+		if (activityJQBConfig == null) {
+			return ErrorMsgEnum.activity_task_not_finish.getId();
 		}
-		ActivityJQBConfig activityJQBConfig = ActivityJQBManager.instance().get(curId);
-		if (activityJQBConfig == null){
-			return  ErrorMsgEnum.activity_task_not_finish.getId();
+		if (ids == null || ids.size() != 1) {
+			return ErrorMsgEnum.request_parameter_error.ID;
 		}
-		return ErrorMsgEnum.ok.ID;
+		return canReceive(ids, rewardIdList, Set.of(activityJQBConfig.taskID));
 	}
 
 	@Override

@@ -4,8 +4,10 @@ import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
@@ -89,6 +91,8 @@ public class CrossWorldBossActivity extends CrossActivityBase {
 	private static final int MILESTONE_DENOMINATOR = 10000;
 	/** 排行榜单页最大查询条数 */
 	private static final int MAX_RANK_PAGE_SIZE = 100;
+	/** 终榜落盘失败后在线补偿重试冷却时间（30 秒） */
+	private static final long SETTLE_RETRY_COOLDOWN_MS = 30_000L;
 
 	/** 伤害榜排序比较器：伤害降序，同伤害先达成时间升序，再按 playerId 升序 */
 	private static final Comparator<CrossBossDamageRecord> DAMAGE_RANK_COMPARATOR = (a, b) -> {
@@ -132,8 +136,13 @@ public class CrossWorldBossActivity extends CrossActivityBase {
 	/** 活动结束时锁定的最终排行榜快照 */
 	protected List<CrossBossRankEntry> finalRankList = new ArrayList<>();
 	/** 排行榜结算邮件是否已完成落盘锁定的幂等标记 */
-	protected boolean rankSettled;
+	protected volatile boolean rankSettled;
+	/** 跨服权威记录的各玩家已领取里程碑 ID 映射（playerId -> milestoneIds），防 Game 路由闪断后双领 */
+	protected Map<Long, Set<Integer>> claimedMilestones = new HashMap<>();
 
+	/** 瞬态冷却：终场落盘失败后下次允许在线补偿重试的时间戳（毫秒） */
+	@JsonIgnore
+	private transient volatile long nextSettleRetryTime;
 	/** 瞬态运行期排序榜缓存 */
 	@JsonIgnore
 	private transient List<CrossBossRankEntry> sortedRankCache = new ArrayList<>();
@@ -190,7 +199,9 @@ public class CrossWorldBossActivity extends CrossActivityBase {
 		this.unlockedMilestoneIds = new ArrayList<>();
 		this.damageMap = new HashMap<>();
 		this.finalRankList = new ArrayList<>();
+		this.claimedMilestones = new HashMap<>();
 		this.rankSettled = false;
+		this.nextSettleRetryTime = 0L;
 		this.sortedRankCache = new ArrayList<>();
 		this.playerRankIndexCache = new HashMap<>();
 		this.rankCacheDirty = true;
@@ -308,21 +319,23 @@ public class CrossWorldBossActivity extends CrossActivityBase {
 		this.finalRankList = lockedRank;
 		rebuildRankCacheFromFinalList();
 
-		// 先置幂等标记并强制同步落盘，落盘失败则回滚标志并中止发邮，等待补偿重试
+		ActivityCrossWorldBossConfig cfg = ActivityCrossWorldBossManager.instance().getNullable(this.id);
+		if (cfg == null) {
+			log.error("跨服世界Boss结算发邮缺少配置: configId={}, uid={}, scopeKey={}", id, uid, scopeKey);
+			return;
+		}
+
+		// 先置幂等标记并强制同步落盘，落盘失败则回滚标志、设置 30 秒冷却并中止发邮，等待在线补偿重试
 		try {
 			this.rankSettled = true;
 			markDirty();
 			CrossActivityService.getInstance().flushActivityInMailbox(this);
+			this.nextSettleRetryTime = 0L;
 		} catch (Exception e) {
 			this.rankSettled = false;
+			this.nextSettleRetryTime = DateUtil.currentTimeMillis() + SETTLE_RETRY_COOLDOWN_MS;
 			markDirty();
-			log.error("跨服世界Boss结算落盘失败，已回滚 rankSettled 并中止发邮: uid={}, scopeKey={}", uid, scopeKey, e);
-			return;
-		}
-
-		ActivityCrossWorldBossConfig cfg = ActivityCrossWorldBossManager.instance().getNullable(this.id);
-		if (cfg == null) {
-			log.error("跨服世界Boss结算发邮缺少配置: configId={}, uid={}, scopeKey={}", id, uid, scopeKey);
+			log.error("跨服世界Boss结算落盘失败，已回滚 rankSettled 并设置30秒补偿冷却，中止发邮: uid={}, scopeKey={}", uid, scopeKey, e);
 			return;
 		}
 
@@ -345,6 +358,23 @@ public class CrossWorldBossActivity extends CrossActivityBase {
 				log.error("跨服世界Boss排名邮件发送异常: uid={}, playerId={}, rank={}",
 						uid, entry.getPlayerId(), entry.getRank(), e);
 			}
+		}
+	}
+
+	/**
+	 * 判断当前时刻是否允许执行终场结算在线补偿重试
+	 */
+	@JsonIgnore
+	public boolean canRetryEndSettlement(long now) {
+		return !rankSettled && now >= nextSettleRetryTime;
+	}
+
+	/**
+	 * 补偿触发终场排名邮件结算（供持锁入邮箱后的周期调度、跨天或恢复链路调用）
+	 */
+	public void compensateEndSettlement() {
+		if (this.state == ActivityState.CLOSE_VALUE && !this.rankSettled) {
+			onEnd();
 		}
 	}
 
@@ -390,6 +420,10 @@ public class CrossWorldBossActivity extends CrossActivityBase {
 	private CrossActivityActionResult handleAttack(long playerId, String payloadJson) {
 		if (this.state != ActivityState.START_VALUE) {
 			return CrossActivityActionResult.fail(ErrorMsgEnum.not_open.ID, "活动不在攻打期");
+		}
+		if (this.endTime > 0L && DateUtil.currentTimeMillis() >= this.endTime) {
+			end();
+			return CrossActivityActionResult.fail(ErrorMsgEnum.not_open.ID, "活动攻打期已结束");
 		}
 		if (this.killed || this.currentHp <= 0L) {
 			return CrossActivityActionResult.fail(ErrorMsgEnum.cross_world_boss_killed.ID, "跨服世界Boss已被击杀");
@@ -515,6 +549,12 @@ public class CrossWorldBossActivity extends CrossActivityBase {
 			return CrossActivityActionResult.fail(ErrorMsgEnum.condition_check_error.ID,
 					"个人累计伤害未达最低参与门槛");
 		}
+		Set<Integer> playerClaimed = this.claimedMilestones.computeIfAbsent(effectivePlayerId, k -> new HashSet<>());
+		if (playerClaimed.contains(milestoneId)) {
+			return CrossActivityActionResult.fail(ErrorMsgEnum.repeat_request.ID, "该阶段里程碑已领取");
+		}
+		playerClaimed.add(milestoneId);
+		markDirty();
 
 		ClaimMilestoneResponse resp = new ClaimMilestoneResponse();
 		resp.setMilestoneId(milestoneId);
@@ -666,7 +706,9 @@ public class CrossWorldBossActivity extends CrossActivityBase {
 			this.killRewardClaimed = false;
 			this.unlockedMilestoneIds.clear();
 			this.damageMap.clear();
+			this.claimedMilestones.clear();
 			this.finalRankList.clear();
+			this.nextSettleRetryTime = 0L;
 			this.rankSettled = false;
 			this.state = ActivityState.START_VALUE;
 			this.sortedRankCache.clear();
@@ -675,6 +717,7 @@ public class CrossWorldBossActivity extends CrossActivityBase {
 			markDirty();
 		} else if (RESET_MODE_CLEAR_PLAYER.equals(mode)) {
 			this.damageMap.remove(effectivePlayerId);
+			this.claimedMilestones.remove(effectivePlayerId);
 			this.rankCacheDirty = true;
 			ensureRankCacheUpToDate();
 			markDirty();
@@ -912,6 +955,9 @@ public class CrossWorldBossActivity extends CrossActivityBase {
 	 * 判断当前是否处于允许只读查询与领奖的活动状态
 	 */
 	private boolean isReadableState() {
+		if (this.destroyTime > 0L && DateUtil.currentTimeMillis() >= this.destroyTime) {
+			return false;
+		}
 		return this.state == ActivityState.START_VALUE || this.state == ActivityState.CLOSE_VALUE;
 	}
 
@@ -927,6 +973,9 @@ public class CrossWorldBossActivity extends CrossActivityBase {
 		}
 		if (this.finalRankList == null) {
 			this.finalRankList = new ArrayList<>();
+		}
+		if (this.claimedMilestones == null) {
+			this.claimedMilestones = new HashMap<>();
 		}
 		if (this.sortedRankCache == null) {
 			this.sortedRankCache = new ArrayList<>();

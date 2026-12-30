@@ -1,7 +1,9 @@
 package cn.game.games.net.game.module.activity.impl.player;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 import com.google.protobuf.Message;
 
@@ -45,20 +47,17 @@ public class ActivityLeiChong extends PlayerActivityBase {
 		rewardTaskIds.clear();
 		QuestModule questModule = player.getQuestModule();
 		int maxRechargeNum = getMaxRechargeNum();
-		moreRechargeNum = Math.max(0,moreRechargeNum - maxRechargeNum);
+		moreRechargeNum = Math.max(0, moreRechargeNum - maxRechargeNum);
 		getActivityLeiChongConfigList().forEach(activityLeiChongConfig -> {
-					//删除旧任务
+			//删除旧任务
 			questModule.remove(activityLeiChongConfig.taskID);
-					//注册新任务
-					Quest newTask = questModule.open(activityLeiChongConfig.taskID,true);
+			//注册新任务
+			Quest newTask = questModule.open(activityLeiChongConfig.taskID, true);
 
-					if (moreRechargeNum > 0){
-						newTask.setConditionValue(moreRechargeNum);
-					}
-				});
-		if (moreRechargeNum > maxRechargeNum){
-			moreRechargeNum = moreRechargeNum -  maxRechargeNum;
-		}
+			if (moreRechargeNum > 0 && newTask != null) {
+				newTask.setConditionValue(moreRechargeNum);
+			}
+		});
 	}
 
 	private int getMaxRechargeNum() {
@@ -74,7 +73,6 @@ public class ActivityLeiChong extends PlayerActivityBase {
 	}
 
 	private List<ActivityLeiChongConfig> getActivityLeiChongConfigList() {
-//		return ActivityLeiChongManager.instance().list().stream().filter(activityLeiChongConfig -> activityLeiChongConfig.ActivityiD == id).collect(Collectors.toList());
 		return ActivityLeiChongManager.instance().getActivityiDList(id);
 	}
 
@@ -93,12 +91,19 @@ public class ActivityLeiChong extends PlayerActivityBase {
 	public boolean newDay() {
 		return true;
 	}
+
 	@Override
 	public List<RewardInfo> receive(int id) {
 		QuestModule questModule = player.getQuestModule();
-		rewardTaskIds.add(id);
+		List<RewardInfo> rewards = questModule.receive(id);
+		if (rewards == null) {
+			return null;
+		}
+		if (!rewardTaskIds.contains(id)) {
+			rewardTaskIds.add(id);
+		}
 		GameLogger.activity(player, super.id, id);
-		return questModule.receive(id);
+		return rewards;
 	}
 
 	@Override
@@ -116,7 +121,11 @@ public class ActivityLeiChong extends PlayerActivityBase {
 
 	@Override
 	public int canReceive(List<Integer> ids) {
-		return canReceive(ids, rewardTaskIds);
+		Set<Integer> owned = new HashSet<>();
+		for (ActivityLeiChongConfig cfg : getActivityLeiChongConfigList()) {
+			owned.add(cfg.taskID);
+		}
+		return canReceive(ids, rewardTaskIds, owned);
 	}
 
 	@Override
@@ -128,10 +137,12 @@ public class ActivityLeiChong extends PlayerActivityBase {
 
 	@Override
 	public void afterEnd() {
+		if (player == null) {
+			return;
+		}
 		QuestModule questModule = player.getQuestModule();
 		getActivityLeiChongConfigList().forEach(activityLeiChongConfig -> {
 			questModule.remove(activityLeiChongConfig.taskID);
 		});
-
 	}
 }

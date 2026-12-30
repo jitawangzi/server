@@ -1,17 +1,19 @@
 package cn.game.games.net.game.module.activity.impl.player;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 import com.google.protobuf.Message;
 
 import cn.game.games.core.event.EventTypeEnum;
 import cn.game.games.core.event.PlayerEvent;
 import cn.game.games.core.log.GameLogger;
-import cn.game.games.net.game.module.activity.ActivityType;
 import cn.game.games.net.game.helper.MailHelper;
 import cn.game.games.net.game.helper.PlayerHelper;
 import cn.game.games.net.game.helper.QuestHelper;
+import cn.game.games.net.game.module.activity.ActivityType;
 import cn.game.games.net.game.module.activity.PlayerActivityBase;
 import cn.game.games.net.game.module.quest.Quest;
 import cn.game.games.net.game.module.quest.QuestModule;
@@ -65,17 +67,27 @@ public class ActivityQingShen extends PlayerActivityBase {
 	public boolean newDay() {
 		return true;
 	}
-	@Override
-	public  List<RewardInfo> receive(int id) {
-		QuestModule questModule = player.getQuestModule();
-		rewardIdList.add(id);
-		return questModule.receive(id);
-	}
 
+	@Override
+	public List<RewardInfo> receive(int id) {
+		QuestModule questModule = player.getQuestModule();
+		List<RewardInfo> rewards = questModule.receive(id);
+		if (rewards == null) {
+			return null;
+		}
+		if (!rewardIdList.contains(id)) {
+			rewardIdList.add(id);
+		}
+		return rewards;
+	}
 
 	@Override
 	public int canReceive(List<Integer> ids) {
-		return canReceive(ids, rewardIdList);
+		Set<Integer> owned = new HashSet<>();
+		for (ActivityQingShenConfig cfg : getRoundConfigList(this.round)) {
+			owned.add(cfg.taskID);
+		}
+		return canReceive(ids, rewardIdList, owned);
 	}
 
 	@Override
@@ -101,7 +113,6 @@ public class ActivityQingShen extends PlayerActivityBase {
 	}
 
 	private void initActivityTask() {
-//		List<ActivityQingShenConfig> newTaskIdList = getConfigList();
 		openRoundTaskList(this.round);
 	}
 
@@ -129,35 +140,42 @@ public class ActivityQingShen extends PlayerActivityBase {
 					player.getGameClient().sendProtocol(buildActivityShowInfo());
 				}
 			}
-		}else if (event.getType() == EventTypeEnum.QuestFinish){
+		} else if (event.getType() == EventTypeEnum.QuestFinish){
 			int taskId = event.getIntParameter(0);
-			for(int i = round; i <= getMaxRound(); i++) {
+			for (int i = round; i <= getMaxRound(); i++) {
 				List<ActivityQingShenConfig> roundConfigList = getRoundConfigList(i);
-				int maxRoundId = roundConfigList.get(roundConfigList.size() - 2).taskID;
-				if (taskId == maxRoundId){
-					openRoundTaskList(i+1);
+				if (roundConfigList.size() >= 2) {
+					int maxRoundId = roundConfigList.get(roundConfigList.size() - 2).taskID;
+					if (taskId == maxRoundId) {
+						openRoundTaskList(i + 1);
+					}
 				}
 			}
 		} else if (event.getType() == EventTypeEnum.LoginSuccess) {//修复 线上 少数玩家 请神的活动任务 未注册到 QuestModule 模块 导致数据错误问题
 			List<ActivityQingShenConfig> roundConfigList = getRoundConfigList(round);
-			QuestModule questModule = player.getQuestModule();
-			//任务未 注册到 QuestModule
-			if (questModule.get(roundConfigList.get(0).taskID) == null){
-				//从新初始化 注册一遍
-				openRoundTaskList(round);
+			if (!roundConfigList.isEmpty()) {
+				QuestModule questModule = player.getQuestModule();
+				if (questModule.get(roundConfigList.get(0).taskID) == null) {
+					openRoundTaskList(round);
+				}
 			}
 		}
 	}
 
 	@Override
 	public void afterEnd() {
+		if (player == null) {
+			return;
+		}
 		QuestModule questModule = player.getQuestModule();
 		getConfigList().forEach(activityQingShenConfig -> {
-			if (!rewardIdList.contains(activityQingShenConfig.taskID)){
+			if (!rewardIdList.contains(activityQingShenConfig.taskID)) {
 				Quest quest = questModule.get(activityQingShenConfig.taskID);
-				if (quest.getState() == QuestHelper.CAN_GIVEWARD){
-					QuestConfig questConfig = QuestManager.instance().get(quest.getId());
-					MailHelper.sendMail(player.getPlayerId(), 10, PlayerHelper.randomReward(questConfig.Reward), true);
+				if (quest != null && quest.getState() == QuestHelper.CAN_GIVEWARD) {
+					QuestConfig questConfig = QuestManager.instance().getNullable(quest.getId());
+					if (questConfig != null) {
+						MailHelper.sendMail(player.getPlayerId(), 10, PlayerHelper.randomReward(questConfig.Reward), true);
+					}
 				}
 			}
 			//活动结束  删除活动相关的任务

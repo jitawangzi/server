@@ -1,7 +1,9 @@
 package cn.game.games.net.game.module.activity;
 
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.google.protobuf.Message;
@@ -43,6 +45,13 @@ public abstract class PlayerActivityBase extends ActivityBase implements PlayerE
 
 	/** 跨服活动唯一实例 ID 绑定 */
 	protected long crossActivityUid;
+
+	/**
+	 * 在冷重载过期检查前先回填 transient player 引用，防止过期回调访问空 player 抛 NPE
+	 */
+	void bindPlayer(Player player) {
+		this.player = player;
+	}
 
 	public long getCrossActivityUid() {
 		return crossActivityUid;
@@ -154,35 +163,50 @@ public abstract class PlayerActivityBase extends ActivityBase implements PlayerE
 	}
 
 	/**
-	 * 是否能够领取活动奖励
+	 * 是否能够通过通用活动任务领奖入口领取奖励；默认 fail-closed 拒绝非任务型活动绕过
 	 * @param ids 要领取的id集合
 	 * @return 错误码
 	 */
 	@Deprecated
 	public int canReceive(List<Integer> ids) {
-		return ErrorMsgEnum.ok.ID;
+		return ErrorMsgEnum.illegal_request.ID;
 	}
 
 	@Deprecated
 	public int canReceive(List<Integer> ids, List<Integer> rewardIdList) {
-		int failSize = 0;
-		int errCode = 0;
+		return canReceive(ids, rewardIdList, null);
+	}
+
+	/**
+	 * 全量原子校验待领取的活动任务列表：拒绝空列表、重复ID、非本活动任务、不存在任务、已领或未完成任务
+	 */
+	protected int canReceive(List<Integer> ids, List<Integer> rewardIdList, Set<Integer> ownedTaskIds) {
+		if (ids == null || ids.isEmpty()) {
+			return ErrorMsgEnum.request_parameter_error.ID;
+		}
 		QuestModule questModule = player.getQuestModule();
-		for (int taskId : ids) {
-			if (rewardIdList.contains(taskId)) {
-				failSize++;
-				errCode = ErrorMsgEnum.activity_lei_chong_has_reward.ID;
-				continue;
+		Set<Integer> seen = new HashSet<>(ids.size());
+		for (Integer taskIdObj : ids) {
+			if (taskIdObj == null) {
+				return ErrorMsgEnum.request_parameter_error.ID;
+			}
+			int taskId = taskIdObj;
+			if (!seen.add(taskId)) {
+				return ErrorMsgEnum.repeat_request.ID;
+			}
+			if (ownedTaskIds != null && !ownedTaskIds.contains(taskId)) {
+				return ErrorMsgEnum.request_parameter_error.ID;
+			}
+			if (rewardIdList != null && rewardIdList.contains(taskId)) {
+				return ErrorMsgEnum.activity_lei_chong_has_reward.ID;
 			}
 			Quest quest = questModule.get(taskId);
-			if (quest.getState() != QuestHelper.CAN_GIVEWARD) {
-				failSize++;
-				errCode = ErrorMsgEnum.activity_task_not_finish.ID;
-				continue;
+			if (quest == null) {
+				return ErrorMsgEnum.request_parameter_error.ID;
 			}
-		}
-		if (failSize == ids.size()) {
-			return errCode;
+			if (quest.getState() != QuestHelper.CAN_GIVEWARD) {
+				return ErrorMsgEnum.activity_task_not_finish.ID;
+			}
 		}
 		return ErrorMsgEnum.ok.ID;
 	}

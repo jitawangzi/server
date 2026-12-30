@@ -32,17 +32,16 @@ public class SevenDayCarnivalActivity extends PlayerActivityBase {
 	public Message buildActivityShowInfo() {
 		ActivitySevenDaysCarnivalResponse_11000021.Builder builder = ActivitySevenDaysCarnivalResponse_11000021.newBuilder();
 		QuestModule questModule = player.getQuestModule();
-		questModule.get(id);
 		for (Integer day : showDays) {
-			Builder newBuilder = SevenDaysQuest.newBuilder(); 
-			newBuilder.setDay(day);
 			SevenDaysCarnivalConfig config = SevenDaysCarnivalManager.instance().getUITypeDay(ActivityHelper.SEVENDAYS_CARNIVAL, day);
+			if (config == null || config.TaskID == null) {
+				continue;
+			}
+			Builder newBuilder = SevenDaysQuest.newBuilder();
+			newBuilder.setDay(day);
 			for (int questId : config.TaskID) {
 				Quest quest = questModule.get(questId);
 				if (quest == null) {
-					// SevenDaysCarnival新加任务，老号可能没有，直接跳过
-//					log.warn("ActivitySevenDays quest {} is null", questId);
-//					log.info("SevenDaysCarniva quests : " + questModule.getGroup(QuestTypeEnum.SevenDaysCarniva));
 					continue;
 				}
 				newBuilder.addQuests(quest.toQuestInfo());
@@ -62,6 +61,9 @@ public class SevenDayCarnivalActivity extends PlayerActivityBase {
 
 	@Override
 	public void afterDestroy() {
+		if (player == null) {
+			return;
+		}
 		// 移除七日任务
 		QuestModule questModule = player.getQuestModule();
 		for (Integer day : initDays) {
@@ -86,16 +88,16 @@ public class SevenDayCarnivalActivity extends PlayerActivityBase {
 
 	@Override
 	public boolean newDay() {
-		int days = DateUtil.diffDays(startTime) + 1;
+		int days = Math.min(7, DateUtil.diffDays(startTime) + 1);
 		for (int i = 1; i <= days; i++) {
 			if (showDays.contains(i)) {
 				continue;
 			}
 			showDays.add(i);
-//			openDay(i);
 		}
 		return true;
 	}
+
 	@Override
 	public List<RewardInfo> receive(int id) {
 		return null;

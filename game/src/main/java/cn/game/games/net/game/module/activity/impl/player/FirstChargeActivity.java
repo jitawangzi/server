@@ -10,8 +10,8 @@ import com.google.protobuf.Message;
 
 import cn.game.games.core.event.EventTypeEnum;
 import cn.game.games.core.log.GameLogger;
-import cn.game.games.net.game.module.activity.ActivityType;
 import cn.game.games.net.game.helper.PlayerHelper;
+import cn.game.games.net.game.module.activity.ActivityType;
 import cn.game.games.net.game.module.activity.PlayerActivityBase;
 import cn.game.protocol.generated.config.FirstChargeConfig;
 import cn.game.protocol.generated.enume.ActivityTypeEnum;
@@ -56,7 +56,7 @@ public class FirstChargeActivity extends PlayerActivityBase {
 			}
 			SingleCharge singleCharge = chargeMap.get(firstChargeConfig.ID);
 			int status = getFirstChargeStatus(nowDay, firstChargeConfig, singleCharge);
-			Pair<Integer, Integer> pair = new Pair(firstChargeConfig.ID, status);
+			Pair<Integer, Integer> pair = new Pair<>(firstChargeConfig.ID, status);
 			retList.add(pair);
 		}
 		return retList;
@@ -72,15 +72,6 @@ public class FirstChargeActivity extends PlayerActivityBase {
 			builder.setStatus(pair.second);
 			resp.addSingleCharges(builder.build());
 		}
-//		for (Entry<Integer, SingleCharge> entry : chargeMap.entrySet()) {
-//			Integer key = entry.getKey();
-//			SingleCharge singleCharge = entry.getValue();
-//			cn.game.protocol.protobuf.ActivityMsg.FirstChargeActivityInfo.Builder builder = FirstChargeActivityInfo.newBuilder();
-//			builder.setId(key) ; 
-//			builder.setCanRewardIndex(nowDay - singleCharge.getDay());
-//			builder.addAllSelectedIndex(singleCharge.getSelectedIndex());
-//			resp.addSingleCharges(builder.build());
-//		}
 		return resp.build();
 	}
 
@@ -96,52 +87,41 @@ public class FirstChargeActivity extends PlayerActivityBase {
 				}
 			}
 		}
-//		if (firstChargeConfig.Preconditions > 0) {
-//			FirstChargeConfig preConfig = FirstChargeManager.instance().get(firstChargeConfig.Preconditions);
-//			if (!chargeMap.containsKey(preConfig.ID)) {
-//				status = 0;
-//			}
-//		}
 		return status;
 	}
 
 	public boolean check(int cid) {
-		
-//		FirstChargeActivityConfig singleChargeActivityConfig = SingleChargeActivityManager.instance().get(cid);
-		FirstChargeConfig firstChargeConfig = FirstChargeManager.instance().get(cid);
-		if (firstChargeConfig.Price.length == 0) {
+		FirstChargeConfig firstChargeConfig = FirstChargeManager.instance().getNullable(cid);
+		if (firstChargeConfig == null || firstChargeConfig.ActivityiDIndex != this.id
+				|| firstChargeConfig.Price == null || firstChargeConfig.Price.length == 0) {
 			return false;
 		}
 		if (firstChargeConfig.Preconditions > 0) {
-			FirstChargeConfig preConfig = FirstChargeManager.instance().get(firstChargeConfig.Preconditions);
-
-//			FirstChargeActivity otherActivity = (FirstChargeActivity) player.getActivityModule().get(preConfig.ActivityiDIndex);
-//			if (otherActivity == null || !otherActivity.getChargeMap().containsKey(preConfig.ActivityiD)) {
-//				return false;
-//			}
-			if (!chargeMap.containsKey(preConfig.ID)) {
+			FirstChargeConfig preConfig = FirstChargeManager.instance().getNullable(firstChargeConfig.Preconditions);
+			if (preConfig == null || !chargeMap.containsKey(preConfig.ID)) {
 				return false;
 			}
 		}
 
 		if (chargeMap.containsKey(firstChargeConfig.ID)) {
 			return false;
-
 		}
 		return true;
 	}
 
 	public void buy(int cid) {
-
-		FirstChargeConfig firstChargeConfig = FirstChargeManager.instance().get(cid);
+		FirstChargeConfig firstChargeConfig = FirstChargeManager.instance().getNullable(cid);
+		if (firstChargeConfig == null || firstChargeConfig.ActivityiDIndex != this.id
+				|| chargeMap.containsKey(firstChargeConfig.ID)) {
+			return;
+		}
 		Collection<FirstChargeConfig> list = FirstChargeManager.instance().list();
 		for (FirstChargeConfig config : list) {
 			if (firstChargeConfig.ActivityiDIndex == config.ActivityiDIndex && firstChargeConfig.ActivityiD == config.ActivityiD) {
-				if (config.ID == cid || config.Preconditions == 0 && config.Price.length == 0) {
+				if (config.ID == cid || (config.Preconditions == 0 && config.Price.length == 0)) {
 					SingleCharge charge = new SingleCharge();
-//					charge.setDay(DateUtil.getDay());
 					charge.setDay(DateUtil.currentTimeSeconds());
-					chargeMap.put(config.ID, charge);
+					chargeMap.putIfAbsent(config.ID, charge);
 				}
 			}
 		}
@@ -150,7 +130,10 @@ public class FirstChargeActivity extends PlayerActivityBase {
 	}
 
 	public List<RewardInfo> reward(int cid) {
-		FirstChargeConfig firstChargeConfig = FirstChargeManager.instance().get(cid);
+		FirstChargeConfig firstChargeConfig = FirstChargeManager.instance().getNullable(cid);
+		if (firstChargeConfig == null || firstChargeConfig.ActivityiDIndex != this.id) {
+			return null;
+		}
 		SingleCharge singleCharge = chargeMap.get(cid);
 		if (singleCharge == null) {
 			return null;
@@ -175,6 +158,9 @@ public class FirstChargeActivity extends PlayerActivityBase {
 	 */
 	private boolean isAllReward() {
 		List<FirstChargeConfig> activityiDIndexList = FirstChargeManager.instance().getActivityiDIndexList(id);
+		if (activityiDIndexList == null || activityiDIndexList.isEmpty()) {
+			return false;
+		}
 		for (FirstChargeConfig firstChargeConfig : activityiDIndexList) {
 			SingleCharge singleCharge = chargeMap.get(firstChargeConfig.ID);
 			if (singleCharge == null || singleCharge.getSelectedIndex().isEmpty()) {
@@ -184,12 +170,8 @@ public class FirstChargeActivity extends PlayerActivityBase {
 		return true;
 	}
 
-//	public SingleCharge getSingleCharge(int chargeId) {
-//		return chargeMap.get(chargeId);
-//	}
 	@Override
 	public List<RewardInfo> receive(int id) {
-		// TODO Auto-generated method stub
 		return null;
 	}
 
@@ -200,8 +182,7 @@ public class FirstChargeActivity extends PlayerActivityBase {
 
 	@Override
 	public Message buildActivityShowInfo() {
-		// TODO Auto-generated method stub
-		return null;
+		return buildActivityShowInfo(this.id);
 	}
 
 	public Map<Integer, SingleCharge> getChargeMap() {

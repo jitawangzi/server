@@ -300,7 +300,7 @@ public class CrossGuildWarPlayerActivity extends PlayerActivityBase {
 		return ActivityCrossGuildWarInfoResponse_11000502.newBuilder()
 				.setActivityId(id)
 				.setCrossActivityUid(crossActivityUid)
-				.setState(state)
+				.setState(resolveLocalEffectiveState() != ActivityState.NONE_VALUE ? resolveLocalEffectiveState() : state)
 				.setLockedGuildId(lockedGuildId)
 				.setCurrentGuildId(player != null ? player.getGuildId() : 0L)
 				.setMyScore(myScore)

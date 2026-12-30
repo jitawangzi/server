@@ -132,6 +132,10 @@ public class CrossGuildWarActivity extends CrossActivityBase {
 	protected List<GuildWarRankSnapshotEntry> finalGuildRankList = new ArrayList<>();
 	/** 终榜是否已加分落盘并完成结算标记（volatile 保障周期调度无锁预检可见性） */
 	protected volatile boolean rankSettled;
+	/** 跨服权威记录的各玩家已领取个人里程碑 ID 映射，防 Game 路由闪断后双领 */
+	protected Map<Long, Set<Integer>> claimedPersonalMilestones = new HashMap<>();
+	/** 跨服权威记录的各玩家已领取宗门里程碑 ID 映射，防 Game 路由闪断后双领 */
+	protected Map<Long, Set<Integer>> claimedGuildMilestones = new HashMap<>();
 
 	/** 瞬态缓存：当前有序宗门排行榜 */
 	@JsonIgnore
@@ -259,6 +263,8 @@ public class CrossGuildWarActivity extends CrossActivityBase {
 		this.guilds.clear();
 		this.members.clear();
 		this.finalGuildRankList.clear();
+		this.claimedPersonalMilestones.clear();
+		this.claimedGuildMilestones.clear();
 		this.rankSettled = false;
 		this.nextSettleRetryTime = 0L;
 		resetTransientCaches();
@@ -499,6 +505,10 @@ public class CrossGuildWarActivity extends CrossActivityBase {
 		if (this.state != ActivityState.START_VALUE) {
 			return CrossActivityActionResult.fail(ErrorMsgEnum.not_open.ID, "当前非争霸期，不可出征");
 		}
+		if (this.endTime > 0L && DateUtil.currentTimeMillis() >= this.endTime) {
+			end();
+			return CrossActivityActionResult.fail(ErrorMsgEnum.not_open.ID, "争霸期已结束");
+		}
 		ActivityCrossGuildWarConfig cfg = ActivityCrossGuildWarManager.instance().getNullable(this.id);
 		if (cfg == null) {
 			return CrossActivityActionResult.fail(ErrorMsgEnum.config_data_not_found.ID, "活动配置不存在");
@@ -644,6 +654,12 @@ public class CrossGuildWarActivity extends CrossActivityBase {
 				return CrossActivityActionResult.fail(ErrorMsgEnum.condition_check_error.ID,
 						"个人战功尚未达到该阶段里程碑要求");
 			}
+			Set<Integer> claimed = this.claimedPersonalMilestones.computeIfAbsent(playerId, k -> new HashSet<>());
+			if (claimed.contains(milestoneId)) {
+				return CrossActivityActionResult.fail(ErrorMsgEnum.repeat_request.ID, "个人里程碑已领取");
+			}
+			claimed.add(milestoneId);
+			markDirty();
 		} else if (rewardType == REWARD_TYPE_GUILD) {
 			if (cfg.guildMilestoneThresholds == null
 					|| milestoneId < 1 || milestoneId > cfg.guildMilestoneThresholds.length) {
@@ -664,6 +680,12 @@ public class CrossGuildWarActivity extends CrossActivityBase {
 				return CrossActivityActionResult.fail(ErrorMsgEnum.condition_check_error.ID,
 						"未达宗门阶段奖励参战或战功门槛");
 			}
+			Set<Integer> claimed = this.claimedGuildMilestones.computeIfAbsent(playerId, k -> new HashSet<>());
+			if (claimed.contains(milestoneId)) {
+				return CrossActivityActionResult.fail(ErrorMsgEnum.repeat_request.ID, "宗门里程碑已领取");
+			}
+			claimed.add(milestoneId);
+			markDirty();
 		} else {
 			return CrossActivityActionResult.fail(ErrorMsgEnum.request_parameter_error.ID,
 					"非法的阶段奖励类型: " + rewardType);
@@ -790,6 +812,8 @@ public class CrossGuildWarActivity extends CrossActivityBase {
 			this.guilds.clear();
 			this.members.clear();
 			this.finalGuildRankList.clear();
+			this.claimedPersonalMilestones.clear();
+			this.claimedGuildMilestones.clear();
 			this.rankSettled = false;
 			this.nextSettleRetryTime = 0L;
 			this.state = ActivityState.START_VALUE;
@@ -810,6 +834,8 @@ public class CrossGuildWarActivity extends CrossActivityBase {
 						"clear_player 目标玩家必须为沙盒玩家ID");
 			}
 			GuildWarMemberRecord removed = this.members.remove(targetId);
+			this.claimedPersonalMilestones.remove(targetId);
+			this.claimedGuildMilestones.remove(targetId);
 			if (removed != null && removed.getLockedGuildId() > 0L) {
 				GuildWarGuildRecord guild = this.guilds.get(removed.getLockedGuildId());
 				if (guild != null && guild.getMemberIds() != null) {
@@ -902,6 +928,12 @@ public class CrossGuildWarActivity extends CrossActivityBase {
 		if (this.finalGuildRankList == null) {
 			this.finalGuildRankList = new ArrayList<>();
 		}
+		if (this.claimedPersonalMilestones == null) {
+			this.claimedPersonalMilestones = new HashMap<>();
+		}
+		if (this.claimedGuildMilestones == null) {
+			this.claimedGuildMilestones = new HashMap<>();
+		}
 	}
 
 	/**
@@ -942,6 +974,9 @@ public class CrossGuildWarActivity extends CrossActivityBase {
 	 * 判断活动当前是否处于可查询状态（START 或 CLOSE）
 	 */
 	private boolean isReadableState() {
+		if (this.destroyTime > 0L && DateUtil.currentTimeMillis() >= this.destroyTime) {
+			return false;
+		}
 		return this.state == ActivityState.START_VALUE || this.state == ActivityState.CLOSE_VALUE;
 	}
 
@@ -1017,7 +1052,12 @@ public class CrossGuildWarActivity extends CrossActivityBase {
 			return this.sortedGuildMembersCache.get(guildId);
 		}
 		GuildWarGuildRecord guild = this.guilds.get(guildId);
-		if (guild == null || guild.getMemberIds() == null || guild.getMemberIds().isEmpty()) {
+		if (guild == null) {
+			// 禁止为不存在的伪造 guildId 写入无界缓存，防止单账号遍历 guildId 触发 Cross OOM DoS
+			this.dirtyMemberRankGuildIds.remove(guildId);
+			return Collections.emptyList();
+		}
+		if (guild.getMemberIds() == null || guild.getMemberIds().isEmpty()) {
 			this.sortedGuildMembersCache.put(guildId, Collections.emptyList());
 			this.dirtyMemberRankGuildIds.remove(guildId);
 			return Collections.emptyList();

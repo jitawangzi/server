@@ -92,7 +92,13 @@ public class CrossActivityService implements EventHandler<ServerEventTypeEnum, S
 
 	/** 邮箱线程上下文标识，防同邮箱重入死锁 */
 	private static final ThreadLocal<Long> CURRENT_MAILBOX_UID = new ThreadLocal<>();
-	private final ConcurrentHashMap<Long, ReentrantLock> mailboxLocks = new ConcurrentHashMap<>();
+	private final ConcurrentHashMap<Long, RefCountedLock> mailboxLocks = new ConcurrentHashMap<>();
+
+	/** 引用计数托管邮箱锁，消除锁移除与并发获取之间的双锁竞态窗口 */
+	private static final class RefCountedLock {
+		final ReentrantLock lock = new ReentrantLock(true);
+		int refs = 0;
+	}
 
 	/** 本地测试无 Redis 互斥锁兜底 */
 	private final ConcurrentHashMap<String, ReentrantLock> localCreateLocks = new ConcurrentHashMap<>();
@@ -329,8 +335,12 @@ public class CrossActivityService implements EventHandler<ServerEventTypeEnum, S
 				throw new RuntimeException(e);
 			}
 		}
-		ReentrantLock lock = mailboxLocks.computeIfAbsent(activityUid, k -> new ReentrantLock(true));
-		lock.lock();
+		RefCountedLock holder = mailboxLocks.compute(activityUid, (k, existing) -> {
+			RefCountedLock h = existing != null ? existing : new RefCountedLock();
+			h.refs++;
+			return h;
+		});
+		holder.lock.lock();
 		Long prev = CURRENT_MAILBOX_UID.get();
 		CURRENT_MAILBOX_UID.set(activityUid);
 		try {
@@ -346,10 +356,16 @@ public class CrossActivityService implements EventHandler<ServerEventTypeEnum, S
 			} else {
 				CURRENT_MAILBOX_UID.remove();
 			}
-			lock.unlock();
-			if (lock.getHoldCount() == 0 && !lock.hasQueuedThreads() && manager.getActivity(activityUid) == null) {
-				mailboxLocks.remove(activityUid, lock);
-			}
+			holder.lock.unlock();
+			mailboxLocks.computeIfPresent(activityUid, (k, existing) -> {
+				if (existing == holder) {
+					existing.refs--;
+					if (existing.refs <= 0 && manager.getActivity(activityUid) == null) {
+						return null;
+					}
+				}
+				return existing;
+			});
 		}
 	}
 
@@ -436,9 +452,14 @@ public class CrossActivityService implements EventHandler<ServerEventTypeEnum, S
 	 * Leader 6 步防重创建协议
 	 */
 	public void ensureActivityLeader(ActivityConfig config, String scopeKey, String serverId) {
-		// 步骤 2: 快速预检
-		if (directory.getActiveUid(config.ID, scopeKey).isPresent()) {
-			return;
+		// 步骤 2: 快速预检（必须同时确认目录与 IdCache 路由均存活，防止死路由短路步骤 4 自愈）
+		Optional<Long> fastUidOpt = directory.getActiveUid(config.ID, scopeKey);
+		if (fastUidOpt.isPresent()) {
+			var idManager = IdCache.getManager(DistributedObjectType.CROSS_ACTIVITY);
+			String fastRoute = idManager != null ? idManager.getServerId(fastUidOpt.get()) : null;
+			if (fastRoute != null && !fastRoute.isEmpty()) {
+				return;
+			}
 		}
 
 		// 步骤 3: 分布式锁
@@ -704,9 +725,12 @@ public class CrossActivityService implements EventHandler<ServerEventTypeEnum, S
 		long now = DateUtil.currentTimeMillis();
 		for (CrossActivityBase act : manager.getAllActivities()) {
 			boolean needSettleRetry = act.getState() == ActivityState.CLOSE_VALUE
-					&& ((act instanceof CrossGuildWarActivity warAct
-							&& !warAct.isRankSettled()
-							&& warAct.canRetryEndSettlement(now))
+					&& ((act instanceof CrossWorldBossActivity bossAct
+							&& !bossAct.isRankSettled()
+							&& bossAct.canRetryEndSettlement(now))
+							|| (act instanceof CrossGuildWarActivity warAct
+									&& !warAct.isRankSettled()
+									&& warAct.canRetryEndSettlement(now))
 							|| (act instanceof CrossMineActivity mineAct
 									&& !mineAct.isFinalSettled()
 									&& mineAct.canRetryEndSettlement(now)));
@@ -715,7 +739,11 @@ public class CrossActivityService implements EventHandler<ServerEventTypeEnum, S
 					runInActivityMailbox(act.getUid(), () -> {
 						if (act.getState() == ActivityState.CLOSE_VALUE) {
 							long boxNow = DateUtil.currentTimeMillis();
-							if (act instanceof CrossGuildWarActivity warActInBox
+							if (act instanceof CrossWorldBossActivity bossActInBox
+									&& !bossActInBox.isRankSettled()
+									&& bossActInBox.canRetryEndSettlement(boxNow)) {
+								bossActInBox.compensateEndSettlement();
+							} else if (act instanceof CrossGuildWarActivity warActInBox
 									&& !warActInBox.isRankSettled()
 									&& warActInBox.canRetryEndSettlement(boxNow)) {
 								warActInBox.compensateEndSettlement();
@@ -726,9 +754,12 @@ public class CrossActivityService implements EventHandler<ServerEventTypeEnum, S
 							}
 						}
 						// CLOSE 期尚未完成幂等落盘锁定前禁止非事务保存清除脏标，避免跳过补偿发邮
-						boolean blockUnsettledCloseSave = (act instanceof CrossGuildWarActivity warActAfter
-								&& warActAfter.getState() == ActivityState.CLOSE_VALUE
-								&& !warActAfter.isRankSettled())
+						boolean blockUnsettledCloseSave = (act instanceof CrossWorldBossActivity bossActAfter
+								&& bossActAfter.getState() == ActivityState.CLOSE_VALUE
+								&& !bossActAfter.isRankSettled())
+								|| (act instanceof CrossGuildWarActivity warActAfter
+										&& warActAfter.getState() == ActivityState.CLOSE_VALUE
+										&& !warActAfter.isRankSettled())
 								|| (act instanceof CrossMineActivity mineActAfter
 										&& mineActAfter.getState() == ActivityState.CLOSE_VALUE
 										&& !mineActAfter.isFinalSettled());
@@ -813,6 +844,13 @@ public class CrossActivityService implements EventHandler<ServerEventTypeEnum, S
 					act.setUid(uid);
 					act.setServerId(entity.getServerId());
 					act.setScopeKey(entity.getServerId());
+					// 实体自身 destroyTime 已过（如跨周期冷重启），直接销毁清理，严禁复活旧期僵尸实例占坑新期
+					if (act.getDestroyTime() > 0L && now >= act.getDestroyTime()) {
+						directory.removeIfMatch(config.ID, act.getScopeKey(), uid);
+						cleanupRouteAndCache(uid);
+						store.delete(uid);
+						return null;
+					}
 					act.afterLoadFromDb();
 					manager.addActivity(act);
 
@@ -821,6 +859,10 @@ public class CrossActivityService implements EventHandler<ServerEventTypeEnum, S
 					// BLOCKER 1 & BLOCKER 6: 恢复时停机已过 endTime 但未到 destroyTime，补调 end() 推进终态；防御 endTime==0
 					if (act.getState() == ActivityState.START_VALUE && act.getEndTime() > 0 && now >= act.getEndTime()) {
 						act.end();
+					} else if (act.getState() == ActivityState.CLOSE_VALUE
+							&& act instanceof CrossWorldBossActivity bossAct
+							&& !bossAct.isRankSettled()) {
+						bossAct.compensateEndSettlement();
 					} else if (act.getState() == ActivityState.CLOSE_VALUE
 							&& act instanceof CrossGuildWarActivity warAct
 							&& !warAct.isRankSettled()) {
@@ -914,6 +956,11 @@ public class CrossActivityService implements EventHandler<ServerEventTypeEnum, S
 					if (act.getState() == ActivityState.START_VALUE && act.getEndTime() > 0 && now >= act.getEndTime()) {
 						act.end();
 					} else if (act.getState() == ActivityState.CLOSE_VALUE
+							&& act instanceof CrossWorldBossActivity bossAct
+							&& !bossAct.isRankSettled()
+							&& bossAct.canRetryEndSettlement(now)) {
+						bossAct.compensateEndSettlement();
+					} else if (act.getState() == ActivityState.CLOSE_VALUE
 							&& act instanceof CrossGuildWarActivity warAct
 							&& !warAct.isRankSettled()
 							&& warAct.canRetryEndSettlement(now)) {
@@ -982,6 +1029,6 @@ public class CrossActivityService implements EventHandler<ServerEventTypeEnum, S
 	}
 
 	private void saveActivityToDb(CrossActivityBase act) {
-		store.save(buildGameActivityEntity(act));
+		store.saveOrThrow(buildGameActivityEntity(act));
 	}
 }

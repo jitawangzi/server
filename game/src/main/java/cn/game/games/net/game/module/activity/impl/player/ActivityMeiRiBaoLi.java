@@ -1,31 +1,33 @@
 package cn.game.games.net.game.module.activity.impl.player;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
-import cn.game.games.core.event.PlayerEvent;
-import cn.game.protocol.generated.config.ActivityConfig;
-import cn.game.protocol.generated.manager.ActivityManager;
-import cn.game.util.DateUtil;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.google.protobuf.Message;
 
 import cn.game.games.core.event.EventTypeEnum;
+import cn.game.games.core.event.PlayerEvent;
 import cn.game.games.core.log.GameLogger;
-import cn.game.games.net.game.module.activity.ActivityType;
 import cn.game.games.net.game.helper.MailHelper;
 import cn.game.games.net.game.helper.PlayerHelper;
 import cn.game.games.net.game.helper.QuestHelper;
+import cn.game.games.net.game.module.activity.ActivityType;
 import cn.game.games.net.game.module.activity.PlayerActivityBase;
 import cn.game.games.net.game.module.quest.Quest;
 import cn.game.games.net.game.module.quest.QuestModule;
+import cn.game.protocol.generated.config.ActivityConfig;
 import cn.game.protocol.generated.config.ActivityMeiRiBaoLiConfig;
 import cn.game.protocol.generated.config.QuestConfig;
 import cn.game.protocol.generated.enume.ActivityTypeEnum;
+import cn.game.protocol.generated.manager.ActivityManager;
 import cn.game.protocol.generated.manager.ActivityMeiRiBaoLiManager;
 import cn.game.protocol.generated.manager.QuestManager;
 import cn.game.protocol.protobuf.ActivityMsg;
 import cn.game.protocol.protobuf.RewardMsg.RewardInfo;
+import cn.game.util.DateUtil;
 
 @ActivityType(type = ActivityTypeEnum.ActivityMeiRiBaoLi)
 public class ActivityMeiRiBaoLi extends PlayerActivityBase {
@@ -56,15 +58,13 @@ public class ActivityMeiRiBaoLi extends PlayerActivityBase {
 	}
 
 	List<ActivityMeiRiBaoLiConfig> getConfigList(){
-//		return ActivityMeiRiBaoLiManager.instance().list().stream().filter(activityMeiRiBaoLiConfig -> activityMeiRiBaoLiConfig.ActivityiD == getId()).collect(Collectors.toList());
 		return ActivityMeiRiBaoLiManager.instance().getActivityiDList(id);
 	}
+
 	@Override
 	public boolean newDay() {
 		return true;
 	}
-
-
 
 	public int getTotalRechargeNum() {
 		return totalRechargeNum;
@@ -109,12 +109,17 @@ public class ActivityMeiRiBaoLi extends PlayerActivityBase {
 	}
 
 	@Override
-	public  List<RewardInfo> receive(int id) {
+	public List<RewardInfo> receive(int id) {
 		QuestModule questModule = player.getQuestModule();
-		rewardIdList.add(id);
-		GameLogger.activity(player, super.id, id);
 		List<RewardInfo> resList = questModule.receive(id);
-		if (rewardIdList.size() == getConfigList().size()){
+		if (resList == null) {
+			return null;
+		}
+		if (!rewardIdList.contains(id)) {
+			rewardIdList.add(id);
+		}
+		GameLogger.activity(player, super.id, id);
+		if (rewardIdList.size() == getConfigList().size()) {
 			player.getActivityModule().destroy(super.id, true);
 		}
 		return resList;
@@ -136,15 +141,17 @@ public class ActivityMeiRiBaoLi extends PlayerActivityBase {
 
 	@Override
 	public int canReceive(List<Integer> ids) {
-		return canReceive(ids, rewardIdList);
+		Set<Integer> owned = new HashSet<>();
+		for (ActivityMeiRiBaoLiConfig cfg : getConfigList()) {
+			owned.add(cfg.taskID);
+		}
+		return canReceive(ids, rewardIdList, owned);
 	}
 
 	@Override
 	public EventTypeEnum[] getEventTypes() {
 		return events;
 	}
-
-
 
 	@Override
 	public void afterStart() {
@@ -158,15 +165,19 @@ public class ActivityMeiRiBaoLi extends PlayerActivityBase {
 
 	@Override
 	public void afterEnd() {
+		if (player == null) {
+			return;
+		}
 		// 未领取的活动 邮件发送
 		QuestModule questModule = player.getQuestModule();
 		getConfigList().forEach(activityMeiRiBaoLiConfig -> {
-			questModule.receive(activityMeiRiBaoLiConfig.taskID);
-			if (!rewardIdList.contains(activityMeiRiBaoLiConfig.taskID)){
+			if (!rewardIdList.contains(activityMeiRiBaoLiConfig.taskID)) {
 				Quest quest = questModule.get(activityMeiRiBaoLiConfig.taskID);
-				if (quest.getState() == QuestHelper.CAN_GIVEWARD){
-					QuestConfig questConfig = QuestManager.instance().get(quest.getId());
-					MailHelper.sendMail(player.getPlayerId(), 9, PlayerHelper.randomReward(questConfig.Reward), true);
+				if (quest != null && quest.getState() == QuestHelper.CAN_GIVEWARD) {
+					QuestConfig questConfig = QuestManager.instance().getNullable(quest.getId());
+					if (questConfig != null) {
+						MailHelper.sendMail(player.getPlayerId(), 9, PlayerHelper.randomReward(questConfig.Reward), true);
+					}
 				}
 			}
 			//活动结束  删除活动相关的任务

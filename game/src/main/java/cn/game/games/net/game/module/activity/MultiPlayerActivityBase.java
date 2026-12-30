@@ -5,6 +5,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
+import cn.game.util.DateUtil;
+
 public abstract class MultiPlayerActivityBase extends ActivityBase {
 	protected Map<Long, ActivityPlayerData> playerDataMap = new ConcurrentHashMap<>();
 
@@ -13,7 +15,7 @@ public abstract class MultiPlayerActivityBase extends ActivityBase {
 		if (canJoin(playerId)) {
 			ActivityPlayerData data = new ActivityPlayerData();
 			data.setPlayerId(playerId);
-			data.setJoinTime(System.currentTimeMillis());
+			data.setJoinTime(DateUtil.currentTimeMillis());
 			playerDataMap.put(playerId, data);
 			onPlayerJoin(playerId);
 		}

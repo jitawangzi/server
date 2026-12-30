@@ -6,8 +6,11 @@ import cn.game.games.net.game.module.recharge.PaymentReply;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.concurrent.CompletableFuture;
@@ -210,8 +213,8 @@ public class ActivityHandler extends GameBaseHandler {
         ActivityFirstChargeBuyRequest_11000010 req = (ActivityFirstChargeBuyRequest_11000010) message;
         ActivityFirstChargeRewardResponse_11000013.Builder resp = ActivityFirstChargeRewardResponse_11000013.newBuilder();
         Player player = PlayerManager.getInstance().getPlayer(client.getPlayerId());
-        FirstChargeActivity activityBase = (FirstChargeActivity) player.getActivityModule().get(req.getId());
-        if (activityBase == null) {
+        ActivityBase rawActivity = player.getActivityModule().get(req.getId());
+        if (!(rawActivity instanceof FirstChargeActivity activityBase)) {
             client.sendProtocol(resp.build(), ErrorMsgEnum.request_parameter_error.getId());
             return;
         }
@@ -228,8 +231,8 @@ public class ActivityHandler extends GameBaseHandler {
             return;
         }
         Player player = PlayerManager.getInstance().getPlayer(client.getPlayerId());
-        SevenDaysSignin activityBase = (SevenDaysSignin) player.getActivityModule().get(id);
-        if (activityBase == null) {
+        ActivityBase rawActivity = player.getActivityModule().get(id);
+        if (!(rawActivity instanceof SevenDaysSignin activityBase)) {
             client.sendProtocol(resp, ErrorMsgEnum.request_parameter_error.getId());
             return;
         }
@@ -247,25 +250,51 @@ public class ActivityHandler extends GameBaseHandler {
             return;
         }
         Player player = PlayerManager.getInstance().getPlayer(client.getPlayerId());
-        SevenDaysSignin activityBase = (SevenDaysSignin) player.getActivityModule().get(id);
-        if (activityBase == null) {
+        ActivityBase rawActivity = player.getActivityModule().get(id);
+        if (!(rawActivity instanceof SevenDaysSignin activityBase)) {
+            client.sendProtocol(resp.build(), ErrorMsgEnum.request_parameter_error.getId());
+            return;
+        }
+        if (extRewardId < 0) {
             client.sendProtocol(resp.build(), ErrorMsgEnum.request_parameter_error.getId());
             return;
         }
         if (extRewardId > 0) {
-            // 领取 额外签到奖励
+            // 领取 额外签到奖励（严格校验归属活动、天数门槛、去重与有效奖励）
             SevenDaysSigninConfig config = SevenDaysSigninManager.instance().getNullable(extRewardId);
             if (config == null) {
                 client.sendProtocol(resp.build(), ErrorMsgEnum.config_data_not_found.getId());
                 return;
             }
-            resp.addAllRewards(activityBase.rewardExtra(config));
+            if (config.ActivityID != id || config.Reward1 == null || config.Reward1.length == 0) {
+                client.sendProtocol(resp.build(), ErrorMsgEnum.request_parameter_error.getId());
+                return;
+            }
+            if (activityBase.getRewardExtra().contains(config.ID)) {
+                client.sendProtocol(resp.build(), ErrorMsgEnum.repeat_request.getId());
+                return;
+            }
+            if (activityBase.getSigninDay() < config.Days) {
+                client.sendProtocol(resp.build(), ErrorMsgEnum.condition_check_error.getId());
+                return;
+            }
+            List<RewardInfo> extraRewards = activityBase.rewardExtra(config);
+            if (extraRewards == null) {
+                client.sendProtocol(resp.build(), ErrorMsgEnum.request_parameter_error.getId());
+                return;
+            }
+            resp.addAllRewards(extraRewards);
         } else {
             if (activityBase.isSignin()) {
                 client.sendProtocol(resp.build(), ErrorMsgEnum.repeat_request.getId());
                 return;
             }
-            resp.addAllRewards(activityBase.receive(0));
+            List<RewardInfo> signinRewards = activityBase.receive(0);
+            if (signinRewards == null) {
+                client.sendProtocol(resp.build(), ErrorMsgEnum.times_limit.getId());
+                return;
+            }
+            resp.addAllRewards(signinRewards);
         }
         client.sendProtocol(resp.build());
     }
@@ -280,8 +309,8 @@ public class ActivityHandler extends GameBaseHandler {
             return;
         }
         Player player = PlayerManager.getInstance().getPlayer(client.getPlayerId());
-        SevenDayCarnivalActivity activityBase = (SevenDayCarnivalActivity) player.getActivityModule().get(id);
-        if (activityBase == null) {
+        ActivityBase rawActivity = player.getActivityModule().get(id);
+        if (!(rawActivity instanceof SevenDayCarnivalActivity activityBase)) {
             client.sendProtocol(resp.build(), ErrorMsgEnum.request_parameter_error.getId());
             return;
         }
@@ -293,8 +322,8 @@ public class ActivityHandler extends GameBaseHandler {
         ActivityFirstChargeResponse_11000008.Builder resp = ActivityFirstChargeResponse_11000008.newBuilder();
         Player player = PlayerManager.getInstance().getPlayer(client.getPlayerId());
         int id = req.getId();
-        FirstChargeActivity activityBase = (FirstChargeActivity) player.getActivityModule().get(id);
-        if (activityBase == null) {
+        ActivityBase rawActivity = player.getActivityModule().get(id);
+        if (!(rawActivity instanceof FirstChargeActivity activityBase)) {
             client.sendProtocol(resp.build(), ErrorMsgEnum.request_parameter_error.getId());
             return;
         }
@@ -307,19 +336,23 @@ public class ActivityHandler extends GameBaseHandler {
         Player player = PlayerManager.getInstance().getPlayer(client.getPlayerId());
         int id = req.getId();
         int chargeId = req.getChargeId();
-        FirstChargeActivity activityBase = (FirstChargeActivity) player.getActivityModule().get(id);
-        if (activityBase == null) {
+        ActivityBase rawActivity = player.getActivityModule().get(id);
+        if (!(rawActivity instanceof FirstChargeActivity activityBase)) {
             client.sendProtocol(resp.build(), ErrorMsgEnum.request_parameter_error.getId());
             return;
         }
-        if (!activityBase.check(chargeId)) {
+        FirstChargeConfig firstChargeConfig = FirstChargeManager.instance().getNullable(chargeId);
+        if (firstChargeConfig == null || !activityBase.check(chargeId)) {
             client.sendProtocol(resp.build(), ErrorMsgEnum.request_parameter_error.getId());
             return;
         }
-        FirstChargeConfig firstChargeConfig = FirstChargeManager.instance().get(chargeId);
         PaymentReply reply = new PaymentReply(client);
         Future<Boolean> pay = player.pay(PayType.FirstCharge, chargeId, firstChargeConfig.Price, id);
         PaymentCompletion.reward(player, pay, () -> {
+            if (!activityBase.check(chargeId)) {
+                player.fail(ErrorMsgEnum.repeat_request);
+                return resp.build();
+            }
             activityBase.buy(chargeId);
             return resp.build();
         }).onSuccess(reply::send).onFailure(error -> reply.fail(resp.getDefaultInstanceForType(), error, ErrorMsgEnum.unknown.getId()));
@@ -330,8 +363,8 @@ public class ActivityHandler extends GameBaseHandler {
         ActivityFirstChargeRewardResponse_11000013.Builder resp = ActivityFirstChargeRewardResponse_11000013.newBuilder();
         Player player = PlayerManager.getInstance().getPlayer(client.getPlayerId());
         int chargeId = req.getChargeId();
-        FirstChargeActivity activityBase = (FirstChargeActivity) player.getActivityModule().get(req.getId());
-        if (activityBase == null) {
+        ActivityBase rawActivity = player.getActivityModule().get(req.getId());
+        if (!(rawActivity instanceof FirstChargeActivity activityBase)) {
             client.sendProtocol(resp.build(), ErrorMsgEnum.request_parameter_error.getId());
             return;
         }
@@ -415,11 +448,11 @@ public class ActivityHandler extends GameBaseHandler {
         Player player = PlayerManager.getInstance().getPlayer(client.getPlayerId());
         ActivityMsg.ActivityLeiChongInfoResponse_11000052.Builder res = ActivityMsg.ActivityLeiChongInfoResponse_11000052.newBuilder();
         ActivityModule activityModule = player.getActivityModule();
-        if (activityModule.get(req.getActivityId()) == null) {
+        ActivityBase rawActivity = activityModule.get(req.getActivityId());
+        if (!(rawActivity instanceof ActivityLeiChong leiChong)) {
             client.sendProtocol(res, ErrorMsgEnum.activity_not_found.getId());
             return;
         }
-        ActivityLeiChong leiChong = (ActivityLeiChong) activityModule.get(req.getActivityId());
         client.sendProtocol(leiChong.buildActivityShowInfo());
     }
 
@@ -443,18 +476,23 @@ public class ActivityHandler extends GameBaseHandler {
             return;
         }
         if (playerActivity instanceof ActivityJQB) {
-            List<CompletableFuture<List<RewardInfo>>> allFuture = new ArrayList<>();
+            if (req.getTaskIdsCount() == 0) {
+                client.sendProtocol(res, ErrorMsgEnum.request_parameter_error.getId());
+                return;
+            }
             int taskId = req.getTaskIds(0);
             PaymentReply reply = new PaymentReply(client);
             playerActivity.asyncReceive(taskId).map(reward -> res.addAllRewards(reward).build()).onSuccess(reply::send).onFailure(error -> reply.fail(res.getDefaultInstanceForType(), error, ErrorMsgEnum.unknown.getId()));
         } else {
             // 请神任务 每轮最后一个任务完成之后 自动领取每轮回奖励的任务
-            List<Integer> rewardTaskIds = new ArrayList<>(req.getTaskIdsList());
+            List<Integer> rewardTaskIds = new ArrayList<>(new LinkedHashSet<>(req.getTaskIdsList()));
             if (playerActivity instanceof ActivityQingShen activityQingShen) {
                 List<ActivityQingShenConfig> roundConfigList = activityQingShen.getRoundConfigList(activityQingShen.getRound());
                 List<Integer> roundIds = new ArrayList<>();
                 roundConfigList.forEach(roundConfig -> roundIds.add(roundConfig.taskID));
-                if (rewardTaskIds.contains(roundConfigList.get(roundConfigList.size() - 2).taskID) && !rewardTaskIds.contains(roundConfigList.get(roundConfigList.size() - 1).taskID)) {
+                if (roundConfigList.size() >= 2
+                        && rewardTaskIds.contains(roundConfigList.get(roundConfigList.size() - 2).taskID)
+                        && !rewardTaskIds.contains(roundConfigList.get(roundConfigList.size() - 1).taskID)) {
                     rewardTaskIds.add(roundConfigList.get(roundConfigList.size() - 1).taskID);
                 }
                 rewardTaskIds.removeIf(taskId -> !roundIds.contains(taskId));
@@ -485,11 +523,11 @@ public class ActivityHandler extends GameBaseHandler {
         Player player = PlayerManager.getInstance().getPlayer(client.getPlayerId());
         ActivityMsg.ActivityBaoLiInfoResponse_11000062.Builder res = ActivityMsg.ActivityBaoLiInfoResponse_11000062.newBuilder();
         ActivityModule activityModule = player.getActivityModule();
-        if (activityModule.get(req.getActivityId()) == null) {
+        ActivityBase rawActivity = activityModule.get(req.getActivityId());
+        if (!(rawActivity instanceof ActivityMeiRiBaoLi baoLi)) {
             client.sendProtocol(res, ErrorMsgEnum.activity_not_found.getId());
             return;
         }
-        ActivityMeiRiBaoLi baoLi = (ActivityMeiRiBaoLi) activityModule.get(req.getActivityId());
         client.sendProtocol(baoLi.buildActivityShowInfo());
     }
 
@@ -498,11 +536,11 @@ public class ActivityHandler extends GameBaseHandler {
         Player player = PlayerManager.getInstance().getPlayer(client.getPlayerId());
         ActivityMsg.ActivityQingShenInfoResponse_11000072.Builder res = ActivityMsg.ActivityQingShenInfoResponse_11000072.newBuilder();
         ActivityModule activityModule = player.getActivityModule();
-        if (activityModule.get(req.getActivityId()) == null) {
+        ActivityBase rawActivity = activityModule.get(req.getActivityId());
+        if (!(rawActivity instanceof ActivityQingShen qingShen)) {
             client.sendProtocol(res, ErrorMsgEnum.activity_not_found.getId());
             return;
         }
-        ActivityQingShen qingShen = (ActivityQingShen) activityModule.get(req.getActivityId());
         client.sendProtocol(qingShen.buildActivityShowInfo());
     }
 
@@ -511,11 +549,11 @@ public class ActivityHandler extends GameBaseHandler {
         Player player = PlayerManager.getInstance().getPlayer(client.getPlayerId());
         ActivityMsg.ActivityJQBInfoResponse_11000082.Builder res = ActivityMsg.ActivityJQBInfoResponse_11000082.newBuilder();
         ActivityModule activityModule = player.getActivityModule();
-        if (activityModule.get(req.getActivityId()) == null) {
+        ActivityBase rawActivity = activityModule.get(req.getActivityId());
+        if (!(rawActivity instanceof ActivityJQB activityJQB)) {
             client.sendProtocol(res, ErrorMsgEnum.activity_not_found.getId());
             return;
         }
-        ActivityJQB activityJQB = (ActivityJQB) activityModule.get(req.getActivityId());
         client.sendProtocol(activityJQB.buildActivityShowInfo());
     }
 
@@ -541,9 +579,9 @@ public class ActivityHandler extends GameBaseHandler {
         ActivityWestLuckyInfoRequest_11000091 req = (ActivityWestLuckyInfoRequest_11000091) message;
         int activityId = req.getActivityId();
         Player player = PlayerManager.getInstance().getPlayer(client.getPlayerId());
-        ActivityWestLucky activityWestLucky = (ActivityWestLucky) player.getActivityModule().get(activityId);
         ActivityMsg.ActivityWestLuckyInfoResponse_11000092.Builder res = ActivityMsg.ActivityWestLuckyInfoResponse_11000092.newBuilder();
-        if (activityWestLucky == null) {
+        ActivityBase rawActivity = player.getActivityModule().get(activityId);
+        if (!(rawActivity instanceof ActivityWestLucky activityWestLucky)) {
             client.sendProtocol(res, ErrorMsgEnum.activity_not_found.getId());
             return;
         }
@@ -562,8 +600,8 @@ public class ActivityHandler extends GameBaseHandler {
             client.sendProtocol(resp, ErrorMsgEnum.request_parameter_error.getId());
             return;
         }
-        ActivityWestLucky activityWestLucky = (ActivityWestLucky) player.getActivityModule().get(activityId);
-        if (activityWestLucky == null) {
+        ActivityBase rawActivity = player.getActivityModule().get(activityId);
+        if (!(rawActivity instanceof ActivityWestLucky activityWestLucky)) {
             client.sendProtocol(resp, ErrorMsgEnum.activity_not_found.getId());
             return;
         }
@@ -572,8 +610,12 @@ public class ActivityHandler extends GameBaseHandler {
             return;
         }
         int[] cost = activityWestLucky.getDrawItemId();
-        if (drawNum > 1) {
-            cost = GameUtil.arrayMultiple(cost, drawNum);
+        if (cost == null || cost.length == 0) {
+            client.sendProtocol(resp, ErrorMsgEnum.config_data_not_found.getId());
+            return;
+        }
+        if (drawNum > 1 && cost.length >= 3) {
+            cost = GameUtil.arrayMultiple3(cost, drawNum);
         }
         player.pay(cost, OpType.ZhuanPanDraw);
         GameLogger.activity(player, activityId, 0);
@@ -603,14 +645,18 @@ public class ActivityHandler extends GameBaseHandler {
         ActivityWestLuckyBuyResponse_11000096.Builder resp = ActivityWestLuckyBuyResponse_11000096.newBuilder();
         resp.setActivityId(activityId);
         resp.setId(id);
-        ActivityWestLucky activityWestLucky = (ActivityWestLucky) player.getActivityModule().get(activityId);
-        if (activityWestLucky == null) {
+        ActivityBase rawActivity = player.getActivityModule().get(activityId);
+        if (!(rawActivity instanceof ActivityWestLucky activityWestLucky)) {
             client.sendProtocol(resp, ErrorMsgEnum.activity_not_found.getId());
             return;
         }
         ActivityWestLuckyPackConfig config = ActivityWestLuckyPackManager.instance().getNullable(id);
         if (config == null) {
             client.sendProtocol(resp, ErrorMsgEnum.config_data_not_found.getId());
+            return;
+        }
+        if (config.NumberPeriods != activityId) {
+            client.sendProtocol(resp, ErrorMsgEnum.request_parameter_error.getId());
             return;
         }
         int buyNum = activityWestLucky.getBuyIdMap().getOrDefault(id, 0);
@@ -621,9 +667,14 @@ public class ActivityHandler extends GameBaseHandler {
         PaymentReply reply = new PaymentReply(client);
         Future<Boolean> pay = player.pay(PayType.WestLucky, id, config.PurchaseParameter, activityId);
         PaymentCompletion.reward(player, pay, () -> {
+            int latestBought = activityWestLucky.getBuyIdMap().getOrDefault(id, 0);
+            if (latestBought >= config.Quota) {
+                player.fail(ErrorMsgEnum.buy_over_limit);
+                return resp.build();
+            }
             GameLogger.activity(player, activityId, id);
             resp.addAllDrops(PlayerHelper.addResources(player, config.Item, OpType.ZhuanPanItemBuy));
-            activityWestLucky.getBuyIdMap().put(id, buyNum + 1);
+            activityWestLucky.getBuyIdMap().merge(id, 1, Integer::sum);
             return resp.build();
         }, ErrorMsgEnum.shop_item_not_exist).onSuccess(reply::send).onFailure(error -> reply.fail(resp.getDefaultInstanceForType(), error, ErrorMsgEnum.unknown.getId()));
     }
@@ -633,8 +684,8 @@ public class ActivityHandler extends GameBaseHandler {
         int id = req.getId();
         ActivityDayGiftResponse_11000101 defaultInstance = ActivityDayGiftResponse_11000101.getDefaultInstance();
         Player player = PlayerManager.getInstance().getPlayer(client.getPlayerId());
-        DayGiftActivity activity = (DayGiftActivity) player.getActivityModule().get(id);
-        if (activity == null) {
+        ActivityBase rawActivity = player.getActivityModule().get(id);
+        if (!(rawActivity instanceof DayGiftActivity activity)) {
             client.sendProtocol(defaultInstance, ErrorMsgEnum.activity_not_found.getId());
             return;
         }
@@ -651,18 +702,27 @@ public class ActivityHandler extends GameBaseHandler {
         ActivityDayGiftBuyResponse_11000103 defaultInstance = ActivityDayGiftBuyResponse_11000103.getDefaultInstance();
         ActivityDayGiftBuyResponse_11000103.Builder resp = ActivityDayGiftBuyResponse_11000103.newBuilder();
         Player player = PlayerManager.getInstance().getPlayer(client.getPlayerId());
-        DayGiftActivity activity = (DayGiftActivity) player.getActivityModule().get(id);
-        if (activity == null) {
+        ActivityBase rawActivity = player.getActivityModule().get(id);
+        if (!(rawActivity instanceof DayGiftActivity activity)) {
             client.sendProtocol(defaultInstance, ErrorMsgEnum.activity_not_found.getId());
             return;
         }
-        ActivityMeiRiTeHuiConfig meiRiTeHuiConfig = ActivityMeiRiTeHuiManager.instance().get(giftId);
+        ActivityMeiRiTeHuiConfig meiRiTeHuiConfig = ActivityMeiRiTeHuiManager.instance().getNullable(giftId);
+        if (meiRiTeHuiConfig == null) {
+            client.sendProtocol(defaultInstance, ErrorMsgEnum.config_data_not_found.getId());
+            return;
+        }
         if (activity.getBuyCount(giftId) >= meiRiTeHuiConfig.Quota) {
-            player.fail(ErrorMsgEnum.times_limit);
+            client.sendProtocol(defaultInstance, ErrorMsgEnum.times_limit.getId());
+            return;
         }
         PaymentReply reply = new PaymentReply(client);
         Future<Boolean> pay = player.pay(PayType.DayGift, giftId, meiRiTeHuiConfig.PurchaseParameter, id);
         PaymentCompletion.reward(player, pay, () -> {
+            if (activity.getBuyCount(giftId) >= meiRiTeHuiConfig.Quota) {
+                player.fail(ErrorMsgEnum.times_limit);
+                return defaultInstance;
+            }
             List<RewardInfo> rewardInfos = giftId == 99 ? activity.packageBuy() : activity.buy(giftId);
             resp.addAllRewards(rewardInfos);
             GameLogger.activity(player, id, giftId);
@@ -676,8 +736,8 @@ public class ActivityHandler extends GameBaseHandler {
         ActivityServerOpenRankResponse_11000201 defaultInstance = ActivityServerOpenRankResponse_11000201.getDefaultInstance();
         ActivityServerOpenRankResponse_11000201.Builder resp = ActivityServerOpenRankResponse_11000201.newBuilder();
         Player player = PlayerManager.getInstance().getPlayer(client.getPlayerId());
-        ServerOpenRankPlayerActivity activity = player.getActivityModule().get(id);
-        if (activity == null) {
+        ActivityBase rawActivity = player.getActivityModule().get(id);
+        if (!(rawActivity instanceof ServerOpenRankPlayerActivity activity)) {
             client.sendProtocol(defaultInstance, ErrorMsgEnum.activity_not_found.getId());
             return;
         }
@@ -692,7 +752,8 @@ public class ActivityHandler extends GameBaseHandler {
         ActivityServerOpenRankListResponse_11000204 defaultInstance = ActivityServerOpenRankListResponse_11000204.getDefaultInstance();
         ActivityServerOpenRankListResponse_11000204.Builder resp = ActivityServerOpenRankListResponse_11000204.newBuilder();
         Player player = PlayerManager.getInstance().getPlayer(client.getPlayerId());
-        if (page < 1 || pageSize <= 0 || pageSize > 100) {
+        if (page < 1 || pageSize <= 0 || pageSize > 100
+                || (long) (page - 1) * pageSize + pageSize - 1 > Integer.MAX_VALUE) {
             client.sendProtocol(defaultInstance, ErrorMsgEnum.request_parameter_error.ID);
             return;
         }
@@ -710,19 +771,23 @@ public class ActivityHandler extends GameBaseHandler {
         if (type == RankType.TotalServerOpenActivity.ID) {
             rankType = RankType.TotalServerOpenActivity;
         } else {
+            if (targetConfig == null) {
+                client.sendProtocol(defaultInstance, ErrorMsgEnum.request_parameter_error.ID);
+                return;
+            }
             if (curConfig == null) {
-                // 在7天后封榜时间
-                rankType = RankType.get(targetConfig.RewardRankId);
+                rankType = RankType.getNullable(targetConfig.RewardRankId);
             } else {
-                // 7天内的榜单活跃时间
-                // 当前活跃排行榜
                 if (curConfig == targetConfig) {
-                    rankType = RankType.get(targetConfig.RankID);
+                    rankType = RankType.getNullable(targetConfig.RankID);
                 } else {
-                    // 封榜
-                    rankType = RankType.get(targetConfig.RewardRankId);
+                    rankType = RankType.getNullable(targetConfig.RewardRankId);
                 }
             }
+        }
+        if (rankType == null) {
+            client.sendProtocol(defaultInstance, ErrorMsgEnum.request_parameter_error.ID);
+            return;
         }
         RankInfo rankInfo = RankHelper.getRankInfo(player, rankType, page, pageSize);
         resp.setRankInfo(rankInfo);
@@ -735,8 +800,8 @@ public class ActivityHandler extends GameBaseHandler {
         ActivityServerOpenRankRewardResponse_11000206.Builder resp = ActivityServerOpenRankRewardResponse_11000206.newBuilder();
         int id = req.getId();
         Player player = PlayerManager.getInstance().getPlayer(client.getPlayerId());
-        ServerOpenRankPlayerActivity activity = player.getActivityModule().get(id);
-        if (activity == null) {
+        ActivityBase rawActivity = player.getActivityModule().get(id);
+        if (!(rawActivity instanceof ServerOpenRankPlayerActivity activity)) {
             client.sendProtocol(defaultInstance, ErrorMsgEnum.activity_not_found.getId());
             return;
         }
@@ -752,31 +817,45 @@ public class ActivityHandler extends GameBaseHandler {
         ActivityWestLuckyCountRewardResponse_11000098 defaultInstance = ActivityWestLuckyCountRewardResponse_11000098.getDefaultInstance();
         ActivityWestLuckyCountRewardResponse_11000098.Builder resp = ActivityWestLuckyCountRewardResponse_11000098.newBuilder();
         Player player = PlayerManager.getInstance().getPlayer(client.getPlayerId());
-        ActivityWestLucky activityWestLucky = (ActivityWestLucky) player.getActivityModule().get(activityId);
-        if (activityWestLucky == null) {
+        ActivityBase rawActivity = player.getActivityModule().get(activityId);
+        if (!(rawActivity instanceof ActivityWestLucky activityWestLucky)) {
             client.sendProtocol(resp, ErrorMsgEnum.activity_not_found.getId());
             return;
         }
+        if (rewardIndexList == null || rewardIndexList.isEmpty()) {
+            client.sendProtocol(resp, ErrorMsgEnum.request_parameter_error.getId());
+            return;
+        }
+        ActivityWestLuckyProgressConfig activityWestLuckyProgressConfig = ActivityWestLuckyProgressManager.instance().getNullable(activityId);
+        if (activityWestLuckyProgressConfig == null || activityWestLuckyProgressConfig.count == null
+                || activityWestLuckyProgressConfig.reward == null) {
+            client.sendProtocol(resp, ErrorMsgEnum.config_data_not_found.getId());
+            return;
+        }
         List<Integer> rewardIndexList2 = activityWestLucky.getRewardIndexList();
+        int totalNum = activityWestLucky.getTotalNum();
+        Set<Integer> seenIndices = new HashSet<>(rewardIndexList.size());
         for (Integer integer : rewardIndexList) {
-            if (rewardIndexList2.contains(integer)) {
+            if (integer == null || integer < 0
+                    || integer >= activityWestLuckyProgressConfig.count.length
+                    || integer >= activityWestLuckyProgressConfig.reward.length) {
+                client.sendProtocol(resp, ErrorMsgEnum.request_parameter_error.getId());
+                return;
+            }
+            if (!seenIndices.add(integer) || rewardIndexList2.contains(integer)) {
                 client.sendProtocol(resp, ErrorMsgEnum.repeat_request.getId());
                 return;
             }
-        }
-        ActivityWestLuckyProgressConfig activityWestLuckyProgressConfig = ActivityWestLuckyProgressManager.instance().get(activityId);
-        int totalNum = activityWestLucky.getTotalNum();
-        for (Integer integer : rewardIndexList) {
             if (activityWestLuckyProgressConfig.count[integer] > totalNum) {
                 client.sendProtocol(resp, ErrorMsgEnum.illegal_request.getId());
                 return;
             }
         }
-        for (int i = 0; i < rewardIndexList.size(); i++) {
-            List<RewardInfo> resources = PlayerHelper.addResources(player, activityWestLuckyProgressConfig.reward[rewardIndexList.get(i)], OpType.ZhuanPanCountReward);
+        for (Integer idx : rewardIndexList) {
+            rewardIndexList2.add(idx);
+            List<RewardInfo> resources = PlayerHelper.addResources(player, activityWestLuckyProgressConfig.reward[idx], OpType.ZhuanPanCountReward);
             resp.addAllReward(resources);
         }
-        rewardIndexList2.addAll(rewardIndexList);
         client.sendProtocol(resp.build());
     }
 
@@ -797,6 +876,10 @@ public class ActivityHandler extends GameBaseHandler {
         ActivityBase rawBeforePay = player.getActivityModule().get(activityId);
         if (!(rawBeforePay instanceof FundPassSignActivity signBeforePay)) {
             client.sendProtocol(defaultInstance, ErrorMsgEnum.activity_not_found.getId());
+            return;
+        }
+        if (fundPassConfig.ActivityiD > 0 && !signBeforePay.isValidTierId(id)) {
+            client.sendProtocol(defaultInstance, ErrorMsgEnum.request_parameter_error.getId());
             return;
         }
         if (signBeforePay.isTierUnlocked(id)) {
@@ -1766,8 +1849,9 @@ public class ActivityHandler extends GameBaseHandler {
         ActivityCrossGuildWarConfig warCfg = ActivityCrossGuildWarManager.instance().get(activityId);
         int[] rewardPairs;
         if (rewardType == CrossGuildWarActivity.REWARD_TYPE_PERSONAL) {
-            if (warCfg.personalMilestoneThresholds == null
-                    || milestoneId < 1 || milestoneId > warCfg.personalMilestoneThresholds.length) {
+            if (warCfg.personalMilestoneThresholds == null || warCfg.personalMilestoneRewards == null
+                    || milestoneId < 1 || milestoneId > warCfg.personalMilestoneThresholds.length
+                    || milestoneId > warCfg.personalMilestoneRewards.length) {
                 client.sendProtocol(defaultInstance, ErrorMsgEnum.request_parameter_error.ID);
                 return;
             }
@@ -1777,8 +1861,9 @@ public class ActivityHandler extends GameBaseHandler {
             }
             rewardPairs = warCfg.personalMilestoneRewards[milestoneId - 1];
         } else if (rewardType == CrossGuildWarActivity.REWARD_TYPE_GUILD) {
-            if (warCfg.guildMilestoneThresholds == null
-                    || milestoneId < 1 || milestoneId > warCfg.guildMilestoneThresholds.length) {
+            if (warCfg.guildMilestoneThresholds == null || warCfg.guildMilestoneRewards == null
+                    || milestoneId < 1 || milestoneId > warCfg.guildMilestoneThresholds.length
+                    || milestoneId > warCfg.guildMilestoneRewards.length) {
                 client.sendProtocol(defaultInstance, ErrorMsgEnum.request_parameter_error.ID);
                 return;
             }

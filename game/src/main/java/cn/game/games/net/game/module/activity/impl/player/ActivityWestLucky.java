@@ -6,13 +6,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
-import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.google.protobuf.Message;
 
 import cn.game.games.core.event.EventTypeEnum;
 import cn.game.games.core.event.PlayerEvent;
-import cn.game.games.net.game.module.activity.ActivityType;
 import cn.game.games.net.game.helper.PlayerHelper;
+import cn.game.games.net.game.module.activity.ActivityType;
 import cn.game.games.net.game.module.activity.PlayerActivityBase;
 import cn.game.protocol.generated.config.ActivityWestLuckyPackConfig;
 import cn.game.protocol.generated.config.ActivityWestLuckyProgressConfig;
@@ -22,7 +21,6 @@ import cn.game.protocol.generated.enume.ActivityTypeEnum;
 import cn.game.protocol.generated.manager.ActivityWestLuckyPackManager;
 import cn.game.protocol.generated.manager.ActivityWestLuckyProgressManager;
 import cn.game.protocol.generated.manager.ActivityWestLuckyTurntableManager;
-import cn.game.protocol.manual.ErrorMsgEnum;
 import cn.game.protocol.manual.OpType;
 import cn.game.protocol.protobuf.ActivityMsg;
 import cn.game.protocol.protobuf.RewardMsg;
@@ -59,17 +57,20 @@ public class ActivityWestLucky extends PlayerActivityBase {
 	}
 
 	public boolean hasTotalNumReward() {
-		ActivityWestLuckyProgressConfig activityWestLuckyProgressConfig = ActivityWestLuckyProgressManager.instance().get(id);
+		ActivityWestLuckyProgressConfig activityWestLuckyProgressConfig = ActivityWestLuckyProgressManager.instance().getNullable(id);
+		if (activityWestLuckyProgressConfig == null || activityWestLuckyProgressConfig.count == null) {
+			return false;
+		}
 
-	    int totalNum = getTotalNum();
-	    for (int i = 0; i < activityWestLuckyProgressConfig.count.length; i++) {
+		int totalNum = getTotalNum();
+		for (int i = 0; i < activityWestLuckyProgressConfig.count.length; i++) {
 			if (activityWestLuckyProgressConfig.count[i] <= totalNum) {
 				if (!rewardIndexList.contains(i)) {
-					return true; 
+					return true;
 				}
 			}
 		}
-	    return false; 
+		return false;
 	}
 
 	@Override
@@ -82,7 +83,6 @@ public class ActivityWestLucky extends PlayerActivityBase {
 					.stream()
 					.filter(c -> c.Refresh == 1 && c.NumberPeriods == id)
 					.toList();
-			;
 			list.forEach(c -> buyIdMap.remove(c.ID));
 			todayCount = 0;
 			break;
@@ -105,8 +105,7 @@ public class ActivityWestLucky extends PlayerActivityBase {
 	}
 
 	public int[] getDrawItemId() {
-		return getConfigList().stream().findAny().get().PurchaseParameter;
-
+		return getConfigList().stream().findAny().map(c -> c.PurchaseParameter).orElse(null);
 	}
 
 	@Override
@@ -128,9 +127,7 @@ public class ActivityWestLucky extends PlayerActivityBase {
 	 * @return
 	 */
 	ActivityWestLuckyTurntableConfig getIntterConfig() {
-		return getConfigList().stream().filter(c -> {
-			return c.CircleType == 4;
-		}).findFirst().get();
+		return getConfigList().stream().filter(c -> c.CircleType == 4).findFirst().orElse(null);
 	}
 
 	public List<Integer> draw(boolean is3Type, List<Integer> findDrawList) {
@@ -158,9 +155,6 @@ public class ActivityWestLucky extends PlayerActivityBase {
 		List<ActivityWestLuckyTurntableConfig> intterConfigList = configList.stream().filter(c -> {
 			int drawNum = getDrawCellNum(c.ID);
 			boolean flag = c.CircleType == 2 && c.LimitTimes > 0 && drawNum < c.LimitTimes;
-			/*if (flag && c.MinimumGuarantee > 0){
-			    flag = totalNum >= c.MinimumGuarantee;
-			}*/
 			return flag;
 		}).collect(Collectors.toList());
 
@@ -173,9 +167,8 @@ public class ActivityWestLucky extends PlayerActivityBase {
 		ActivityWestLuckyTurntableConfig config = Rnd.randomElement(outConfigList, c -> c.Weight);
 
 		// 进入内圈保底次数
-		// 再抽XX次必定进入内圈
-		// 注：只有进内圈事件有保底规则，如果不配置则不存在保底，如果配置保底次数则有保底并且在没有触发保底前进入了内圈则保底次数重置
-		if (hasIntterConfigs && goIntterConfig.MinimumGuarantee > 0 && totalNum >= goIntterConfig.MinimumGuarantee) {
+		if (hasIntterConfigs && goIntterConfig != null && goIntterConfig.MinimumGuarantee > 0
+				&& totalNum >= goIntterConfig.MinimumGuarantee) {
 			config = goIntterConfig;
 		}
 		if (config != null) {
@@ -187,14 +180,15 @@ public class ActivityWestLucky extends PlayerActivityBase {
 					findList.addAll(tempList);
 				}
 				result.addAll(findList.subList(1, findList.size()));
-			} else if (config.CircleType == 4) {// 进入内圈事件=4
+			} else if (config.CircleType == 4 && !intterConfigList.isEmpty()) {// 进入内圈事件=4
 				totalNum = 0;
 				config = Rnd.randomElement(intterConfigList, c -> c.Weight);
-				result.add(config.ID);
-				WestLuckyCellData cellData = drawMap.getOrDefault(config.ID, new WestLuckyCellData(config.ID));
-				cellData.num++;
-				drawMap.put(config.ID, cellData);
-
+				if (config != null) {
+					result.add(config.ID);
+					WestLuckyCellData cellData = drawMap.getOrDefault(config.ID, new WestLuckyCellData(config.ID));
+					cellData.num++;
+					drawMap.put(config.ID, cellData);
+				}
 			}
 		}
 		return result;
@@ -216,7 +210,6 @@ public class ActivityWestLucky extends PlayerActivityBase {
 	public List<Integer> getRewardIndexList() {
 		return rewardIndexList;
 	}
-	
 
 	public int getTodayCount() {
 		return todayCount;
@@ -226,7 +219,7 @@ public class ActivityWestLucky extends PlayerActivityBase {
 	public void afterDestroy() {
 		// 销毁身上的抽奖卷
 		int[] drawItemId = getDrawItemId();
-		if (drawItemId.length == 3 && drawItemId[0] == 1) { // 1=货币
+		if (drawItemId != null && drawItemId.length == 3 && drawItemId[0] == 1 && player != null) { // 1=货币
 			long num = player.getItemModule().getCount(drawItemId[1]);
 			if (num > 0) {
 				PlayerHelper.delResources(player, drawItemId[1], num, OpType.ZhuanPanClearItem);

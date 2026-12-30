@@ -76,6 +76,10 @@ public class FundPassSignActivity extends PlayerActivityBase {
         FundPassSignActivityData.put(i, data);
     }
 
+    public boolean isValidTierId(int passId) {
+        return passId == 15 || passId == 16;
+    }
+
     public boolean isTierUnlocked(int passId) {
         int probeKey = passId == 15 ? Begin_30 : (passId == 16 ? Begin_60 : -1);
         if (probeKey < 0) {

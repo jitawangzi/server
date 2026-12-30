@@ -218,7 +218,8 @@ public abstract class ActivityBase {
 		if (serverOpenDay <= 0) {
 			return 0L;
 		}
-		return DateUtil.nextDayStartTime(DateUtil.currentTimeMillis(), config.destroyDuration - serverOpenDay + 1);
+		int openParamOffset = config.openParam > 0 ? config.openParam - 1 : 0;
+		return DateUtil.nextDayStartTime(DateUtil.currentTimeMillis(), openParamOffset + config.destroyDuration - serverOpenDay + 1);
 	}
 
 	/**

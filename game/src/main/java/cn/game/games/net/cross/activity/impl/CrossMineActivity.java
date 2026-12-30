@@ -516,6 +516,10 @@ public class CrossMineActivity extends CrossActivityBase {
 		if (this.state != ActivityState.START_VALUE) {
 			return CrossActivityActionResult.fail(ErrorMsgEnum.not_open.ID, "当前非争夺期，不可发起挑战");
 		}
+		if (this.endTime > 0L && DateUtil.currentTimeMillis() >= this.endTime) {
+			end();
+			return CrossActivityActionResult.fail(ErrorMsgEnum.not_open.ID, "矿脉争夺期已结束");
+		}
 		ActivityCrossMineConfig cfg = ActivityCrossMineManager.instance().getNullable(this.id);
 		if (cfg == null) {
 			return CrossActivityActionResult.fail(ErrorMsgEnum.config_data_not_found.ID, "跨服矿脉争夺配置缺失");
@@ -611,6 +615,10 @@ public class CrossMineActivity extends CrossActivityBase {
 		if (this.state != ActivityState.START_VALUE) {
 			return CrossActivityActionResult.fail(ErrorMsgEnum.not_open.ID, "当前非争夺期，不可收获或撤离");
 		}
+		if (this.endTime > 0L && DateUtil.currentTimeMillis() >= this.endTime) {
+			end();
+			return CrossActivityActionResult.fail(ErrorMsgEnum.not_open.ID, "矿脉争夺期已结束");
+		}
 		ActivityCrossMineConfig cfg = ActivityCrossMineManager.instance().getNullable(this.id);
 		if (cfg == null) {
 			return CrossActivityActionResult.fail(ErrorMsgEnum.config_data_not_found.ID, "跨服矿脉争夺配置缺失");
@@ -675,6 +683,10 @@ public class CrossMineActivity extends CrossActivityBase {
 	private CrossActivityActionResult handleConfirmBuyCount(long playerId, String payloadJson) {
 		if (this.state != ActivityState.START_VALUE) {
 			return CrossActivityActionResult.fail(ErrorMsgEnum.not_open.ID, "当前非争夺期，不可购买挑战次数");
+		}
+		if (this.endTime > 0L && DateUtil.currentTimeMillis() >= this.endTime) {
+			end();
+			return CrossActivityActionResult.fail(ErrorMsgEnum.not_open.ID, "矿脉争夺期已结束");
 		}
 		ConfirmBuyCountRequest req = parsePayload(playerId, ACTION_CONFIRM_BUY_COUNT, payloadJson,
 				ConfirmBuyCountRequest.class);
@@ -975,7 +987,8 @@ public class CrossMineActivity extends CrossActivityBase {
 	 * @return 本次结算的产出数量（大于等于 0）
 	 */
 	private long settleNodeUpTo(MineNodeState node, long targetTime, ActivityCrossMineConfig cfg) {
-		long elapsedMinutes = calcElapsedMinutes(node, targetTime, cfg);
+		long cappedTarget = this.endTime > 0L ? Math.min(targetTime, this.endTime) : targetTime;
+		long elapsedMinutes = calcElapsedMinutes(node, cappedTarget, cfg);
 		if (elapsedMinutes <= 0L) {
 			return 0L;
 		}
@@ -1421,6 +1434,9 @@ public class CrossMineActivity extends CrossActivityBase {
 	 * 判断活动当前是否处于允许查询的状态（START 或 CLOSE）
 	 */
 	private boolean isReadableState() {
+		if (this.destroyTime > 0L && DateUtil.currentTimeMillis() >= this.destroyTime) {
+			return false;
+		}
 		return this.state == ActivityState.START_VALUE || this.state == ActivityState.CLOSE_VALUE;
 	}
 

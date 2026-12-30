@@ -260,7 +260,7 @@ public class CrossWorldBossPlayerActivity extends PlayerActivityBase {
 		return ActivityCrossWorldBossInfoResponse_11000402.newBuilder()
 				.setActivityId(id)
 				.setCrossActivityUid(crossActivityUid)
-				.setState(state)
+				.setState(resolveLocalEffectiveState() != ActivityState.NONE_VALUE ? resolveLocalEffectiveState() : state)
 				.setKilled(cachedBossKilled)
 				.setKillRewardClaimed(killRewardClaimed)
 				.addAllUnlockedMilestoneIds(cachedUnlockedMilestones)
