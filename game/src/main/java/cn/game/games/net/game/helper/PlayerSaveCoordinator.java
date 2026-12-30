@@ -263,7 +263,9 @@ public final class PlayerSaveCoordinator {
                         lane.changes.clear();
                         lane.dirtyAt = null;
                         lane.snapshotAt = null;
-                        lane.protectedWrite = false;
+                        if (!lane.paymentFrozen && !lane.anomalyFrozen) {
+                            lane.protectedWrite = false;
+                        }
                         lane.warned = false;
                     } else if (lane.sealedVersion >= version) {
                         changed(lane, at);
@@ -286,6 +288,7 @@ public final class PlayerSaveCoordinator {
         boolean unknown;
         /** 支付部分副作用或凭证失败后永久隔离本对象，普通保存/迟到成功不自动解除。 */
         boolean paymentFrozen;
+        boolean anomalyFrozen;
         /** 已观察变更及已确认覆盖版本；拒绝也增加前者。 */
         long version, confirmedVersion;
         /** 最近已确认提交的回执。 */
@@ -358,6 +361,9 @@ public final class PlayerSaveCoordinator {
         AtomicReference<Capture> result = new AtomicReference<>();
         lanes.compute(id, (key, lane) -> {
             requireOwner(lane, owner, id);
+            if (lane.paymentFrozen || lane.anomalyFrozen) {
+                throw new SaveFailure(lane.paymentFrozen ? "PAYMENT_FROZEN" : "ANOMALY_FROZEN", id, 0, null);
+            }
             if (isSandboxPlayerId(id)) {
                 lane.confirmedVersion = lane.version;
                 lane.changes.clear();
@@ -368,7 +374,6 @@ public final class PlayerSaveCoordinator {
                 result.set(new Capture(lane.version, now()));
                 return lane;
             }
-            if (lane.paymentFrozen) { throw new SaveFailure("PAYMENT_FROZEN", id, 0, null); }
             long at = now();
             // beforeSave 也可能修改聚合字段，捕获失败仍保留原始风险。
             changed(lane, at);
@@ -400,6 +405,12 @@ public final class PlayerSaveCoordinator {
                     sandboxRejected.set(new SaveFailure("OWNER_CHANGED", id, generation, null));
                     return lane;
                 }
+                if (lane.paymentFrozen || lane.anomalyFrozen) {
+                    String code = lane.paymentFrozen ? "PAYMENT_FROZEN" : "ANOMALY_FROZEN";
+                    lane.failure = code;
+                    sandboxRejected.set(new SaveFailure(code, id, generation, null));
+                    return lane;
+                }
                 long nowMs = now();
                 Receipt r = new Receipt(id, generation, capture == null ? nowMs : capture.at(), nowMs);
                 lane.confirmed = r;
@@ -429,8 +440,8 @@ public final class PlayerSaveCoordinator {
             if (capture == null) { changed(lane, now()); }
             lane.lastAttemptAt = now();
             if (lane.snapshotAt == null) { lane.snapshotAt = capture == null ? now() : capture.at(); }
-            if (lane.paymentFrozen || lane.unknown || lane.queue.size() >= capacity) {
-                String code = lane.paymentFrozen ? "PAYMENT_FROZEN" : lane.unknown ? "UNKNOWN_BLOCKED" : "QUEUE_FULL";
+            if (lane.paymentFrozen || lane.anomalyFrozen || lane.unknown || lane.queue.size() >= capacity) {
+                String code = lane.paymentFrozen ? "PAYMENT_FROZEN" : lane.anomalyFrozen ? "ANOMALY_FROZEN" : lane.unknown ? "UNKNOWN_BLOCKED" : "QUEUE_FULL";
                 lane.failure = code;
                 rejected.set(new SaveFailure(code, id, generation, null));
                 return lane;
@@ -611,8 +622,8 @@ public final class PlayerSaveCoordinator {
         lane.confirmed = receipt; lane.confirmedVersion = job.version;
         lane.confirmedCapacity = PlayerDataSnapshot.capacity(job.data);
         while (!lane.changes.isEmpty() && lane.changes.peekFirst().version <= job.version) { lane.changes.removeFirst(); }
-        lane.failures = 0; lane.retryAt = 0; lane.automaticBlocked = lane.paymentFrozen;
-        if (lane.version == job.version) { lane.snapshotAt = null; if (!lane.paymentFrozen) { lane.failure = null; } }
+        lane.failures = 0; lane.retryAt = 0; lane.automaticBlocked = lane.paymentFrozen || lane.anomalyFrozen;
+        if (lane.version == job.version) { lane.snapshotAt = null; if (!lane.paymentFrozen && !lane.anomalyFrozen) { lane.failure = null; } }
         updateDirtyAt(lane);
         return receipt;
     }
@@ -645,7 +656,7 @@ public final class PlayerSaveCoordinator {
         lanes.computeIfPresent(id, (key, lane) -> {
             refreshRisk(id, lane);
             Receipt c = lane.confirmed;
-            value.set(new Status(identity, id, lane.unknown ? "UNKNOWN" : lane.paymentFrozen ? "PAYMENT_FROZEN" : lane.active != null ? "IN_FLIGHT" : "IDLE",
+            value.set(new Status(identity, id, lane.unknown ? "UNKNOWN" : lane.paymentFrozen ? "PAYMENT_FROZEN" : lane.anomalyFrozen ? "ANOMALY_FROZEN" : lane.active != null ? "IN_FLIGHT" : "IDLE",
                     lane.active == null ? 0 : lane.active.generation, lane.queue.size(), c == null ? 0 : c.generation(),
                     c == null ? 0 : c.committedAt(), c == null ? 0 : c.capturedAt(), lane.version > lane.confirmedVersion || !lane.mutations.isEmpty(),
                     lane.dirtyAt, lane.snapshotAt, lane.active != null && lane.active.timedOut, lane.unknown, lane.failure,
@@ -728,8 +739,8 @@ public final class PlayerSaveCoordinator {
         updateDirtyAt(lane);
         long age = age(lane);
         if (!lane.warned && age >= policy.warnAfter()) { log.warn("玩家保存风险接近预算 playerId={} ageMs={}", id, age); lane.warned = true; }
-        if (lane.paymentFrozen || lane.unknown || age >= policy.budget()) { lane.protectedWrite = true; }
-        if (!lane.risky() && !lane.unknown && !lane.paymentFrozen) { lane.protectedWrite = false; lane.warned = false; }
+        if (lane.paymentFrozen || lane.anomalyFrozen || lane.unknown || age >= policy.budget()) { lane.protectedWrite = true; }
+        if (!lane.risky() && !lane.unknown && !lane.paymentFrozen && !lane.anomalyFrozen) { lane.protectedWrite = false; lane.warned = false; }
     }
     /** 在实际执行业务前检查，排队时的检查不能替代此处检查。 */
     public Mutation beginMutation(long id, Object owner) {
@@ -761,7 +772,7 @@ public final class PlayerSaveCoordinator {
     }
     /** @return 无在途/不明/排队/活动业务时才能自动捕获新的快照 */
     private boolean automaticEligible(Lane lane) {
-        return lane.version > lane.confirmedVersion && lane.active == null && lane.queue.isEmpty() && !lane.unknown && !lane.paymentFrozen
+        return lane.version > lane.confirmedVersion && lane.active == null && lane.queue.isEmpty() && !lane.unknown && !lane.paymentFrozen && !lane.anomalyFrozen
                 && lane.mutations.isEmpty() && !lane.automaticBlocked && now() >= lane.retryAt
                 && (lane.failures > 0 || age(lane) >= policy.saveAfter());
     }
@@ -894,7 +905,7 @@ public final class PlayerSaveCoordinator {
     public boolean release(long id, Object owner, BooleanSupplier remove) {
         AtomicReference<Boolean> removed = new AtomicReference<>(false);
         lanes.compute(id, (key, lane) -> {
-            if (lane != null && (lane.owner != owner || lane.risky() || lane.paymentFrozen)) { return lane; }
+            if (lane != null && (lane.owner != owner || lane.risky() || lane.paymentFrozen || lane.anomalyFrozen)) { return lane; }
             removed.set(remove.getAsBoolean());
             if (removed.get()) {
                 MEMORY_ONLY_SANDBOX_IDS.remove(id);
@@ -919,7 +930,7 @@ public final class PlayerSaveCoordinator {
         AtomicReference<Boolean> clean = new AtomicReference<>(true);
         lanes.computeIfPresent(id, (key, lane) -> {
             if (lane.owner != owner || lane.active != null || !lane.queue.isEmpty()
-                    || lane.unknown || lane.paymentFrozen || !lane.mutations.isEmpty()) {
+                    || lane.unknown || lane.paymentFrozen || lane.anomalyFrozen || !lane.mutations.isEmpty()) {
                 clean.set(false);
                 return lane;
             }
@@ -960,8 +971,165 @@ public final class PlayerSaveCoordinator {
     public void requirePaymentReady(long id, Object owner) {
         lanes.compute(id, (key, lane) -> {
             requireOwner(lane, owner, id);
-            if (lane.paymentFrozen || lane.unknown) { throw new SaveFailure("PAYMENT_FROZEN", id, 0, null); }
+            if (lane.paymentFrozen || lane.anomalyFrozen || lane.unknown) {
+                throw new SaveFailure(lane.anomalyFrozen && !lane.paymentFrozen ? "ANOMALY_FROZEN" : "PAYMENT_FROZEN", id, 0, null);
+            }
             return lane;
         });
+    }
+
+    /**
+     * 未知运行时异常触发后的单账号内存实例处置结果。
+     */
+    public enum UnexpectedFailureDisposition {
+        /** 通道不存在或权威对象已变更，忽略本次处置 */
+        IGNORED,
+        /** 请求进入前无任何未确认历史脏改且无在途保存，已原子摘除本请求污染的脏内存实例以强制下次冷读回滚 */
+        EVICTED_CLEAN_ROLLBACK,
+        /** 请求进入前已存在未落盘历史脏改、在途写入、UNKNOWN 或冻结状态，保留内存实例并立即激活单玩家写保护冻结 */
+        FROZEN_WRITE_PROTECTED
+    }
+
+    /**
+     * 判断指定权威玩家在进入新请求前是否已携带尚未确认落盘的历史变更、在途保存、结果不明或冻结保护态。
+     *
+     * @param id 玩家 ID
+     * @param owner 权威玩家实例
+     * @return true 表示存在未确认状态，发生未知异常时不可直接驱逐内存对象
+     */
+    public boolean hasUnconfirmedChanges(long id, Object owner) {
+        if (owner == null) {
+            return false;
+        }
+        AtomicReference<Boolean> dirty = new AtomicReference<>(false);
+        lanes.computeIfPresent(id, (key, lane) -> {
+            if (lane.owner == owner && (lane.risky() || lane.unknown || lane.paymentFrozen || lane.anomalyFrozen || lane.protectedWrite)) {
+                dirty.set(true);
+            }
+            return lane;
+        });
+        return dirty.get();
+    }
+
+    /**
+     * 因运行时资产异常熔断或未知异常保护立即冻结该单一玩家的后续业务修改与自动保存，同进程其他在线玩家不受影响。
+     *
+     * @param id 玩家 ID
+     * @param owner 权威玩家实例（为 null 时匹配当前通道驻留对象）
+     * @param reason 冻结原因编码
+     * @param cause 触发异常（可为 null）
+     * @return true 表示成功命中并冻结该玩家保存通道
+     */
+    public boolean freezeAnomaly(long id, Object owner, String reason, Throwable cause) {
+        AtomicReference<Boolean> frozen = new AtomicReference<>(false);
+        List<Job> rejected = new ArrayList<>();
+        String effectiveReason = (reason == null || reason.isBlank()) ? "ANOMALY_FROZEN" : reason;
+        lanes.computeIfPresent(id, (key, lane) -> {
+            if (owner != null && lane.owner != owner) {
+                return lane;
+            }
+            lane.anomalyFrozen = true;
+            lane.protectedWrite = true;
+            lane.automaticBlocked = true;
+            lane.failure = effectiveReason;
+            rejected.addAll(lane.queue);
+            lane.queue.clear();
+            frozen.set(true);
+            return lane;
+        });
+        for (Job job : rejected) {
+            cancelTimerSafely(id, job);
+            job.waiter.tryFail(new SaveFailure("ANOMALY_FROZEN", id, job.generation, cause));
+        }
+        if (frozen.get()) {
+            log.error("玩家触发运行时异常熔断保护，已阻断后续业务修改与自动落库 playerId={} reason={}", id, effectiveReason, cause);
+        }
+        return frozen.get();
+    }
+
+    /**
+     * 解除单玩家的运行时异常冻结保护标记（供受信运维修复恢复或测试隔离清理使用）。
+     *
+     * @param id 玩家 ID
+     * @param owner 权威玩家实例（为 null 时匹配当前通道）
+     * @return true 表示成功解除异常冻结标记
+     */
+    public boolean clearAnomalyFreeze(long id, Object owner) {
+        AtomicReference<Boolean> cleared = new AtomicReference<>(false);
+        lanes.computeIfPresent(id, (key, lane) -> {
+            if (owner != null && lane.owner != owner) {
+                return lane;
+            }
+            if (lane.anomalyFrozen) {
+                lane.anomalyFrozen = false;
+                if (!lane.paymentFrozen && !lane.unknown) {
+                    lane.protectedWrite = false;
+                    lane.automaticBlocked = lane.failures > policy.maxRetries();
+                    lane.failure = null;
+                }
+                refreshRisk(id, lane);
+                cleared.set(true);
+            }
+            return lane;
+        });
+        return cleared.get();
+    }
+
+    /**
+     * 在最外层请求遭遇未知运行时异常且写作用域已全部关闭后，按请求前净脏状态原子执行驱逐回滚或写保护冻结。
+     *
+     * @param id 玩家 ID
+     * @param owner 权威玩家实例
+     * @param cleanBeforeRequest 请求进入前该玩家是否无任何未确认历史变更
+     * @param cause 未知运行时异常
+     * @param removeAction 临界区内执行的无重入在线缓存精确摘除回调
+     * @return 处置结果枚举
+     */
+    public UnexpectedFailureDisposition handleUnexpectedRequestFailure(
+            long id,
+            Object owner,
+            boolean cleanBeforeRequest,
+            Throwable cause,
+            BooleanSupplier removeAction) {
+        if (owner == null || removeAction == null) {
+            return UnexpectedFailureDisposition.IGNORED;
+        }
+        AtomicReference<UnexpectedFailureDisposition> disposition =
+                new AtomicReference<>(UnexpectedFailureDisposition.IGNORED);
+        List<Job> rejected = new ArrayList<>();
+        String reason = "UNEXPECTED_EXCEPTION_PROTECTED:" + (cause != null ? cause.getClass().getSimpleName() : "Unknown");
+        lanes.compute(id, (key, lane) -> {
+            if (lane == null || lane.owner != owner) {
+                return lane;
+            }
+            boolean safeToEvict = cleanBeforeRequest
+                    && lane.active == null
+                    && lane.queue.isEmpty()
+                    && !lane.unknown
+                    && !lane.paymentFrozen
+                    && !lane.anomalyFrozen
+                    && lane.mutations.isEmpty();
+            if (safeToEvict) {
+                boolean removed = removeAction.getAsBoolean();
+                if (removed) {
+                    MEMORY_ONLY_SANDBOX_IDS.remove(id);
+                    disposition.set(UnexpectedFailureDisposition.EVICTED_CLEAN_ROLLBACK);
+                    return null;
+                }
+            }
+            lane.anomalyFrozen = true;
+            lane.protectedWrite = true;
+            lane.automaticBlocked = true;
+            lane.failure = reason;
+            rejected.addAll(lane.queue);
+            lane.queue.clear();
+            disposition.set(UnexpectedFailureDisposition.FROZEN_WRITE_PROTECTED);
+            return lane;
+        });
+        for (Job job : rejected) {
+            cancelTimerSafely(id, job);
+            job.waiter.tryFail(new SaveFailure("ANOMALY_FROZEN", id, job.generation, cause));
+        }
+        return disposition.get();
     }
 }

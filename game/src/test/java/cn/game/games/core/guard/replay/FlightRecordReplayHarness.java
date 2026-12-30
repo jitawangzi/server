@@ -1,0 +1,360 @@
+package cn.game.games.core.guard.replay;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import com.google.protobuf.Message;
+import com.google.protobuf.Parser;
+
+import cn.game.core.base.RunMode;
+import cn.game.core.base.ServerContext;
+import cn.game.core.exception.LogicException;
+import cn.game.core.guard.ArchitectureInvariantError;
+import cn.game.core.guard.ExemptionReason;
+import cn.game.core.guard.GuardEnforcementMode;
+import cn.game.core.guard.MailboxExecutionScope;
+import cn.game.core.net.protocol.object.ProtobufProtocol;
+import cn.game.core.net.socket.controller.Dispatcher;
+import cn.game.core.net.socket.controller.DispatcherImpl;
+import cn.game.core.util.ExceptionHelper;
+import cn.game.games.cache.entity.Player;
+import cn.game.games.core.BasePlayerModule;
+import cn.game.games.core.guard.ModuleMailboxGuardInstaller;
+import cn.game.games.core.guard.PlayerFlightRecorder;
+import cn.game.games.core.guard.PlayerFlightRecorder.FlightBundle;
+import cn.game.games.core.guard.PlayerFlightRecorder.FlightFrame;
+import cn.game.games.core.guard.host.HostGuardPreconditions;
+import cn.game.games.core.guard.stateful.PlayerStatefulTestBase;
+import cn.game.games.net.client.GameClient;
+import cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard;
+import cn.game.games.net.game.gm.proto.ProtocolCaptureSession;
+import cn.game.protocol.protobuf.PbProtocol;
+import cn.game.util.CborSnappyUtil;
+import cn.game.util.DateUtil;
+import cn.game.util.Rnd;
+
+/**
+ * 玩家线上飞行记录轨迹（{@link PlayerFlightRecorder.FlightBundle}）本地一键确定性重放转 {@code RED} 基座。
+ * <p>
+ * 在隔离沙盒与 {@code FAIL_FAST} 运行时不变量守卫（{@code RequestInvariantAuditor} + 串行域织入）全开模式下：
+ * <ol>
+ *   <li>加载线上导出的基准 CBOR 玩家模块快照（或通过自定义前置钩子初始化起点状态）；</li>
+ *   <li>逐帧精确对齐每条请求的入口毫秒时钟（{@link DateUtil#setTimeOffsetMillis}）与随机采样序列（{@link Rnd#setControlledRandomSequence}）；</li>
+ *   <li>通过正式 {@link Dispatcher} 重放原始 Protobuf 请求字节流，将线上偶发/跨点/概率类缺陷秒级转化为 100% 必现的本地 {@code RED} 断言报告。</li>
+ * </ol>
+ * </p>
+ *
+ * @author shuyongqiang
+ */
+public final class FlightRecordReplayHarness {
+
+	private static final Logger log = LoggerFactory.getLogger(FlightRecordReplayHarness.class);
+	private static final long REPLAY_SANDBOX_PLAYER_BASE = 900_000_770_000L;
+
+	private FlightRecordReplayHarness() {
+	}
+
+	/**
+	 * 单帧重放结果明细。
+	 *
+	 * @param frameOrder 原始帧序号
+	 * @param msgId 协议号
+	 * @param recordedErrorCode 线上录制的错误码
+	 * @param replayedErrorCode 本地重放产出的错误码
+	 * @param thrown 本地重放捕获到的未处理异常或 {@link ArchitectureInvariantError}
+	 */
+	public record ReplayedFrameOutcome(
+			long frameOrder,
+			int msgId,
+			int recordedErrorCode,
+			int replayedErrorCode,
+			Throwable thrown) {
+
+		public boolean hasUnhandledFailure() {
+			return thrown != null && ExceptionHelper.findCause(thrown, LogicException.class) == null;
+		}
+	}
+
+	/**
+	 * 整包飞行轨迹确定性重放汇总报告。
+	 *
+	 * @param sandboxPlayerId 本地沙盒重放玩家 ID
+	 * @param outcomes 逐帧重放结果
+	 * @param firstRedFailure 首个触发未预期崩溃或架构不变量违背（{@code RED}）的异常，全部正常时为 null
+	 */
+	public record ReplayReport(
+			long sandboxPlayerId,
+			List<ReplayedFrameOutcome> outcomes,
+			Throwable firstRedFailure) {
+
+		public boolean isRedReproduced() {
+			return firstRedFailure != null;
+		}
+	}
+
+	/**
+	 * 从导出的飞行记录 JSON 字符串直接执行本地确定性重放。
+	 *
+	 * @param bundleJson 由 {@link PlayerFlightRecorder#exportBundleJson} 导出的 JSON
+	 * @param targetModuleId 目标模块号（如 {@code 0x15}）
+	 * @param preReplayInitializer 可选重放前玩家沙盒补充初始化钩子
+	 * @return 重放报告
+	 */
+	public static ReplayReport replayFromJson(
+			String bundleJson,
+			int targetModuleId,
+			Consumer<Player> preReplayInitializer) {
+		FlightBundle bundle = PlayerFlightRecorder.importBundleJson(bundleJson);
+		return replayBundle(bundle, targetModuleId, preReplayInitializer, true);
+	}
+
+	/**
+	 * 执行飞行轨迹包本地确定性重放。
+	 *
+	 * @param bundle 飞行轨迹包
+	 * @param targetModuleId 目标模块号
+	 * @param preReplayInitializer 可选起点补充初始化回调（在 CBOR 模块快照恢复之后、首帧协议重放之前执行）
+	 * @param stopOnFirstRed 遇到首个未预期异常或架构不变量违背时是否立即停机保留现场
+	 * @return 重放报告
+	 */
+	public static ReplayReport replayBundle(
+			FlightBundle bundle,
+			int targetModuleId,
+			Consumer<Player> preReplayInitializer,
+			boolean stopOnFirstRed) {
+		return replayBundle(bundle, targetModuleId, preReplayInitializer, null, stopOnFirstRed);
+	}
+
+	/**
+	 * 执行飞行轨迹包本地确定性重放（支持可选注入自定义协议分发器以便单测隔离验证特定 Handler）。
+	 *
+	 * @param bundle 飞行轨迹包
+	 * @param targetModuleId 目标模块号
+	 * @param preReplayInitializer 可选起点补充初始化回调
+	 * @param customDispatcher 可选自定义分发回调（为 null 时使用标准 {@link DispatcherImpl}）
+	 * @param stopOnFirstRed 遇到首个未预期异常或架构不变量违背时是否立即停机
+	 * @return 重放报告
+	 */
+	public static ReplayReport replayBundle(
+			FlightBundle bundle,
+			int targetModuleId,
+			Consumer<Player> preReplayInitializer,
+			BiConsumer<GameClient, ProtobufProtocol> customDispatcher,
+			boolean stopOnFirstRed) {
+		Objects.requireNonNull(bundle, "bundle must not be null");
+		HostGuardPreconditions.requireNonProdNonPressure("FlightRecordReplayHarness#replayBundle");
+		PlayerStatefulTestBase.ensureStatefulRuntimeBootstrapped();
+		ModuleMailboxGuardInstaller.installIfEligible();
+
+		String prevGlobalProp = System.getProperty(GuardEnforcementMode.PROP_GLOBAL_ENFORCEMENT);
+		RunMode prevMode = ServerContext.getInstance().getRunMode();
+		long prevOffset = DateUtil.getTimeOffsetMillis();
+		boolean prevFlightEnabled = PlayerFlightRecorder.isEnabled();
+
+		long sandboxPlayerId = REPLAY_SANDBOX_PLAYER_BASE + Math.abs(bundle.playerId() % 100_000L) + 1L;
+		Player player = SandboxExecutionGuard.acquireSandboxPlayer(sandboxPlayerId, targetModuleId);
+		List<ReplayedFrameOutcome> outcomes = new ArrayList<>();
+		Throwable firstRed = null;
+		Dispatcher dispatcher = new DispatcherImpl();
+
+		try {
+			System.setProperty(ServerContext.SERVER_RUN_MODE, RunMode.TEST.name());
+			ServerContext.getInstance().setRunMode();
+			System.setProperty(GuardEnforcementMode.PROP_GLOBAL_ENFORCEMENT, GuardEnforcementMode.FAIL_FAST.name());
+			// 重放期间暂停录制器自身重复写入沙盒缓冲
+			PlayerFlightRecorder.setEnabled(false);
+
+			// 若携带基准 CBOR 模块快照，先冷反序列化还原到沙盒玩家
+			if (bundle.baseCborModules() != null && bundle.baseCborModules().length > 0) {
+				MailboxExecutionScope.runWithEntity(sandboxPlayerId, () -> {
+					MailboxExecutionScope.runWithExemption(ExemptionReason.INIT_AND_LOAD, () -> {
+						@SuppressWarnings("unchecked")
+						HashMap<String, BasePlayerModule> restored =
+								(HashMap<String, BasePlayerModule>) CborSnappyUtil.decompress(bundle.baseCborModules());
+						if (restored != null) {
+							player.getModules().clear();
+							for (Map.Entry<String, BasePlayerModule> entry : restored.entrySet()) {
+								BasePlayerModule mod = entry.getValue();
+								if (mod != null) {
+									mod.initDefault(player);
+									player.getModules().put(entry.getKey(), mod);
+								}
+							}
+							for (BasePlayerModule mod : player.getModuleSorted()) {
+								if (mod == null) {
+									continue;
+								}
+								try {
+									mod.initFromDbAfter();
+								} catch (RuntimeException e) {
+									ArchitectureInvariantError inv = ArchitectureInvariantError.findInChain(e);
+									if (inv != null) {
+										throw inv;
+									}
+									log.warn("沙盒飞行记录冷恢复模块 initFromDbAfter 忽略离线夹具异常 module={}",
+											mod.getClass().getSimpleName(), e);
+								}
+							}
+						}
+					});
+				});
+			}
+
+			if (preReplayInitializer != null) {
+				MailboxExecutionScope.runWithEntity(sandboxPlayerId, () -> preReplayInitializer.accept(player));
+			}
+
+			List<FlightFrame> frames = bundle.frames() != null ? bundle.frames() : List.of();
+			for (FlightFrame frame : frames) {
+				if (frame.payloadTruncated()) {
+					throw new IllegalArgumentException("无法精确重放载荷已被截断的飞行帧 frameOrder=" + frame.frameOrder()
+							+ ", msgId=0x" + Integer.toHexString(frame.msgId()));
+				}
+				// 对齐该帧入口虚拟时钟与录制到的随机抽样序列
+				DateUtil.resetTimeOffset();
+				long baseNow = DateUtil.currentTimeMillis();
+				DateUtil.setTimeOffsetMillis(frame.serverTimestampMs() - baseNow);
+				installRecordedRng(frame);
+
+				Message reqMsg = parseRequestBytes(frame.msgId(), frame.requestBytes());
+				ProtobufProtocol proto = new ProtobufProtocol(frame.msgId(), reqMsg, frame.clientSeq());
+				GameClient client = player.getGameClient();
+				ProtocolCaptureSession capture = new ProtocolCaptureSession(sandboxPlayerId, client, false);
+
+				Throwable stepThrown = null;
+				int actualErrCode = 0;
+				ProtocolCaptureSession prevCapture = GameClient.pushThreadLocalCapture(capture);
+				PlayerFlightRecorder.beginReplayFrameObservation();
+				try {
+					MailboxExecutionScope.runWithEntity(sandboxPlayerId, () -> {
+						if (customDispatcher != null) {
+							customDispatcher.accept(client, proto);
+						} else {
+							dispatcher.dispatch(client, proto);
+						}
+					});
+					actualErrCode = extractFirstNonZeroErrorCode(capture);
+					Throwable observedInsideHandler = PlayerFlightRecorder.endReplayFrameObservation();
+					if (observedInsideHandler != null) {
+						stepThrown = observedInsideHandler;
+						if (ExceptionHelper.findCause(observedInsideHandler, LogicException.class) == null) {
+							log.warn("飞行记录重放捕获处理器内未预期 RED 异常 sandboxPlayerId={}, frameOrder={}, msgId=0x{}",
+									sandboxPlayerId, frame.frameOrder(), Integer.toHexString(frame.msgId()), observedInsideHandler);
+						}
+					}
+				} catch (Throwable t) {
+					PlayerFlightRecorder.endReplayFrameObservation();
+					stepThrown = t;
+					LogicException le = ExceptionHelper.findCause(t, LogicException.class);
+					if (le != null) {
+						actualErrCode = le.getErrorCode();
+					} else {
+						actualErrCode = -1;
+						log.warn("飞行记录重放捕获穿透 RED 异常 sandboxPlayerId={}, frameOrder={}, msgId=0x{}",
+								sandboxPlayerId, frame.frameOrder(), Integer.toHexString(frame.msgId()), t);
+					}
+				} finally {
+					GameClient.popThreadLocalCapture(prevCapture);
+					Rnd.resetControlledRandom();
+				}
+
+				ReplayedFrameOutcome outcome = new ReplayedFrameOutcome(
+						frame.frameOrder(),
+						frame.msgId(),
+						frame.responseErrorCode(),
+						actualErrCode,
+						stepThrown);
+				outcomes.add(outcome);
+
+				if (outcome.hasUnhandledFailure() || ArchitectureInvariantError.findInChain(stepThrown) != null) {
+					if (firstRed == null) {
+						firstRed = stepThrown;
+					}
+					if (stopOnFirstRed) {
+						break;
+					}
+				}
+			}
+			return new ReplayReport(sandboxPlayerId, Collections.unmodifiableList(outcomes), firstRed);
+		} finally {
+			PlayerFlightRecorder.setEnabled(prevFlightEnabled);
+			Rnd.resetControlledRandom();
+			DateUtil.setTimeOffsetMillis(prevOffset);
+			if (prevGlobalProp == null) {
+				System.clearProperty(GuardEnforcementMode.PROP_GLOBAL_ENFORCEMENT);
+			} else {
+				System.setProperty(GuardEnforcementMode.PROP_GLOBAL_ENFORCEMENT, prevGlobalProp);
+			}
+			if (prevMode != null) {
+				System.setProperty(ServerContext.SERVER_RUN_MODE, prevMode.name());
+				ServerContext.getInstance().setRunMode();
+			}
+			SandboxExecutionGuard.releaseSandboxPlayer(player);
+		}
+	}
+
+	private static void installRecordedRng(FlightFrame frame) {
+		Rnd.resetControlledRandom();
+		int[] ints = frame.rngInts();
+		double[] doubles = frame.rngDoubles();
+		boolean hasInts = ints != null && ints.length > 0;
+		boolean hasDoubles = doubles != null && doubles.length > 0;
+		if (!hasInts && !hasDoubles) {
+			return;
+		}
+		List<Integer> intList = new ArrayList<>(hasInts ? ints.length : 0);
+		if (hasInts) {
+			for (int v : ints) {
+				intList.add(v);
+			}
+		}
+		List<Double> doubleList = new ArrayList<>(hasDoubles ? doubles.length : 0);
+		if (hasDoubles) {
+			for (double d : doubles) {
+				if (d >= 0.0 && d < 1.0) {
+					doubleList.add(d);
+				}
+			}
+		}
+		if (!intList.isEmpty() || !doubleList.isEmpty()) {
+			Rnd.setControlledRandomSequence(intList, doubleList, frame.serverTimestampMs());
+		}
+	}
+
+	private static int extractFirstNonZeroErrorCode(ProtocolCaptureSession capture) {
+		for (ProtocolCaptureSession.CapturedPacket packet : capture.getCapturedPackets()) {
+			if (packet.getErrorCode() != 0) {
+				return packet.getErrorCode();
+			}
+		}
+		return 0;
+	}
+
+	private static Message parseRequestBytes(int msgId, byte[] bytes) {
+		Parser<?> parser = PbProtocol.parsersMap != null ? PbProtocol.parsersMap.get(msgId) : null;
+		if (parser == null) {
+			throw new IllegalArgumentException("未在 PbProtocol.parsersMap 中找到协议解析器 msgId=0x"
+					+ Integer.toHexString(msgId));
+		}
+		try {
+			byte[] safeBytes = bytes != null ? bytes : new byte[0];
+			Object parsed = parser.parseFrom(safeBytes);
+			if (parsed instanceof Message msg) {
+				return msg;
+			}
+			throw new IllegalStateException("协议解析结果不是 Protobuf Message: msgId=0x" + Integer.toHexString(msgId));
+		} catch (Exception e) {
+			log.warn("重放解析请求 Protobuf 字节失败 msgId=0x{}", Integer.toHexString(msgId), e);
+			throw new IllegalArgumentException("重放解析请求 Protobuf 字节失败 msgId=0x" + Integer.toHexString(msgId), e);
+		}
+	}
+}

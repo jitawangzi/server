@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.parallel.Isolated;
@@ -156,6 +157,53 @@ public abstract class PlayerStatefulTestBase<M extends ShadowModel> {
     }
 
     /**
+     * 跨期/跨赛季活动重开（保留旧期玩家残留存档状态）执行结果。
+     *
+     * @param previousSeasonId 切换前旧期次/旧赛季标识
+     * @param nextSeasonId 切换后新期次/新赛季标识
+     * @param coldReloadApplied 是否同步串联了真实 CBOR 刷盘冷重载检验跨期反序列化迁移
+     * @param detail 诊断描述
+     */
+    public record SeasonReopenResult(
+            int previousSeasonId,
+            int nextSeasonId,
+            boolean coldReloadApplied,
+            String detail) {
+    }
+
+    /**
+     * 判断当前被测状态型模块是否启用内置“跨赛季/跨期重开携带旧数据 + CBOR 冷重载”环境恶魔动作。
+     * 默认返回 {@code false} 以保持既有非赛季型模块的随机种子序列完全不变；赛季/周期活动子类返回 {@code true} 并重写
+     * {@link #simulateSeasonReopenWithOldData(PlayerStatefulContext, int)} 即可自动接入长序列轰炸与路径坍缩。
+     *
+     * @return true 表示启用跨赛季重开恶魔动作
+     */
+    protected boolean isSeasonReopenEvilEnabled() {
+        return false;
+    }
+
+    /**
+     * 在玩家仍保留旧期已领奖位、旧积分或旧进度存档的前提下模拟旧赛季结束并重开新赛季/新期次。
+     *
+     * @param ctx 沙盒玩家上下文
+     * @param nextSeasonStep 当前试验内单调递增的目标赛季序号（从 2 开始）
+     * @return 跨期切换结果；当前前置状态不满足切换条件时返回 {@code null}（记为 skipped）
+     * @throws Exception 执行异常
+     */
+    protected SeasonReopenResult simulateSeasonReopenWithOldData(PlayerStatefulContext ctx, int nextSeasonStep) throws Exception {
+        return null;
+    }
+
+    /**
+     * 当跨期/跨赛季重开恶魔动作在真实被测玩家上执行完成后，同步推进极简影子参考模型进入新赛季状态。
+     *
+     * @param model 极简影子参考模型
+     * @param result 跨期切换结果
+     */
+    protected void onModelSeasonReopened(M model, SeasonReopenResult result) {
+    }
+
+    /**
      * 启动有状态属性长序列轰炸与自动路径坍缩验证。
      *
      * @param config 运行配置
@@ -176,8 +224,9 @@ public abstract class PlayerStatefulTestBase<M extends ShadowModel> {
 
         // 跟踪当前试验内最近执行的一条业务动作及其对应的精确协议快照，供“连续重发上一条协议”防错位重放
         AtomicReference<LastBusinessRecord<M>> lastBusinessActionRef = new AtomicReference<>();
+        AtomicInteger seasonStepCounter = new AtomicInteger(1);
         long[] lastSeenProtoSeq = new long[] { 0L };
-        registerBuiltInEvilActions(registry, config, lastBusinessActionRef);
+        registerBuiltInEvilActions(registry, config, lastBusinessActionRef, seasonStepCounter);
 
         List<ShadowInvariant<PlayerStatefulContext, M>> invariants = new ArrayList<>();
         registerInvariants(invariants);
@@ -187,6 +236,7 @@ public abstract class PlayerStatefulTestBase<M extends ShadowModel> {
                     @Override
                     public PlayerStatefulContext createSut(long trialSeed, StatefulRunConfig cfg) throws Exception {
                         lastBusinessActionRef.set(null);
+                        seasonStepCounter.set(1);
                         lastSeenProtoSeq[0] = 0L;
                         PlayerStatefulContext ctx = new PlayerStatefulContext(
                                 sandboxPlayerId(), targetModuleId(), trialSeed, cfg.getBaseClockEpochMillis());
@@ -256,7 +306,8 @@ public abstract class PlayerStatefulTestBase<M extends ShadowModel> {
      */
     private void registerBuiltInEvilActions(StatefulActionFactory.ActionRegistry<PlayerStatefulContext, M> registry,
                                             StatefulRunConfig config,
-                                            AtomicReference<LastBusinessRecord<M>> lastBusinessActionRef) {
+                                            AtomicReference<LastBusinessRecord<M>> lastBusinessActionRef,
+                                            AtomicInteger seasonStepCounter) {
         double scale = config.getEvilActionWeightScale();
         if (scale <= 0.0) {
             return;
@@ -309,6 +360,12 @@ public abstract class PlayerStatefulTestBase<M extends ShadowModel> {
                 }
                 return new ReplayLastBusinessAction<>(last.action, last.capturedProtoCall, lastBusinessActionRef);
             });
+        }
+
+        // 跨期/跨赛季重开携带旧期残留数据 + CBOR 冷重载（专杀旧期已领位污染新赛季、旧积分跨期不归零或反序列化残留）
+        if (isSeasonReopenEvilEnabled() && 0.30 * scale > 0.0) {
+            registry.register("EvilSeasonReopenWithOldData", ActionKind.EVIL_ADVANCE_TIME_BOUNDARY, 0.30 * scale,
+                    (rng, model) -> new SeasonReopenWithOldDataAction<>(this, seasonStepCounter));
         }
     }
 
@@ -585,6 +642,60 @@ public abstract class PlayerStatefulTestBase<M extends ShadowModel> {
         @Override
         public void applyToModelAndVerifyOutcome(M model, ActionOutcome sutOutcome) {
             target.applyToModelAndVerifyOutcome(model, sutOutcome);
+        }
+    }
+
+    private static final class SeasonReopenWithOldDataAction<M extends ShadowModel>
+            implements StatefulAction<PlayerStatefulContext, M> {
+        private final PlayerStatefulTestBase<M> ownerSuite;
+        private final AtomicInteger seasonStepCounter;
+
+        SeasonReopenWithOldDataAction(PlayerStatefulTestBase<M> ownerSuite, AtomicInteger seasonStepCounter) {
+            this.ownerSuite = ownerSuite;
+            this.seasonStepCounter = seasonStepCounter;
+        }
+
+        @Override
+        public String name() {
+            return "EvilSeasonReopenWithOldData";
+        }
+
+        @Override
+        public ActionKind kind() {
+            return ActionKind.EVIL_ADVANCE_TIME_BOUNDARY;
+        }
+
+        @Override
+        public String describe() {
+            return "EvilSeasonReopenWithOldData(carryOldArchive + CborColdReload)";
+        }
+
+        @Override
+        public ActionOutcome applyToSut(PlayerStatefulContext sut) throws Exception {
+            int nextSeason = seasonStepCounter.get() + 1;
+            SeasonReopenResult res = ownerSuite.simulateSeasonReopenWithOldData(sut, nextSeason);
+            if (res == null) {
+                return ActionOutcome.skipped("当前状态不支持跨期重开");
+            }
+            seasonStepCounter.set(res.nextSeasonId());
+            if (res.coldReloadApplied()) {
+                sut.flushAndColdReload();
+            }
+            return ActionOutcome.ok(
+                    "seasonReopen(" + res.previousSeasonId() + "->" + res.nextSeasonId()
+                            + ", coldReload=" + res.coldReloadApplied() + ")",
+                    res);
+        }
+
+        @Override
+        public void applyToModelAndVerifyOutcome(M model, ActionOutcome sutOutcome) {
+            SeasonReopenResult res = sutOutcome.getPayload();
+            if (res != null) {
+                ownerSuite.onModelSeasonReopened(model, res);
+                if (res.coldReloadApplied()) {
+                    model.onColdReloaded();
+                }
+            }
         }
     }
 }

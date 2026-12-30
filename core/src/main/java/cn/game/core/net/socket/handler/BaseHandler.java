@@ -62,6 +62,18 @@ public abstract class BaseHandler implements Handler {
 	protected void beforeInvokerInvoke(NetClient client, IProtocol<?> protocol) {
 	}
 
+	/**
+	 * 协议处理期间捕获到未穿透异常（含业务异常与未知运行时异常）时触发的扩展通知钩子，
+	 * 供子类记录飞行轨迹现场与执行脏内存实例自愈隔离。
+	 *
+	 * @param client 当前请求连接
+	 * @param protocol 已解码的请求协议
+	 * @param exception 捕获到的异常实例
+	 * @param errorCode 映射后的出站错误码
+	 */
+	protected void onDispatchException(NetClient client, IProtocol<?> protocol, Exception exception, int errorCode) {
+	}
+
 	@PostConstruct
 	public final void init() {
 		this.dispatcher.put(getModule(), this);
@@ -110,6 +122,7 @@ public abstract class BaseHandler implements Handler {
 					} else {
 						pushError = e.getMessage() != null ? LogContext.maskSensitiveText(e.getMessage()) : e.getClass().getSimpleName();
 					}
+					this.onDispatchException(client, protocol, e, errorCode);
 					client.sendProtocol(PlayerErrorPush_01000099.newBuilder()
 							.setError(pushError)
 							.build(), errorCode);

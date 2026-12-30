@@ -444,6 +444,7 @@ public class PlayerHelper {
 		if (value < 0) {
 			return Collections.EMPTY_LIST;
 		}
+		cn.game.games.core.guard.ProductionAssetFuse.checkBeforeAdd(player, id, value, opType);
 		List<RewardInfo> rewards = null;
 		try {
 			GoodsModule goodsModule = player.getGoodsModule(id);
@@ -2154,7 +2155,93 @@ public class PlayerHelper {
 		Player removed = PlayerManager.getInstance().deletePlayer(expected);
 		if (removed == null) { return false; }
 		removed.cancelAllTimer();
+		cn.game.games.core.guard.PlayerFlightRecorder.removeActiveBuffer(removed.getPlayerId());
+		cn.game.games.core.guard.ProductionAssetFuse.removePlayerWindow(removed.getPlayerId());
 		return true;
+	}
+
+	/**
+	 * 判断请求分发期间捕获到的异常是否属于非预期的未知代码运行时异常
+	 * （排除正常业务错误 {@link LogicException}、非生产架构不变量断言、保存风险拒绝、资产异常熔断以及 JVM 虚拟机致命错误）。
+	 *
+	 * @param failure 待判定异常
+	 * @return true 表示属于未知运行时代码缺陷（如空指针、数组越界、非法状态等）
+	 */
+	public static boolean isUnexpectedRuntimeAnomaly(Throwable failure) {
+		if (failure == null) {
+			return false;
+		}
+		java.util.Set<Throwable> visited = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+		for (Throwable cur = failure; cur != null && visited.add(cur); cur = cur.getCause()) {
+			if (cur instanceof VirtualMachineError) {
+				return false;
+			}
+		}
+		if (cn.game.core.guard.ArchitectureInvariantError.findInChain(failure) != null) {
+			return false;
+		}
+		if (cn.game.core.util.ExceptionHelper.findCause(failure, LogicException.class) != null) {
+			return false;
+		}
+		if (cn.game.core.util.ExceptionHelper.findCause(failure, PlayerSaveCoordinator.SaveFailure.class) != null) {
+			return false;
+		}
+		if (cn.game.core.util.ExceptionHelper.findCause(
+				failure, cn.game.games.core.guard.ProductionAssetFuse.AssetFuseTrippedException.class) != null) {
+			return false;
+		}
+		return true;
+	}
+
+	/**
+	 * 在最外层业务协议因未知运行时异常中断且写作用域已全部关闭后，对可能处于半截脏改态的在线玩家实例执行分级自愈：
+	 * 若请求进入前无任何未确认历史脏改且无在途保存，则直接原子摘除该脏内存实例并断开旧连接，强制下次重连从数据库冷读干净快照；
+	 * 若请求进入前已存在未落盘合法变更、在途写入或支付冻结，则保留内存对象并立即激活单账号写保护冻结，防止脏快照自动落库覆盖。
+	 *
+	 * @param existingPlayer 请求入口锁定的权威玩家实例
+	 * @param client 当前请求连接（可为 null）
+	 * @param cleanBeforeRequest 请求进入前该玩家是否处于完全无未落盘变更的干净状态
+	 * @param failure 捕获到的未知运行时异常
+	 * @return 最终处置动作枚举
+	 */
+	public static PlayerSaveCoordinator.UnexpectedFailureDisposition handleUnexpectedProtocolException(
+			Player existingPlayer,
+			cn.game.core.net.client.NetClient client,
+			boolean cleanBeforeRequest,
+			Throwable failure) {
+		if (existingPlayer == null) {
+			return PlayerSaveCoordinator.UnexpectedFailureDisposition.IGNORED;
+		}
+		long playerId = existingPlayer.getPlayerId();
+		if (playerId <= 0L || PlayerSaveCoordinator.isSandboxPlayerId(playerId)) {
+			return PlayerSaveCoordinator.UnexpectedFailureDisposition.IGNORED;
+		}
+		PlayerSaveCoordinator.UnexpectedFailureDisposition disposition =
+				PlayerSaveCoordinator.shared().handleUnexpectedRequestFailure(
+						playerId,
+						existingPlayer,
+						cleanBeforeRequest,
+						failure,
+						() -> PlayerManager.getInstance().removeExactResidentInstance(existingPlayer));
+		if (disposition == PlayerSaveCoordinator.UnexpectedFailureDisposition.EVICTED_CLEAN_ROLLBACK) {
+			existingPlayer.cancelAllTimer();
+			cn.game.games.core.guard.PlayerFlightRecorder.removeActiveBuffer(playerId);
+			cn.game.games.core.guard.ProductionAssetFuse.removePlayerWindow(playerId);
+			GameClient boundClient = existingPlayer.getGameClient();
+			if (client instanceof GameClient gameClient) {
+				GameClientManager.getInstance().removeGameClient(gameClient, LogoutType.Unknown);
+			}
+			if (boundClient != null && boundClient != client) {
+				GameClientManager.getInstance().removeGameClient(boundClient, LogoutType.Unknown);
+			}
+			deletePlayerServerIdRouteIfOwnedBySelf(playerId);
+			log.error("[DIRTY_PLAYER_EVICTED_ON_UNEXPECTED_EXCEPTION] 请求前无未落盘脏改，已安全驱逐被未知异常污染的内存实例以强制下次从数据库冷读恢复 playerId={}",
+					playerId, failure);
+		} else if (disposition == PlayerSaveCoordinator.UnexpectedFailureDisposition.FROZEN_WRITE_PROTECTED) {
+			log.error("[DIRTY_PLAYER_FROZEN_ON_UNEXPECTED_EXCEPTION] 请求前存在未确认状态或在途写入，已保留内存实例并激活单玩家写保护冻结防脏快照覆盖落库 playerId={}",
+					playerId, failure);
+		}
+		return disposition;
 	}
 
 	/**

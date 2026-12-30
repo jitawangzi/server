@@ -19,10 +19,14 @@ import cn.game.protocol.manual.ErrorMsgEnum;
 import cn.game.protocol.protobuf.PlayerMsg.PlayerErrorPush_01000099;
 
 public abstract class GameBaseHandler extends BaseHandler {
+    /** 捕获由 BaseHandler 内部兜底转错误回包的未穿透异常快照（仅在异常发生时写入，正常请求零分配）。 */
+    private record CaughtDispatchFailure(Exception exception, int errorCode) {}
     /** handler 为共享单例，作用域须随调用线程和嵌套dispatch隔离（懒分配，心跳/登出/未认证请求零额外分配）。 */
     private final ThreadLocal<ArrayDeque<PlayerWriteGuard.Scope>> scopes = new ThreadLocal<>();
     /** 记录每层 dispatch 进入时的 scopes 栈深（懒分配，生产模式与豁免协议零分配），供 beforeInvokerInvoke 精确判定是否开启了 PlayerWriteGuard */
     private final ThreadLocal<ArrayDeque<Integer>> entryDepths = new ThreadLocal<>();
+    /** 保存当前层 dispatch 在 BaseHandler 内被捕获的异常（正常路径不分配）。 */
+    private final ThreadLocal<CaughtDispatchFailure> caughtFailures = new ThreadLocal<>();
     @Override
     public void dispatch(NetClient client, IProtocol<?> protocol) {
         long playerId = client != null ? client.getPlayerId() : 0L;
@@ -60,11 +64,22 @@ public abstract class GameBaseHandler extends BaseHandler {
             int seq = protocol != null ? protocol.getSeq() : 0;
             trace = RequestTraceService.getInstance().beginTrace(playerId, msgId, msgName, seq);
         }
-        ArrayDeque<PlayerWriteGuard.Scope> stack = null;
-        int depth = 0;
+        ArrayDeque<PlayerWriteGuard.Scope> stack = scopes.get();
+        int depth = stack != null ? stack.size() : 0;
+        boolean outermost = (depth == 0) && !sameOuterProtocolContext;
+        boolean managedBySharedRegistry = outermost
+                && existingPlayer != null
+                && PlayerManager.getInstance().getPlayer(playerId) == existingPlayer;
+        boolean cleanBeforeRequest = managedBySharedRegistry
+                && !PlayerSaveCoordinator.shared().hasUnconfirmedChanges(playerId, existingPlayer);
+        CaughtDispatchFailure prevCaught = caughtFailures.get();
+        if (prevCaught != null) {
+            caughtFailures.remove();
+        }
         ArrayDeque<Integer> depthStack = null;
         boolean depthPushed = false;
         cn.game.games.core.guard.RequestInvariantAuditor.RequestAuditSession auditSession = null;
+        cn.game.games.core.guard.PlayerFlightRecorder.RecordingScope flightScope = null;
         int errCode = 0;
         Throwable thrown = null;
         Throwable activeFailure = null;
@@ -75,8 +90,7 @@ public abstract class GameBaseHandler extends BaseHandler {
                 traceId,
                 pushMsgIdHex,
                 msgName)) {
-            stack = scopes.get();
-            depth = stack != null ? stack.size() : 0;
+            flightScope = cn.game.games.core.guard.PlayerFlightRecorder.beginRequest(playerId, protocol, outermost);
             try {
                 cn.game.games.core.guard.ModuleMailboxGuardInstaller.installIfEligible();
                 auditSession = cn.game.games.core.guard.RequestInvariantAuditor.beginRequest(this, existingPlayer, protocol);
@@ -91,7 +105,19 @@ public abstract class GameBaseHandler extends BaseHandler {
                     depthPushed = true;
                 }
                 super.dispatch(client, protocol);
+                CaughtDispatchFailure caught = caughtFailures.get();
+                if (caught != null) {
+                    caughtFailures.remove();
+                    errCode = caught.errorCode();
+                    activeFailure = caught.exception();
+                    if (trace != null) {
+                        trace.recordException(caught.exception());
+                    } else if (hasExistingTrace) {
+                        RequestTraceService.recordException(caught.exception());
+                    }
+                }
             } catch (Throwable t) {
+                caughtFailures.remove();
                 thrown = t;
                 activeFailure = t;
                 if (trace != null) {
@@ -178,6 +204,7 @@ public abstract class GameBaseHandler extends BaseHandler {
                                 if (activeFailure != null && activeFailure != firstInvariant) {
                                     firstInvariant.addSuppressed(activeFailure);
                                 }
+                                activeFailure = firstInvariant;
                                 throw firstInvariant;
                             }
                         }
@@ -185,12 +212,45 @@ public abstract class GameBaseHandler extends BaseHandler {
                         if (stack != null && stack.isEmpty()) { scopes.remove(); }
                         if (depthPushed && depthStack != null && !depthStack.isEmpty()) { depthStack.pop(); }
                         if (depthStack != null && depthStack.isEmpty()) { entryDepths.remove(); }
+                        if (prevCaught != null) {
+                            caughtFailures.set(prevCaught);
+                        } else {
+                            caughtFailures.remove();
+                        }
+                        try {
+                            cn.game.games.core.guard.PlayerFlightRecorder.finishRequest(flightScope, errCode, activeFailure);
+                            if (outermost && activeFailure != null) {
+                                cn.game.games.core.guard.PlayerFlightRecorder.recordObservedDispatchFailure(activeFailure);
+                            }
+                            if (outermost
+                                    && activeFailure != null
+                                    && msgId != PbProtocol.PlayerHeartbeatRequest_01000005
+                                    && cn.game.games.net.game.helper.PlayerHelper.isUnexpectedRuntimeAnomaly(activeFailure)) {
+                                cn.game.games.core.guard.PlayerFlightRecorder.preserveAnomalySnapshot(
+                                        playerId,
+                                        activeFailure.getClass().getSimpleName() + ": " + String.valueOf(activeFailure.getMessage()));
+                                if (managedBySharedRegistry) {
+                                    cn.game.games.net.game.helper.PlayerHelper.handleUnexpectedProtocolException(
+                                            existingPlayer, client, cleanBeforeRequest, activeFailure);
+                                }
+                            }
+                        } catch (Throwable selfHealErr) {
+                            log.error("请求收尾记录飞行轨迹或执行脏实例安全自愈异常 playerId={} cmd={}",
+                                    playerId, msgId, selfHealErr);
+                        }
                         if (trace != null) {
                             RequestTraceService.getInstance().endTrace(trace, errCode);
                         }
                     }
                 }
             }
+        }
+    }
+
+    @Override
+    protected void onDispatchException(NetClient client, IProtocol<?> protocol, Exception exception, int errorCode) {
+        if (exception != null) {
+            caughtFailures.set(new CaughtDispatchFailure(exception, errorCode));
         }
     }
 

@@ -210,6 +210,9 @@ public class GameClient extends AbstractNetClient {
 	 * @return
 	 */
 	public boolean sendProtocol(int msgId, int seq, byte[] data, int errorCode, boolean recored) {
+		if (errorCode != 0) {
+			cn.game.games.core.guard.PlayerFlightRecorder.recordOutboundErrorCode(this.playerId, errorCode);
+		}
 		cn.game.core.base.RunMode runMode = ServerContext.getInstance().getRunMode();
 		if (!runMode.isProduction() && !runMode.isPressure()) {
 			// 必须在模拟捕获会话 !isMirrorToRealClient() 早退之前回调，确保错误码、推送抵扣与回包奖励不漏记

@@ -181,14 +181,175 @@ public final class Rnd {
 
 	private static volatile ControlledRandom customRandom = null;
 
+	/** 单次请求飞行记录最大随机采样槽位数（零扩容有界数组，控制单包内存开销） */
+	private static final int MAX_TAP_SAMPLES = 32;
+	private static final int[] EMPTY_TAP_INTS = new int[0];
+	private static final double[] EMPTY_TAP_DOUBLES = new double[0];
+	private static final ThreadLocal<TapSession> ACTIVE_TAP = new ThreadLocal<>();
+
 	/**
-	 * 获取当前线程使用的随机源实例，受控模式下返回ControlledRandom，默认返回ThreadLocalRandom
+	 * 单次请求随机采样快照（无随机调用时直接复用静态零字节单例 {@link #EMPTY}）。
+	 *
+	 * @param ints 按调用序记录的整型随机结果序列
+	 * @param doubles 按调用序记录的浮点随机结果序列
+	 */
+	public record TapSnapshot(int[] ints, double[] doubles) {
+		/** 零随机调用共享空快照，避免绝大多数非随机协议产生堆分配 */
+		public static final TapSnapshot EMPTY = new TapSnapshot(EMPTY_TAP_INTS, EMPTY_TAP_DOUBLES);
+
+		public boolean isEmpty() {
+			return (ints == null || ints.length == 0) && (doubles == null || doubles.length == 0);
+		}
+	}
+
+	/**
+	 * 绑定在当前虚拟线程上的单次协议请求随机采样会话（支持嵌套分发栈式恢复）。
+	 */
+	public static final class TapSession {
+		private final TapSession previous;
+		private int[] ints;
+		private int intCount;
+		private double[] doubles;
+		private int doubleCount;
+		private TappedRandom wrapper;
+
+		private TapSession(TapSession previous) {
+			this.previous = previous;
+		}
+
+		private void recordInt(int value) {
+			if (intCount >= MAX_TAP_SAMPLES) {
+				return;
+			}
+			if (ints == null) {
+				ints = new int[8];
+			} else if (intCount == ints.length) {
+				ints = Arrays.copyOf(ints, Math.min(MAX_TAP_SAMPLES, ints.length * 2));
+			}
+			ints[intCount++] = value;
+		}
+
+		private void recordDouble(double value) {
+			if (doubleCount >= MAX_TAP_SAMPLES || value < 0.0 || value >= 1.0 || Double.isNaN(value)) {
+				return;
+			}
+			if (doubles == null) {
+				doubles = new double[8];
+			} else if (doubleCount == doubles.length) {
+				doubles = Arrays.copyOf(doubles, Math.min(MAX_TAP_SAMPLES, doubles.length * 2));
+			}
+			doubles[doubleCount++] = value;
+		}
+
+		private Random wrap(Random delegate) {
+			if (wrapper == null) {
+				wrapper = new TappedRandom(this);
+			}
+			wrapper.delegate = delegate;
+			return wrapper;
+		}
+
+		private TapSnapshot toSnapshot() {
+			if (intCount == 0 && doubleCount == 0) {
+				return TapSnapshot.EMPTY;
+			}
+			int[] outInts = intCount == 0 ? EMPTY_TAP_INTS : Arrays.copyOf(ints, intCount);
+			double[] outDoubles = doubleCount == 0 ? EMPTY_TAP_DOUBLES : Arrays.copyOf(doubles, doubleCount);
+			return new TapSnapshot(outInts, outDoubles);
+		}
+	}
+
+	private static final class TappedRandom extends Random {
+		private static final long serialVersionUID = 1L;
+		private final TapSession tap;
+		private Random delegate;
+
+		private TappedRandom(TapSession tap) {
+			this.tap = tap;
+		}
+
+		@Override
+		public int nextInt() {
+			int v = delegate.nextInt();
+			tap.recordInt(v);
+			return v;
+		}
+
+		@Override
+		public int nextInt(int bound) {
+			int v = delegate.nextInt(bound);
+			tap.recordInt(v);
+			return v;
+		}
+
+		@Override
+		public double nextDouble() {
+			double d = delegate.nextDouble();
+			tap.recordDouble(d);
+			return d;
+		}
+
+		@Override
+		public float nextFloat() {
+			return (float) nextDouble();
+		}
+
+		@Override
+		public boolean nextBoolean() {
+			return nextDouble() >= 0.5;
+		}
+
+		@Override
+		public long nextLong() {
+			return delegate.nextLong();
+		}
+	}
+
+	/**
+	 * 开启当前线程的随机结果旁路采样会话（供 {@code PlayerFlightRecorder} 记录线上请求真实随机轨迹）。
+	 *
+	 * @return 新开启的采样会话句柄
+	 */
+	public static TapSession beginThreadTap() {
+		TapSession current = ACTIVE_TAP.get();
+		TapSession next = new TapSession(current);
+		ACTIVE_TAP.set(next);
+		return next;
+	}
+
+	/**
+	 * 结束指定的随机结果旁路采样会话并还原外层会话，返回本次请求期间捕获的随机样本。
+	 *
+	 * @param session 由 {@link #beginThreadTap()} 返回的会话句柄
+	 * @return 随机样本快照（无随机调用时返回零分配 {@link TapSnapshot#EMPTY}）
+	 */
+	public static TapSnapshot endThreadTap(TapSession session) {
+		if (session == null) {
+			return TapSnapshot.EMPTY;
+		}
+		if (session.previous == null) {
+			ACTIVE_TAP.remove();
+		} else {
+			ACTIVE_TAP.set(session.previous);
+		}
+		return session.toSnapshot();
+	}
+
+	private static Random rawRandom() {
+		ControlledRandom r = customRandom;
+		return r != null ? r : ThreadLocalRandom.current();
+	}
+
+	/**
+	 * 获取当前线程使用的随机源实例，受控模式下返回ControlledRandom，默认返回ThreadLocalRandom；
+	 * 若当前请求开启了飞行记录旁路采样，则自动包装轻量采样代理。
 	 *
 	 * @return 当前可用的Random实例
 	 */
 	public static Random getRandom() {
-		ControlledRandom r = customRandom;
-		return r != null ? r : ThreadLocalRandom.current();
+		Random base = rawRandom();
+		TapSession tap = ACTIVE_TAP.get();
+		return tap != null ? tap.wrap(base) : base;
 	}
 
 	/**
@@ -291,14 +452,25 @@ public final class Rnd {
 	 * @return int 返回类型 @throws
 	 */
 	public static final int get(int min, int max) {
+		int span = max - min + 1;
 		ControlledRandom cr = customRandom;
-		if (cr != null && cr.getMode() == ControlledRandomMode.SEQUENCE) {
+		if (span > 0 && cr != null && cr.getMode() == ControlledRandomMode.SEQUENCE) {
 			Integer val = cr.pollNextInt();
 			if (val != null) {
-				return min + Math.floorMod(val, max - min + 1);
+				int result = min + Math.floorMod(val, span);
+				TapSession tap = ACTIVE_TAP.get();
+				if (tap != null) {
+					tap.recordInt(result - min);
+				}
+				return result;
 			}
 		}
-		return min + (int) Math.floor(getRandom().nextDouble() * (max - min + 1));
+		int offset = (int) Math.floor(rawRandom().nextDouble() * span);
+		TapSession tap = ACTIVE_TAP.get();
+		if (tap != null) {
+			tap.recordInt(offset);
+		}
+		return min + offset;
 	}
 
 	/**
@@ -324,13 +496,23 @@ public final class Rnd {
 	 */
 	public static final int nextInt(int n) {
 		ControlledRandom cr = customRandom;
-		if (cr != null && cr.getMode() == ControlledRandomMode.SEQUENCE) {
+		if (n > 0 && cr != null && cr.getMode() == ControlledRandomMode.SEQUENCE) {
 			Integer val = cr.pollNextInt();
 			if (val != null) {
-				return Math.floorMod(val, n);
+				int result = Math.floorMod(val, n);
+				TapSession tap = ACTIVE_TAP.get();
+				if (tap != null) {
+					tap.recordInt(result);
+				}
+				return result;
 			}
 		}
-		return (int) Math.floor(getRandom().nextDouble() * n);
+		int result = (int) Math.floor(rawRandom().nextDouble() * n);
+		TapSession tap = ACTIVE_TAP.get();
+		if (tap != null) {
+			tap.recordInt(result);
+		}
+		return result;
 	}
 	
 	/** 
@@ -340,14 +522,25 @@ public final class Rnd {
 	 * @return
 	 */
 	public static final int nextInt(int min, int max) {
+		int span = max - min;
 		ControlledRandom cr = customRandom;
-		if (cr != null && cr.getMode() == ControlledRandomMode.SEQUENCE) {
+		if (span > 0 && cr != null && cr.getMode() == ControlledRandomMode.SEQUENCE) {
 			Integer val = cr.pollNextInt();
 			if (val != null) {
-				return min + Math.floorMod(val, max - min);
+				int offset = Math.floorMod(val, span);
+				TapSession tap = ACTIVE_TAP.get();
+				if (tap != null) {
+					tap.recordInt(offset);
+				}
+				return min + offset;
 			}
 		}
-		return (int) Math.floor(min + getRandom().nextDouble() * (max - min));
+		int offset = (int) Math.floor(rawRandom().nextDouble() * span);
+		TapSession tap = ACTIVE_TAP.get();
+		if (tap != null) {
+			tap.recordInt(offset);
+		}
+		return min + offset;
 	}
 
 	/**

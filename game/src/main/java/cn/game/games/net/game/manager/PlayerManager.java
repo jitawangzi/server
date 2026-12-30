@@ -194,6 +194,16 @@ public class PlayerManager {
 		return removed ? expected : null;
 	}
 
+	/**
+	 * 仅在保存协调器临界区已确认可安全回滚驱逐时按精确实例引用摘除在线缓存条目（严禁外部绕过保存协调器直接调用）。
+	 *
+	 * @param expected 待驱逐的原玩家对象引用
+	 * @return true 表示命中并成功移除
+	 */
+	public boolean removeExactResidentInstance(Player expected) {
+		return expected != null && id_players.remove(expected.getPlayerId(), expected);
+	}
+
 	/** @return 已断线但仍驻留、存在已观察保存风险的玩家，不依赖活跃连接列表 */
 	public List<PlayerSaveCoordinator.Status> getDisconnectedSaveRisks() {
 		return PlayerSaveCoordinator.shared().disconnectedDirtyPlayers(id -> {
