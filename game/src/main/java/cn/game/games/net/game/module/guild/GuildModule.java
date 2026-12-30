@@ -2,8 +2,11 @@ package cn.game.games.net.game.module.guild;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
 import java.util.ListIterator;
+import java.util.Map;
+import java.util.Set;
 
 import cn.game.games.cache.entity.GuildJoin;
 import cn.game.games.core.BasePlayerModule;
@@ -219,54 +222,51 @@ public class GuildModule extends BasePlayerModule {
 
 	 */
 	public void quit(int quitType) {
-		if (guildJoin == null) { // 不在公会
+		if (guildJoin == null && lastId <= 0) { // 不在公会（幂等忽略重复退会推送）
 			return;
 		}
-//		lastId = 0;
-		GameLogger.guildJoin(player, guildJoin.getGuildId(), 2);
-		
-		guildJoin.delete(); 
-		guildJoin = null;
+		long oldGuildId = guildJoin != null ? guildJoin.getGuildId() : lastId;
+		GameLogger.guildJoin(player, oldGuildId, 2);
+
+		if (guildJoin != null) {
+			guildJoin.delete();
+			guildJoin = null;
+		}
+		lastId = 0;
 		player.getData().setUnionId(0);
 		player.getCurrencyModule().setCount(Asset.GuildContribute.ID, 0);
-		this.disbandCount++; 
-        // 第二次及后续退出时，宗主需要1小时才可加入其它公会（GuildSuzerainCD）；
-        if (this.disbandCount > 1 && (quitType == 0 || quitType == 4)) {
-            setNextJoinTimer(System.currentTimeMillis() + GlobalConst.GuildMemberCD * 1000);
-        }
-        
+		this.disbandCount++;
+		// 第二次及后续主动退出/单人解散时，需要冷却才可加入其它公会（GuildMemberCD）
+		if (this.disbandCount > 1 && (quitType == 0 || quitType == 4)) {
+			setNextJoinTimer(DateUtil.currentTimeMillis() + GlobalConst.GuildMemberCD * 1000L);
+		}
 	}
 
 	public void join(long guildId) {
-//		离线被通过，可能guildJoin != null，依然需要执行加入逻辑
-//		if (guildJoin != null) {
-//			return ; // 已经有公会了,
-//		}
-//		if (guildId == lastId) {
-//			return;
-//		}
 		boolean isFirstJoin = true;
-		// 之前有加入过公会，不是第一次加入
-		if (lastId > 0) {
+		// 之前已加入过公会（inited 持久标记）时不再重复触发首次入会刷新
+		if (inited || lastId > 0) {
 			change();
 			isFirstJoin = false;
 		} else {
-			// 初次加入
 			initFirstTime();
 		}
 
+		long now = DateUtil.currentTimeMillis();
 		lastId = guildId;
+		this.joinTime = now;
 		applyJoinList.clear();
 		inited = true;
-		
+
 		if (guildJoin == null) {
-			guildJoin = new GuildJoin(); 
+			guildJoin = new GuildJoin();
 			guildJoin.setPlayerId(playerId);
 			guildJoin.setGuildId(guildId);
-			guildJoin.setCreateTime(DateUtil.currentTimeMillis());
-			player.getData().setUnionId(guildId);
+			guildJoin.setCreateTime(now);
 		}
-        GameLogger.guildJoin(player, guildId, 1);
+		// 离线审批通过路径下 guildJoin 已由 DB 加载，仍需同步 PlayerData.unionId
+		player.getData().setUnionId(guildId);
+		GameLogger.guildJoin(player, guildId, 1);
 		player.fireAndHandleEvent(EventTypeEnum.GuildJoin, guildId, isFirstJoin);
 	}
 
@@ -297,7 +297,7 @@ public class GuildModule extends BasePlayerModule {
 	
 	public void checkJoinCd() {
         long nextJoinTimer = getNextJoinTimer();
-        if (nextJoinTimer != 0 && System.currentTimeMillis() < nextJoinTimer) {
+        if (nextJoinTimer != 0 && DateUtil.currentTimeMillis() < nextJoinTimer) {
         	player.fail(ErrorMsgEnum.zong_men_apply_join_timer);
         }
 	}
@@ -353,5 +353,75 @@ public class GuildModule extends BasePlayerModule {
 			return true; 
 		}
 		return false; 
+	}
+
+	/**
+	 * 只读内生不变量校验：校验公会成员归属映射、冷却计数、申请列表与每日捐献记录一致性。
+	 */
+	@Override
+	public void checkModuleInvariants() {
+		if (applyJoinList == null) {
+			throw new IllegalStateException("GuildModule.applyJoinList must not be null");
+		}
+		if (donateMap == null || donateMap.getMap() == null) {
+			throw new IllegalStateException("GuildModule.donateMap must not be null");
+		}
+		if (disbandCount < 0) {
+			throw new IllegalStateException("GuildModule.disbandCount must be >= 0, actual=" + disbandCount);
+		}
+		if (nextJoinTimer < 0) {
+			throw new IllegalStateException("GuildModule.nextJoinTimer must be >= 0, actual=" + nextJoinTimer);
+		}
+		if (joinTime < 0) {
+			throw new IllegalStateException("GuildModule.joinTime must be >= 0, actual=" + joinTime);
+		}
+		if (bargainCount < 0) {
+			throw new IllegalStateException("GuildModule.bargainCount must be >= 0, actual=" + bargainCount);
+		}
+		Set<Long> seenApply = new HashSet<>(applyJoinList.size());
+		for (Long applyGuildId : applyJoinList) {
+			if (applyGuildId == null || applyGuildId <= 0) {
+				throw new IllegalStateException("GuildModule.applyJoinList contains non-positive guildId=" + applyGuildId);
+			}
+			if (!seenApply.add(applyGuildId)) {
+				throw new IllegalStateException("GuildModule.applyJoinList contains duplicate guildId=" + applyGuildId);
+			}
+		}
+		for (Map.Entry<Integer, Integer> entry : donateMap.getMap().entrySet()) {
+			Integer donateId = entry.getKey();
+			Integer usedCount = entry.getValue();
+			if (donateId == null || donateId <= 0 || usedCount == null || usedCount < 0) {
+				throw new IllegalStateException(
+						"GuildModule.donateMap invalid entry id=" + donateId + ", count=" + usedCount);
+			}
+			if (GuildDonateManager.instance() != null) {
+				GuildDonateConfig cfg = GuildDonateManager.instance().getNullable(donateId);
+				if (cfg == null) {
+					throw new IllegalStateException("GuildModule.donateMap unknown config id=" + donateId);
+				}
+				if (usedCount > cfg.DayCount) {
+					throw new IllegalStateException("GuildModule.donateMap count exceeds DayCount id=" + donateId
+							+ ", count=" + usedCount + ", dayCount=" + cfg.DayCount);
+				}
+			}
+		}
+		if (guildJoin != null) {
+			if (guildJoin.getGuildId() <= 0) {
+				throw new IllegalStateException("GuildModule.guildJoin guildId must be > 0, actual=" + guildJoin.getGuildId());
+			}
+			if (guildJoin.getPlayerId() != playerId) {
+				throw new IllegalStateException("GuildModule.guildJoin owner mismatch playerId=" + playerId
+						+ ", guildJoinPlayerId=" + guildJoin.getPlayerId());
+			}
+			if (player != null && player.getData() != null && player.getData().getUnionId() != guildJoin.getGuildId()) {
+				throw new IllegalStateException("GuildModule unionId mismatch playerData.unionId="
+						+ player.getData().getUnionId() + ", guildJoin.guildId=" + guildJoin.getGuildId());
+			}
+		} else {
+			if (player != null && player.getData() != null && player.getData().getUnionId() != 0) {
+				throw new IllegalStateException(
+						"GuildModule without guildJoin must have unionId=0, actual=" + player.getData().getUnionId());
+			}
+		}
 	}
 }

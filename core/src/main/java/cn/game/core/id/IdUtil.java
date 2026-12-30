@@ -2,6 +2,8 @@ package cn.game.core.id;
 
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 import org.redisson.api.RedissonClient;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -18,6 +20,8 @@ public class IdUtil {
     private static RedisIdService redisIdService;
     private static SegmentIdService segmentService;
     private static final cn.game.util.IdWorker fallbackWorker = new cn.game.util.IdWorker(1, 0);
+    /** 非生产环境（离线单元测试/沙盒）无 ZK 号段服务时的单调号段兜底计数器 */
+    private static final Map<IdType, AtomicLong> fallbackSegmentCounters = new ConcurrentHashMap<>();
 
     /**
      * ID类型定义
@@ -125,8 +129,16 @@ public class IdUtil {
     // 3. 号段模式 (全局唯一，最高性能，连续，但是可能有空洞)
     // ==========================================
     public static long getIdBySegment(IdType idType) {
-        checkInit();
-        return segmentService.nextId(idType);
+        if (segmentService != null) {
+            return segmentService.nextId(idType);
+        }
+        if (cn.game.core.base.ServerContext.getInstance().getRunMode() == null
+                || cn.game.core.base.ServerContext.getInstance().getRunMode().isProduction()) {
+            throw new IllegalStateException("IdUtil 尚未初始化");
+        }
+        return fallbackSegmentCounters
+                .computeIfAbsent(idType, t -> new AtomicLong(Math.max(1L, t.getInitialId())))
+                .getAndIncrement();
     }
 
     /**

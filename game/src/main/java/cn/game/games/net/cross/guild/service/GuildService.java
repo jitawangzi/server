@@ -199,42 +199,54 @@ public class GuildService implements RemoteProxy, GuildServiceInterface {
 			fail(ErrorMsgEnum.zong_men_permission_not_enough);
 		}
 
-		// 修改公会名称
-		if (!StringUtils.isEmpty(request.getName())) {
-			if (!permissionsConfig.Rename) {
-				fail(ErrorMsgEnum.zong_men_permission_not_enough);
-			}
-			if (!setting.changeGuildName(guildInfo, request.getName(), request.getOperatorName())) {
-				fail(ErrorMsgEnum.zong_men_name_repeat);
-			}
+		boolean wantRename = !StringUtils.isEmpty(request.getName());
+		boolean wantWx = !StringUtils.isEmpty(request.getWx());
+		boolean wantNotice = !StringUtils.isEmpty(request.getNotice());
+		boolean wantDeclaration = !StringUtils.isEmpty(request.getDeclaration());
+		boolean wantIcon = request.getIcon() != 0 && setting.unlockIconMap.containsKey(request.getIcon());
+		boolean wantAutoJoin = request.getAutoJoin() == 1 || request.getAutoJoin() == 2 || request.getAutoJoin() == 3;
+		boolean wantTianDao = request.getTianDaoLevel() != 0;
+
+		// 阶段一：纯只读权限前置全量校验，防止组合修改在中途失败导致前面字段（如改名）脏写白嫖
+		if (wantRename && !permissionsConfig.Rename) {
+			fail(ErrorMsgEnum.zong_men_permission_not_enough);
+		}
+		if (wantWx && !permissionsConfig.Notice) {
+			fail(ErrorMsgEnum.zong_men_permission_not_enough);
+		}
+		if (wantNotice && !permissionsConfig.Notice) {
+			fail(ErrorMsgEnum.zong_men_permission_not_enough);
+		}
+		if (wantDeclaration && !permissionsConfig.Manifesto) {
+			fail(ErrorMsgEnum.zong_men_permission_not_enough);
+		}
+		if (wantIcon && !permissionsConfig.Icon) {
+			fail(ErrorMsgEnum.zong_men_permission_not_enough);
+		}
+		if ((wantAutoJoin || wantTianDao) && !permissionsConfig.Approval) {
+			fail(ErrorMsgEnum.zong_men_permission_not_enough);
 		}
 
-		// 其他设置修改
-		if (!StringUtils.isEmpty(request.getWx())) {
+		// 阶段二：权限全部通过后执行原子状态更新
+		if (wantRename && !setting.changeGuildName(guildInfo, request.getName(), request.getOperatorName())) {
+			fail(ErrorMsgEnum.zong_men_name_repeat);
+		}
+		if (wantWx) {
 			setting.changeWx(request.getWx());
 		}
-		if (!StringUtils.isEmpty(request.getNotice())) {
-			if (!permissionsConfig.Notice) {
-				fail(ErrorMsgEnum.zong_men_permission_not_enough);
-			}
+		if (wantNotice) {
 			setting.changeNotice(guildInfo, request.getNotice(), request.getOperatorName());
 		}
-		if (!StringUtils.isEmpty(request.getDeclaration())) {
-			if (!permissionsConfig.Manifesto) {
-				fail(ErrorMsgEnum.zong_men_permission_not_enough);
-			}
+		if (wantDeclaration) {
 			setting.changeDeclaration(guildInfo, request.getDeclaration(), request.getOperatorName());
 		}
-		if (request.getIcon() != 0 && setting.unlockIconMap.containsKey(request.getIcon())) {
-			if (!permissionsConfig.Icon) {
-				fail(ErrorMsgEnum.zong_men_permission_not_enough);
-			}
+		if (wantIcon) {
 			setting.changeIcon(guildInfo, request.getIcon());
 		}
-		if (request.getAutoJoin() == 1 || request.getAutoJoin() == 2 || request.getAutoJoin() == 3) {
+		if (wantAutoJoin) {
 			setting.setAutoJoin(request.getAutoJoin());
 		}
-		if (request.getTianDaoLevel() != 0) {
+		if (wantTianDao) {
 			setting.setTianDaoLevel(request.getTianDaoLevel());
 		}
 		GuildManager.getInstance().saveSimpleData(guildInfo);
@@ -267,14 +279,26 @@ public class GuildService implements RemoteProxy, GuildServiceInterface {
 		if (!permissionsConfig.Posts) {
 			fail(ErrorMsgEnum.zong_men_permission_not_enough);
 		}
-		// 目标职位人数检查
-		int targetPositionNum = guildInfo.getPositionMemberNum(position);
-		GuildPermissionsConfig targetPermissionsConfig = GuildPermissionsManager.instance().get(position);
-		if (targetPositionNum >= targetPermissionsConfig.Number && position != GuildConstants.ZONG_MEN_POSITION_ZONG_ZHU) {
-			fail(ErrorMsgEnum.zong_men_position_member_num_not_enough);
+		GuildPermissionsConfig targetPermissionsConfig = GuildPermissionsManager.instance().getNullable(position);
+		if (targetPermissionsConfig == null) {
+			fail(ErrorMsgEnum.request_parameter_error);
 		}
 		if (operator == targetMember || position == targetMember.getPosition()) {
 			fail(ErrorMsgEnum.request_parameter_error);
+		}
+		// 严控职级层级：仅现任宗主可转让宗主；非转让场景操作者职级须严格高于目标现职级与目标新职级
+		if (position == GuildConstants.ZONG_MEN_POSITION_ZONG_ZHU) {
+			if (operator.position != GuildConstants.ZONG_MEN_POSITION_ZONG_ZHU) {
+				fail(ErrorMsgEnum.zong_men_permission_not_enough);
+			}
+		} else {
+			if (operator.position >= targetMember.position || operator.position >= position) {
+				fail(ErrorMsgEnum.zong_men_permission_not_enough);
+			}
+			int targetPositionNum = guildInfo.getPositionMemberNum(position);
+			if (targetPositionNum >= targetPermissionsConfig.Number) {
+				fail(ErrorMsgEnum.zong_men_position_member_num_not_enough);
+			}
 		}
 
 		int oldPosition = targetMember.getPosition();
@@ -341,21 +365,38 @@ public class GuildService implements RemoteProxy, GuildServiceInterface {
 			fail(ErrorMsgEnum.zong_men_permission_not_enough);
 		}
 
-		// 权限检查
+		if (targetPidList == null || targetPidList.isEmpty()) {
+			fail(ErrorMsgEnum.request_parameter_error);
+		}
+		// 权限检查（踢人对应 GuildPermissions.Remove，而非 Rename）
 		if ((optType == 1 || optType == 2) && !permissionsConfig.Approval) {
 			fail(ErrorMsgEnum.zong_men_permission_not_enough);
 		}
-		if (optType == 3 && !permissionsConfig.Rename) {
+		if (optType == 3 && !permissionsConfig.Remove) {
 			fail(ErrorMsgEnum.zong_men_permission_not_enough);
 		}
 
-		// 数据校验
-		for (long targetPid : targetPidList) {
+		// 数据与职级校验（禁止重复目标、禁止操作自身、踢人禁止踢同级或上级）
+		java.util.Set<Long> seenPids = new java.util.HashSet<>(targetPidList.size());
+		for (Long targetPidObj : targetPidList) {
+			if (targetPidObj == null || targetPidObj <= 0L || targetPidObj == operatorId) {
+				fail(ErrorMsgEnum.request_parameter_error);
+			}
+			long targetPid = targetPidObj;
+			if (!seenPids.add(targetPid)) {
+				fail(ErrorMsgEnum.repeat_request);
+			}
 			if ((optType == 1 || optType == 2) && !guildInfo.hasApply(targetPid)) {
 				fail(ErrorMsgEnum.request_parameter_error);
 			}
-			if (optType == 3 && !guildInfo.isHasMember(targetPid)) {
-				fail(ErrorMsgEnum.zong_men_player_member_not_exist);
+			if (optType == 3) {
+				GuildMember targetMember = guildInfo.getMember(targetPid);
+				if (targetMember == null) {
+					fail(ErrorMsgEnum.zong_men_player_member_not_exist);
+				}
+				if (operator.position >= targetMember.position) {
+					fail(ErrorMsgEnum.zong_men_permission_not_enough);
+				}
 			}
 		}
 
@@ -461,9 +502,12 @@ public class GuildService implements RemoteProxy, GuildServiceInterface {
 		if (guildBargainConfig == null) {
 			fail(ErrorMsgEnum.config_data_not_found);
 		}
-		int bargainTotalNum = bargain.getBargainTotalNum();
-		int price = guildBargainConfig.Price[1] - bargainTotalNum;
-		return new int[] {guildBargainConfig.ID,price};
+		int bargainTotalNum = Math.max(0, bargain.getBargainTotalNum());
+		int floorPrice = guildBargainConfig.PriceLow != null && guildBargainConfig.PriceLow.length >= 2
+				? guildBargainConfig.PriceLow[1]
+				: 0;
+		int price = Math.max(floorPrice, guildBargainConfig.Price[1] - bargainTotalNum);
+		return new int[] { guildBargainConfig.ID, price };
 	}
 
 	@Override

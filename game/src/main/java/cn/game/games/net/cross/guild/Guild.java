@@ -213,7 +213,7 @@ public class Guild {
 		simpleGuild.getApplyPidList().addAll(module.applyList);
 		simpleGuild.setDeclaration(data.getNotification());
 		simpleGuild.setCreatorName(module.getCreatorName());
-		simpleGuild.setMasterName(module.getMasterMember().getName());
+		GuildMember masterMember = module.getMasterMember(); simpleGuild.setMasterName(masterMember != null ? masterMember.getName() : "");
 		simpleGuild.setServerId(data.getServerId());
 		return simpleGuild;
 	}
@@ -349,13 +349,16 @@ public class Guild {
 	}
 
 	public void addExp(int addExp) {
+		if (addExp <= 0) {
+			return;
+		}
 		int totalExp = getExp() + addExp;
-		GuildBasicConfig basicConfig = GuildBasicManager.instance().get(getLv());
+		GuildBasicConfig basicConfig = GuildBasicManager.instance().getNullable(getLv());
 		GuildBasicConfig nextConfig = GuildBasicManager.instance().getNullable(getLv() + 1);
 		if (basicConfig == null) {
 			return; // 配置错误
 		}
-		while (totalExp >= basicConfig.Exp) {
+		while (basicConfig.Exp > 0 && totalExp >= basicConfig.Exp) {
 			totalExp -= basicConfig.Exp;
 			nextConfig = GuildBasicManager.instance().getNullable(getLv() + 1);
 			if (nextConfig == null) {
@@ -443,14 +446,30 @@ public class Guild {
 
 	// 踢人
 	public void kickMember(List<Long> targetPidListList, String playerName) {
+		if (targetPidListList == null || targetPidListList.isEmpty()) {
+			return;
+		}
 		try {
 			List<SimplePlayer> res = PlayerManager.getInstance().batchGetSimplePlayerListFromRedis(targetPidListList);
-			for (SimplePlayer simplePlayer : res) {
-				if (simplePlayer == null) {
+			java.util.Map<Long, SimplePlayer> byId = new java.util.HashMap<>();
+			if (res != null) {
+				for (SimplePlayer sp : res) {
+					if (sp != null) {
+						byId.put(sp.getId(), sp);
+					}
+				}
+			}
+			for (Long targetPid : targetPidListList) {
+				if (targetPid == null || !isHasMember(targetPid)) {
 					continue;
 				}
-				module.removeMember(simplePlayer.getId(), 1);
-				handleEvent(GuildConstants.GuildEvenType.ZONG_MEN_KICK_MEMBER, playerName, simplePlayer.getName());
+				SimplePlayer sp = byId.get(targetPid);
+				if (sp == null) {
+					sp = PlayerHelper.getSimplePlayer(targetPid);
+				}
+				String kickedName = sp != null && sp.getName() != null ? sp.getName() : String.valueOf(targetPid);
+				module.removeMember(targetPid, 1);
+				handleEvent(GuildConstants.GuildEvenType.ZONG_MEN_KICK_MEMBER, playerName, kickedName);
 			}
 			GuildManager.getInstance().saveGuildTotalPowerRank(this);
 		} catch (Exception err) {
@@ -465,45 +484,57 @@ public class Guild {
 	 *   - 自动转让：职位最高且在3天内上线的玩家，同一职位转让至贡献度最高的玩家，贡献度相同则转让给战力最高的玩家；
 	 */
 	public void checkZongZhuTransfer(long now) {
-		List<GuildMember> memberList = new ArrayList<>(module.menMemberMap.values());
-		GuildMember masterMember = module.getMasterMember(); 
-		SimplePlayer simplePlayerMaster = PlayerHelper.getSimplePlayer(masterMember.getPlayerId()); 
-		if (DateUtil.diffDays(now, simplePlayerMaster.getLastLoginTimer()) < GlobalConst.GuildSuzerainTransfer) {
-			return ; 
-		}
-
-		if (memberList.size() <= 1) {// 公会没人
+		GuildMember masterMember = module.getMasterMember();
+		if (masterMember == null || module.menMemberMap.size() <= 1) {
 			return;
 		}
-		
-		memberList.sort((m1, m2) -> {
-			if (m1.position == m2.position) {
-				if (m1.getWeekContribution() == m2.getWeekContribution()) {
-					SimplePlayer simplePlayer1 = PlayerHelper.getSimplePlayer(m1.getPlayerId());
-					SimplePlayer simplePlayer2 = PlayerHelper.getSimplePlayer(m2.getPlayerId());
-					return (int) (simplePlayer2.lastLoginTimer - simplePlayer1.lastLoginTimer) ;
-				}
-				return m1.getWeekContribution() - m2.getWeekContribution();
+		SimplePlayer simplePlayerMaster = PlayerHelper.getSimplePlayer(masterMember.getPlayerId());
+		if (simplePlayerMaster == null
+				|| DateUtil.diffDays(now, simplePlayerMaster.getLastLoginTimer()) < GlobalConst.GuildSuzerainTransfer) {
+			return;
+		}
+
+		// 候选人不含原宗主：职位数字越小越高 -> 周贡献降序 -> 战力降序 -> 最近登录降序
+		List<GuildMember> candidates = new ArrayList<>();
+		for (GuildMember m : module.menMemberMap.values()) {
+			if (m != null && m.getPlayerId() != masterMember.getPlayerId()) {
+				candidates.add(m);
 			}
-			return m1.position < m2.position ? 1 : -1;
+		}
+		candidates.sort((m1, m2) -> {
+			int posCmp = Integer.compare(m1.position, m2.position);
+			if (posCmp != 0) {
+				return posCmp;
+			}
+			int contribCmp = Integer.compare(m2.getWeekContribution(), m1.getWeekContribution());
+			if (contribCmp != 0) {
+				return contribCmp;
+			}
+			SimplePlayer sp1 = PlayerHelper.getSimplePlayer(m1.getPlayerId());
+			SimplePlayer sp2 = PlayerHelper.getSimplePlayer(m2.getPlayerId());
+			int p1 = sp1 != null ? sp1.getCombatEffectiveness() : 0;
+			int p2 = sp2 != null ? sp2.getCombatEffectiveness() : 0;
+			int powerCmp = Integer.compare(p2, p1);
+			if (powerCmp != 0) {
+				return powerCmp;
+			}
+			long t1 = sp1 != null ? sp1.getLastLoginTimer() : 0L;
+			long t2 = sp2 != null ? sp2.getLastLoginTimer() : 0L;
+			return Long.compare(t2, t1);
 		});
-		GuildMember zongZhu = memberList.get(0);
-		
-		// 被转让的人
+
 		GuildMember targetZongZhu = null;
-		for (int i = 1; i < memberList.size(); i++) {
-			SimplePlayer simplePlayer = PlayerHelper.getSimplePlayer(masterMember.getPlayerId()); 
-			long lastLoginTimer =  simplePlayer.lastLoginTimer; 
-			if (DateUtil.diffDays(now, lastLoginTimer) < GlobalConst.GuildSuzerainTransfer) {
-				targetZongZhu = memberList.get(i);
+		for (GuildMember candidate : candidates) {
+			SimplePlayer sp = PlayerHelper.getSimplePlayer(candidate.getPlayerId());
+			if (sp != null && DateUtil.diffDays(now, sp.getLastLoginTimer()) < GlobalConst.GuildSuzerainTransfer) {
+				targetZongZhu = candidate;
 				break;
 			}
 		}
 		if (targetZongZhu == null) {
 			return;
 		}
-		// 转让宗主
-		zongZhuTransfer(zongZhu, targetZongZhu);
+		zongZhuTransfer(masterMember, targetZongZhu);
 	}
 
 	public void zongZhuTransfer(GuildMember zongZhu, GuildMember targetZongZhu) {

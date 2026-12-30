@@ -141,7 +141,7 @@ public class GuildHandler extends GameBaseHandler {
         GuildMsg.GuildQuickJoinResponse_40000066.Builder res = GuildMsg.GuildQuickJoinResponse_40000066.newBuilder();
         Player player = PlayerManager.getInstance().getPlayer(client.getPlayerId());
         GuildModule guildModule = player.getGuildModule();
-        if (guildModule.getDisbandCount() > 0 && System.currentTimeMillis() < guildModule.getNextJoinTimer()) {
+        if (guildModule.getDisbandCount() > 0 && DateUtil.currentTimeMillis() < guildModule.getNextJoinTimer()) {
             client.sendProtocol(res.build(), ErrorMsgEnum.cd_time_error.ID);
             return;
         }
@@ -211,7 +211,7 @@ public class GuildHandler extends GameBaseHandler {
         GuildMsg.GuildBargainBuyRequest_40000062 req = (GuildMsg.GuildBargainBuyRequest_40000062) o;
         GuildMsg.GuildBargainBuyResponse_40000063.Builder res = GuildMsg.GuildBargainBuyResponse_40000063.newBuilder();
         Player player = PlayerManager.getInstance().getPlayer(client.getPlayerId());
-        if (player.getGuildId() == 0) {
+        if (player.getGuildId() <= 0) {
             client.sendProtocol(res.build(), ErrorMsgEnum.illegal_request.ID);
             return;
         }
@@ -223,7 +223,15 @@ public class GuildHandler extends GameBaseHandler {
         GuildServiceInterface guildProxy = ServerHelper.getGuildProxy(player.getGuildId());
         try {
             int[] bargainPrice = guildProxy.getBargainPrice(player.getGuildId());
-            GuildBargainConfig guildBargainConfig = GuildBargainManager.instance().get(bargainPrice[0]);
+            GuildBargainConfig guildBargainConfig = GuildBargainManager.instance().getNullable(bargainPrice[0]);
+            if (guildBargainConfig == null) {
+                client.sendProtocol(res.build(), ErrorMsgEnum.config_data_not_found.ID);
+                return;
+            }
+            if (!PlayerHelper.isEnough(player, guildBargainConfig.Price[0], bargainPrice[1])) {
+                client.sendProtocol(res.build(), ErrorMsgEnum.resource_not_enough.ID);
+                return;
+            }
             PlayerHelper.delResources(player, guildBargainConfig.Price[0], bargainPrice[1], OpType.GuildBargain);
             List<RewardInfo> rewards = PlayerHelper.addResources(player, guildBargainConfig.Item, OpType.GuildBargain);
             res.addAllRewards(rewards);
@@ -239,25 +247,42 @@ public class GuildHandler extends GameBaseHandler {
         GuildMsg.GuildMemberAuthRequest_40000041 req = (GuildMsg.GuildMemberAuthRequest_40000041) o;
         GuildMsg.GuildMemberAuthResponse_40000042.Builder res = GuildMsg.GuildMemberAuthResponse_40000042.newBuilder();
         Player player = PlayerManager.getInstance().getPlayer(client.getPlayerId());
-        if (player.getGuildId() == 0) {
+        if (player.getGuildId() <= 0) {
             client.sendProtocol(res.build(), ErrorMsgEnum.zong_men_not_exist.ID);
             return;
         }
         int optType = req.getOptType();
-        // 不能审批自己
-        List<Integer> targetPidListList = req.getTargetPidListList();
-        if (targetPidListList.contains(player.getPlayerId())) {
-            client.sendProtocol(res.build(), ErrorMsgEnum.request_parameter_error.ID);
-            return;
-        }
         if (optType != 1 && optType != 2 && optType != 3) {
             client.sendProtocol(res.build(), ErrorMsgEnum.request_parameter_error.ID);
             return;
         }
-        List<Long> targetPidList = targetPidListList.stream().map(i -> i.longValue()).collect(Collectors.toList());
+        List<Integer> targetPidListList = req.getTargetPidListList();
+        if (targetPidListList.isEmpty()) {
+            client.sendProtocol(res.build(), ErrorMsgEnum.request_parameter_error.ID);
+            return;
+        }
+        List<Long> targetPidList = new ArrayList<>(targetPidListList.size());
+        java.util.Set<Long> seenTargetPids = new java.util.HashSet<>(targetPidListList.size());
+        for (Integer rawPid : targetPidListList) {
+            long pid = Integer.toUnsignedLong(rawPid);
+            if (pid <= 0L || pid == player.getPlayerId()) {
+                // 不能审批或踢出自己，且目标玩家 ID 须为正数
+                client.sendProtocol(res.build(), ErrorMsgEnum.request_parameter_error.ID);
+                return;
+            }
+            if (!seenTargetPids.add(pid)) {
+                client.sendProtocol(res.build(), ErrorMsgEnum.repeat_request.ID);
+                return;
+            }
+            targetPidList.add(pid);
+        }
         GuildServiceInterface guildProxy = ServerHelper.getGuildProxy(player.getGuildId());
-        guildProxy.updateMemberAuth(player.getGuildId(), player.getPlayerId(), player.getPlayerName(), optType, targetPidList);
-        client.sendProtocol(res.setResult(true).build());
+        try {
+            guildProxy.updateMemberAuth(player.getGuildId(), player.getPlayerId(), player.getPlayerName(), optType, targetPidList);
+            client.sendProtocol(res.setResult(true).build());
+        } catch (Throwable t) {
+            player.handleFail(res.build(), t);
+        }
     }
 
     private void getGuildLogs(NetClient client, Object o) {
@@ -327,6 +352,7 @@ public class GuildHandler extends GameBaseHandler {
         GuildServiceInterface guildProxy = ServerHelper.getGuildProxy(guildId);
         try {
             guildProxy.quitGuild(guildId, player.getPlayerId(), player.getPlayerName());
+            player.getGuildModule().quit(0);
             client.sendProtocol(res.setResult(true).build());
         } catch (Throwable t) {
             player.handleFail(res.build(), t);
@@ -442,10 +468,9 @@ public class GuildHandler extends GameBaseHandler {
         GuildServiceInterface guildProxy = ServerHelper.getGuildProxy(guildId);
         try {
             guildProxy.dissolveGuild(guildId, player.getPlayerId());
-            // 解散公会成功
+            // 解散公会成功（quit(2) 内部已累加 disbandCount）
             GuildModule module = player.getGuildModule();
             module.quit(2);
-            module.setDisbandCount(module.getDisbandCount() + 1);
             // 第二次及后续解散时，宗主需要1小时才可加入其它公会（GuildSuzerainCD）；
             if (module.getDisbandCount() > 1) {
                 module.setNextJoinTimer(DateUtil.currentTimeMillis() + GlobalConst.GuildSuzerainCD * 1000L);
@@ -460,8 +485,12 @@ public class GuildHandler extends GameBaseHandler {
     private void applyJoinGuild(NetClient client, Object o) {
         GuildMsg.GuildApplyJoinRequest_40000007 req = (GuildMsg.GuildApplyJoinRequest_40000007) o;
         GuildMsg.GuildApplyJoinResponse_40000008.Builder res = GuildMsg.GuildApplyJoinResponse_40000008.newBuilder();
-        long id = req.getId();
+        long id = Integer.toUnsignedLong(req.getId());
         Player player = PlayerManager.getInstance().getPlayer(client.getPlayerId());
+        if (id <= 0L) {
+            client.sendProtocol(res.build(), ErrorMsgEnum.request_parameter_error.ID);
+            return;
+        }
         if (player.getGuildId() != 0) {
             client.sendProtocol(res.build(), ErrorMsgEnum.zong_men_exist.ID);
             return;
@@ -483,7 +512,9 @@ public class GuildHandler extends GameBaseHandler {
                 GuildAllInfo allInfo = GuildHelper.buildAllInfo(guild, player.getPlayerId());
                 client.sendProtocol(res.setGuild(allInfo).build());
             } else {
-                applyJoinList.add(id);
+                if (!applyJoinList.contains(id)) {
+                    applyJoinList.add(id);
+                }
                 client.sendProtocol(GuildApplyJoinResponse_40000008.getDefaultInstance());
             }
         } catch (Throwable t) {
@@ -514,6 +545,11 @@ public class GuildHandler extends GameBaseHandler {
         }
         if (name == null || name.length() == 0 || name.length() > GlobalConst.GuildName) {
             client.sendProtocol(res.build(), ErrorMsgEnum.zong_men_name_too_long.ID);
+            return;
+        }
+        int autoJoin = req.getAutoJoin();
+        if (autoJoin < 1 || autoJoin > 3) {
+            client.sendProtocol(res.build(), ErrorMsgEnum.request_parameter_error.ID);
             return;
         }
         // 检查公会名称是否重复
@@ -559,7 +595,8 @@ public class GuildHandler extends GameBaseHandler {
         long guildId = req.getId();
         Player player = PlayerManager.getInstance().getPlayer(client.getPlayerId());
         if (guildId <= 0) {
-            player.fail(ErrorMsgEnum.request_parameter_error, "guildId <= 0");
+            client.sendProtocol(res.build(), ErrorMsgEnum.request_parameter_error.ID);
+            return;
         }
         GuildServiceInterface serviceInterface = ServerHelper.getGuildProxy(guildId);
         try {
@@ -709,11 +746,15 @@ public class GuildHandler extends GameBaseHandler {
         GuildDonateResponse_40000068 defaultInstance = GuildDonateResponse_40000068.getDefaultInstance();
         GuildDonateResponse_40000068.Builder resp = GuildDonateResponse_40000068.newBuilder();
         Player player = PlayerManager.getInstance().getPlayer(client.getPlayerId());
-        if (player.getGuildId() == 0) {
+        if (player.getGuildId() <= 0) {
             client.sendProtocol(defaultInstance, ErrorMsgEnum.illegal_request.ID);
             return;
         }
-        GuildDonateConfig guildDonateConfig = GuildDonateManager.instance().get(id);
+        GuildDonateConfig guildDonateConfig = GuildDonateManager.instance().getNullable(id);
+        if (guildDonateConfig == null) {
+            client.sendProtocol(defaultInstance, ErrorMsgEnum.config_data_not_found.ID);
+            return;
+        }
         IntMapWrapper donateMap = player.getGuildModule().getDonateMap();
         if (donateMap.getValue(id) >= guildDonateConfig.DayCount) {
             client.sendProtocol(resp.build(), ErrorMsgEnum.times_limit.ID);

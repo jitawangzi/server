@@ -43,7 +43,7 @@ public class GuildMember implements GuildConstants.GuildEventHandler {
 
 	public GuildMember(long playerId, int position) {
 		this.playerId = playerId;
-		setJoinTime(System.currentTimeMillis());
+		setJoinTime(cn.game.util.DateUtil.currentTimeMillis());
 		setPosition(position);
 	}
 
@@ -60,7 +60,8 @@ public class GuildMember implements GuildConstants.GuildEventHandler {
 	 * @return
 	 */
 	public int getPower() {
-		return PlayerHelper.getSimplePlayer(playerId).getCombatEffectiveness();
+		SimplePlayer simplePlayer = PlayerHelper.getSimplePlayer(playerId);
+		return simplePlayer != null ? simplePlayer.getCombatEffectiveness() : 0;
 	}
 
 	/** 
@@ -68,7 +69,8 @@ public class GuildMember implements GuildConstants.GuildEventHandler {
 	 * @return
 	 */
 	public String getName() {
-		return PlayerHelper.getSimplePlayer(playerId).getName();
+		SimplePlayer simplePlayer = PlayerHelper.getSimplePlayer(playerId);
+		return simplePlayer != null && simplePlayer.getName() != null ? simplePlayer.getName() : String.valueOf(playerId);
 	}
 
 	public long getJoinTime() {
@@ -123,8 +125,10 @@ public class GuildMember implements GuildConstants.GuildEventHandler {
 		builder.setWeekContribute(weekContribution);
 		builder.setTotalContribute(totalContribution);
 		builder.setTotalDonateCount(totalDonateCount); 
-		SimplePlayer simplePlayer = PlayerHelper.getSimplePlayer(playerId); 
-		builder.setSimplePlayer(simplePlayer.toSimplePlayerInfo());
+		SimplePlayer simplePlayer = PlayerHelper.getSimplePlayer(playerId);
+		if (simplePlayer != null) {
+			builder.setSimplePlayer(simplePlayer.toSimplePlayerInfo());
+		}
 		
 		return builder;
 	}

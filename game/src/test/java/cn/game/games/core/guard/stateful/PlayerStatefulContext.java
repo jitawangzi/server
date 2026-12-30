@@ -770,10 +770,16 @@ public final class PlayerStatefulContext implements AutoCloseable {
                             java.util.function.Supplier<List<?>> rehydrator = standaloneTableRehydrators.get(m.getClass());
                             if (rehydrator != null) {
                                 List<?> persistedRows = rehydrator.get();
-                                List<Object> tableBatch = new ArrayList<>(1);
-                                tableBatch.add(persistedRows != null ? persistedRows : new ArrayList<>());
                                 List<cn.game.games.net.game.db.DbTask> dbTasks = new ArrayList<>();
                                 m.initDbTasks(dbTasks);
+                                boolean singleRowByPk = !dbTasks.isEmpty()
+                                        && cn.game.games.net.game.constant.MapperConstant.selectByPrimaryKey.equals(dbTasks.get(0).getMethod());
+                                List<Object> tableBatch = new ArrayList<>(1);
+                                if (singleRowByPk) {
+                                    tableBatch.add(persistedRows != null && !persistedRows.isEmpty() ? persistedRows.get(0) : null);
+                                } else {
+                                    tableBatch.add(persistedRows != null ? persistedRows : new ArrayList<>());
+                                }
                                 m.loadFromDb(tableBatch.listIterator());
                             } else {
                                 invokeInitFromDbAfter(m, isStrictModule(m));

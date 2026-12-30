@@ -64,8 +64,9 @@ public class GuildBargain implements GuildConstants.GuildEventHandler {
 		float rangeHigh = range[1] / 100f;
 		double nextDouble = Rnd.nextDouble(rangeLow, rangeHigh); 
 		
-		int count = (int) ((curMax - guildBargainConfig.PriceLow[1]) * nextDouble);
-		
+		int reducible = Math.max(0, curMax - guildBargainConfig.PriceLow[1]);
+		int count = Math.max(0, (int) (reducible * nextDouble));
+
 		bargainTotalNum += count;
 		bargainTimes++;
 
