@@ -79,9 +79,12 @@ public class ArchitectureGuardSuiteTest {
 		log.info("全工程 5 模块静态架构扫描通过 totalViolations={} baselineEntries={} shrinkable={}",
 				realViolations.size(), baseline.getEntries().size(), comparison.shrinkableEntries().size());
 
-		// 确认运行期扫描绝未修改冻结基线文件
+		// 确认运行期扫描绝未修改冻结基线文件，且冻结基线不得残留已清零或可收紧的空余配额防借壳违例
 		String baselineHashAfter = sha256Hex(Files.readAllBytes(baselinePath));
 		Assertions.assertEquals(baselineHashBefore, baselineHashAfter, "静态扫描运行期严禁自动修改或扩容冻结基线");
+		Assertions.assertTrue(comparison.shrinkableEntries().isEmpty(),
+				() -> "冻结基线存在 " + comparison.shrinkableEntries().size()
+						+ " 处已修复或可下调的空余配额，严禁保留空额供后续借壳新增违例；请执行 pwsh -NoProfile -File ./.ai-workspace/scripts/tighten-arch-baseline.ps1 单向收紧");
 
 		// 验证缺失目录与空目录均严格 Fail-Closed
 		Path tempDir = Files.createTempDirectory("arch-guard-test-");
@@ -2961,6 +2964,71 @@ public class ArchitectureGuardSuiteTest {
 			Assertions.assertTrue(hasRuleMemberTarget(r26Violations, GuardRuleId.ARCH_STATELESS_SINGLETON,
 					r26Owner, expectedField, "FINAL_MUTABLE_UNSAFE_CONTAINER"),
 					"Round 26/27 静态扫描必须检出字段 " + expectedField + "，实际=" + r26Violations);
+		}
+	}
+
+	/**
+	 * 验证冻结基线单向不可逆棘轮收紧（{@link FrozenBaselineStore#tightenToActual}）：
+	 * 清零项物理删除、部分减少项下调至实测值、存在超限违例时严禁反向扩容。
+	 *
+	 * @throws Exception 临时文件读写异常
+	 */
+	@Test
+	public void testBaselineMonotonicTightenRemovesZeroLowersPartialAndBlocksExpansion() throws Exception {
+		Path tempDir = Files.createTempDirectory("arch-ratchet-tighten-");
+		try {
+			Path baselineFile = tempDir.resolve("baseline.json");
+			String initJson = """
+					{
+					  "schemaVersion": "1.0",
+					  "entries": [
+					    {
+					      "ruleId": "ARCH_FORBIDDEN_API",
+					      "ownerClass": "cn.game.demo.Alpha",
+					      "memberSignature": "work()V",
+					      "targetSymbol": "java/lang/System.currentTimeMillis:()J",
+					      "maxAllowedCount": 3,
+					      "reason": "历史存量冻结，禁止扩容"
+					    },
+					    {
+					      "ruleId": "ARCH_FORBIDDEN_API",
+					      "ownerClass": "cn.game.demo.Beta",
+					      "memberSignature": "legacy()V",
+					      "targetSymbol": "java/lang/System.out",
+					      "maxAllowedCount": 2,
+					      "reason": "历史存量冻结，禁止扩容"
+					    }
+					  ],
+					  "approvedExempts": []
+					}
+					""";
+			Files.writeString(baselineFile, initJson, StandardCharsets.UTF_8);
+			FrozenBaselineStore store = FrozenBaselineStore.load(baselineFile);
+
+			// Alpha 仅出现 1 次（应从 3 下调为 1），Beta 出现 0 次（应物理删除）
+			ArchViolation oneAlpha = new ArchViolation(
+					GuardRuleId.ARCH_FORBIDDEN_API,
+					"cn.game.demo.Alpha",
+					"work()V",
+					"java/lang/System.currentTimeMillis:()J",
+					"use DateUtil");
+			FrozenBaselineStore.RatchetTightenResult res = store.tightenToActual(List.of(oneAlpha), baselineFile);
+			Assertions.assertEquals(2, res.entriesBefore());
+			Assertions.assertEquals(1, res.entriesAfter());
+			Assertions.assertEquals(1, res.removedZeroEntries());
+			Assertions.assertEquals(1, res.loweredEntries());
+
+			FrozenBaselineStore reloaded = FrozenBaselineStore.load(baselineFile);
+			Assertions.assertEquals(1, reloaded.getEntries().size());
+			Assertions.assertEquals(1, reloaded.getEntries().get(0).maxAllowedCount());
+
+			// 若违例数回升到 2（大于收紧后的 1），收紧器必须拒绝反向扩容
+			IllegalStateException expandErr = Assertions.assertThrows(IllegalStateException.class,
+					() -> reloaded.tightenToActual(List.of(oneAlpha, oneAlpha), baselineFile));
+			Assertions.assertTrue(expandErr.getMessage().contains("RATCHET_EXPANSION_FORBIDDEN"),
+					"存在超限新增违例时必须拒绝扩容: " + expandErr.getMessage());
+		} finally {
+			deleteDirectoryRecursively(tempDir);
 		}
 	}
 

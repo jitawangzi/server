@@ -61,6 +61,7 @@ import cn.game.games.core.guard.host.HostActorScopeAdapter;
 import cn.game.games.core.guard.host.HostClockAndRngAdapter;
 import cn.game.games.core.guard.host.HostGuardPreconditions;
 import cn.game.games.core.guard.host.HostProtocolAndViewAdapter;
+import cn.game.games.core.guard.host.ViewFieldLivenessTracker;
 import cn.game.games.core.guard.stateful.PlayerStatefulContext;
 import cn.game.games.core.guard.stateful.PlayerStatefulTestBase;
 import io.agentsop.zerobug.core.QualityInvariantError;
@@ -281,8 +282,13 @@ public class ClientViewOraclePlatformTest {
 			ClientViewEquivalenceOracle<ShopClientView> oracle = new ClientViewEquivalenceOracle<>(
 					spi, (cur, msgId, req, res) -> foldShopView(cur, msgId, req, res, trackedShopIds));
 
+			ViewFieldLivenessTracker<ShopClientView> liveness = new ViewFieldLivenessTracker<>(
+					ShopClientView.class,
+					fundPassSample == null ? Set.of("fundPass") : Set.of());
+
 			// 建立初始 View A 并验证合法空通行证列表 [] 通过不变量与三态全等核验
 			ShopClientView initialView = oracle.initializeFromRelogin(playerId);
+			liveness.observe(initialView);
 			Assertions.assertTrue(
 					initialView.fundPass().values().stream().anyMatch(List::isEmpty),
 					"初始免费通行证应包含合法空已领列表 [] 以验证零误报");
@@ -313,6 +319,7 @@ public class ClientViewOraclePlatformTest {
 			Assertions.assertEquals(0, boxResult.errorCode(), "看广告开宝箱应返回成功");
 			Assertions.assertTrue(oracle.currentViewA().nextFreeOpenBoxTime() > 0,
 					"看广告开箱后剩余冷却秒数应大于 0");
+			liveness.observeOracle(oracle);
 
 			// 存在可领通行证档位时领取通行证奖励并验证三态视图全等
 			if (fundPassSample != null) {
@@ -334,6 +341,8 @@ public class ClientViewOraclePlatformTest {
 
 			Map<Integer, Map<Integer, Integer>> refreshedLists = queryTrackedShopItemLists(spi, playerId, trackedShopIds);
 			oracle.applyExternalViewUpdate(prev -> applyNewDayToShopView(prev, deltaSeconds, refreshedLists));
+			liveness.observeOracle(oracle);
+			liveness.assertAllFieldsLive("ShopMultiStepPositive");
 			TriStateComparisonReport<ShopClientView> report = oracle.verifyTriStateEquivalence();
 			Assertions.assertEquals(playerId, report.entityId());
 			Assertions.assertTrue(report.stepsFolded() >= 3, "应完成至少 3 步商店协议折叠");
@@ -1852,6 +1861,60 @@ public class ClientViewOraclePlatformTest {
 				"冷重载后非视图持久化态违背内生不变量必须在 verifyTriStateEquivalence 中被检出");
 		Assertions.assertEquals(RequestInvariantAuditor.CODE_MODULE_INVARIANT_VIOLATION, postReloadErr.getInvariantCode());
 		Assertions.assertEquals(2, invariantChecks.get(), "三态校验必须分别在冷重载前后各执行一次 assertEntityInvariants");
+	}
+
+	/**
+	 * 验证客户端视图字段活性追踪器（{@link ViewFieldLivenessTracker}）：
+	 * 即使三态预言机满足 {@code 0 == 0 == 0} 恒等，只要存在全程未被赋值的死字段（Java Record 或 Protobuf Message）必须立即抛错，
+	 * 同时拦截拼写错误的豁免字段名与全豁免作弊。
+	 */
+	@Test
+	public void testViewFieldLivenessBlocksDeadZeroFieldsAcrossRecordAndProtobuf() {
+		record SampleView(int activeCount, int deadBonusRate, List<Integer> items) {
+		}
+		SampleView v1 = new SampleView(1, 0, List.of(101));
+		SampleView v2 = new SampleView(2, 0, List.of(101, 102));
+
+		// 三态预言机自身因 A == B == C (deadBonusRate 均为 0) 会判全等通过
+		ClientViewEquivalenceOracle<SampleView> tautologyOracle = new ClientViewEquivalenceOracle<>(
+				new StubViewSpi<>(v2, v2),
+				(cur, msgId, req, res) -> v2);
+		tautologyOracle.initializeFromRelogin(1001L);
+		tautologyOracle.dispatchAndVerify(1, ShopItemBuyRequest_15000003.getDefaultInstance());
+
+		// 活性追踪器必须精准抓出 deadBonusRate 全程恒为 0 的死投影盲区
+		ViewFieldLivenessTracker<SampleView> recordTracker = new ViewFieldLivenessTracker<>(SampleView.class);
+		recordTracker.observe(v1);
+		recordTracker.observeOracle(tautologyOracle);
+		QualityInvariantError deadRecordErr = Assertions.assertThrows(
+				QualityInvariantError.class,
+				() -> recordTracker.assertAllFieldsLive("SampleRecordDeadField"));
+		Assertions.assertEquals(ViewFieldLivenessTracker.CODE_VIEW_FIELD_NEVER_POPULATED, deadRecordErr.getInvariantCode());
+		Assertions.assertTrue(deadRecordErr.getMessage().contains("deadBonusRate"),
+				"报错消息必须精确指出死字段名 deadBonusRate: " + deadRecordErr.getMessage());
+
+		// 显式豁免 deadBonusRate 后应通过；拼写错误或豁免全部字段必须立即抛 IllegalArgumentException
+		ViewFieldLivenessTracker<SampleView> exemptedTracker = new ViewFieldLivenessTracker<>(
+				SampleView.class, Set.of("deadBonusRate"));
+		exemptedTracker.observe(v2);
+		Assertions.assertDoesNotThrow(() -> exemptedTracker.assertAllFieldsLive("SampleRecordExempted"));
+		Assertions.assertThrows(IllegalArgumentException.class,
+				() -> new ViewFieldLivenessTracker<>(SampleView.class, Set.of("typoField")));
+		Assertions.assertThrows(IllegalArgumentException.class,
+				() -> new ViewFieldLivenessTracker<>(SampleView.class, Set.of("activeCount", "deadBonusRate", "items")));
+
+		// Protobuf Message 视图模式：ShopItemBuyRequest_15000003 若漏填 count（恒为默认 0）同样必须被抓获
+		ViewFieldLivenessTracker<ShopItemBuyRequest_15000003> protoTracker = new ViewFieldLivenessTracker<>(
+				ShopItemBuyRequest_15000003.class);
+		protoTracker.observe(ShopItemBuyRequest_15000003.newBuilder().setShopId(15).setItemId(1001).build());
+		QualityInvariantError deadProtoErr = Assertions.assertThrows(
+				QualityInvariantError.class,
+				() -> protoTracker.assertAllFieldsLive("ProtoDeadCountField"));
+		Assertions.assertEquals(ViewFieldLivenessTracker.CODE_VIEW_FIELD_NEVER_POPULATED, deadProtoErr.getInvariantCode());
+		Assertions.assertTrue(deadProtoErr.getMessage().contains("count"),
+				"Protobuf 死字段检测应指出未填充的 count: " + deadProtoErr.getMessage());
+		protoTracker.observe(ShopItemBuyRequest_15000003.newBuilder().setShopId(15).setItemId(1001).setCount(1).build());
+		Assertions.assertDoesNotThrow(() -> protoTracker.assertAllFieldsLive("ProtoAllFieldsLive"));
 	}
 
 	// ==================== 运行模式切换与还原辅助 ====================

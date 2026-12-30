@@ -569,6 +569,7 @@ public class PlayerHelper {
 		GoodsModule goodsModule = player.getGoodsModule(id);
 		boolean ret = goodsModule.del(id, value, consumeType);
 		if (ret) {
+			cn.game.games.core.guard.RequestInvariantAuditor.recordDebitedResource(player.getPlayerId(), id, value, consumeType);
 			player.fireAndHandleEvent(EventTypeEnum.CostItem, id, (int) value);
 //			resourceDelLog.info("opType[resourceDel]playerId[{}]resourceId[{}]value[{}]consumeType[{}]", player.getPlayerId(), id, value,
 //					consumeType == null ? "NO_DEFINE" : consumeType.getName());
@@ -899,10 +900,11 @@ public class PlayerHelper {
 		}
 		long playerId = player.getData().getPlayerId();
 		log.info("new day refresh player:" + playerId);
-		// 各个模块各自刷新
-		player.fireAndHandleEvent(EventTypeEnum.NewDay);
-
-		player.getData().setRefreshDay(nowDay);
+		// 各个模块各自刷新（包裹幂等重置作用域，仅吸收干净模块的跨天重置且不洗白已有脏改）
+		cn.game.games.core.guard.RequestInvariantAuditor.runIdempotentLazyReset(player, () -> {
+			player.fireAndHandleEvent(EventTypeEnum.NewDay);
+			player.getData().setRefreshDay(nowDay);
+		});
 
 		log.info("new day refresh player:" + playerId + " succ");
 	}
@@ -918,9 +920,10 @@ public class PlayerHelper {
 		long playerId = player.getData().getPlayerId();
 		log.info("new week refresh player:" + playerId);
 
-		player.fireAndHandleEvent(EventTypeEnum.NewWeek);
-
-		player.getData().setRefreshWeek(nowWeek);
+		cn.game.games.core.guard.RequestInvariantAuditor.runIdempotentLazyReset(player, () -> {
+			player.fireAndHandleEvent(EventTypeEnum.NewWeek);
+			player.getData().setRefreshWeek(nowWeek);
+		});
 
 		log.info("new week refresh player:" + playerId + " succ");
 
@@ -930,7 +933,9 @@ public class PlayerHelper {
 		int nowMonth = DateUtil.getMonth();
 		// 设置参数
 		if (player.getData().getRefreshMonth() == 0) {
-			player.getData().setRefreshMonth(nowMonth);
+			cn.game.games.core.guard.RequestInvariantAuditor.runIdempotentLazyReset(player, () -> {
+				player.getData().setRefreshMonth(nowMonth);
+			});
 			return;
 		}
 		if (nowMonth == player.getData().getRefreshMonth()) {
@@ -938,9 +943,10 @@ public class PlayerHelper {
 		}
 		long playerId = player.getData().getPlayerId();
 		log.info("new month refresh player:" + playerId);
-		player.fireAndHandleEvent(EventTypeEnum.NewMonth);
-
-		player.getData().setRefreshMonth(nowMonth);
+		cn.game.games.core.guard.RequestInvariantAuditor.runIdempotentLazyReset(player, () -> {
+			player.fireAndHandleEvent(EventTypeEnum.NewMonth);
+			player.getData().setRefreshMonth(nowMonth);
+		});
 		log.info("new month refresh player:" + playerId + " succ");
 
 	}
@@ -969,9 +975,11 @@ public class PlayerHelper {
 				return;
 			}
 		}
-		player.fireAndHandleEvent(EventTypeEnum.NewDay5);
-
-		player.getData().setRefreshFiveDay(refTime);
+		final int finalRefTime = refTime;
+		cn.game.games.core.guard.RequestInvariantAuditor.runIdempotentLazyReset(player, () -> {
+			player.fireAndHandleEvent(EventTypeEnum.NewDay5);
+			player.getData().setRefreshFiveDay(finalRefTime);
+		});
 
 		log.info("new day five clock refresh player:" + playerId + " succ");
 	}

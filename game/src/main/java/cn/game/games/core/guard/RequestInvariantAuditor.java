@@ -74,6 +74,10 @@ public final class RequestInvariantAuditor {
 
 	/** 失败响应却已产生权威入账的半截事务不变量码 */
 	public static final String CODE_FAILED_REQUEST_PARTIAL_CREDIT = "FAILED_REQUEST_PARTIAL_CREDIT";
+	/** 失败响应却已真实扣减玩家资源的半截事务不变量码 */
+	public static final String CODE_FAILED_REQUEST_PARTIAL_DEBIT = "FAILED_REQUEST_PARTIAL_DEBIT";
+	/** 失败响应却已修改玩家常驻内存态或触发独立表 DAO 写操作的半截事务不变量码 */
+	public static final String CODE_FAILED_REQUEST_PARTIAL_MUTATION = "FAILED_REQUEST_PARTIAL_MUTATION";
 
 	/** 豁免审计的 4 个玩家生命周期协议 */
 	private static final Set<Integer> EXEMPT_LIFECYCLE_MSG_IDS = Set.of(
@@ -250,6 +254,149 @@ public final class RequestInvariantAuditor {
 						rewards, session.unnotifiedDirectLedger, session.unnotifiedOverflowExact, (k, c) -> {
 						});
 			}
+		}
+	}
+
+	/**
+	 * 记录 {@code PlayerHelper.delResources} 真实扣减成功（{@code goodsModule.del == true}）的权威消耗账本。
+	 * 在请求最终以异常或非零错误码失败时用于拦截“先扣费后校验报错吞资产”的半截事务漏洞。
+	 *
+	 * @param playerId 扣费目标玩家 ID
+	 * @param resourceId 资源或物品配置 ID
+	 * @param count 实际扣除数量（正数）
+	 * @param opType 业务消耗类型
+	 */
+	public static void recordDebitedResource(long playerId, int resourceId, long count, OpType opType) {
+		RequestAuditSession session = ACTIVE_SESSION.get();
+		if (session == null || session.closed || session.player.getPlayerId() != playerId || count <= 0L) {
+			return;
+		}
+		synchronized (session) {
+			if (session.closed || !session.invokerEntered || opType == OpType.Init) {
+				return;
+			}
+			String key = Integer.toString(resourceId);
+			long prev = session.totalDebitedLedger.getOrDefault(key, 0L);
+			BigInteger prevExact = session.debitedOverflowExact.get(key);
+			if (prevExact != null) {
+				session.debitedOverflowExact.put(key, prevExact.add(BigInteger.valueOf(count)));
+				session.totalDebitedLedger.put(key, Long.MAX_VALUE);
+			} else if (Long.MAX_VALUE - prev < count) {
+				BigInteger exact = BigInteger.valueOf(prev).add(BigInteger.valueOf(count));
+				session.debitedOverflowExact.put(key, exact);
+				session.totalDebitedLedger.put(key, Long.MAX_VALUE);
+			} else {
+				session.totalDebitedLedger.put(key, prev + count);
+			}
+		}
+	}
+
+	/**
+	 * 在写入口完成合法的幂等周期懒重置（如跨自然日 {@code refreshDay} 或跨 5 点业务日 {@code refreshFiveDay}）后，
+	 * 刷新当前请求审计会话的变更前基准快照，使“先自愈重置旧周期计数、后因余额/限额不足报错”的合法流程不误报半途脏改。
+	 * <p>
+	 * 安全防作弊约束：一旦当前会话已发生任何权威发奖、权威扣费或独立表 DAO 写操作，一律拒绝刷新基准快照，
+	 * 严防业务代码借重置作用域掩盖真实的半截扣费或脏写。
+	 * </p>
+	 *
+	 * @param player 当前执行幂等重置的玩家实例
+	 */
+	public static void refreshBaselineAfterIdempotentReset(Player player) {
+		RequestAuditSession session = ACTIVE_SESSION.get();
+		if (session == null || session.closed || player == null || session.player.getPlayerId() != player.getPlayerId()) {
+			return;
+		}
+		synchronized (session) {
+			if (session.closed
+					|| !session.totalCreditedLedger.isEmpty()
+					|| !session.totalDebitedLedger.isEmpty()
+					|| !session.recordedWriteMappers.isEmpty()) {
+				return;
+			}
+			session.beforeMainByModule.clear();
+			session.beforeStandaloneByModule.clear();
+			captureBeforeSnapshots(session);
+		}
+	}
+
+	/**
+	 * 在受控幂等懒重置作用域内执行模块周期自愈逻辑，并仅吸收该作用域内部对原本干净模块产生的状态迁移，
+	 * 严防重置前已被业务代码提前改脏的模块借重置操作“洗白”基线。
+	 *
+	 * @param player 目标玩家
+	 * @param resetAction 零资产增减的纯周期/惰性初始化逻辑
+	 */
+	public static void runIdempotentLazyReset(Player player, Runnable resetAction) {
+		Objects.requireNonNull(resetAction, "resetAction must not be null");
+		RequestAuditSession session = ACTIVE_SESSION.get();
+		if (session == null || session.closed || player == null || session.player.getPlayerId() != player.getPlayerId()) {
+			resetAction.run();
+			return;
+		}
+		Set<String> cleanMainModulesBeforeReset = new HashSet<>();
+		Set<String> cleanStandaloneModulesBeforeReset = new HashSet<>();
+		synchronized (session) {
+			if (!session.closed
+					&& session.totalCreditedLedger.isEmpty()
+					&& session.totalDebitedLedger.isEmpty()
+					&& session.recordedWriteMappers.isEmpty()) {
+				Map<String, BasePlayerModule> modules = session.player.getModules();
+				if (modules != null) {
+					MailboxExecutionScope.runWithExemption(ExemptionReason.GM_AND_INSPECT, () -> {
+						for (Map.Entry<String, BasePlayerModule> entry : modules.entrySet()) {
+							String key = entry.getKey();
+							BasePlayerModule mod = entry.getValue();
+							if (mod == null) {
+								continue;
+							}
+							Map<String, Object> curMain = PersistenceAuditSnapshotter.extractMainDomainSnapshot(mod);
+							if (Objects.equals(session.beforeMainByModule.get(key), curMain)) {
+								cleanMainModulesBeforeReset.add(key);
+							}
+							Map<Class<?>, Map<String, Object>> curStandalone = PersistenceAuditSnapshotter.extractStandaloneByMapper(mod);
+							if (Objects.equals(session.beforeStandaloneByModule.getOrDefault(key, Map.of()), curStandalone)) {
+								cleanStandaloneModulesBeforeReset.add(key);
+							}
+						}
+					});
+				}
+			}
+		}
+		resetAction.run();
+		synchronized (session) {
+			if (session.closed
+					|| !session.totalCreditedLedger.isEmpty()
+					|| !session.totalDebitedLedger.isEmpty()
+					|| !session.recordedWriteMappers.isEmpty()) {
+				return;
+			}
+			Map<String, BasePlayerModule> modules = session.player.getModules();
+			if (modules == null) {
+				return;
+			}
+			MailboxExecutionScope.runWithExemption(ExemptionReason.GM_AND_INSPECT, () -> {
+				for (Map.Entry<String, BasePlayerModule> entry : modules.entrySet()) {
+					String key = entry.getKey();
+					BasePlayerModule mod = entry.getValue();
+					if (mod == null) {
+						continue;
+					}
+					if (cleanMainModulesBeforeReset.contains(key)) {
+						Map<String, Object> updatedMain = PersistenceAuditSnapshotter.extractMainDomainSnapshot(mod);
+						if (updatedMain != null) {
+							session.beforeMainByModule.put(key, updatedMain);
+						}
+					}
+					if (cleanStandaloneModulesBeforeReset.contains(key)) {
+						Map<Class<?>, Map<String, Object>> updatedStandalone = PersistenceAuditSnapshotter.extractStandaloneByMapper(mod);
+						if (!updatedStandalone.isEmpty()) {
+							session.beforeStandaloneByModule.put(key, updatedStandalone);
+						} else {
+							session.beforeStandaloneByModule.remove(key);
+						}
+					}
+				}
+			});
 		}
 	}
 
@@ -509,16 +656,16 @@ public final class RequestInvariantAuditor {
 				if (!session.invokerEntered) {
 					return;
 				}
-				// 无论是抛出异常还是发送了非零错误码，均须校验半截事务发奖与出站奖励不得突破入账上限
+				// 无论是抛出异常还是发送了非零错误码，均须校验半截事务发奖、半截扣费、半截内存/独立表脏改与出站奖励上限
 				if (thrown != null || session.lastErrorCode != 0) {
 					// 致命 JVM 错误（如 OOM / StackOverflowError）立即放行，避免分配检查结构或降级覆盖原致命错误
 					if (thrown != null && isVirtualMachineErrorInChain(thrown)) {
 						return;
 					}
+					String reason = thrown != null
+							? "thrown=" + thrown.getClass().getSimpleName()
+							: "errorCode=" + session.lastErrorCode;
 					if (!session.totalCreditedLedger.isEmpty()) {
-						String reason = thrown != null
-								? "thrown=" + thrown.getClass().getSimpleName()
-								: "errorCode=" + session.lastErrorCode;
 						handleViolation(
 								session,
 								CODE_FAILED_REQUEST_PARTIAL_CREDIT,
@@ -526,9 +673,18 @@ public final class RequestInvariantAuditor {
 										+ ", " + reason
 										+ ", creditedLedger=" + session.totalCreditedLedger);
 					}
+					if (!session.totalDebitedLedger.isEmpty()) {
+						handleViolation(
+								session,
+								CODE_FAILED_REQUEST_PARTIAL_DEBIT,
+								"msg=" + HexUtil.toHexString(session.msgId)
+										+ ", " + reason
+										+ ", debitedLedger=" + formatDebitedLedger(session));
+					}
 					verifyOutboundNotExceedCredited(session);
-					// 失败/抛异常分支同样校验模块内生不变量，拦截报错前已改坏内存态但未发奖的半截事务（已有架构错误时不覆盖原根因）
+					// 失败/抛异常分支同样校验半截内存/独立表脏改与模块内生不变量（原异常本身已是架构不变量错误时不覆盖根因）
 					if (thrown == null || ArchitectureInvariantError.findInChain(thrown) == null) {
+						verifyFailedRequestNoPartialMutation(session, reason);
 						verifyModuleInvariants(session.player, session.enforcementMode, "REQUEST_END_FAILED", session.msgId);
 					}
 					return;
@@ -687,6 +843,77 @@ public final class RequestInvariantAuditor {
 				Map<Class<?>, Map<String, Object>> standaloneSnap = PersistenceAuditSnapshotter.extractStandaloneByMapper(module);
 				if (!standaloneSnap.isEmpty()) {
 					session.beforeStandaloneByModule.put(entry.getKey(), standaloneSnap);
+				}
+			}
+		});
+	}
+
+	private static Map<String, String> formatDebitedLedger(RequestAuditSession session) {
+		Map<String, String> formatted = new LinkedHashMap<>();
+		for (Map.Entry<String, Long> entry : session.totalDebitedLedger.entrySet()) {
+			String key = entry.getKey();
+			BigInteger exact = session.debitedOverflowExact.get(key);
+			formatted.put(key, exact != null ? exact.toString() : String.valueOf(entry.getValue()));
+		}
+		return formatted;
+	}
+
+	/**
+	 * 校验失败请求（抛出业务/运行时异常或返回非零错误码）未留下未回滚的独立表 DAO 写入、独立表实体脏改或主表常驻内存半脏状态。
+	 */
+	private static void verifyFailedRequestNoPartialMutation(RequestAuditSession session, String failureReason) {
+		if (!session.recordedWriteMappers.isEmpty()) {
+			List<String> mapperNames = new java.util.ArrayList<>();
+			for (Class<?> mc : session.recordedWriteMappers) {
+				mapperNames.add(mc.getSimpleName());
+			}
+			java.util.Collections.sort(mapperNames);
+			handleViolation(
+					session,
+					CODE_FAILED_REQUEST_PARTIAL_MUTATION,
+					"msg=" + HexUtil.toHexString(session.msgId)
+							+ ", " + failureReason
+							+ ", domain=STANDALONE_DAO_WRITE, mappers=" + mapperNames);
+		}
+		Map<String, BasePlayerModule> modules = session.player.getModules();
+		if (modules == null || modules.isEmpty()) {
+			return;
+		}
+		MailboxExecutionScope.runWithExemption(ExemptionReason.GM_AND_INSPECT, () -> {
+			for (Map.Entry<String, BasePlayerModule> entry : modules.entrySet()) {
+				String key = entry.getKey();
+				BasePlayerModule module = entry.getValue();
+				if (module == null) {
+					continue;
+				}
+				Map<Class<?>, Map<String, Object>> afterStandalone = PersistenceAuditSnapshotter.extractStandaloneByMapper(module);
+				Map<Class<?>, Map<String, Object>> beforeStandalone = session.beforeStandaloneByModule.getOrDefault(key, Map.of());
+				Set<Class<?>> allMappers = new java.util.LinkedHashSet<>(beforeStandalone.keySet());
+				allMappers.addAll(afterStandalone.keySet());
+				for (Class<?> mapperClass : allMappers) {
+					Map<String, Object> beforeFields = beforeStandalone.get(mapperClass);
+					Map<String, Object> afterFields = afterStandalone.get(mapperClass);
+					if (!Objects.equals(beforeFields, afterFields)) {
+						handleViolation(
+								session,
+								CODE_FAILED_REQUEST_PARTIAL_MUTATION,
+								"msg=" + HexUtil.toHexString(session.msgId)
+										+ ", " + failureReason
+										+ ", domain=STANDALONE_MEMORY, module=" + module.getClass().getSimpleName()
+										+ ", mapper=" + mapperClass.getSimpleName()
+										+ ", dirtyFields=" + diffKeys(beforeFields, afterFields));
+					}
+				}
+				Map<String, Object> beforeMain = session.beforeMainByModule.get(key);
+				Map<String, Object> afterMain = PersistenceAuditSnapshotter.extractMainDomainSnapshot(module);
+				if (afterMain != null && !Objects.equals(beforeMain, afterMain)) {
+					handleViolation(
+							session,
+							CODE_FAILED_REQUEST_PARTIAL_MUTATION,
+							"msg=" + HexUtil.toHexString(session.msgId)
+									+ ", " + failureReason
+									+ ", domain=MAIN_MEMORY, module=" + module.getClass().getSimpleName()
+									+ ", dirtyFields=" + diffKeys(beforeMain, afterMain));
 				}
 			}
 		});
@@ -1065,6 +1292,10 @@ public final class RequestInvariantAuditor {
 		private final Map<String, Long> totalOutboundNotifiedLedger = new LinkedHashMap<>();
 		/** 仅在出站通知发生 long 上溢时记录精确 BigInteger 总量 */
 		private final Map<String, BigInteger> outboundOverflowExact = new HashMap<>();
+		/** 本次请求全部权威扣减资源总量（用于失败请求拦截半途扣费吞资产） */
+		private final Map<String, Long> totalDebitedLedger = new LinkedHashMap<>();
+		/** 仅在权威扣减发生 long 上溢时记录精确 BigInteger 总量 */
+		private final Map<String, BigInteger> debitedOverflowExact = new HashMap<>();
 		/** 本次请求登记的独立表写意图 Mapper 集合（支持 Worker 线程继承写入） */
 		private final Set<Class<?>> recordedWriteMappers = ConcurrentHashMap.newKeySet();
 		/** 请求前各模块主表 CBOR 域快照 */

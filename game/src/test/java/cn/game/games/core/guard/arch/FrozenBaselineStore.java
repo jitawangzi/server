@@ -319,6 +319,121 @@ public final class FrozenBaselineStore {
 	}
 
 	/**
+	 * 执行单向不可逆的冻结基线棘轮收紧并写回指定 JSON 文件：
+	 * <ul>
+	 *   <li>若任何规则计数超出当前基线（{@code actual > maxAllowedCount}），立即抛出 {@link IllegalStateException} 严禁反向扩容；</li>
+	 *   <li>若历史违例已彻底清零（{@code actual == 0}），直接从 {@code entries} 中物理移除，防止空配额被后续新违例借壳复用；</li>
+	 *   <li>若历史违例部分减少（{@code 0 < actual < maxAllowedCount}），将 {@code maxAllowedCount} 单向收紧至 {@code actual}。</li>
+	 * </ul>
+	 *
+	 * @param actualViolations 最新全量字节码扫描检出的违规集合
+	 * @param outputPath 写回的目标基线 JSON 路径
+	 * @return 收紧结果统计摘要
+	 */
+	public RatchetTightenResult tightenToActual(List<ArchViolation> actualViolations, Path outputPath) {
+		java.util.Objects.requireNonNull(outputPath, "outputPath must not be null");
+		ComparisonResult check = compare(actualViolations);
+		if (check.hasNewViolations()) {
+			ViolationExcess first = check.newViolations().get(0);
+			throw new IllegalStateException("RATCHET_EXPANSION_FORBIDDEN: 存在超出冻结基线的新增违规，严禁在收紧棘轮时反向扩容 key="
+					+ first.violation().fingerprintKey() + ", actual=" + first.actualCount()
+					+ ", allowed=" + first.maxAllowedCount());
+		}
+		Map<String, Integer> actualCounts = new java.util.TreeMap<>();
+		if (actualViolations != null) {
+			for (ArchViolation v : actualViolations) {
+				actualCounts.merge(v.fingerprintKey(), 1, Integer::sum);
+			}
+		}
+		List<Map<String, Object>> tightenedEntries = new ArrayList<>();
+		int removedZeroCount = 0;
+		int loweredCount = 0;
+		for (BaselineEntry entry : entriesByKey.values()) {
+			int actual = actualCounts.getOrDefault(entry.fingerprintKey(), 0);
+			if (actual <= 0) {
+				removedZeroCount++;
+				continue;
+			}
+			if (actual < entry.maxAllowedCount()) {
+				loweredCount++;
+			}
+			Map<String, Object> item = new LinkedHashMap<>();
+			item.put("ruleId", entry.ruleId().name());
+			item.put("ownerClass", entry.ownerClass());
+			item.put("memberSignature", entry.memberSignature());
+			item.put("targetSymbol", entry.targetSymbol());
+			item.put("maxAllowedCount", actual);
+			item.put("reason", entry.reason());
+			tightenedEntries.add(item);
+		}
+		List<Map<String, Object>> exemptList = new ArrayList<>();
+		for (ApprovedExemptEntry ex : approvedExemptEntries) {
+			Map<String, Object> item = new LinkedHashMap<>();
+			item.put("ownerClass", ex.ownerClass());
+			item.put("memberSignature", ex.memberSignature());
+			item.put("rules", ex.rules());
+			item.put("reason", ex.reason());
+			exemptList.add(item);
+		}
+		Map<String, Object> root = new LinkedHashMap<>();
+		root.put("schemaVersion", EXPECTED_SCHEMA_VERSION);
+		root.put("entries", tightenedEntries);
+		root.put("approvedExempts", exemptList);
+
+		try {
+			if (outputPath.getParent() != null) {
+				Files.createDirectories(outputPath.getParent());
+			}
+			String json = MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(root) + "\n";
+			Files.writeString(outputPath, json, java.nio.charset.StandardCharsets.UTF_8);
+			// 写回后立即重新执行 Schema 与严格字段校验，保证产物 100% 合规
+			load(outputPath);
+		} catch (IOException e) {
+			log.warn("写入收紧后的静态架构冻结基线失败 path={}", outputPath, e);
+			throw new IllegalStateException("写入收紧后的静态架构冻结基线失败: " + outputPath, e);
+		}
+		return new RatchetTightenResult(
+				entriesByKey.size(),
+				tightenedEntries.size(),
+				removedZeroCount,
+				loweredCount);
+	}
+
+	/**
+	 * 命令行入口：扫描全工程 5 模块真实字节码并对目标 {@code arch-guard-baseline.json} 执行单向棘轮收紧。
+	 *
+	 * @param args 可选参数：第一个参数为仓库根目录路径
+	 */
+	public static void main(String[] args) {
+		Path repoRoot = (args != null && args.length > 0 && !args[0].isBlank())
+				? Path.of(args[0]).toAbsolutePath().normalize()
+				: Path.of(".").toAbsolutePath().normalize();
+		Path baselinePath = repoRoot.resolve("game/src/test/resources/arch-guard-baseline.json");
+		FrozenBaselineStore store = load(baselinePath);
+		List<ArchViolation> actual = ArchitectureBytecodeScanner.scanDefaultModules(
+				repoRoot, store.getApprovedExemptRulesByKey());
+		RatchetTightenResult result = store.tightenToActual(actual, baselinePath);
+		log.info("ARCH_BASELINE_TIGHTENED: before={} after={} removedZero={} lowered={}",
+				result.entriesBefore(), result.entriesAfter(),
+				result.removedZeroEntries(), result.loweredEntries());
+	}
+
+	/**
+	 * 棘轮单向收紧执行统计摘要。
+	 *
+	 * @param entriesBefore 收紧前条目总数
+	 * @param entriesAfter 收紧后条目总数
+	 * @param removedZeroEntries 因违例清零被彻底移除的条目数
+	 * @param loweredEntries 因违例减少被下调配额的条目数
+	 */
+	public record RatchetTightenResult(
+			int entriesBefore,
+			int entriesAfter,
+			int removedZeroEntries,
+			int loweredEntries) {
+	}
+
+	/**
 	 * 冻结基线单条记录。
 	 *
 	 * @param ruleId 规则标识

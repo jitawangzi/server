@@ -4487,4 +4487,159 @@ public class RuntimeArchitectureGuardTest {
 					"嵌套实体奖励负 configId 必须触发 negativeHandler 回调，实际=" + negEntityRecords);
 		}
 	}
+
+	/**
+	 * 验证失败请求（抛 LogicException 或返回非零错误码）下的半途扣费（FAILED_REQUEST_PARTIAL_DEBIT）、
+	 * 半途内存/独立表脏改（FAILED_REQUEST_PARTIAL_MUTATION）拦截，以及合法幂等跨天自愈基准刷新与防作弊边界。
+	 */
+	@Test
+	public void testFailedRequestPartialDebitPartialMutationAndIdempotentResetBaseline() {
+		Assertions.assertTrue(ModuleMailboxGuardInstaller.installIfEligible());
+		InProcessAcceptanceKit.ensureHandlerRegistered(0x15, ShopHandler::new);
+		GameBaseHandler shopHandler = (GameBaseHandler) DispatcherImpl.getModuleHandlers().get(0x15);
+		IProtocol<?> dummyProto = new ProtobufProtocol(PbProtocol.ShopItemBuyRequest_15000003,
+				ShopItemBuyRequest_15000003.getDefaultInstance(), 99);
+
+		Player player = SandboxExecutionGuard.acquireSandboxPlayer(GUARD_TEST_PLAYER_ID, 0x15);
+		try {
+			// 预充充足金币供扣费测试
+			MailboxExecutionScope.runWithEntity(GUARD_TEST_PLAYER_ID, () -> {
+				SandboxResetter.resetModules(player, "shop", "currency", "mail");
+				PlayerHelper.addResources(player, Asset.gold.ID, 1000, OpType.GM, false);
+			});
+
+			// 场景 1：先通过 PlayerHelper.delResources 真实扣费，再抛业务失败 -> 必触发 FAILED_REQUEST_PARTIAL_DEBIT
+			ArchitectureInvariantError debitErr = Assertions.assertThrows(ArchitectureInvariantError.class, () -> {
+				MailboxExecutionScope.runWithEntity(GUARD_TEST_PLAYER_ID, () -> {
+					try (PlayerWriteGuard.Scope ignored = PlayerWriteGuard.begin(player)) {
+						RequestInvariantAuditor.RequestAuditSession s = RequestInvariantAuditor.beginRequest(shopHandler, player, dummyProto);
+						RequestInvariantAuditor.markInvokerEntered(true);
+						Throwable thrown = null;
+						try {
+							PlayerHelper.delResources(player, Asset.gold.ID, 50, OpType.GM, false);
+							throw new LogicException(ErrorMsgEnum.config_data_not_found.getId());
+						} catch (Throwable t) {
+							thrown = t;
+							log.warn("测试预期捕获半途扣费后业务异常 playerId={}", GUARD_TEST_PLAYER_ID, t);
+							throw t;
+						} finally {
+							RequestInvariantAuditor.endRequestAndVerify(s, thrown);
+						}
+					}
+				});
+			});
+			Assertions.assertEquals(RequestInvariantAuditor.CODE_FAILED_REQUEST_PARTIAL_DEBIT, debitErr.getInvariantCode());
+
+			// 场景 2：防作弊校验 —— 已发生扣费后企图调用 refreshBaselineAfterIdempotentReset 洗白基准，仍必抛 FAILED_REQUEST_PARTIAL_DEBIT
+			ArchitectureInvariantError cheatErr = Assertions.assertThrows(ArchitectureInvariantError.class, () -> {
+				MailboxExecutionScope.runWithEntity(GUARD_TEST_PLAYER_ID, () -> {
+					try (PlayerWriteGuard.Scope ignored = PlayerWriteGuard.begin(player)) {
+						RequestInvariantAuditor.RequestAuditSession s = RequestInvariantAuditor.beginRequest(shopHandler, player, dummyProto);
+						RequestInvariantAuditor.markInvokerEntered(true);
+						Throwable thrown = null;
+						try {
+							PlayerHelper.delResources(player, Asset.gold.ID, 10, OpType.GM, false);
+							RequestInvariantAuditor.refreshBaselineAfterIdempotentReset(player);
+							throw new LogicException(ErrorMsgEnum.illegal_request.getId());
+						} catch (Throwable t) {
+							thrown = t;
+							log.warn("测试预期捕获防洗白扣费异常 playerId={}", GUARD_TEST_PLAYER_ID, t);
+							throw t;
+						} finally {
+							RequestInvariantAuditor.endRequestAndVerify(s, thrown);
+						}
+					}
+				});
+			});
+			Assertions.assertEquals(RequestInvariantAuditor.CODE_FAILED_REQUEST_PARTIAL_DEBIT, cheatErr.getInvariantCode());
+
+			// 场景 3：未扣费但先改脏了主表模块常驻内存字段，随后返回非零错误码 -> 必触发 FAILED_REQUEST_PARTIAL_MUTATION (MAIN_MEMORY)
+			ArchitectureInvariantError mainMutErr = Assertions.assertThrows(ArchitectureInvariantError.class, () -> {
+				MailboxExecutionScope.runWithEntity(GUARD_TEST_PLAYER_ID, () -> {
+					try (PlayerWriteGuard.Scope ignored = PlayerWriteGuard.begin(player)) {
+						RequestInvariantAuditor.RequestAuditSession s = RequestInvariantAuditor.beginRequest(shopHandler, player, dummyProto);
+						RequestInvariantAuditor.markInvokerEntered(true);
+						player.getShopModule().setFreeOpenBoxCount(player.getShopModule().getFreeOpenBoxCount() + 1);
+						RequestInvariantAuditor.recordOutboundPacket(GUARD_TEST_PLAYER_ID,
+								PbProtocol.ShopItemBuyResponse_15000004, 99, new byte[0],
+								ErrorMsgEnum.shop_item_buy_count_max.getId());
+						RequestInvariantAuditor.endRequestAndVerify(s, null);
+					}
+				});
+			});
+			Assertions.assertEquals(RequestInvariantAuditor.CODE_FAILED_REQUEST_PARTIAL_MUTATION, mainMutErr.getInvariantCode());
+			Assertions.assertTrue(mainMutErr.getMessage().contains("MAIN_MEMORY"),
+					"主表脏改消息应标识 MAIN_MEMORY: " + mainMutErr.getMessage());
+
+			// 场景 4：未扣费但先触发了独立表 DAO 写操作，随后抛业务异常 -> 必触发 FAILED_REQUEST_PARTIAL_MUTATION (STANDALONE_DAO_WRITE)
+			ArchitectureInvariantError daoMutErr = Assertions.assertThrows(ArchitectureInvariantError.class, () -> {
+				MailboxExecutionScope.runWithEntity(GUARD_TEST_PLAYER_ID, () -> {
+					try (PlayerWriteGuard.Scope ignored = PlayerWriteGuard.begin(player)) {
+						RequestInvariantAuditor.RequestAuditSession s = RequestInvariantAuditor.beginRequest(shopHandler, player, dummyProto);
+						RequestInvariantAuditor.markInvokerEntered(true);
+						Throwable thrown = null;
+						try {
+							RequestInvariantAuditor.recordDaoOperation(MailMapper.class, "deleteByPrimaryKey", 1L);
+							throw new LogicException(ErrorMsgEnum.illegal_request.getId());
+						} catch (Throwable t) {
+							thrown = t;
+							log.warn("测试预期捕获独立表半途 DAO 写异常 playerId={}", GUARD_TEST_PLAYER_ID, t);
+							throw t;
+						} finally {
+							RequestInvariantAuditor.endRequestAndVerify(s, thrown);
+						}
+					}
+				});
+			});
+			Assertions.assertEquals(RequestInvariantAuditor.CODE_FAILED_REQUEST_PARTIAL_MUTATION, daoMutErr.getInvariantCode());
+			Assertions.assertTrue(daoMutErr.getMessage().contains("STANDALONE_DAO_WRITE"),
+					"独立表 DAO 脏写应标识 STANDALONE_DAO_WRITE: " + daoMutErr.getMessage());
+
+			// 场景 5：合法写入口幂等周期懒重置（runIdempotentLazyReset）后再因余额不足抛 LogicException -> 零误报正常放行
+			Assertions.assertDoesNotThrow(() -> {
+				MailboxExecutionScope.runWithEntity(GUARD_TEST_PLAYER_ID, () -> {
+					try (PlayerWriteGuard.Scope ignored = PlayerWriteGuard.begin(player)) {
+						RequestInvariantAuditor.RequestAuditSession s = RequestInvariantAuditor.beginRequest(shopHandler, player, dummyProto);
+						RequestInvariantAuditor.markInvokerEntered(true);
+						Throwable thrown = null;
+						try {
+							RequestInvariantAuditor.runIdempotentLazyReset(player, () -> player.getShopModule().setFreeOpenBoxCount(0));
+							throw new LogicException(ErrorMsgEnum.resource_not_enough.getId());
+						} catch (LogicException le) {
+							thrown = le;
+							log.warn("测试预期捕获幂等重置后余额不足异常 playerId={}", GUARD_TEST_PLAYER_ID, le);
+						} finally {
+							RequestInvariantAuditor.endRequestAndVerify(s, thrown);
+						}
+					}
+				});
+			}, "合法幂等周期懒重置后因余额不足返回业务错误不得误报半途脏改");
+
+			// 场景 6：防借重置洗白已脏模块 —— 若 ShopModule 在调用 runIdempotentLazyReset 前已被提前改脏，绝不允许借重置洗白基线
+			ArchitectureInvariantError launderErr = Assertions.assertThrows(ArchitectureInvariantError.class, () -> {
+				MailboxExecutionScope.runWithEntity(GUARD_TEST_PLAYER_ID, () -> {
+					try (PlayerWriteGuard.Scope ignored = PlayerWriteGuard.begin(player)) {
+						RequestInvariantAuditor.RequestAuditSession s = RequestInvariantAuditor.beginRequest(shopHandler, player, dummyProto);
+						RequestInvariantAuditor.markInvokerEntered(true);
+						Throwable thrown = null;
+						try {
+							player.getShopModule().setFreeOpenBoxCount(player.getShopModule().getFreeOpenBoxCount() + 5);
+							RequestInvariantAuditor.runIdempotentLazyReset(player, () -> {
+								// 企图在脏改之后借空重置或跨模块重置洗白 ShopModule 基线
+							});
+							throw new LogicException(ErrorMsgEnum.illegal_request.getId());
+						} catch (LogicException le) {
+							thrown = le;
+							log.warn("测试预期捕获防洗白脏模块业务异常 playerId={}", GUARD_TEST_PLAYER_ID, le);
+						} finally {
+							RequestInvariantAuditor.endRequestAndVerify(s, thrown);
+						}
+					}
+				});
+			});
+			Assertions.assertEquals(RequestInvariantAuditor.CODE_FAILED_REQUEST_PARTIAL_MUTATION, launderErr.getInvariantCode());
+		} finally {
+			SandboxExecutionGuard.releaseSandboxPlayer(player);
+		}
+	}
 }
