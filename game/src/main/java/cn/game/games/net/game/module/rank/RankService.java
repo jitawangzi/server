@@ -108,10 +108,9 @@ public class RankService {
                     primaryScore, MAX_SAFE_INTEGER_SCORE);
         }
 
-        // 2. 计算合成逻辑
-        // 逻辑：分数 + (剩余时间秒数 * 系数)
-        // 剩余时间越多(代表达成越早) -> 小数部分越大 -> 在同分情况下排名越靠前
-        return primaryScore + (timeDelta * TIME_PRECISION_FACTOR);
+        // 2. 计算合成逻辑：将次要时间小数位严格钳制在 [0.0, 0.999999999]，杜绝负次要分倒扣 1 分或超大次要分进位污染主分
+        double fraction = timeDelta <= 0L ? 0.0 : Math.min(timeDelta * TIME_PRECISION_FACTOR, 0.999999999);
+        return primaryScore + fraction;
     }
 
     
@@ -442,6 +441,9 @@ public class RankService {
 	 * @return 前N名玩家的排行信息列表
 	 */
 	public List<RankEntry> getTopN(String serverId, RankType type, int n) {
+		if (n <= 0) {
+			return Collections.emptyList();
+		}
 		RScoredSortedSet<Long> rank = getRankSet(serverId, type);
 		Collection<ScoredEntry<Long>> entrys = rank.entryRangeReversed(0, n - 1);
 		return convertToRankEntries(entrys, 1, n);
@@ -456,6 +458,9 @@ public class RankService {
 	 * @return 异步操作的Future，包含前N名玩家的RankEntry集合
 	 */
 	public CompletionStage<List<RankEntry>> getTopNAsync(String serverId, RankType type, int n) {
+		if (n <= 0) {
+			return CompletableFuture.completedFuture(Collections.emptyList());
+		}
 		RScoredSortedSet<Long> rank = getRankSet(serverId, type);
 		return rank.entryRangeReversedAsync(0, n - 1).thenApply(entrys -> convertToRankEntries(entrys, 1, n));
 	}
@@ -646,10 +651,13 @@ public class RankService {
 		if (page < 1 || pageSize <= 0) {
 			return Collections.emptyList();
 		}
+		long startLong = (long) (page - 1) * pageSize;
+		long endLong = startLong + pageSize - 1L;
+		if (startLong < 0L || endLong > Integer.MAX_VALUE) {
+			return Collections.emptyList();
+		}
 		RScoredSortedSet<Long> rank = getRankSet(rankKey);
-		int start = (page - 1) * pageSize;
-		int end = start + pageSize - 1;
-		Collection<ScoredEntry<Long>> players = rank.entryRangeReversed(start, end);
+		Collection<ScoredEntry<Long>> players = rank.entryRangeReversed((int) startLong, (int) endLong);
 		return convertToRankEntries(players, page, pageSize);
 	}
 
@@ -677,7 +685,23 @@ public class RankService {
 		return getRankSet(getKey(serverId, type));
 	}
 
+	/** 仅限非生产环境测试注入的离线有序榜仿真提供器（Redis 为 null 时接管 getRankSet） */
+	private static final java.util.concurrent.atomic.AtomicReference<java.util.function.Function<String, RScoredSortedSet<Long>>> OFFLINE_RANK_SET_PROVIDER =
+			new java.util.concurrent.atomic.AtomicReference<>();
+
+	static void setOfflineRankSetProvider(java.util.function.Function<String, RScoredSortedSet<Long>> provider) {
+		if (provider != null && ServerContext.getInstance().getRunMode() != null
+				&& ServerContext.getInstance().getRunMode().isProduction()) {
+			throw new IllegalStateException("offlineRankSetProvider is forbidden in production mode");
+		}
+		OFFLINE_RANK_SET_PROVIDER.set(provider);
+	}
+
 	private RScoredSortedSet<Long> getRankSet(String rankKey) {
+		java.util.function.Function<String, RScoredSortedSet<Long>> provider = OFFLINE_RANK_SET_PROVIDER.get();
+		if (RedisUtil.getRedis() == null && provider != null) {
+			return provider.apply(rankKey);
+		}
 		return RedisUtil.getRedis().getScoredSortedSet(rankKey, LongCodec.INSTANCE);
 	}
 
@@ -689,10 +713,13 @@ public class RankService {
 		if (page < 1 || pageSize <= 0) {
 			return CompletableFuture.completedFuture(Collections.emptyList());
 		}
+		long startLong = (long) (page - 1) * pageSize;
+		long endLong = startLong + pageSize - 1L;
+		if (startLong < 0L || endLong > Integer.MAX_VALUE) {
+			return CompletableFuture.completedFuture(Collections.emptyList());
+		}
 		RScoredSortedSet<Long> rank = getRankSet(rankKey);
-		int start = (page - 1) * pageSize;
-		int end = start + pageSize - 1;
-		return rank.entryRangeReversedAsync(start, end).thenApply(players -> convertToRankEntries(players, page, pageSize));
+		return rank.entryRangeReversedAsync((int) startLong, (int) endLong).thenApply(players -> convertToRankEntries(players, page, pageSize));
 	}
 
 	public int getRank(String serverId, RankType type, long playerId) {
@@ -916,11 +943,17 @@ public class RankService {
 	}
 
 	public Collection<Long> searchRankEntryByScore(String serverId, RankType type, long scoreStart, long scoreEnd, int count) {
+		if (count <= 0 || scoreStart > scoreEnd) {
+			return Collections.emptyList();
+		}
 		RScoredSortedSet<Long> scoredSortedSet = getRankSet(serverId, type);
 		return scoredSortedSet.valueRange(scoreStart, true, scoreEnd, true, 0, count);
 	}
 
 	public CompletionStage<Collection<Long>> searchRankEntryByScoreAsync(String serverId, RankType type, long scoreStart, long scoreEnd, int count) {
+		if (count <= 0 || scoreStart > scoreEnd) {
+			return CompletableFuture.completedFuture(Collections.emptyList());
+		}
 		RScoredSortedSet<Long> scoredSortedSet = getRankSet(serverId, type);
 		return scoredSortedSet.valueRangeAsync(scoreStart, true, scoreEnd, true, 0, count);
 	}
@@ -1011,12 +1044,12 @@ public class RankService {
 		}
 		log.info("pre rank reward,rankId[{}] server[{}]", rankId, ServerContext.getInstance().getServerId());
 
-		RankConfig rankConfig = RankManager.instance().get(rankId);
+		RankConfig rankConfig = RankManager.instance().getNullable(rankId);
+		RankType rankType = RankType.getNullable(rankId);
 		List<RankRewardConfig> rewardList = RankRewardManager.instance().getTypeList(rankId);
-		if (rewardList.isEmpty()) {
+		if (rankConfig == null || rankType == null || rewardList == null || rewardList.isEmpty()) {
 			return;
 		}
-		RankType rankType = RankType.get(rankId);
 		boolean acquire = LockUtil.acquire(CacheType.RANK_REWARD_ACQUIRE.key(rankId),30, TimeUnit.MINUTES);
 		if (!gm && !acquire) {
 			return;
@@ -1051,7 +1084,7 @@ public class RankService {
 		}else
 		{
 			if (rankType==RankType.DaDaoZhengFengDay) {
-				if (LocalDate.now().getDayOfWeek().getValue() == 1) {
+				if (DateUtil.nowDateTime().getDayOfWeek().getValue() == 1) {
 					removeRank(rankType);
 				}
 			}
@@ -1298,8 +1331,8 @@ public class RankService {
 		final int maxConcurrentMails = 16;
 		for (int rankId : rankIds) {
 			List<RankRewardConfig> rewardList = RankRewardManager.instance().getTypeList(rankId);
-			RankConfig rankConfig = RankManager.instance().get(rankId);
-			RankType rankType = RankType.get(rankId);
+			RankConfig rankConfig = RankManager.instance().getNullable(rankId);
+			RankType rankType = RankType.getNullable(rankId);
 			if (rewardList == null || rewardList.isEmpty() || rankConfig == null || rankType == null) {
 				continue;
 			}
@@ -1343,8 +1376,13 @@ public class RankService {
 							continue;
 						}
 						List<CompletableFuture<Void>> stageFutures = new ArrayList<>(range.size());
+						List<Long> realPlayerIds = new ArrayList<>(range.size());
 						for (RankEntry rankEntry : range) {
 							try {
+								if (PlayerHelper.isRobot(rankEntry.getId())) {
+									continue;
+								}
+								realPlayerIds.add(rankEntry.getId());
 								List<Goods> goods = PlayerHelper.randomReward(rewardConfig.Reward);
 								mailConcurrency.acquire();
 								CompletableFuture<Void> taskFuture = new CompletableFuture<>();
@@ -1386,9 +1424,10 @@ public class RankService {
 						if (!stageFutures.isEmpty()) {
 							CompletableFuture.allOf(stageFutures.toArray(CompletableFuture[]::new)).join();
 						}
-						List<Long> collect = range.stream().map(RankEntry::getId).collect(toList());
-						// 增加总榜积分
-						batchUpdateScore(serverId, RankType.TotalServerOpenActivity, collect, rewardConfig.SpecialReward);
+						// 仅将真实玩家计入活动总榜积分（跳过机器人）
+						if (!realPlayerIds.isEmpty()) {
+							batchUpdateScore(serverId, RankType.TotalServerOpenActivity, realPlayerIds, rewardConfig.SpecialReward);
+						}
 					}
 				} catch (Exception e) {
 					log.error("serverOpenActivity reward error: serverId={}, rankId={}", serverId, rankId, e);

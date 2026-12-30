@@ -39,16 +39,16 @@ public class SimpleGuild {
     public GuildMsg.GuildSimpleInfo toProto() {
         GuildMsg.GuildSimpleInfo.Builder builder = GuildMsg.GuildSimpleInfo.newBuilder();
         builder.setId((int) id);
-        builder.setName(name);
+        builder.setName(name != null ? name : "");
         builder.setTotalPower(totalPower);
         builder.setIcon(icon);
         builder.setLevel(lv);
         builder.setIsAutoJoin(isAutoJoin);
         builder.setMemberNum(num);
-        builder.setDeclaration(declaration); 
-        builder.setCreatorName(creatorName); 
-        builder.setMasterName(masterName); 
-        builder.setServerId(serverId); 
+        builder.setDeclaration(declaration != null ? declaration : "");
+        builder.setCreatorName(creatorName != null ? creatorName : "");
+        builder.setMasterName(masterName != null ? masterName : "");
+        builder.setServerId(serverId != null ? serverId : "");
         return builder.build();
     }
 

@@ -33,8 +33,13 @@ public class RankHandler extends GameBaseHandler {
 		int pageSize = req.getPageSize();
 
 		RankListResponse_35000002 defaultInstance = RankListResponse_35000002.getDefaultInstance();
-		RankType rankType = RankType.get(type);
+		RankType rankType = RankType.getNullable(type);
 		if (rankType == null || page < 1 || pageSize <= 0 || pageSize > 100) {
+			client.sendProtocol(defaultInstance, ErrorMsgEnum.request_parameter_error.ID);
+			return;
+		}
+		long endOffset = (long) (page - 1) * pageSize + pageSize - 1L;
+		if (endOffset > Integer.MAX_VALUE) {
 			client.sendProtocol(defaultInstance, ErrorMsgEnum.request_parameter_error.ID);
 			return;
 		}

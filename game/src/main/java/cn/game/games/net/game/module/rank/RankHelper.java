@@ -98,10 +98,14 @@ public class RankHelper {
 	public static PlayerRankInfo toMyRankInfo(Player player, RankType rankType, PlayerRank entry) {
 		PlayerRankInfo.Builder rb = PlayerRankInfo.newBuilder();
 		rb.setRank(entry.getRankEntry().getRank());
-		if (entry.getPlayer() == null) {
+		SimplePlayer selfSimple = entry.getPlayer();
+		if (selfSimple == null && player != null) {
+			selfSimple = new SimplePlayer(player);
+		}
+		if (selfSimple == null) {
 			LOGGER.warn("排行榜玩家信息为空, rankEntry={}", entry.getRankEntry());
 		} else {
-			rb.setPlayer(entry.getPlayer().toSimplePlayerInfo());
+			rb.setPlayer(selfSimple.toSimplePlayerInfo());
 		}
 		String scoreString;
 		long score = entry.getRankEntry().getScore();
@@ -145,15 +149,18 @@ public class RankHelper {
 		long guildId = player.getGuildId();
 		RankType rankType = RankType.Guild;
 
-		CompletableFuture<RankEntry> myRankFuture = rankService.getRankEntryAsync(serverId, rankType, guildId).toCompletableFuture();
+		boolean hasGuild = guildId > 0L;
+		CompletableFuture<RankEntry> myRankFuture = hasGuild
+				? rankService.getRankEntryAsync(serverId, rankType, guildId).toCompletableFuture()
+				: CompletableFuture.completedFuture(new RankEntry(-1, 0L, 0L));
 		CompletableFuture<List<RankEntry>> pageFuture = rankService.getPageAsync(serverId, rankType, page, pageSize).toCompletableFuture();
 		CompletableFuture.allOf(myRankFuture, pageFuture).join();
 
 		RankEntry myRankEntry = myRankFuture.join();
 		List<RankEntry> pageEntries = pageFuture.join();
 
-		List<String> keys = new ArrayList<>((pageEntries != null ? pageEntries.size() : 0) + (myRankEntry != null ? 1 : 0));
-		if (myRankEntry != null) {
+		List<String> keys = new ArrayList<>((pageEntries != null ? pageEntries.size() : 0) + (hasGuild && myRankEntry != null ? 1 : 0));
+		if (hasGuild && myRankEntry != null) {
 			keys.add(String.valueOf(myRankEntry.getId()));
 		}
 		if (pageEntries != null) {
@@ -168,9 +175,12 @@ public class RankHelper {
 		int offset = 0;
 		GuildRank myGuildRank = null;
 		if (myRankEntry != null) {
-			SimpleGuild mySg = offset < simpleGuilds.size() ? simpleGuilds.get(offset) : null;
+			SimpleGuild mySg = null;
+			if (hasGuild) {
+				mySg = offset < simpleGuilds.size() ? simpleGuilds.get(offset) : null;
+				offset++;
+			}
 			myGuildRank = new GuildRank(myRankEntry, mySg);
-			offset++;
 		}
 
 		GuildRankList.Builder rankList = GuildRankList.newBuilder();
