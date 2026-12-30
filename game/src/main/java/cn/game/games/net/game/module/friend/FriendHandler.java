@@ -149,8 +149,8 @@ public class FriendHandler extends GameBaseHandler {
 					friendModule.getLastRefreshPlayers().stream().map(String::valueOf).toArray(String[]::new));
 		} else {
 			players = PlayerManager.getInstance().searchPlayers(player);
+			friendModule.setRefreshCount(friendModule.getRefreshCount() + 1);
 		}
-		friendModule.setRefreshCount(friendModule.getRefreshCount() + 1);
 		resp.addAllPlayers(PbBuilder.buildSimplePlayerInfos(players));
 		client.sendProtocol(resp.build());
 	}
@@ -163,31 +163,43 @@ public class FriendHandler extends GameBaseHandler {
 		FriendModule myFriendModule = player.getModule(FriendModule.class);
 
 		List<String> friendIdList = request.getPlayerIdsList();
-		if (myFriendModule.getApplicationCount() + friendIdList.size() > GlobalConst.FriendApplicationMax) {
-			client.sendProtocol(resp, ErrorMsgEnum.times_limit.getId());
+		if (friendIdList.isEmpty()) {
+			client.sendProtocol(resp.build(), ErrorMsgEnum.request_parameter_error.getId());
 			return;
 		}
-
-		myFriendModule.setApplicationCount(myFriendModule.getApplicationCount() + friendIdList.size());
-
-		for (int i = 0; i < friendIdList.size(); i++) {
-			Long id = Long.valueOf(friendIdList.get(i));
-			if (id == playerId) {
-				continue;
-			}
-			if (myFriendModule.isFriend(id)) {
-				continue;
-			}
-			// 如果在我的黑名单中 不可以添加
-			if (myFriendModule.isBlack(id)) {
-				// 目前就一个人 先返回
-				client.sendProtocol(resp, ErrorMsgEnum.black_friend_not_send.getId());
+		// 阶段一：全量解析、去重、黑名单与每日申请额度前置校验，杜绝中途失败造成部分写入与额度虚耗
+		List<Long> validTargets = new java.util.ArrayList<>(friendIdList.size());
+		java.util.Set<Long> seenIds = new java.util.HashSet<>(friendIdList.size());
+		for (String rawId : friendIdList) {
+			long id = parsePositiveLong(rawId);
+			if (id <= 0L) {
+				client.sendProtocol(resp.build(), ErrorMsgEnum.request_parameter_error.getId());
 				return;
 			}
-			// 已经申请过了
+			if (!seenIds.add(id)) {
+				client.sendProtocol(resp.build(), ErrorMsgEnum.repeat_request.getId());
+				return;
+			}
+			if (id == playerId || myFriendModule.isFriend(id)) {
+				continue;
+			}
+			if (myFriendModule.isBlack(id)) {
+				client.sendProtocol(resp.build(), ErrorMsgEnum.black_friend_not_send.getId());
+				return;
+			}
 			if (myFriendModule.getMyApplications().contains(id)) {
 				continue;
 			}
+			validTargets.add(id);
+		}
+		if (myFriendModule.getApplicationCount() + validTargets.size() > GlobalConst.FriendApplicationMax) {
+			client.sendProtocol(resp.build(), ErrorMsgEnum.times_limit.getId());
+			return;
+		}
+
+		// 阶段二：按实际有效申请人数原子提交
+		myFriendModule.setApplicationCount(myFriendModule.getApplicationCount() + validTargets.size());
+		for (Long id : validTargets) {
 			if (PlayerManager.getInstance().isOnline(id)) {
 				if (!isSandboxFriendRpcBlocked(playerId, id)) {
 					String serverId = PlayerManager.getInstance().getServerId(id);
@@ -201,17 +213,13 @@ public class FriendHandler extends GameBaseHandler {
 				}
 				continue;
 			}
-//			FriendHelper.receiveApplication(id, playerId, ServerContext.getInstance().getServerId());
-		
-
 			myFriendModule.addMyApplication(id);
-
 			if (!isSandboxFriendRpcBlocked(playerId, id)) {
 				FriendApplication friendApplication = FriendApplication.valueOf(id, playerId, "");
 				DAO.insert(friendApplication);
 			}
 		}
-		client.sendProtocol(resp);
+		client.sendProtocol(resp.build());
 
 	}
 	protected void remoteApply(NetClient client, Object message) {
@@ -273,12 +281,29 @@ public class FriendHandler extends GameBaseHandler {
 		Player player = PlayerManager.getInstance().getPlayer(client.getPlayerId());
 		FriendModule friendModule = player.getModule(FriendModule.class);
 
-		for (int i = 0; i < friendIdList.size(); i++) {
-			String idString = friendIdList.get(i);
-			long id = Long.valueOf(idString);
+		if (friendIdList.isEmpty()) {
+			client.sendProtocol(builder.build(), ErrorMsgEnum.request_parameter_error.getId());
+			return;
+		}
+		List<Long> parsedIds = new java.util.ArrayList<>(friendIdList.size());
+		java.util.Set<Long> seenIds = new java.util.HashSet<>(friendIdList.size());
+		for (String idString : friendIdList) {
+			long id = parsePositiveLong(idString);
+			if (id <= 0L) {
+				client.sendProtocol(builder.build(), ErrorMsgEnum.request_parameter_error.getId());
+				return;
+			}
+			if (!seenIds.add(id)) {
+				client.sendProtocol(builder.build(), ErrorMsgEnum.repeat_request.getId());
+				return;
+			}
+			parsedIds.add(id);
+		}
+		for (int i = 0; i < parsedIds.size(); i++) {
+			long id = parsedIds.get(i);
 			boolean flag = friendModule.applicationDeal(id, agree);
 			if (flag) {
-				builder.addFriendIds(idString);
+				builder.addFriendIds(friendIdList.get(i));
 			}
 		}
 		client.sendProtocol(builder.build());
@@ -290,21 +315,27 @@ public class FriendHandler extends GameBaseHandler {
 		FriendBlackRequest_30000010 request = (FriendBlackRequest_30000010) message;
 		FriendBlackResponse_30000011.Builder resp = FriendBlackResponse_30000011.newBuilder();
 
-		String idStirng = request.getId();
-		long friendId = Long.parseLong(idStirng);
+		String idString = request.getId();
+		long friendId = parsePositiveLong(idString);
 		long playerId = client.getPlayerId();
+		if (friendId <= 0L || friendId == playerId) {
+			client.sendProtocol(resp.build(), ErrorMsgEnum.request_parameter_error.getId());
+			return;
+		}
 		Player player = PlayerManager.getInstance().getPlayer(playerId);
 
 		FriendModule friendModule = player.getModule(FriendModule.class);
 		if (!friendModule.isFriend(friendId)) {
-			client.sendProtocol(resp, ErrorMsgEnum.player_check_error.getId());
+			client.sendProtocol(resp.build(), ErrorMsgEnum.player_check_error.getId());
 			return;
 		}
 
 		Friend friend = friendModule.getFriend(friendId);
-		// 不在好友里，加入到好友，设置黑名单，否则直接设置黑名单关系
 		if (friend != null) {
 			friend.setRelation(Friend.BLACK);
+			friend.setGift(false);
+			friend.setGifted(false);
+			friend.setReceive(false);
 			DAO.update(friend);
 		} else {
 			friendModule.addFriend(friendId, "", Friend.BLACK);
@@ -341,22 +372,42 @@ public class FriendHandler extends GameBaseHandler {
 		Player player = PlayerManager.getInstance().getPlayer(playerId);
 		FriendModule friendModule = player.getModule(FriendModule.class);
 
-		if (friendModule.getSendGiftCount() + friendIdList.size() > GlobalConst.FriendValueGive) {
+		if (friendIdList.isEmpty()) {
+			client.sendProtocol(resp, ErrorMsgEnum.request_parameter_error.getId());
+			return;
+		}
+		// 阶段一：解析、去重并筛选实际可赠送的好友，严禁无效/已赠/畸形载荷污染每日送礼次数
+		List<Friend> eligibleFriends = new java.util.ArrayList<>(friendIdList.size());
+		java.util.Set<Long> seenIds = new java.util.HashSet<>(friendIdList.size());
+		for (String rawId : friendIdList) {
+			long friendId = parsePositiveLong(rawId);
+			if (friendId <= 0L) {
+				client.sendProtocol(resp, ErrorMsgEnum.request_parameter_error.getId());
+				return;
+			}
+			if (!seenIds.add(friendId)) {
+				client.sendProtocol(resp, ErrorMsgEnum.repeat_request.getId());
+				return;
+			}
+			Friend friend = friendModule.getFriend(friendId);
+			if (!friendModule.isFriend(friend) || friend.getGift()) {
+				continue;
+			}
+			eligibleFriends.add(friend);
+		}
+		if (friendModule.getSendGiftCount() + eligibleFriends.size() > GlobalConst.FriendValueGive) {
 			client.sendProtocol(resp, ErrorMsgEnum.times_limit.getId());
 			return;
 		}
-		friendModule.setSendGiftCount(friendModule.getSendGiftCount() + friendIdList.size());
 
-		for (String string : friendIdList) {
-			long friendId = Long.parseLong(string);
-			Friend friend = friendModule.getFriend(friendId);
-			if (!friendModule.isFriend(friendId) || friend.getGift()) {
-				continue;
-			}
+		// 阶段二：按实际赠送人数原子更新计数与落库
+		friendModule.setSendGiftCount(friendModule.getSendGiftCount() + eligibleFriends.size());
+		for (Friend friend : eligibleFriends) {
+			long friendId = friend.getFriendId();
 			if (PlayerManager.getInstance().isOnline(friendId)) {
 				if (!isSandboxFriendRpcBlocked(playerId, friendId)) {
 					String serverId = PlayerManager.getInstance().getServerId(friendId);
-					FriendGiftPush_30000028 build = FriendGiftPush_30000028.newBuilder().setRecvPlayerId(friend.getFriendId()).setSendPlayerId(playerId).build();
+					FriendGiftPush_30000028 build = FriendGiftPush_30000028.newBuilder().setRecvPlayerId(friendId).setSendPlayerId(playerId).build();
 					VxHolder.requestRemoteServer(serverId, build);
 				}
 			} else if (!isSandboxFriendRpcBlocked(playerId, friendId)) {
@@ -380,38 +431,56 @@ public class FriendHandler extends GameBaseHandler {
 		long playerId = client.getPlayerId();
 		Player player = PlayerManager.getInstance().getPlayer(playerId);
 		FriendModule friendModule = player.getModule(FriendModule.class);
-		if (friendModule.getGiftReceiveCount() + friendIdList.size() > GlobalConst.FriendValueReceive) {
-			client.sendProtocol(resp, ErrorMsgEnum.times_limit.getId());
+		if (friendIdList.isEmpty()) {
+			client.sendProtocol(resp.build(), ErrorMsgEnum.request_parameter_error.getId());
 			return;
 		}
-		friendModule.setGiftReceiveCount(friendModule.getGiftReceiveCount() + friendIdList.size());
-
-		int addCount = 0;
+		// 阶段一：解析、去重、校验好友身份（禁止黑名单领友情点）并核对每日领取次数上限
+		List<Friend> eligibleFriends = new java.util.ArrayList<>(friendIdList.size());
+		java.util.Set<Long> seenIds = new java.util.HashSet<>(friendIdList.size());
 		for (String idString : friendIdList) {
-			long id = Long.parseLong(idString);
+			long id = parsePositiveLong(idString);
+			if (id <= 0L) {
+				client.sendProtocol(resp.build(), ErrorMsgEnum.request_parameter_error.getId());
+				return;
+			}
+			if (!seenIds.add(id)) {
+				client.sendProtocol(resp.build(), ErrorMsgEnum.repeat_request.getId());
+				return;
+			}
 			Friend friend = friendModule.getFriend(id);
-			if (friend == null) {
+			if (!friendModule.isFriend(friend) || friend.getReceive() || !friend.getGifted()) {
 				continue;
 			}
-			if (friend.getReceive()) {
-				continue;
-			}
-			if (!friend.getGifted()) {
-				continue;
-			}
+			eligibleFriends.add(friend);
+		}
+		if (friendModule.getGiftReceiveCount() + eligibleFriends.size() > GlobalConst.FriendValueReceive) {
+			client.sendProtocol(resp.build(), ErrorMsgEnum.times_limit.getId());
+			return;
+		}
+
+		// 阶段二：按实际领取人数原子记账并发放友情点
+		friendModule.setGiftReceiveCount(friendModule.getGiftReceiveCount() + eligibleFriends.size());
+		int addCount = 0;
+		for (Friend friend : eligibleFriends) {
 			friend.setReceive(true);
 			DAO.update(friend);
 			addCount += GlobalConst.FriendValueEverytime;
 		}
-		List<RewardInfo> resources = PlayerHelper.addResources(player, Asset.FriendshipValue.ID, addCount, OpType.Friend);
-		resp.addAllRewards(resources);
+		if (addCount > 0) {
+			List<RewardInfo> resources = PlayerHelper.addResources(player, Asset.FriendshipValue.ID, addCount, OpType.Friend);
+			resp.addAllRewards(resources);
+		}
 		client.sendProtocol(resp.build());
 	}
 
 	protected void delete(NetClient client, Object message) {
-
 		FriendDeleteRequest_30000009 request = (FriendDeleteRequest_30000009) message;
-		long friendId = Long.valueOf(request.getId());
+		long friendId = parsePositiveLong(request.getId());
+		if (friendId <= 0L) {
+			client.sendProtocol(FriendDeleteResponse_3000000a.getDefaultInstance(), ErrorMsgEnum.request_parameter_error.getId());
+			return;
+		}
 		long playerId = client.getPlayerId();
 		Player player = PlayerManager.getInstance().getPlayer(playerId);
 		FriendModule friendModule = player.getModule(FriendModule.class);
@@ -420,18 +489,33 @@ public class FriendHandler extends GameBaseHandler {
 			client.sendProtocol(FriendDeleteResponse_3000000a.getDefaultInstance(), ErrorMsgEnum.player_check_error.getId());
 			return;
 		}
-		if (PlayerManager.getInstance().isOnline(friendId)) {
-			if (!isSandboxFriendRpcBlocked(playerId, friendId)) {
-				String serverId = PlayerManager.getInstance().getServerId(friendId);
-				FriendDelPush_30000024 build = FriendDelPush_30000024.newBuilder().setPlayerId(friend.getFriendId()).setFriendId(playerId).build();
-				VxHolder.requestRemoteServer(serverId, build);
+		// 仅删除正常好友关系时通知对方解除双向关系；移除黑名单时不再操作对方记录
+		if (friendModule.isFriend(friend)) {
+			if (PlayerManager.getInstance().isOnline(friendId)) {
+				if (!isSandboxFriendRpcBlocked(playerId, friendId)) {
+					String serverId = PlayerManager.getInstance().getServerId(friendId);
+					FriendDelPush_30000024 build = FriendDelPush_30000024.newBuilder().setPlayerId(friend.getFriendId()).setFriendId(playerId).build();
+					VxHolder.requestRemoteServer(serverId, build);
+				}
+			} else if (!isSandboxFriendRpcBlocked(playerId, friendId)) {
+				FriendHelper.deleteFriend(friendId, playerId);
 			}
-		} else if (!isSandboxFriendRpcBlocked(playerId, friendId)) {
-			FriendHelper.deleteFriend(friendId, playerId);
 		}
 		FriendHelper.deleteFriend(playerId, friendId);
 
 		client.sendProtocol(FriendDeleteResponse_3000000a.getDefaultInstance());
+	}
+
+	private static long parsePositiveLong(String raw) {
+		if (raw == null || raw.isEmpty()) {
+			return -1L;
+		}
+		try {
+			long val = Long.parseLong(raw);
+			return val > 0L ? val : -1L;
+		} catch (NumberFormatException e) {
+			return -1L;
+		}
 	}
 	protected void remoteDelete(NetClient client, Object message) {
 		FriendDelPush_30000024 request = (FriendDelPush_30000024) message;

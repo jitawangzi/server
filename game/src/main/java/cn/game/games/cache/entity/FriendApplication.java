@@ -113,7 +113,7 @@ public class FriendApplication implements Serializable, DbEntity {
 		friendApplication.setApplyPlayerId(applyPlayerId);
 		friendApplication.setPlayerId(playerId);
 		friendApplication.setApplyPlayerServer(applyPlayerServer);
-		friendApplication.setApplyTime(System.currentTimeMillis());
+		friendApplication.setApplyTime(cn.game.util.DateUtil.currentTimeMillis());
 
 		return friendApplication;
 	}

@@ -69,29 +69,46 @@ public class FriendModule extends BasePlayerModule {
 	}
 
 	public boolean addFriend(long id, String serverId, byte relation) {
-		
-		if (relation == Friend.FRIEND) {
-			// 在判断下好友数量
-			boolean friendMax = isFriendMax();
-			if (friendMax) {
-				return false ; 
+		if (id <= 0L || id == playerId) {
+			return false;
+		}
+		if (relation != Friend.FRIEND && relation != Friend.ATTENTION && relation != Friend.BLACK) {
+			return false;
+		}
+		Friend existing = this.friends.get(id);
+		if (existing != null) {
+			if (existing.getRelation() == relation) {
+				return false;
 			}
+			if ((relation == Friend.FRIEND || relation == Friend.ATTENTION) && !isFriend(existing) && isFriendMax()) {
+				return false;
+			}
+			existing.setRelation(relation);
+			if (relation == Friend.BLACK) {
+				existing.setGift(false);
+				existing.setGifted(false);
+				existing.setReceive(false);
+			}
+			DAO.update(existing);
+			return true;
+		}
+		if ((relation == Friend.FRIEND || relation == Friend.ATTENTION) && isFriendMax()) {
+			return false;
 		}
 
 		Friend friend = Friend.valueOf(playerId, id, serverId, relation);
 		this.friends.put(id, friend);
 
 		DAO.insert(friend);
-		return true ; 
-		
+		return true;
 	}
 
 	/** 
-	 * 获取好友
+	 * 获取好友（含普通好友与特别关注，口径与 isFriend/isFriendMax 一致）
 	 * @return
 	 */
 	public List<Friend> getAllFriends() {
-		return this.friends.values().stream().filter(f -> f.getRelation() == Friend.FRIEND).collect(Collectors.toList());
+		return this.friends.values().stream().filter(this::isFriend).collect(Collectors.toList());
 	}
 
 	/** 
@@ -120,20 +137,19 @@ public class FriendModule extends BasePlayerModule {
 	 * @return
 	 */
 	public boolean applicationDeal(long id, boolean result) {
-
-		FriendApplication delApplication = this.applications.remove(id);
-		if (delApplication == null) { 
+		FriendApplication existingApp = this.applications.get(id);
+		if (existingApp == null) {
 			return false;
 		}
+		// 同意申请但好友已满时，保留申请记录不吞没，待腾出好友位后可重新同意
+		if (result && !isFriend(id) && isFriendMax()) {
+			return false;
+		}
+		FriendApplication delApplication = this.applications.remove(id);
 		DAO.delete(delApplication);
-//		DAO.execute(FriendApplicationMapper.class, MapperConstant.deleteByPrimaryKey,
-//				new Object[] { playerId, id });
 		if (result) {
-			if (isFriendMax()) {
-				return false; 
-			}
-			if (isFriend(id)) { 
-				return false; 
+			if (isFriend(id)) {
+				return false;
 			}
 			boolean sandboxBlocked = cn.game.games.net.game.gm.acceptance.SandboxExecutionGuard.isSandboxThreadMuted()
 					|| cn.game.games.net.game.helper.PlayerSaveCoordinator.isSandboxPlayerId(playerId)
@@ -249,9 +265,11 @@ public class FriendModule extends BasePlayerModule {
 		this.lastRefreshPlayers = lastRefreshPlayers;
 	}
 
-	public boolean addMyApplication(long playerId) {
-		this.myApplications.add(playerId);
-		return false;
+	public boolean addMyApplication(long targetPlayerId) {
+		if (targetPlayerId <= 0L || targetPlayerId == this.playerId) {
+			return false;
+		}
+		return this.myApplications.add(targetPlayerId);
 	}
 
 	public Set<Long> getMyApplications() {
@@ -317,15 +335,21 @@ public class FriendModule extends BasePlayerModule {
 		List<Friend> friends = (List<Friend>) iterator.next();
 		List<FriendApplication> applications = (List<FriendApplication>) iterator.next();
 
-		for (Friend friend : friends) {
-			this.friends.put(friend.getFriendId(), friend);
+		if (friends != null) {
+			for (Friend friend : friends) {
+				if (friend != null && friend.getFriendId() > 0L) {
+					this.friends.put(friend.getFriendId(), friend);
+				}
+			}
 		}
 
-		for (FriendApplication friendApplication : applications) {
+		if (applications != null) {
+			for (FriendApplication friendApplication : applications) {
 			if (friendApplication.getApplyPlayerId() == playerId) {
 				this.myApplications.add(friendApplication.getPlayerId());
 			} else {
 				this.applications.put(friendApplication.getApplyPlayerId(), friendApplication);
+			}
 			}
 		}
 		// 把我黑名单里边的申请删除掉,可能是离线申请的
@@ -430,5 +454,76 @@ public class FriendModule extends BasePlayerModule {
 
 		snapshotBoundedList(myApplications, v -> v, snapshot, "myApplications", "myApplicationsTruncated");
 		return snapshot;
+	}
+
+	/**
+	 * 只读内生不变量校验：校验好友/黑名单/申请表容器、每日计数上下界、好友上限与赠礼状态一致性。
+	 */
+	@Override
+	public void checkModuleInvariants() {
+		if (friends == null || applications == null || myApplications == null || lastRefreshPlayers == null) {
+			throw new IllegalStateException("FriendModule containers must not be null");
+		}
+		if (lastRefreshTime < 0) {
+			throw new IllegalStateException("FriendModule.lastRefreshTime must be >= 0, actual=" + lastRefreshTime);
+		}
+		if (sendGiftCount < 0 || (GlobalConst.FriendValueGive > 0 && sendGiftCount > GlobalConst.FriendValueGive)) {
+			throw new IllegalStateException("FriendModule.sendGiftCount out of bounds: " + sendGiftCount
+					+ ", max=" + GlobalConst.FriendValueGive);
+		}
+		if (applicationCount < 0 || (GlobalConst.FriendApplicationMax > 0 && applicationCount > GlobalConst.FriendApplicationMax)) {
+			throw new IllegalStateException("FriendModule.applicationCount out of bounds: " + applicationCount
+					+ ", max=" + GlobalConst.FriendApplicationMax);
+		}
+		if (giftReceiveCount < 0 || (GlobalConst.FriendValueReceive > 0 && giftReceiveCount > GlobalConst.FriendValueReceive)) {
+			throw new IllegalStateException("FriendModule.giftReceiveCount out of bounds: " + giftReceiveCount
+					+ ", max=" + GlobalConst.FriendValueReceive);
+		}
+		if (refreshCount < 0 || (GlobalConst.FriendFresh > 0 && refreshCount > GlobalConst.FriendFresh)) {
+			throw new IllegalStateException("FriendModule.refreshCount out of bounds: " + refreshCount
+					+ ", max=" + GlobalConst.FriendFresh);
+		}
+		int friendCount = 0;
+		for (Map.Entry<Long, Friend> entry : friends.entrySet()) {
+			Long key = entry.getKey();
+			Friend f = entry.getValue();
+			if (key == null || key <= 0L || f == null) {
+				throw new IllegalStateException("FriendModule.friends contains invalid entry key=" + key);
+			}
+			if (f.getFriendId() != key || f.getPlayerId() != playerId || f.getFriendId() == playerId) {
+				throw new IllegalStateException("FriendModule.friends owner/key mismatch key=" + key
+						+ ", friendId=" + f.getFriendId() + ", owner=" + f.getPlayerId() + ", self=" + playerId);
+			}
+			byte rel = f.getRelation();
+			if (rel != Friend.FRIEND && rel != Friend.ATTENTION && rel != Friend.BLACK) {
+				throw new IllegalStateException("FriendModule.friends illegal relation=" + rel + " for friendId=" + key);
+			}
+			if (f.getReceive() && !f.getGifted()) {
+				throw new IllegalStateException("FriendModule.friends received gift without gifted=true, friendId=" + key);
+			}
+			if (f.getIntimate() < 0) {
+				throw new IllegalStateException("FriendModule.friends negative intimate=" + f.getIntimate());
+			}
+			if (isFriend(f)) {
+				friendCount++;
+			}
+		}
+		if (GlobalConst.FriendMax > 0 && friendCount > GlobalConst.FriendMax) {
+			throw new IllegalStateException("FriendModule friendCount exceeds FriendMax: " + friendCount
+					+ ", max=" + GlobalConst.FriendMax);
+		}
+		for (Map.Entry<Long, FriendApplication> entry : applications.entrySet()) {
+			Long applyPid = entry.getKey();
+			FriendApplication app = entry.getValue();
+			if (applyPid == null || applyPid <= 0L || app == null
+					|| app.getApplyPlayerId() != applyPid || app.getPlayerId() != playerId || applyPid == playerId) {
+				throw new IllegalStateException("FriendModule.applications invalid entry applyPid=" + applyPid);
+			}
+		}
+		for (Long targetId : myApplications) {
+			if (targetId == null || targetId <= 0L || targetId == playerId) {
+				throw new IllegalStateException("FriendModule.myApplications invalid targetId=" + targetId);
+			}
+		}
 	}
 }

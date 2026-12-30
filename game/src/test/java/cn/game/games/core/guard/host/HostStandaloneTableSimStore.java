@@ -247,7 +247,7 @@ public final class HostStandaloneTableSimStore implements DaoSimulationHook, Aut
 				return 1;
 			}
 			if (args != null && args.length >= 1) {
-				Object pk = args[args.length - 1];
+				Object pk = args.length == 1 ? args[0] : args;
 				deleteEntity(mapperClass, ownerId, pk);
 				return 1;
 			}
@@ -267,7 +267,7 @@ public final class HostStandaloneTableSimStore implements DaoSimulationHook, Aut
 			byte[] snapshot = CborSnappyUtil.compress(entity);
 			tables.computeIfAbsent(mapperClass, ignored -> new ConcurrentHashMap<>())
 					.computeIfAbsent(entity.ownerId(), ignored -> new ConcurrentHashMap<>())
-					.put(entity.primaryKey(), snapshot);
+					.put(normalizePrimaryKey(entity.primaryKey()), snapshot);
 		} catch (Exception e) {
 			log.error("独立分表仿真存储序列化实体失败 mapper={} ownerId={} pk={}",
 					mapperClass.getSimpleName(), entity.ownerId(), entity.primaryKey(), e);
@@ -279,6 +279,7 @@ public final class HostStandaloneTableSimStore implements DaoSimulationHook, Aut
 		if (pk == null) {
 			return;
 		}
+		Object normalizedPk = normalizePrimaryKey(pk);
 		Map<Long, Map<Object, byte[]>> byOwner = tables.get(mapperClass);
 		if (byOwner == null) {
 			return;
@@ -286,13 +287,20 @@ public final class HostStandaloneTableSimStore implements DaoSimulationHook, Aut
 		if (ownerId > 0L) {
 			Map<Object, byte[]> rows = byOwner.get(ownerId);
 			if (rows != null) {
-				rows.remove(pk);
+				rows.remove(normalizedPk);
 			}
 			return;
 		}
 		for (Map<Object, byte[]> rows : byOwner.values()) {
-			rows.remove(pk);
+			rows.remove(normalizedPk);
 		}
+	}
+
+	private static Object normalizePrimaryKey(Object pk) {
+		if (pk instanceof Object[] arr) {
+			return java.util.Arrays.asList(arr);
+		}
+		return pk;
 	}
 
 	private static DbEntity findFirstDbEntity(Object... args) {

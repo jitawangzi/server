@@ -211,6 +211,8 @@ public final class PlayerStatefulContext implements AutoCloseable {
     private final Map<String, BasePlayerModule> extraColdReloadModules = new LinkedHashMap<>();
     /** 独立分表模块冷重载数据源（如 MailModule -> 仿真分表持久化行），冷重载时走真实 loadFromDb 链路 */
     private final Map<Class<? extends BasePlayerModule>, java.util.function.Supplier<List<?>>> standaloneTableRehydrators = new LinkedHashMap<>();
+    /** 多独立分表模块冷重载数据提供器：返回按 defaultDbMapperClass() 顺序排列的各表结果列表 */
+    private final Map<Class<? extends BasePlayerModule>, java.util.function.Supplier<List<Object>>> multiTableRehydrators = new LinkedHashMap<>();
     /** 声明在冷重载/重登生命周期中严禁吞没任何异常的目标生产模块类集合 */
     private final Set<Class<? extends BasePlayerModule>> strictModuleClasses = new LinkedHashSet<>();
     /** 声明在离线重登事件分发中严禁吞没异常的伴生 Helper / 业务协作类集合 */
@@ -438,6 +440,20 @@ public final class PlayerStatefulContext implements AutoCloseable {
         Objects.requireNonNull(moduleClass, "moduleClass");
         Objects.requireNonNull(persistedRowsSupplier, "persistedRowsSupplier");
         standaloneTableRehydrators.put(moduleClass, persistedRowsSupplier);
+    }
+
+    /**
+     * 为多独立分表模块（如 {@code FriendModule} 含 Friend + FriendApplication 两张表）注册仿真冷重载提供器。
+     *
+     * @param moduleClass          目标模块类
+     * @param perTableResultsBatch 按 {@code defaultDbMapperClass()} 顺序返回的各表查询结果
+     */
+    public void registerMultiTableRehydrator(
+            Class<? extends BasePlayerModule> moduleClass,
+            java.util.function.Supplier<List<Object>> perTableResultsBatch) {
+        Objects.requireNonNull(moduleClass, "moduleClass");
+        Objects.requireNonNull(perTableResultsBatch, "perTableResultsBatch");
+        multiTableRehydrators.put(moduleClass, perTableResultsBatch);
     }
 
     public void registerStrictHelperClass(Class<?> helperClass) {
@@ -767,8 +783,14 @@ public final class PlayerStatefulContext implements AutoCloseable {
                 if (loadedModules != null) {
                     for (BasePlayerModule m : loadedModules) {
                         if (m != null) {
+                            java.util.function.Supplier<List<Object>> multiRehydrator = multiTableRehydrators.get(m.getClass());
                             java.util.function.Supplier<List<?>> rehydrator = standaloneTableRehydrators.get(m.getClass());
-                            if (rehydrator != null) {
+                            if (multiRehydrator != null) {
+                                List<Object> tableBatch = multiRehydrator.get();
+                                List<cn.game.games.net.game.db.DbTask> dbTasks = new ArrayList<>();
+                                m.initDbTasks(dbTasks);
+                                m.loadFromDb((tableBatch != null ? tableBatch : new ArrayList<>()).listIterator());
+                            } else if (rehydrator != null) {
                                 List<?> persistedRows = rehydrator.get();
                                 List<cn.game.games.net.game.db.DbTask> dbTasks = new ArrayList<>();
                                 m.initDbTasks(dbTasks);
