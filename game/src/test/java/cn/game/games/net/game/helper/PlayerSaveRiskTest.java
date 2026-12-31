@@ -393,6 +393,55 @@ class PlayerSaveRiskTest {
         @Override protected void sendResult(cn.game.core.net.client.NetClient client, boolean success) { replies++; }
         @Override protected void cleanupIfOffline(Player value, boolean online) { removed = h.saves.release(1, value, () -> true); }
     }
+    /** 解除异常冻结不得抹除先前不可重试的真实数据库失败标记，且存在延期定时器或支付冻结时严禁盲目驱逐。 */
+    @Test void anomalyUnfreezePreservesNonRetryableDbFailureAndDeferredTimerBlocksEviction() throws Exception {
+        Harness h = new Harness();
+        h.mutate();
+        var failedSave = h.save();
+        IllegalStateException nonRetryableDbErr = new IllegalStateException("non-retryable-column-overflow");
+        h.fail(0, nonRetryableDbErr);
+        awaitFailure(failedSave);
+
+        PlayerSaveCoordinator.Status afterDbFail = h.saves.status(1);
+        Assertions.assertEquals(1, afterDbFail.consecutiveFailures());
+        Assertions.assertTrue(afterDbFail.automaticBlocked(), "不可重试的数据库写入错误必须阻断自动重试热循环");
+        Assertions.assertTrue(String.valueOf(afterDbFail.failure()).contains("non-retryable-column-overflow"));
+
+        Assertions.assertTrue(h.saves.freezeAnomaly(1, h.owner, "FUSE_TEST", null));
+        Assertions.assertEquals("ANOMALY_FROZEN", h.saves.status(1).state());
+
+        Assertions.assertTrue(h.saves.clearAnomalyFreeze(1, h.owner));
+        PlayerSaveCoordinator.Status afterUnfreeze = h.saves.status(1);
+        Assertions.assertEquals("IDLE", afterUnfreeze.state());
+        Assertions.assertTrue(afterUnfreeze.automaticBlocked(), "clearAnomalyFreeze 严禁把先前不可重试的数据库阻断误重置为 false");
+        Assertions.assertTrue(String.valueOf(afterUnfreeze.failure()).contains("non-retryable-column-overflow"),
+                "clearAnomalyFreeze 严禁抹除先前尚未确认消除的真实数据库失败原因");
+
+        // 确认一次成功提交后，历史数据库失败标记正常清零
+        var recovery = h.save();
+        h.commit(1);
+        await(recovery);
+        Assertions.assertFalse(h.saves.status(1).automaticBlocked());
+        Assertions.assertNull(h.saves.status(1).failure());
+
+        // 挂起延期定时器时：hasUnconfirmedChanges 必须为 true，未知异常处置与强制驱逐保护必须拒绝当作干净实例丢弃
+        Harness timerH = new Harness();
+        Assertions.assertTrue(timerH.saves.freezeAnomaly(1, timerH.owner, "TEMP_PROTECT", null));
+        AtomicInteger timerRan = new AtomicInteger();
+        timerH.saves.runOrDeferTimer(1, timerH.owner, timerRan::incrementAndGet);
+        Assertions.assertEquals(1, timerH.saves.status(1).deferredTimers());
+        Assertions.assertTrue(timerH.saves.clearAnomalyFreeze(1, timerH.owner));
+        Assertions.assertTrue(timerH.saves.hasUnconfirmedChanges(1, timerH.owner), "存在尚未执行的延期业务定时器时不得误判为无未确认状态");
+        Assertions.assertEquals(
+                PlayerSaveCoordinator.UnexpectedFailureDisposition.FROZEN_WRITE_PROTECTED,
+                timerH.saves.handleUnexpectedRequestFailure(1, timerH.owner, true, new NullPointerException("boom"), () -> true),
+                "存在延期定时器时即便入参 cleanBeforeRequest=true 也严禁直接驱逐丢弃定时器");
+
+        // 支付冻结共存时：forceEvictFrozenAnomaly 必须硬拒绝驱逐
+        timerH.saves.freezePayment(1, timerH.owner, new RuntimeException("pay-unconfirmed"));
+        Assertions.assertFalse(timerH.saves.forceEvictFrozenAnomaly(1, timerH.owner, "ops-try", () -> true),
+                "存在 PAYMENT_FROZEN 时严禁通过 forceEvictFrozenAnomaly 摘除权威玩家实例");
+    }
     /** 有界等待测试完成，不把超时作为预期错误。 */
     private static <T> T await(Future<T> future) throws Exception { return future.toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS); }
     /** 等待明确失败。 */

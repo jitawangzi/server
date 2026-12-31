@@ -161,13 +161,13 @@ public abstract class PlayerStatefulTestBase<M extends ShadowModel> {
      *
      * @param previousSeasonId 切换前旧期次/旧赛季标识
      * @param nextSeasonId 切换后新期次/新赛季标识
-     * @param coldReloadApplied 是否同步串联了真实 CBOR 刷盘冷重载检验跨期反序列化迁移
+     * @param requestColdReload 是否请求基座框架在本次跨期切换后紧接着自动执行一次 {@code sut.flushAndColdReload()}（子类自身请勿重复调用刷盘冷重载）
      * @param detail 诊断描述
      */
     public record SeasonReopenResult(
             int previousSeasonId,
             int nextSeasonId,
-            boolean coldReloadApplied,
+            boolean requestColdReload,
             String detail) {
     }
 
@@ -678,12 +678,12 @@ public abstract class PlayerStatefulTestBase<M extends ShadowModel> {
                 return ActionOutcome.skipped("当前状态不支持跨期重开");
             }
             seasonStepCounter.set(res.nextSeasonId());
-            if (res.coldReloadApplied()) {
+            if (res.requestColdReload()) {
                 sut.flushAndColdReload();
             }
             return ActionOutcome.ok(
                     "seasonReopen(" + res.previousSeasonId() + "->" + res.nextSeasonId()
-                            + ", coldReload=" + res.coldReloadApplied() + ")",
+                            + ", coldReload=" + res.requestColdReload() + ")",
                     res);
         }
 
@@ -692,7 +692,7 @@ public abstract class PlayerStatefulTestBase<M extends ShadowModel> {
             SeasonReopenResult res = sutOutcome.getPayload();
             if (res != null) {
                 ownerSuite.onModelSeasonReopened(model, res);
-                if (res.coldReloadApplied()) {
+                if (res.requestColdReload()) {
                     model.onColdReloaded();
                 }
             }

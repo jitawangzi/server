@@ -149,7 +149,8 @@ public final class GmSecurityPolicy {
 	private static final Set<String> READONLY_WHITELIST_ACTIONS = Set.of(
 			"config.tables", "config.list", "config.get",
 			"gm.inspect", "gm.schema", "gm.help", "gm.audit.list",
-			"time.status", "player.time.status", "activity.status");
+			"time.status", "player.time.status", "activity.status",
+			"guard.status", "guard.flightexport");
 	public static final int DEFAULT_HTTP_PORT = 18080;
 	public static final int RESERVED_IDENTITY_PORT = 17011;
 

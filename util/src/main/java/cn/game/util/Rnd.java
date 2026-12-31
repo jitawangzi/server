@@ -40,18 +40,26 @@ public final class Rnd {
 		private final Random seedRandom;
 		private final ConcurrentLinkedQueue<Integer> intQueue;
 		private final ConcurrentLinkedQueue<Double> doubleQueue;
+		private final ConcurrentLinkedQueue<Long> longQueue;
 		private final Random fallbackRandom;
 
 		public ControlledRandom(long seed) {
+			super(0L);
 			this.mode = ControlledRandomMode.SEED;
 			this.seed = seed;
 			this.seedRandom = new Random(seed);
 			this.intQueue = new ConcurrentLinkedQueue<>();
 			this.doubleQueue = new ConcurrentLinkedQueue<>();
+			this.longQueue = new ConcurrentLinkedQueue<>();
 			this.fallbackRandom = this.seedRandom;
 		}
 
 		public ControlledRandom(List<Integer> intValues, List<Double> doubleValues, Long fallbackSeed) {
+			this(intValues, doubleValues, null, fallbackSeed);
+		}
+
+		public ControlledRandom(List<Integer> intValues, List<Double> doubleValues, List<Long> longValues, Long fallbackSeed) {
+			super(0L);
 			this.mode = ControlledRandomMode.SEQUENCE;
 			this.seed = null;
 			this.seedRandom = null;
@@ -62,6 +70,10 @@ public final class Rnd {
 			this.doubleQueue = new ConcurrentLinkedQueue<>();
 			if (doubleValues != null) {
 				this.doubleQueue.addAll(doubleValues);
+			}
+			this.longQueue = new ConcurrentLinkedQueue<>();
+			if (longValues != null) {
+				this.longQueue.addAll(longValues);
 			}
 			this.fallbackRandom = fallbackSeed != null ? new Random(fallbackSeed) : null;
 		}
@@ -98,8 +110,21 @@ public final class Rnd {
 			return mode == ControlledRandomMode.SEQUENCE ? doubleQueue.size() : 0;
 		}
 
+		public boolean hasNextLong() {
+			return mode == ControlledRandomMode.SEQUENCE && !longQueue.isEmpty();
+		}
+
+		public Long pollNextLong() {
+			return longQueue.poll();
+		}
+
+		public int getRemainingLongs() {
+			return mode == ControlledRandomMode.SEQUENCE ? longQueue.size() : 0;
+		}
+
 		@Override
 		public synchronized void setSeed(long seed) {
+			super.setSeed(seed);
 			if (seedRandom != null) {
 				seedRandom.setSeed(seed);
 			}
@@ -160,17 +185,85 @@ public final class Rnd {
 		}
 
 		@Override
+		protected int next(int bits) {
+			return nextInt() >>> (32 - bits);
+		}
+
+		@Override
+		public int nextInt(int origin, int bound) {
+			if (origin >= bound) {
+				throw new IllegalArgumentException("bound must be greater than origin");
+			}
+			long span = (long) bound - (long) origin;
+			if (span <= Integer.MAX_VALUE) {
+				return origin + nextInt((int) span);
+			}
+			return (int) (origin + Math.floorMod(nextLong(), span));
+		}
+
+		@Override
 		public long nextLong() {
 			if (mode == ControlledRandomMode.SEED) {
 				synchronized (seedRandom) {
 					return seedRandom.nextLong();
 				}
 			}
-			Integer val = intQueue.poll();
+			Long val = longQueue.poll();
 			if (val != null) {
 				return val.longValue();
 			}
 			return getFallbackRandom().nextLong();
+		}
+
+		@Override
+		public long nextLong(long bound) {
+			if (bound <= 0L) {
+				throw new IllegalArgumentException("bound must be positive");
+			}
+			return Math.floorMod(nextLong(), bound);
+		}
+
+		@Override
+		public long nextLong(long origin, long bound) {
+			if (origin >= bound) {
+				throw new IllegalArgumentException("bound must be greater than origin");
+			}
+			long span = bound - origin;
+			if (span > 0L) {
+				return origin + Math.floorMod(nextLong(), span);
+			}
+			double ratio = nextDouble();
+			return origin + (long) (( (double) bound - (double) origin ) * ratio);
+		}
+
+		@Override
+		public double nextDouble(double bound) {
+			if (!(bound > 0.0 && bound < Double.POSITIVE_INFINITY)) {
+				throw new IllegalArgumentException("bound must be positive and finite");
+			}
+			double res = nextDouble() * bound;
+			return res < bound ? res : Math.nextDown(bound);
+		}
+
+		@Override
+		public double nextDouble(double origin, double bound) {
+			if (!(origin < bound && (bound - origin) < Double.POSITIVE_INFINITY)) {
+				throw new IllegalArgumentException("invalid origin/bound range");
+			}
+			double res = origin + nextDouble() * (bound - origin);
+			return res < bound ? res : Math.nextDown(bound);
+		}
+
+		@Override
+		public void nextBytes(byte[] bytes) {
+			if (bytes == null) {
+				return;
+			}
+			for (int i = 0, len = bytes.length; i < len;) {
+				for (int rnd = nextInt(), n = Math.min(len - i, Integer.SIZE / Byte.SIZE); n-- > 0; rnd >>= Byte.SIZE) {
+					bytes[i++] = (byte) rnd;
+				}
+			}
 		}
 
 		@Override
@@ -181,10 +274,11 @@ public final class Rnd {
 
 	private static volatile ControlledRandom customRandom = null;
 
-	/** 单次请求飞行记录最大随机采样槽位数（零扩容有界数组，控制单包内存开销） */
-	private static final int MAX_TAP_SAMPLES = 32;
+	/** 单次请求飞行记录每类型最大随机采样槽位数（超限时显式标记 truncated，防静默重放失真） */
+	public static final int MAX_TAP_SAMPLES = 64;
 	private static final int[] EMPTY_TAP_INTS = new int[0];
 	private static final double[] EMPTY_TAP_DOUBLES = new double[0];
+	private static final long[] EMPTY_TAP_LONGS = new long[0];
 	private static final ThreadLocal<TapSession> ACTIVE_TAP = new ThreadLocal<>();
 
 	/**
@@ -192,13 +286,18 @@ public final class Rnd {
 	 *
 	 * @param ints 按调用序记录的整型随机结果序列
 	 * @param doubles 按调用序记录的浮点随机结果序列
+	 * @param longs 按调用序记录的 64 位长整型随机结果序列
+	 * @param truncated 本次请求任一随机队列是否因超出 {@link #MAX_TAP_SAMPLES} 发生截断
 	 */
-	public record TapSnapshot(int[] ints, double[] doubles) {
+	public record TapSnapshot(int[] ints, double[] doubles, long[] longs, boolean truncated) {
 		/** 零随机调用共享空快照，避免绝大多数非随机协议产生堆分配 */
-		public static final TapSnapshot EMPTY = new TapSnapshot(EMPTY_TAP_INTS, EMPTY_TAP_DOUBLES);
+		public static final TapSnapshot EMPTY = new TapSnapshot(EMPTY_TAP_INTS, EMPTY_TAP_DOUBLES, EMPTY_TAP_LONGS, false);
 
 		public boolean isEmpty() {
-			return (ints == null || ints.length == 0) && (doubles == null || doubles.length == 0);
+			return (ints == null || ints.length == 0)
+					&& (doubles == null || doubles.length == 0)
+					&& (longs == null || longs.length == 0)
+					&& !truncated;
 		}
 	}
 
@@ -211,6 +310,9 @@ public final class Rnd {
 		private int intCount;
 		private double[] doubles;
 		private int doubleCount;
+		private long[] longs;
+		private int longCount;
+		private boolean truncated;
 		private TappedRandom wrapper;
 
 		private TapSession(TapSession previous) {
@@ -219,6 +321,7 @@ public final class Rnd {
 
 		private void recordInt(int value) {
 			if (intCount >= MAX_TAP_SAMPLES) {
+				truncated = true;
 				return;
 			}
 			if (ints == null) {
@@ -230,7 +333,11 @@ public final class Rnd {
 		}
 
 		private void recordDouble(double value) {
-			if (doubleCount >= MAX_TAP_SAMPLES || value < 0.0 || value >= 1.0 || Double.isNaN(value)) {
+			if (value < 0.0 || value >= 1.0 || Double.isNaN(value)) {
+				return;
+			}
+			if (doubleCount >= MAX_TAP_SAMPLES) {
+				truncated = true;
 				return;
 			}
 			if (doubles == null) {
@@ -239,6 +346,19 @@ public final class Rnd {
 				doubles = Arrays.copyOf(doubles, Math.min(MAX_TAP_SAMPLES, doubles.length * 2));
 			}
 			doubles[doubleCount++] = value;
+		}
+
+		private void recordLong(long value) {
+			if (longCount >= MAX_TAP_SAMPLES) {
+				truncated = true;
+				return;
+			}
+			if (longs == null) {
+				longs = new long[4];
+			} else if (longCount == longs.length) {
+				longs = Arrays.copyOf(longs, Math.min(MAX_TAP_SAMPLES, longs.length * 2));
+			}
+			longs[longCount++] = value;
 		}
 
 		private Random wrap(Random delegate) {
@@ -250,12 +370,13 @@ public final class Rnd {
 		}
 
 		private TapSnapshot toSnapshot() {
-			if (intCount == 0 && doubleCount == 0) {
+			if (intCount == 0 && doubleCount == 0 && longCount == 0 && !truncated) {
 				return TapSnapshot.EMPTY;
 			}
 			int[] outInts = intCount == 0 ? EMPTY_TAP_INTS : Arrays.copyOf(ints, intCount);
 			double[] outDoubles = doubleCount == 0 ? EMPTY_TAP_DOUBLES : Arrays.copyOf(doubles, doubleCount);
-			return new TapSnapshot(outInts, outDoubles);
+			long[] outLongs = longCount == 0 ? EMPTY_TAP_LONGS : Arrays.copyOf(longs, longCount);
+			return new TapSnapshot(outInts, outDoubles, outLongs, truncated);
 		}
 	}
 
@@ -265,7 +386,15 @@ public final class Rnd {
 		private Random delegate;
 
 		private TappedRandom(TapSession tap) {
+			super(0L);
 			this.tap = tap;
+		}
+
+		@Override
+		protected int next(int bits) {
+			int v = delegate.nextInt();
+			tap.recordInt(v);
+			return v >>> (32 - bits);
 		}
 
 		@Override
@@ -283,10 +412,40 @@ public final class Rnd {
 		}
 
 		@Override
+		public int nextInt(int origin, int bound) {
+			if (origin >= bound) {
+				throw new IllegalArgumentException("bound must be greater than origin");
+			}
+			long span = (long) bound - (long) origin;
+			if (span <= Integer.MAX_VALUE) {
+				return origin + nextInt((int) span);
+			}
+			return (int) (origin + Math.floorMod(nextLong(), span));
+		}
+
+		@Override
 		public double nextDouble() {
 			double d = delegate.nextDouble();
 			tap.recordDouble(d);
 			return d;
+		}
+
+		@Override
+		public double nextDouble(double bound) {
+			if (!(bound > 0.0 && bound < Double.POSITIVE_INFINITY)) {
+				throw new IllegalArgumentException("bound must be positive and finite");
+			}
+			double res = nextDouble() * bound;
+			return res < bound ? res : Math.nextDown(bound);
+		}
+
+		@Override
+		public double nextDouble(double origin, double bound) {
+			if (!(origin < bound && (bound - origin) < Double.POSITIVE_INFINITY)) {
+				throw new IllegalArgumentException("invalid origin/bound range");
+			}
+			double res = origin + nextDouble() * (bound - origin);
+			return res < bound ? res : Math.nextDown(bound);
 		}
 
 		@Override
@@ -301,7 +460,42 @@ public final class Rnd {
 
 		@Override
 		public long nextLong() {
-			return delegate.nextLong();
+			long v = delegate.nextLong();
+			tap.recordLong(v);
+			return v;
+		}
+
+		@Override
+		public long nextLong(long bound) {
+			if (bound <= 0L) {
+				throw new IllegalArgumentException("bound must be positive");
+			}
+			return Math.floorMod(nextLong(), bound);
+		}
+
+		@Override
+		public long nextLong(long origin, long bound) {
+			if (origin >= bound) {
+				throw new IllegalArgumentException("bound must be greater than origin");
+			}
+			long span = bound - origin;
+			if (span > 0L) {
+				return origin + Math.floorMod(nextLong(), span);
+			}
+			double ratio = nextDouble();
+			return origin + (long) (((double) bound - (double) origin) * ratio);
+		}
+
+		@Override
+		public void nextBytes(byte[] bytes) {
+			if (bytes == null) {
+				return;
+			}
+			for (int i = 0, len = bytes.length; i < len;) {
+				for (int rnd = nextInt(), n = Math.min(len - i, Integer.SIZE / Byte.SIZE); n-- > 0; rnd >>= Byte.SIZE) {
+					bytes[i++] = (byte) rnd;
+				}
+			}
 		}
 	}
 
@@ -380,11 +574,28 @@ public final class Rnd {
 	 * @throws IllegalArgumentException 当intValues与doubleValues均为空，或doubleValues越界时抛出
 	 */
 	public static void setControlledRandomSequence(List<Integer> intValues, List<Double> doubleValues, Long fallbackSeed) {
+		setControlledRandomSequence(intValues, doubleValues, null, fallbackSeed);
+	}
+
+	/**
+	 * 设置包含 64 位长整型样本队列在内的预设序列受控随机源（仅限非生产环境）。
+	 *
+	 * @param intValues 预设整型样本队列，可为 null
+	 * @param doubleValues 预设浮点样本队列（取值在 [0.0, 1.0) 之间），可为 null
+	 * @param longValues 预设长整型样本队列，可为 null
+	 * @param fallbackSeed 序列耗尽后的回退种子，可为 null
+	 */
+	public static void setControlledRandomSequence(
+			List<Integer> intValues,
+			List<Double> doubleValues,
+			List<Long> longValues,
+			Long fallbackSeed) {
 		DstNonProdGuard.requireNonProduction("Rnd#setControlledRandomSequence");
 		boolean hasInts = intValues != null && !intValues.isEmpty();
 		boolean hasDoubles = doubleValues != null && !doubleValues.isEmpty();
-		if (!hasInts && !hasDoubles) {
-			throw new IllegalArgumentException("intValues and doubleValues cannot both be empty");
+		boolean hasLongs = longValues != null && !longValues.isEmpty();
+		if (!hasInts && !hasDoubles && !hasLongs) {
+			throw new IllegalArgumentException("intValues, doubleValues and longValues cannot all be empty");
 		}
 		if (doubleValues != null) {
 			for (Double d : doubleValues) {
@@ -393,7 +604,7 @@ public final class Rnd {
 				}
 			}
 		}
-		customRandom = new ControlledRandom(intValues, doubleValues, fallbackSeed);
+		customRandom = new ControlledRandom(intValues, doubleValues, longValues, fallbackSeed);
 	}
 
 	/**
@@ -423,6 +634,7 @@ public final class Rnd {
 		} else if (r.getMode() == ControlledRandomMode.SEQUENCE) {
 			status.put("remainingInts", r.getRemainingInts());
 			status.put("remainingDoubles", r.getRemainingDoubles());
+			status.put("remainingLongs", r.getRemainingLongs());
 		}
 		return status;
 	}

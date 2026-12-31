@@ -2204,6 +2204,50 @@ public class PlayerHelper {
 	 * @param failure 捕获到的未知运行时异常
 	 * @return 最终处置动作枚举
 	 */
+	/** 系统属性键：控制未知协议异常触发脏内存自愈（驱逐/冻结）的运行模式（ENFORCE / ALERT_ONLY / OFF） */
+	public static final String PROP_DIRTY_EVICT_MODE = "game.dirty.evict.mode";
+
+	/**
+	 * 未知运行时异常触发脏内存实例分级自愈的运行模式。
+	 */
+	public enum DirtyExceptionSelfHealMode {
+		/** 默认强制保护：请求前干净则原子驱逐回滚，请求前有未确认变更则单玩家写保护冻结 */
+		ENFORCE,
+		/** 灰度观测模式：仅输出 ERROR 诊断与飞行记录固化，不执行内存驱逐或写保护冻结 */
+		ALERT_ONLY,
+		/** 关闭未知异常脏实例自愈处置 */
+		OFF
+	}
+
+	private static final java.util.concurrent.atomic.AtomicReference<DirtyExceptionSelfHealMode> DIRTY_SELF_HEAL_MODE =
+			new java.util.concurrent.atomic.AtomicReference<>(
+					parseDirtySelfHealMode(System.getProperty(PROP_DIRTY_EVICT_MODE)));
+
+	private static DirtyExceptionSelfHealMode parseDirtySelfHealMode(String raw) {
+		if (raw == null || raw.isBlank()) {
+			return DirtyExceptionSelfHealMode.ENFORCE;
+		}
+		String upper = raw.trim().toUpperCase(java.util.Locale.ROOT);
+		for (DirtyExceptionSelfHealMode candidate : DirtyExceptionSelfHealMode.values()) {
+			if (candidate.name().equals(upper)) {
+				return candidate;
+			}
+		}
+		return DirtyExceptionSelfHealMode.ENFORCE;
+	}
+
+	public static DirtyExceptionSelfHealMode getDirtySelfHealMode() {
+		return DIRTY_SELF_HEAL_MODE.get();
+	}
+
+	public static void setDirtySelfHealMode(DirtyExceptionSelfHealMode mode) {
+		DIRTY_SELF_HEAL_MODE.set(java.util.Objects.requireNonNull(mode, "dirty self-heal mode must not be null"));
+	}
+
+	public static void resetDirtySelfHealModeFromProperty() {
+		DIRTY_SELF_HEAL_MODE.set(parseDirtySelfHealMode(System.getProperty(PROP_DIRTY_EVICT_MODE)));
+	}
+
 	public static PlayerSaveCoordinator.UnexpectedFailureDisposition handleUnexpectedProtocolException(
 			Player existingPlayer,
 			cn.game.core.net.client.NetClient client,
@@ -2216,6 +2260,15 @@ public class PlayerHelper {
 		if (playerId <= 0L || PlayerSaveCoordinator.isSandboxPlayerId(playerId)) {
 			return PlayerSaveCoordinator.UnexpectedFailureDisposition.IGNORED;
 		}
+		DirtyExceptionSelfHealMode mode = DIRTY_SELF_HEAL_MODE.get();
+		if (mode == DirtyExceptionSelfHealMode.OFF) {
+			return PlayerSaveCoordinator.UnexpectedFailureDisposition.IGNORED;
+		}
+		if (mode == DirtyExceptionSelfHealMode.ALERT_ONLY) {
+			log.error("[DIRTY_PLAYER_SELF_HEAL_ALERT_ONLY] 未知运行时异常命中灰度仅告警模式，未驱逐亦未冻结玩家实例 playerId={} cleanBeforeRequest={}",
+					playerId, cleanBeforeRequest, failure);
+			return PlayerSaveCoordinator.UnexpectedFailureDisposition.IGNORED;
+		}
 		PlayerSaveCoordinator.UnexpectedFailureDisposition disposition =
 				PlayerSaveCoordinator.shared().handleUnexpectedRequestFailure(
 						playerId,
@@ -2224,17 +2277,7 @@ public class PlayerHelper {
 						failure,
 						() -> PlayerManager.getInstance().removeExactResidentInstance(existingPlayer));
 		if (disposition == PlayerSaveCoordinator.UnexpectedFailureDisposition.EVICTED_CLEAN_ROLLBACK) {
-			existingPlayer.cancelAllTimer();
-			cn.game.games.core.guard.PlayerFlightRecorder.removeActiveBuffer(playerId);
-			cn.game.games.core.guard.ProductionAssetFuse.removePlayerWindow(playerId);
-			GameClient boundClient = existingPlayer.getGameClient();
-			if (client instanceof GameClient gameClient) {
-				GameClientManager.getInstance().removeGameClient(gameClient, LogoutType.Unknown);
-			}
-			if (boundClient != null && boundClient != client) {
-				GameClientManager.getInstance().removeGameClient(boundClient, LogoutType.Unknown);
-			}
-			deletePlayerServerIdRouteIfOwnedBySelf(playerId);
+			cleanupEvictedDirtyResidentPlayer(existingPlayer, client);
 			log.error("[DIRTY_PLAYER_EVICTED_ON_UNEXPECTED_EXCEPTION] 请求前无未落盘脏改，已安全驱逐被未知异常污染的内存实例以强制下次从数据库冷读恢复 playerId={}",
 					playerId, failure);
 		} else if (disposition == PlayerSaveCoordinator.UnexpectedFailureDisposition.FROZEN_WRITE_PROTECTED) {
@@ -2242,6 +2285,66 @@ public class PlayerHelper {
 					playerId, failure);
 		}
 		return disposition;
+	}
+
+	/**
+	 * 供受信运维（{@code guard.forceevict}）强制丢弃并清理已处于 {@code ANOMALY_FROZEN} 的脏内存玩家实例，
+	 * 使玩家无需等待整服重启即可重新登录从数据库冷读最后一次已确认存档。
+	 *
+	 * @param playerId 目标玩家 ID
+	 * @param operatorReason 运维审批原因
+	 * @return true 表示成功摘除脏实例并完成在线态与路由锁清理
+	 */
+	public static boolean forceEvictFrozenAnomalyPlayer(long playerId, String operatorReason) {
+		if (playerId <= 0L) {
+			return false;
+		}
+		Player resident = PlayerManager.getInstance().getPlayer(playerId);
+		if (resident == null) {
+			return false;
+		}
+		boolean evicted = PlayerSaveCoordinator.shared().forceEvictFrozenAnomaly(
+				playerId,
+				resident,
+				operatorReason,
+				() -> PlayerManager.getInstance().removeExactResidentInstance(resident));
+		if (evicted) {
+			cleanupEvictedDirtyResidentPlayer(resident, resident.getGameClient());
+		}
+		return evicted;
+	}
+
+	private static void cleanupEvictedDirtyResidentPlayer(Player evictedPlayer, cn.game.core.net.client.NetClient requestClient) {
+		long playerId = evictedPlayer.getPlayerId();
+		try {
+			evictedPlayer.setOnline(false);
+			evictedPlayer.setIslogouting(false);
+			evictedPlayer.cancelAllTimer();
+			cn.game.games.core.guard.PlayerFlightRecorder.removeActiveBuffer(playerId);
+			cn.game.games.core.guard.ProductionAssetFuse.removePlayerWindow(playerId);
+			GameClient boundClient = evictedPlayer.getGameClient();
+			if (requestClient instanceof GameClient gameClient) {
+				GameClientManager.getInstance().removeGameClient(gameClient, LogoutType.Unknown);
+			}
+			if (boundClient != null && boundClient != requestClient) {
+				GameClientManager.getInstance().removeGameClient(boundClient, LogoutType.Unknown);
+			}
+			if (StringUtils.isNotEmpty(ServerContext.getInstance().getServerId())) {
+				try {
+					GameClientManager.getInstance().broadcastOnlineToOtherServer(playerId, false, null);
+				} catch (Throwable t) {
+					log.warn("脏实例驱逐后广播跨服下线通知异常 playerId={}", playerId, t);
+				}
+			}
+			try {
+				PushService.getInstance().delPlayerTags(playerId);
+				GameCacheService.getInstance().onPlayerLogout(playerId);
+			} catch (Throwable t) {
+				log.warn("脏实例驱逐后清理本地推送标签与二级缓存异常 playerId={}", playerId, t);
+			}
+		} finally {
+			deletePlayerServerIdRouteIfOwnedBySelf(playerId);
+		}
 	}
 
 	/**

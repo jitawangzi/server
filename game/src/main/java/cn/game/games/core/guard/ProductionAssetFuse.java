@@ -2,6 +2,7 @@ package cn.game.games.core.guard;
 
 import java.util.Arrays;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -15,6 +16,7 @@ import cn.game.core.base.RunMode;
 import cn.game.core.base.ServerContext;
 import cn.game.games.cache.entity.Player;
 import cn.game.games.net.game.helper.PlayerSaveCoordinator;
+import cn.game.games.net.game.manager.PlayerManager;
 import cn.game.protocol.generated.enume.Asset;
 import cn.game.protocol.manual.OpType;
 import cn.game.util.DateUtil;
@@ -22,12 +24,13 @@ import cn.game.util.DateUtil;
 /**
  * 生产运行期纳米级「单账号资产异常熔断器（Production Nano-Asset Fuse）」。
  * <p>
- * 挂载于 {@code PlayerHelper#addResources} 真实入账前，纯原生数值数组滑动窗口（无装箱分配、无反射、无序列化开销，单次检查耗时约数十纳秒）：
+ * 挂载于 {@code PlayerHelper#addResources} 真实入账前，采用纯原生数值数组双桶加权近似滑动窗口（零装箱分配、零反射、零序列化开销，单次检查耗时约数十纳秒）：
  * <ul>
- *   <li>对单次请求发奖上限（防整型下溢/乘法溢出暴刷）与 1 分钟滑动窗口累计入账上限（防高频脚本刷漏洞）实施双重阈值监控；</li>
- *   <li>默认采用 {@link FuseMode#FREEZE_AND_ALERT} 模式：一旦越界，在入账落入内存前立即阻断本次发放、固化该玩家最近 32 包飞行记录现场、
+ *   <li>对单次请求发奖上限（防整型下溢/乘法溢出暴刷）与 60 秒双桶近似滑动窗口累计入账上限（防 {@code 59.9s + 60.1s} 边界双倍突发与高频脚本刷漏洞）实施双重阈值监控；</li>
+ *   <li>对核心高价值货币（元宝、代金券）与自定义阈值资源实施槽位钉选保护，杜绝刷 64 种低价值杂物驱逐核心货币统计槽位；</li>
+ *   <li>默认采用 {@link FuseMode#FREEZE_AND_ALERT} 模式：一旦越界，在入账落入内存前立即阻断本次发放、固化包含当前触发帧在内的最近 32 包飞行记录现场、
  *       输出 {@code ERROR} 级熔断告警，并调用 {@link PlayerSaveCoordinator#freezeAnomaly} 将该单一异常玩家置入写保护隔离态，同进程其他正常玩家零感知；</li>
- *   <li>支持通过系统属性 {@code -Dgame.asset.fuse.mode=ALERT_ONLY|OFF} 或运行时开关平滑降级为仅告警或关闭。</li>
+ *   <li>支持通过系统属性 {@code -Dgame.asset.fuse.mode=ALERT_ONLY|OFF} 或线上 {@code guard.fusemode} / {@code guard.fusethreshold} GM 指令平滑降级与动态调参。</li>
  * </ul>
  * </p>
  *
@@ -39,12 +42,12 @@ public final class ProductionAssetFuse {
 
 	/** 系统属性键：控制生产资产熔断模式（FREEZE_AND_ALERT / ALERT_ONLY / OFF） */
 	public static final String PROP_FUSE_MODE = "game.asset.fuse.mode";
-	/** 累计入账统计窗口时长（毫秒） */
+	/** 累计入账统计滑动窗口时长（毫秒） */
 	public static final long WINDOW_DURATION_MS = 60_000L;
-	/** 同时驻留内存的玩家窗口最大数量上限 */
+	/** 同时驻留内存的玩家窗口最大数量上限（触顶时优先回收已下线或过期窗口） */
 	public static final int MAX_TRACKED_PLAYERS = 20_000;
 	/** 单玩家窗口内跟踪的不同资源 ID 槽位上限 */
-	private static final int MAX_RESOURCE_SLOTS_PER_PLAYER = 64;
+	public static final int MAX_RESOURCE_SLOTS_PER_PLAYER = 64;
 
 	/** 高价值核心货币（元宝、代金券）默认阈值：单笔 50 万、每分钟 200 万 */
 	public static final ThresholdRule DEFAULT_PREMIUM_CURRENCY_RULE = new ThresholdRule(500_000L, 2_000_000L);
@@ -79,7 +82,7 @@ public final class ProductionAssetFuse {
 	 * 单类资源的发奖熔断阈值定义。
 	 *
 	 * @param maxSingleAdd 单次调用允许入账的最大数量
-	 * @param maxPerMinute 60 秒窗口内累计允许入账的最大数量
+	 * @param maxPerMinute 60 秒滑动窗口内累计允许入账的最大数量
 	 */
 	public record ThresholdRule(long maxSingleAdd, long maxPerMinute) {
 		public ThresholdRule {
@@ -136,57 +139,203 @@ public final class ProductionAssetFuse {
 		}
 	}
 
+	/**
+	 * 判断指定资源是否属于禁止被杂物槽位轮询驱逐的核心货币或自定义监控资产。
+	 *
+	 * @param resourceId 资源或道具配置 ID
+	 * @return true 表示核心受保护资源槽位
+	 */
+	public static boolean isPinnedCoreResource(int resourceId) {
+		return resourceId == Asset.diamond.ID
+				|| resourceId == Asset.Vouchers.ID
+				|| CUSTOM_THRESHOLDS.containsKey(resourceId);
+	}
+
+	/**
+	 * 单玩家原生数组双桶加权近似滑动窗口（结合上桶末次入账精确年龄截断，彻底消除跨分钟边界 2 倍突发漏洞与满 60 秒后的加权残余误判）。
+	 */
 	private static final class PlayerAssetWindow {
 		private int[] resourceIds = new int[8];
-		private long[] windowStartMs = new long[8];
-		private long[] accumulated = new long[8];
+		private long[] bucketIndices = new long[8];
+		private long[] prevCounts = new long[8];
+		private long[] prevLastAddMs = new long[8];
+		private long[] currCounts = new long[8];
+		private long[] currLastAddMs = new long[8];
 		private int size = 0;
-		private int evictCursor = 0;
+		private volatile long lastWindowTouchMs;
 
-		/**
-		 * 检查并尝试将本次入账计入 1 分钟窗口。
-		 *
-		 * @return 若未超限则计入窗口并返回 -1L；若超过窗口上限则返回包含本次尝试值在内的违规总额（自由调用方决定是否提交或阻断）
-		 */
-		private synchronized long checkAndRecordWindow(int resourceId, long addAmount, long nowMs, long maxPerMinute, boolean commitOnBreach) {
-			int idx = -1;
+		private PlayerAssetWindow(long nowMs) {
+			this.lastWindowTouchMs = nowMs;
+		}
+
+		private synchronized long checkAndRecordWindow(
+				int resourceId,
+				long addAmount,
+				long nowMs,
+				long maxPerMinute,
+				boolean commitOnBreach) {
+			long safeNow = Math.max(0L, nowMs);
+			this.lastWindowTouchMs = Math.max(this.lastWindowTouchMs, safeNow);
+			int idx = findOrAllocateSlot(resourceId, safeNow);
+			if (idx < 0) {
+				// 极端场景：全部 64 槽均被活跃核心受保护资产占满且当前为非核心杂物，仅对单次超出分钟上限执行裁决
+				return addAmount > maxPerMinute ? addAmount : -1L;
+			}
+
+			long effectiveNow = Math.max(currLastAddMs[idx], safeNow);
+			long curBucket = effectiveNow / WINDOW_DURATION_MS;
+			long slotBucket = bucketIndices[idx];
+			if (slotBucket < 0L) {
+				bucketIndices[idx] = curBucket;
+				prevCounts[idx] = 0L;
+				prevLastAddMs[idx] = 0L;
+				currCounts[idx] = 0L;
+				currLastAddMs[idx] = effectiveNow;
+			} else if (curBucket == slotBucket + 1L) {
+				bucketIndices[idx] = curBucket;
+				prevCounts[idx] = currCounts[idx];
+				prevLastAddMs[idx] = currLastAddMs[idx];
+				currCounts[idx] = 0L;
+			} else if (curBucket > slotBucket + 1L) {
+				bucketIndices[idx] = curBucket;
+				prevCounts[idx] = 0L;
+				prevLastAddMs[idx] = 0L;
+				currCounts[idx] = 0L;
+			}
+
+			long weightedPrev = computeWeightedPrev(idx, effectiveNow);
+			long current = currCounts[idx];
+			long existingWindow = saturatedAdd(weightedPrev, current);
+			long candidateWindow = saturatedAdd(existingWindow, addAmount);
+			if (candidateWindow > maxPerMinute) {
+				if (commitOnBreach) {
+					currCounts[idx] = saturatedAdd(current, addAmount);
+					currLastAddMs[idx] = effectiveNow;
+				}
+				return candidateWindow;
+			}
+			currCounts[idx] = saturatedAdd(current, addAmount);
+			currLastAddMs[idx] = effectiveNow;
+			return -1L;
+		}
+
+		private synchronized void recordCommittedAmountOnly(int resourceId, long addAmount, long nowMs) {
+			long safeNow = Math.max(0L, nowMs);
+			this.lastWindowTouchMs = Math.max(this.lastWindowTouchMs, safeNow);
+			int idx = findOrAllocateSlot(resourceId, safeNow);
+			if (idx < 0) {
+				return;
+			}
+			long effectiveNow = Math.max(currLastAddMs[idx], safeNow);
+			long curBucket = effectiveNow / WINDOW_DURATION_MS;
+			long slotBucket = bucketIndices[idx];
+			if (slotBucket < 0L) {
+				bucketIndices[idx] = curBucket;
+				prevCounts[idx] = 0L;
+				prevLastAddMs[idx] = 0L;
+				currCounts[idx] = 0L;
+			} else if (curBucket == slotBucket + 1L) {
+				bucketIndices[idx] = curBucket;
+				prevCounts[idx] = currCounts[idx];
+				prevLastAddMs[idx] = currLastAddMs[idx];
+				currCounts[idx] = 0L;
+			} else if (curBucket > slotBucket + 1L) {
+				bucketIndices[idx] = curBucket;
+				prevCounts[idx] = 0L;
+				prevLastAddMs[idx] = 0L;
+				currCounts[idx] = 0L;
+			}
+			currCounts[idx] = saturatedAdd(currCounts[idx], addAmount);
+			currLastAddMs[idx] = effectiveNow;
+		}
+
+		private long computeWeightedPrev(int idx, long effectiveNow) {
+			long prev = prevCounts[idx];
+			if (prev <= 0L) {
+				return 0L;
+			}
+			// 若距离上一分钟桶最后一次真实入账已满 60 秒，则上桶全部记录均已滑出 60 秒窗口，直接归零防残余误杀
+			if (effectiveNow - prevLastAddMs[idx] >= WINDOW_DURATION_MS) {
+				return 0L;
+			}
+			long elapsedInBucket = effectiveNow % WINDOW_DURATION_MS;
+			long remainingWeightMs = WINDOW_DURATION_MS - elapsedInBucket;
+			if (prev > Long.MAX_VALUE / WINDOW_DURATION_MS) {
+				return (prev / WINDOW_DURATION_MS) * remainingWeightMs;
+			}
+			return (prev * remainingWeightMs) / WINDOW_DURATION_MS;
+		}
+
+		private int findOrAllocateSlot(int resourceId, long safeNow) {
 			for (int i = 0; i < size; i++) {
 				if (resourceIds[i] == resourceId) {
-					idx = i;
-					break;
+					return i;
 				}
 			}
-			if (idx < 0) {
-				if (size < MAX_RESOURCE_SLOTS_PER_PLAYER) {
-					if (size == resourceIds.length) {
-						int newCap = Math.min(MAX_RESOURCE_SLOTS_PER_PLAYER, resourceIds.length * 2);
-						resourceIds = Arrays.copyOf(resourceIds, newCap);
-						windowStartMs = Arrays.copyOf(windowStartMs, newCap);
-						accumulated = Arrays.copyOf(accumulated, newCap);
-					}
-					idx = size++;
-				} else {
-					idx = evictCursor;
-					evictCursor = (evictCursor + 1) % MAX_RESOURCE_SLOTS_PER_PLAYER;
+			if (size < MAX_RESOURCE_SLOTS_PER_PLAYER) {
+				if (size == resourceIds.length) {
+					int newCap = Math.min(MAX_RESOURCE_SLOTS_PER_PLAYER, resourceIds.length * 2);
+					resourceIds = Arrays.copyOf(resourceIds, newCap);
+					bucketIndices = Arrays.copyOf(bucketIndices, newCap);
+					prevCounts = Arrays.copyOf(prevCounts, newCap);
+					prevLastAddMs = Arrays.copyOf(prevLastAddMs, newCap);
+					currCounts = Arrays.copyOf(currCounts, newCap);
+					currLastAddMs = Arrays.copyOf(currLastAddMs, newCap);
 				}
-				resourceIds[idx] = resourceId;
-				windowStartMs[idx] = nowMs;
-				accumulated[idx] = 0L;
-			} else if (nowMs - windowStartMs[idx] >= WINDOW_DURATION_MS || nowMs < windowStartMs[idx]) {
-				windowStartMs[idx] = nowMs;
-				accumulated[idx] = 0L;
+				int idx = size++;
+				initFreshSlot(idx, resourceId);
+				return idx;
 			}
 
-			long current = accumulated[idx];
-			long candidate = (Long.MAX_VALUE - current < addAmount) ? Long.MAX_VALUE : (current + addAmount);
-			if (candidate > maxPerMinute) {
-				if (commitOnBreach) {
-					accumulated[idx] = candidate;
+			// 64 槽满时：优先回收已滑出 60 秒窗口的非钉选槽位，其次回收最老的非钉选槽位，严禁杂物顶出核心货币统计
+			int expiredNonPinnedIdx = -1;
+			int oldestNonPinnedIdx = -1;
+			long oldestNonPinnedMs = Long.MAX_VALUE;
+			int oldestAnyIdx = -1;
+			long oldestAnyMs = Long.MAX_VALUE;
+
+			for (int i = 0; i < size; i++) {
+				long lastTouch = Math.max(currLastAddMs[i], prevLastAddMs[i]);
+				if (lastTouch < oldestAnyMs) {
+					oldestAnyMs = lastTouch;
+					oldestAnyIdx = i;
 				}
-				return candidate;
+				if (!isPinnedCoreResource(resourceIds[i])) {
+					if (safeNow - lastTouch >= WINDOW_DURATION_MS && expiredNonPinnedIdx < 0) {
+						expiredNonPinnedIdx = i;
+					}
+					if (lastTouch < oldestNonPinnedMs) {
+						oldestNonPinnedMs = lastTouch;
+						oldestNonPinnedIdx = i;
+					}
+				}
 			}
-			accumulated[idx] = candidate;
-			return -1L;
+
+			int targetIdx = expiredNonPinnedIdx >= 0 ? expiredNonPinnedIdx : oldestNonPinnedIdx;
+			if (targetIdx < 0) {
+				if (!isPinnedCoreResource(resourceId)) {
+					return -1;
+				}
+				targetIdx = oldestAnyIdx;
+			}
+			initFreshSlot(targetIdx, resourceId);
+			return targetIdx;
+		}
+
+		private void initFreshSlot(int idx, int resourceId) {
+			resourceIds[idx] = resourceId;
+			bucketIndices[idx] = -1L;
+			prevCounts[idx] = 0L;
+			prevLastAddMs[idx] = 0L;
+			currCounts[idx] = 0L;
+			currLastAddMs[idx] = 0L;
+		}
+
+		private static long saturatedAdd(long a, long b) {
+			if (b <= 0L) {
+				return a;
+			}
+			return (Long.MAX_VALUE - a < b) ? Long.MAX_VALUE : (a + b);
 		}
 	}
 
@@ -203,66 +352,42 @@ public final class ProductionAssetFuse {
 		return FuseMode.FREEZE_AND_ALERT;
 	}
 
-	/**
-	 * 获取当前生效的熔断模式。
-	 *
-	 * @return 当前熔断模式
-	 */
 	public static FuseMode getMode() {
 		return CURRENT_MODE.get();
 	}
 
-	/**
-	 * 动态切换熔断模式。
-	 *
-	 * @param mode 目标模式，非空
-	 */
 	public static void setMode(FuseMode mode) {
 		CURRENT_MODE.set(Objects.requireNonNull(mode, "fuse mode must not be null"));
 	}
 
-	/**
-	 * 设置是否在沙盒测试玩家号段上同样强制启用资产熔断（默认 false，仅供单元测试精确验证使用）。
-	 *
-	 * @param enforce 是否对沙盒玩家强制生效
-	 */
 	public static void setEnforceOnSandboxForTest(boolean enforce) {
 		ENFORCE_ON_SANDBOX_FOR_TEST.set(enforce);
 	}
 
-	/**
-	 * 为指定资源 ID 注册自定义熔断阈值。
-	 *
-	 * @param resourceId 资源或物品配置 ID
-	 * @param maxSingleAdd 单次最大发放量
-	 * @param maxPerMinute 每分钟累计最大发放量
-	 */
 	public static void configureThreshold(int resourceId, long maxSingleAdd, long maxPerMinute) {
 		CUSTOM_THRESHOLDS.put(resourceId, new ThresholdRule(maxSingleAdd, maxPerMinute));
 	}
 
-	/**
-	 * 清空全部自定义阈值覆写（恢复默认分级阈值）。
-	 */
+	public static boolean removeCustomThreshold(int resourceId) {
+		return CUSTOM_THRESHOLDS.remove(resourceId) != null;
+	}
+
+	public static Map<Integer, ThresholdRule> snapshotCustomThresholds() {
+		return Map.copyOf(CUSTOM_THRESHOLDS);
+	}
+
 	public static void clearCustomThresholds() {
 		CUSTOM_THRESHOLDS.clear();
 	}
 
-	/**
-	 * 获取进程启动以来累计触发资产异常熔断的次数。
-	 *
-	 * @return 累计触发次数
-	 */
 	public static long getTotalTripCount() {
 		return TOTAL_TRIP_COUNT.get();
 	}
 
-	/**
-	 * 解析指定资源 ID 对应的生效阈值规则。
-	 *
-	 * @param resourceId 资源或物品 ID
-	 * @return 生效阈值规则
-	 */
+	public static int getTrackedPlayerWindowCount() {
+		return PLAYER_WINDOWS.size();
+	}
+
 	public static ThresholdRule resolveThreshold(int resourceId) {
 		ThresholdRule custom = CUSTOM_THRESHOLDS.get(resourceId);
 		if (custom != null) {
@@ -308,8 +433,14 @@ public final class ProductionAssetFuse {
 			return;
 		}
 
+		long nowMs = DateUtil.currentTimeMillis();
 		ThresholdRule rule = resolveThreshold(resourceId);
+		PlayerAssetWindow window = ensurePlayerWindow(playerId, nowMs);
 		if (addValue > rule.maxSingleAdd()) {
+			if (mode == FuseMode.ALERT_ONLY && window != null) {
+				// ALERT_ONLY 模式下单笔越界实际放行了该笔入账，同步累加进滑动分钟窗以便后续累计监控精确生效
+				window.recordCommittedAmountOnly(resourceId, addValue, nowMs);
+			}
 			onBreachDetected(
 					mode,
 					player,
@@ -323,11 +454,9 @@ public final class ProductionAssetFuse {
 			return;
 		}
 
-		if (!PLAYER_WINDOWS.containsKey(playerId) && PLAYER_WINDOWS.size() >= MAX_TRACKED_PLAYERS) {
+		if (window == null) {
 			return;
 		}
-		PlayerAssetWindow window = PLAYER_WINDOWS.computeIfAbsent(playerId, k -> new PlayerAssetWindow());
-		long nowMs = DateUtil.currentTimeMillis();
 		long breachedWindowTotal = window.checkAndRecordWindow(
 				resourceId,
 				addValue,
@@ -345,6 +474,47 @@ public final class ProductionAssetFuse {
 					rule,
 					opType,
 					"MINUTE_WINDOW_EXCEEDED");
+		}
+	}
+
+	private static PlayerAssetWindow ensurePlayerWindow(long playerId, long nowMs) {
+		PlayerAssetWindow existing = PLAYER_WINDOWS.get(playerId);
+		if (existing != null) {
+			return existing;
+		}
+		if (PLAYER_WINDOWS.size() >= MAX_TRACKED_PLAYERS) {
+			evictOfflineOrOldestPlayerWindow(nowMs);
+			if (PLAYER_WINDOWS.size() >= MAX_TRACKED_PLAYERS) {
+				return null;
+			}
+		}
+		return PLAYER_WINDOWS.computeIfAbsent(playerId, k -> new PlayerAssetWindow(nowMs));
+	}
+
+	private static void evictOfflineOrOldestPlayerWindow(long nowMs) {
+		Long oldestKey = null;
+		long oldestTouch = Long.MAX_VALUE;
+		int evicted = 0;
+		for (Map.Entry<Long, PlayerAssetWindow> entry : PLAYER_WINDOWS.entrySet()) {
+			Long pid = entry.getKey();
+			PlayerAssetWindow win = entry.getValue();
+			if (pid == null || win == null) {
+				continue;
+			}
+			boolean expired = (nowMs - win.lastWindowTouchMs) >= WINDOW_DURATION_MS;
+			if (expired || PlayerManager.getInstance().getPlayer(pid) == null) {
+				if (PLAYER_WINDOWS.remove(pid, win)) {
+					evicted++;
+				}
+				continue;
+			}
+			if (win.lastWindowTouchMs < oldestTouch) {
+				oldestTouch = win.lastWindowTouchMs;
+				oldestKey = pid;
+			}
+		}
+		if (evicted == 0 && oldestKey != null && PLAYER_WINDOWS.size() >= MAX_TRACKED_PLAYERS) {
+			PLAYER_WINDOWS.remove(oldestKey);
 		}
 	}
 
@@ -384,20 +554,10 @@ public final class ProductionAssetFuse {
 		}
 	}
 
-	/**
-	 * 玩家下线清理时移除其内存统计窗口。
-	 *
-	 * @param playerId 玩家 ID
-	 */
 	public static void removePlayerWindow(long playerId) {
 		PLAYER_WINDOWS.remove(playerId);
 	}
 
-	/**
-	 * 重置指定玩家统计窗口与全局自定义覆写（供单测隔离清理使用）。
-	 *
-	 * @param playerId 玩家 ID
-	 */
 	public static void resetForTest(long playerId) {
 		if (playerId > 0L) {
 			PLAYER_WINDOWS.remove(playerId);

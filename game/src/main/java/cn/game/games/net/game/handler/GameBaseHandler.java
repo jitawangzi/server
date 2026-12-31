@@ -19,6 +19,8 @@ import cn.game.protocol.manual.ErrorMsgEnum;
 import cn.game.protocol.protobuf.PlayerMsg.PlayerErrorPush_01000099;
 
 public abstract class GameBaseHandler extends BaseHandler {
+    /** 跨 Handler 实例共享的全局协议分发嵌套深度（最外层归零即 remove，防御跨 Handler 嵌套 dispatch 误判 outermost）。 */
+    private static final ThreadLocal<Integer> GLOBAL_DISPATCH_DEPTH = new ThreadLocal<>();
     /** 捕获由 BaseHandler 内部兜底转错误回包的未穿透异常快照（仅在异常发生时写入，正常请求零分配）。 */
     private record CaughtDispatchFailure(Exception exception, int errorCode) {}
     /** handler 为共享单例，作用域须随调用线程和嵌套dispatch隔离（懒分配，心跳/登出/未认证请求零额外分配）。 */
@@ -66,7 +68,9 @@ public abstract class GameBaseHandler extends BaseHandler {
         }
         ArrayDeque<PlayerWriteGuard.Scope> stack = scopes.get();
         int depth = stack != null ? stack.size() : 0;
-        boolean outermost = (depth == 0) && !sameOuterProtocolContext;
+        Integer prevGlobalDepthObj = GLOBAL_DISPATCH_DEPTH.get();
+        int globalDepth = prevGlobalDepthObj != null ? prevGlobalDepthObj : 0;
+        boolean outermost = (globalDepth == 0) && (depth == 0) && !sameOuterProtocolContext;
         boolean managedBySharedRegistry = outermost
                 && existingPlayer != null
                 && PlayerManager.getInstance().getPlayer(playerId) == existingPlayer;
@@ -90,7 +94,8 @@ public abstract class GameBaseHandler extends BaseHandler {
                 traceId,
                 pushMsgIdHex,
                 msgName)) {
-            flightScope = cn.game.games.core.guard.PlayerFlightRecorder.beginRequest(playerId, protocol, outermost);
+            GLOBAL_DISPATCH_DEPTH.set(globalDepth + 1);
+            flightScope = cn.game.games.core.guard.PlayerFlightRecorder.beginRequest(playerId, existingPlayer, protocol, outermost);
             try {
                 cn.game.games.core.guard.ModuleMailboxGuardInstaller.installIfEligible();
                 auditSession = cn.game.games.core.guard.RequestInvariantAuditor.beginRequest(this, existingPlayer, protocol);
@@ -135,9 +140,13 @@ public abstract class GameBaseHandler extends BaseHandler {
             } finally {
                 try {
                     try {
-                        // 在 PlayerWriteGuard.Scope 关闭前及 LogContext/Trace 作用域内完成审计，避免脏数据提前放行给保存协调器
-                        cn.game.games.core.guard.RequestInvariantAuditor.endRequestAndVerify(auditSession, thrown);
+                        // 在 PlayerWriteGuard.Scope 关闭前及 LogContext/Trace 作用域内完成审计，对齐穿透异常与 BaseHandler 已捕获异常
+                        Throwable observedFailure = thrown != null ? thrown : activeFailure;
+                        cn.game.games.core.guard.RequestInvariantAuditor.endRequestAndVerify(auditSession, observedFailure);
                     } catch (Throwable verifyError) {
+                        if (thrown == null && activeFailure != null && activeFailure != verifyError) {
+                            verifyError.addSuppressed(activeFailure);
+                        }
                         if (trace != null) {
                             trace.recordException(verifyError);
                         } else if (hasExistingTrace) {
@@ -241,6 +250,11 @@ public abstract class GameBaseHandler extends BaseHandler {
                         if (trace != null) {
                             RequestTraceService.getInstance().endTrace(trace, errCode);
                         }
+                        if (globalDepth == 0) {
+                            GLOBAL_DISPATCH_DEPTH.remove();
+                        } else {
+                            GLOBAL_DISPATCH_DEPTH.set(globalDepth);
+                        }
                     }
                 }
             }
@@ -256,6 +270,7 @@ public abstract class GameBaseHandler extends BaseHandler {
 
     @Override
     protected void beforeInvokerInvoke(NetClient client, IProtocol<?> protocol) {
+        cn.game.games.core.guard.PlayerFlightRecorder.markInvokerEntered(client != null ? client.getPlayerId() : 0L);
         ArrayDeque<Integer> depthStack = entryDepths.get();
         if (depthStack == null || depthStack.isEmpty()) {
             return;

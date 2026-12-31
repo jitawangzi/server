@@ -156,6 +156,7 @@ public final class FlightRecordReplayHarness {
 		ModuleMailboxGuardInstaller.installIfEligible();
 
 		String prevGlobalProp = System.getProperty(GuardEnforcementMode.PROP_GLOBAL_ENFORCEMENT);
+		String prevRunModeProp = System.getProperty(ServerContext.SERVER_RUN_MODE);
 		RunMode prevMode = ServerContext.getInstance().getRunMode();
 		long prevOffset = DateUtil.getTimeOffsetMillis();
 		boolean prevFlightEnabled = PlayerFlightRecorder.isEnabled();
@@ -172,6 +173,25 @@ public final class FlightRecordReplayHarness {
 			System.setProperty(GuardEnforcementMode.PROP_GLOBAL_ENFORCEMENT, GuardEnforcementMode.FAIL_FAST.name());
 			// 重放期间暂停录制器自身重复写入沙盒缓冲
 			PlayerFlightRecorder.setEnabled(false);
+
+			// 若携带玩家主表标量基准字段（等级、经验、跨天刷新锚点、区服），先在沙盒玩家上对齐
+			PlayerFlightRecorder.PlayerScalarBaseline baseline = bundle.playerBaseline();
+			if (baseline != null && player.getData() != null) {
+				MailboxExecutionScope.runWithEntity(sandboxPlayerId, () -> {
+					MailboxExecutionScope.runWithExemption(ExemptionReason.INIT_AND_LOAD, () -> {
+						player.getData().setLevel(baseline.level());
+						player.getData().setExp(baseline.exp());
+						player.getData().setVipExpTotal(baseline.vipExpTotal());
+						player.getData().setRefreshDay(baseline.refreshDay());
+						player.getData().setRefreshFiveDay(baseline.refreshFiveDay());
+						player.getData().setRefreshWeek(baseline.refreshWeek());
+						player.getData().setRefreshMonth(baseline.refreshMonth());
+						if (baseline.serverId() != null && !baseline.serverId().isBlank()) {
+							player.getData().setServerId(baseline.serverId());
+						}
+					});
+				});
+			}
 
 			// 若携带基准 CBOR 模块快照，先冷反序列化还原到沙盒玩家
 			if (bundle.baseCborModules() != null && bundle.baseCborModules().length > 0) {
@@ -215,6 +235,11 @@ public final class FlightRecordReplayHarness {
 
 			List<FlightFrame> frames = bundle.frames() != null ? bundle.frames() : List.of();
 			for (FlightFrame frame : frames) {
+				if (!frame.invokerEntered() && (frame.exceptionType() == null || frame.exceptionType().isBlank())) {
+					log.info("跳过未进入业务 Invoker 的去重或前置拦截帧 sandboxPlayerId={}, frameOrder={}, msgId=0x{}",
+							sandboxPlayerId, frame.frameOrder(), Integer.toHexString(frame.msgId()));
+					continue;
+				}
 				if (frame.payloadTruncated()) {
 					throw new IllegalArgumentException("无法精确重放载荷已被截断的飞行帧 frameOrder=" + frame.frameOrder()
 							+ ", msgId=0x" + Integer.toHexString(frame.msgId()));
@@ -223,6 +248,10 @@ public final class FlightRecordReplayHarness {
 				DateUtil.resetTimeOffset();
 				long baseNow = DateUtil.currentTimeMillis();
 				DateUtil.setTimeOffsetMillis(frame.serverTimestampMs() - baseNow);
+				if (frame.rngTruncated()) {
+					log.warn("飞行记录帧随机采样超过 {} 次上限发生截断，超出部分将回退至帧时间戳种子 frameOrder={}, msgId=0x{}",
+							Rnd.MAX_TAP_SAMPLES, frame.frameOrder(), Integer.toHexString(frame.msgId()));
+				}
 				installRecordedRng(frame);
 
 				Message reqMsg = parseRequestBytes(frame.msgId(), frame.requestBytes());
@@ -289,16 +318,24 @@ public final class FlightRecordReplayHarness {
 			PlayerFlightRecorder.setEnabled(prevFlightEnabled);
 			Rnd.resetControlledRandom();
 			DateUtil.setTimeOffsetMillis(prevOffset);
-			if (prevGlobalProp == null) {
-				System.clearProperty(GuardEnforcementMode.PROP_GLOBAL_ENFORCEMENT);
-			} else {
-				System.setProperty(GuardEnforcementMode.PROP_GLOBAL_ENFORCEMENT, prevGlobalProp);
+			try {
+				SandboxExecutionGuard.releaseSandboxPlayer(player);
+			} finally {
+				if (prevGlobalProp == null) {
+					System.clearProperty(GuardEnforcementMode.PROP_GLOBAL_ENFORCEMENT);
+				} else {
+					System.setProperty(GuardEnforcementMode.PROP_GLOBAL_ENFORCEMENT, prevGlobalProp);
+				}
+				if (prevMode != null) {
+					System.setProperty(ServerContext.SERVER_RUN_MODE, prevMode.name());
+					ServerContext.getInstance().setRunMode();
+				}
+				if (prevRunModeProp == null) {
+					System.clearProperty(ServerContext.SERVER_RUN_MODE);
+				} else {
+					System.setProperty(ServerContext.SERVER_RUN_MODE, prevRunModeProp);
+				}
 			}
-			if (prevMode != null) {
-				System.setProperty(ServerContext.SERVER_RUN_MODE, prevMode.name());
-				ServerContext.getInstance().setRunMode();
-			}
-			SandboxExecutionGuard.releaseSandboxPlayer(player);
 		}
 	}
 
@@ -306,9 +343,11 @@ public final class FlightRecordReplayHarness {
 		Rnd.resetControlledRandom();
 		int[] ints = frame.rngInts();
 		double[] doubles = frame.rngDoubles();
+		long[] longs = frame.rngLongs();
 		boolean hasInts = ints != null && ints.length > 0;
 		boolean hasDoubles = doubles != null && doubles.length > 0;
-		if (!hasInts && !hasDoubles) {
+		boolean hasLongs = longs != null && longs.length > 0;
+		if (!hasInts && !hasDoubles && !hasLongs) {
 			return;
 		}
 		List<Integer> intList = new ArrayList<>(hasInts ? ints.length : 0);
@@ -325,8 +364,14 @@ public final class FlightRecordReplayHarness {
 				}
 			}
 		}
-		if (!intList.isEmpty() || !doubleList.isEmpty()) {
-			Rnd.setControlledRandomSequence(intList, doubleList, frame.serverTimestampMs());
+		List<Long> longList = new ArrayList<>(hasLongs ? longs.length : 0);
+		if (hasLongs) {
+			for (long lv : longs) {
+				longList.add(lv);
+			}
+		}
+		if (!intList.isEmpty() || !doubleList.isEmpty() || !longList.isEmpty()) {
+			Rnd.setControlledRandomSequence(intList, doubleList, longList, frame.serverTimestampMs());
 		}
 	}
 

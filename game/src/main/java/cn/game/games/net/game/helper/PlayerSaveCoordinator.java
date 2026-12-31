@@ -305,11 +305,15 @@ public final class PlayerSaveCoordinator {
         final ArrayDeque<DeferredTimer> deferredTimers = new ArrayDeque<>();
         boolean timerPending;
         boolean protectedWrite, warned, automaticPending, automaticBlocked;
+        /** 最近一次由真实数据库写入失败建立的自动保存阻断标记（不被 clearAnomalyFreeze 误抹）。 */
+        boolean dbFailureBlocked;
         int failures;
         /** 当前风险期间首次观察到快照的时点；部分确认不将其伪装为当前最早未确认快照。 */
         Long snapshotAt;
         /** 最近失败信息。 */
         String failure;
+        /** 最近一次真实数据库写入失败摘要（不被 clearAnomalyFreeze 误抹）。 */
+        String lastDbFailure;
         /** @return 是否必须保留权威对象 */
         boolean risky() { return active != null || !queue.isEmpty() || version > confirmedVersion || !mutations.isEmpty(); }
     }
@@ -622,7 +626,9 @@ public final class PlayerSaveCoordinator {
         lane.confirmed = receipt; lane.confirmedVersion = job.version;
         lane.confirmedCapacity = PlayerDataSnapshot.capacity(job.data);
         while (!lane.changes.isEmpty() && lane.changes.peekFirst().version <= job.version) { lane.changes.removeFirst(); }
-        lane.failures = 0; lane.retryAt = 0; lane.automaticBlocked = lane.paymentFrozen || lane.anomalyFrozen;
+        lane.failures = 0; lane.retryAt = 0;
+        lane.dbFailureBlocked = false; lane.lastDbFailure = null;
+        lane.automaticBlocked = lane.paymentFrozen || lane.anomalyFrozen;
         if (lane.version == job.version) { lane.snapshotAt = null; if (!lane.paymentFrozen && !lane.anomalyFrozen) { lane.failure = null; } }
         updateDirtyAt(lane);
         return receipt;
@@ -766,8 +772,12 @@ public final class PlayerSaveCoordinator {
     }
     /** 实际失败不改变最早业务变化时间；重试次数不因新业务变化重置。 */
     private void failed(Lane lane, Throwable cause, boolean knownNotWritten) {
-        lane.failure = String.valueOf(cause); lane.failures++;
-        lane.automaticBlocked = !knownNotWritten || !retryable(cause) || lane.failures > policy.maxRetries();
+        String failureText = String.valueOf(cause);
+        lane.failure = failureText;
+        lane.lastDbFailure = failureText;
+        lane.failures++;
+        lane.dbFailureBlocked = !knownNotWritten || !retryable(cause) || lane.failures > policy.maxRetries();
+        lane.automaticBlocked = lane.dbFailureBlocked || lane.paymentFrozen || lane.anomalyFrozen;
         lane.retryAt = now() + Math.min(30_000, policy.backoff() * (1L << Math.min(8, lane.failures - 1)));
     }
     /** @return 无在途/不明/排队/活动业务时才能自动捕获新的快照 */
@@ -1003,7 +1013,7 @@ public final class PlayerSaveCoordinator {
         }
         AtomicReference<Boolean> dirty = new AtomicReference<>(false);
         lanes.computeIfPresent(id, (key, lane) -> {
-            if (lane.owner == owner && (lane.risky() || lane.unknown || lane.paymentFrozen || lane.anomalyFrozen || lane.protectedWrite)) {
+            if (lane.owner == owner && (lane.risky() || !lane.deferredTimers.isEmpty() || lane.unknown || lane.paymentFrozen || lane.anomalyFrozen || lane.protectedWrite)) {
                 dirty.set(true);
             }
             return lane;
@@ -1064,8 +1074,12 @@ public final class PlayerSaveCoordinator {
                 lane.anomalyFrozen = false;
                 if (!lane.paymentFrozen && !lane.unknown) {
                     lane.protectedWrite = false;
-                    lane.automaticBlocked = lane.failures > policy.maxRetries();
-                    lane.failure = null;
+                    lane.automaticBlocked = lane.dbFailureBlocked || lane.failures > policy.maxRetries();
+                    lane.failure = lane.lastDbFailure;
+                } else if (lane.paymentFrozen) {
+                    lane.failure = "PAYMENT_FROZEN";
+                } else if (lane.lastDbFailure != null) {
+                    lane.failure = lane.lastDbFailure;
                 }
                 refreshRisk(id, lane);
                 cleared.set(true);
@@ -1073,6 +1087,62 @@ public final class PlayerSaveCoordinator {
             return lane;
         });
         return cleared.get();
+    }
+
+    /**
+     * 受信运维强制安全驱逐已处于 {@code ANOMALY_FROZEN} 的脏内存玩家实例（回滚未落盘污染状态，无需重启整服即可让玩家重连从数据库冷读干净存档）。
+     * <p>
+     * 严格拒绝驱逐存在在途数据库写入（{@code active != null}）、结果不明（{@code UNKNOWN}）、支付冻结（{@code PAYMENT_FROZEN}）或活动写作用域的玩家，
+     * 防止在事务未决或支付对账隔离期间误丢权威实例。
+     * </p>
+     *
+     * @param id 玩家 ID
+     * @param owner 权威玩家实例（为 null 时匹配当前通道驻留对象）
+     * @param operatorReason 运维审批原因记录
+     * @param removeAction 临界区内执行的无重入在线缓存精确摘除回调
+     * @return true 表示成功摘除脏内存实例并释放保存通道
+     */
+    public boolean forceEvictFrozenAnomaly(
+            long id,
+            Object owner,
+            String operatorReason,
+            BooleanSupplier removeAction) {
+        if (removeAction == null) {
+            return false;
+        }
+        AtomicReference<Boolean> evicted = new AtomicReference<>(false);
+        List<Job> rejected = new ArrayList<>();
+        lanes.compute(id, (key, lane) -> {
+            if (lane == null || (owner != null && lane.owner != owner)) {
+                return lane;
+            }
+            if (!lane.anomalyFrozen
+                    || lane.paymentFrozen
+                    || lane.unknown
+                    || lane.active != null
+                    || !lane.mutations.isEmpty()) {
+                return lane;
+            }
+            boolean removed = removeAction.getAsBoolean();
+            if (!removed) {
+                return lane;
+            }
+            rejected.addAll(lane.queue);
+            lane.queue.clear();
+            lane.deferredTimers.clear();
+            MEMORY_ONLY_SANDBOX_IDS.remove(id);
+            evicted.set(true);
+            return null;
+        });
+        for (Job job : rejected) {
+            cancelTimerSafely(id, job);
+            job.waiter.tryFail(new SaveFailure("FORCE_EVICTED_ANOMALY", id, job.generation, null));
+        }
+        if (evicted.get()) {
+            log.warn("运维强制驱逐 ANOMALY_FROZEN 脏内存实例，玩家下次登录将从数据库冷读恢复 playerId={} reason={}",
+                    id, operatorReason);
+        }
+        return evicted.get();
     }
 
     /**
@@ -1105,6 +1175,7 @@ public final class PlayerSaveCoordinator {
             boolean safeToEvict = cleanBeforeRequest
                     && lane.active == null
                     && lane.queue.isEmpty()
+                    && lane.deferredTimers.isEmpty()
                     && !lane.unknown
                     && !lane.paymentFrozen
                     && !lane.anomalyFrozen

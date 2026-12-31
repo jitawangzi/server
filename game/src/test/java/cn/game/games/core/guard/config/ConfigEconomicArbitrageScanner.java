@@ -7,6 +7,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -25,11 +26,12 @@ import cn.game.protocol.generated.manager.ShopItemManager;
  * 跨模块/跨配表经济套利与无限刷正收益环静态图扫描器（Cross-Table Economic Arbitrage Scanner）。
  * <p>
  * 针对策划配表（{@code ShopItem.xml} / {@code Item.xml} / {@code Consume.xml} / {@code RandomGiven.xml}）中代码完全无 Bug、
- * 但数值组合构成跨表套利闭环的高危经济风险，构建有向资源汇率图并执行两层静态扫描：
+ * 但数值组合构成跨表套利闭环的高危经济风险，构建显式分类有向资源汇率图并执行两层静态扫描：
  * <ul>
- *   <li>单表与两跳直接套利核验：拦截非正货币定价、无条件不限购免费领、非正奖励/消耗数量、同币种购买直出超成本收益、购买道具经分解/任选箱/保底掉落返还超成本原货币；</li>
- *   <li>多跳闭环正收益图检测：将所有不限购兑换边、道具分解边、任选宝箱分支边与保底必掉边转化为对数权重 {@code -ln(rate)}，
- *       利用 Bellman-Ford 负权环检测算法穷举任意跨模块无限增殖套利环（{@code ∏ rate > 1.0}）。</li>
+ *   <li>单表与两跳直接套利核验：统一拦截奇数残缺列、非正货币定价、无条件不限购（或周期重置）免费领、非正奖励/消耗数量、
+ *       同币种购买直出超成本收益（含带解锁/购买条件商品，支持对纯一次性终身福利商品显式白名单豁免）、购买道具经互斥动作（分解/任选箱/保底掉落）回收超成本原货币；</li>
+ *   <li>多跳闭环正收益图检测：将所有可重复兑换边（{@code quota == 0 || resetType > 0}）、道具分解边、任选宝箱分支边与保底必掉边转化为对数权重 {@code -ln(rate)}，
+ *       利用 Bellman-Ford 对数负权环检测算法检出跨模块正收益套利环（{@code ∏ rate > 1.0}，提取环时克隆局部前驱链防多环覆盖）。</li>
  * </ul>
  * </p>
  *
@@ -48,9 +50,9 @@ public final class ConfigEconomicArbitrageScanner {
 	public enum ViolationCode {
 		/** 货币购买商品配置了 0 或负数价格 */
 		NON_POSITIVE_CURRENCY_PRICE,
-		/** 无前置条件且不限购（ShopItemQuota == 0）的商品配置为免费 */
+		/** 无前置条件且不限购（或带周期重置）的商品配置为免费 */
 		UNLIMITED_FREE_SHOP_ITEM,
-		/** 商品产出、宝箱选项或分解产出配置了 0 或负数数量 */
+		/** 商品产出、宝箱选项、随机保底或分解产出配置了 0/负数数量或奇数残缺列 */
 		NON_POSITIVE_REWARD_QUANTITY,
 		/** Consume 消耗表配置了 0 或负数消耗量或奇数残缺列 */
 		NON_POSITIVE_CONSUME_COST,
@@ -58,27 +60,73 @@ public final class ConfigEconomicArbitrageScanner {
 		DIRECT_CURRENCY_AMPLIFICATION,
 		/** 花费货币 C 购买的商品组合经确定性分解/开箱后可回收的货币 C 超过支付成本 */
 		BUY_DECOMPOSE_ARBITRAGE_LOOP,
-		/** 跨多个可无限重复兑换/开箱/分解节点构成的闭合多跳正收益乘法套利环 */
+		/** 跨多个可重复兑换/开箱/分解节点构成的闭合多跳正收益乘法套利环 */
 		MULTI_HOP_ARBITRAGE_CYCLE
+	}
+
+	/**
+	 * 资源有向转换边的显式业务动作分类（消除字符串前缀耦合，并在收益求值时严格区分互斥消耗动作）。
+	 */
+	public enum EdgeKind {
+		/** 商店花费货币购买产出 */
+		SHOP_BUY,
+		/** 消耗 1 单位道具执行分解，同时获得全部 Decompose 组成项 */
+		ITEM_DECOMPOSE,
+		/** 消耗 1 单位任选宝箱道具，从多个候选项中任选其一 */
+		ITEM_SELECT_CHEST,
+		/** 消耗 1 单位掉落包道具，同时获得全部 MustGiven 保底项 */
+		ITEM_MUST_DROP
 	}
 
 	/**
 	 * 单条有向资源兑换边定义（输入 {@code inputCount} 单位 {@code fromResourceId} 可兑换 {@code outputCount} 单位 {@code toResourceId}）。
 	 *
 	 * @param edgeId 边唯一来源标识
+	 * @param kind 转换动作显式分类
 	 * @param fromResourceId 消耗资源或道具 ID
 	 * @param inputCount 消耗数量（正数）
 	 * @param toResourceId 产出资源或道具 ID
 	 * @param outputCount 产出数量（正数）
-	 * @param unlimitedRepeatable 是否可无次数上限重复执行
+	 * @param unlimitedRepeatable 是否可不限次或跨周期重复执行
 	 */
 	public record ConversionEdge(
 			String edgeId,
+			EdgeKind kind,
 			int fromResourceId,
 			long inputCount,
 			int toResourceId,
 			long outputCount,
 			boolean unlimitedRepeatable) {
+
+		public ConversionEdge {
+			Objects.requireNonNull(edgeId, "edgeId must not be null");
+			kind = (kind != null) ? kind : inferKindFromEdgeId(edgeId);
+		}
+
+		public ConversionEdge(
+				String edgeId,
+				int fromResourceId,
+				long inputCount,
+				int toResourceId,
+				long outputCount,
+				boolean unlimitedRepeatable) {
+			this(edgeId, inferKindFromEdgeId(edgeId), fromResourceId, inputCount, toResourceId, outputCount, unlimitedRepeatable);
+		}
+
+		private static EdgeKind inferKindFromEdgeId(String edgeId) {
+			if (edgeId != null) {
+				if (edgeId.startsWith("ItemSelectChest#")) {
+					return EdgeKind.ITEM_SELECT_CHEST;
+				}
+				if (edgeId.startsWith("ItemMustDrop#")) {
+					return EdgeKind.ITEM_MUST_DROP;
+				}
+				if (edgeId.startsWith("ItemDecompose#")) {
+					return EdgeKind.ITEM_DECOMPOSE;
+				}
+			}
+			return EdgeKind.SHOP_BUY;
+		}
 
 		public double unitRate() {
 			return (double) outputCount / (double) inputCount;
@@ -93,7 +141,8 @@ public final class ConfigEconomicArbitrageScanner {
 	 * @param freeUnconditionalPurchase 是否属于无任何价格配置的免费领取
 	 * @param currencyId 消耗货币 ID
 	 * @param currencyPrice 消耗货币价格
-	 * @param quota 限购次数（0 表示不限购）
+	 * @param quota 单周期限购次数（0 表示不限购）
+	 * @param resetType 限购重置类型（0 表示终身不重置；1/2/3 表示按天/周/月周期重置）
 	 * @param unconditional 是否无前置解锁/购买条件（{@code BuyCondition == 0 && UnlockCondition == 0}）
 	 * @param rewards 商品包含的产出列表（每项为 {@code [resourceId, count]}）
 	 */
@@ -104,8 +153,30 @@ public final class ConfigEconomicArbitrageScanner {
 			int currencyId,
 			long currencyPrice,
 			int quota,
+			int resetType,
 			boolean unconditional,
 			List<int[]> rewards) {
+
+		public ShopRuleInput(
+				String sourceId,
+				boolean currencyPurchase,
+				boolean freeUnconditionalPurchase,
+				int currencyId,
+				long currencyPrice,
+				int quota,
+				boolean unconditional,
+				List<int[]> rewards) {
+			this(sourceId, currencyPurchase, freeUnconditionalPurchase, currencyId, currencyPrice, quota, 0, unconditional, rewards);
+		}
+
+		/**
+		 * 判断该商品是否可无限购买或按天/周/月周期重置持续重复购买。
+		 *
+		 * @return true 表示不限购或周期重置可重复获取
+		 */
+		public boolean isRepeatableAcrossTime() {
+			return quota <= 0 || resetType > 0;
+		}
 	}
 
 	/**
@@ -131,7 +202,7 @@ public final class ConfigEconomicArbitrageScanner {
 	 * @param scannedShopItems 已扫描商品条数
 	 * @param scannedItems 已扫描道具条数
 	 * @param scannedConsumes 已扫描消耗表条数
-	 * @param repeatableGraphEdges 纳入无限重复套利图的有向边数
+	 * @param repeatableGraphEdges 纳入可重复套利图的有向边数
 	 * @param violations 检出的全部违规项列表
 	 */
 	public record ScanReport(
@@ -152,6 +223,16 @@ public final class ConfigEconomicArbitrageScanner {
 	 * @return 扫描报告
 	 */
 	public static ScanReport scanLiveConfigs() {
+		return scanLiveConfigs(Set.of());
+	}
+
+	/**
+	 * 对当前工程全部正式 XML 配表执行全量经济套利扫描（支持传入经策划确认的终身限购福利商品豁免集合）。
+	 *
+	 * @param exemptFiniteWelfareShopIds 允许豁免一次性折扣溢价的终身限购商品 sourceId 集合（仅对 {@code quota > 0 && resetType == 0} 生效）
+	 * @return 扫描报告
+	 */
+	public static ScanReport scanLiveConfigs(Set<String> exemptFiniteWelfareShopIds) {
 		PlayerStatefulTestBase.ensureStatefulRuntimeBootstrapped();
 		List<ArbitrageViolation> directViolations = new ArrayList<>();
 		List<ConversionEdge> itemEdges = new ArrayList<>();
@@ -199,7 +280,7 @@ public final class ConfigEconomicArbitrageScanner {
 							"ItemDecompose#" + item.ID,
 							List.of(),
 							0.0,
-							"Item.Decompose 出现奇数残缺列"));
+							"Item.Decompose 出现奇数残缺列长度=" + item.Decompose.length));
 				} else {
 					for (int j = 0; j < item.Decompose.length; j += 2) {
 						int outId = item.Decompose[j];
@@ -212,28 +293,52 @@ public final class ConfigEconomicArbitrageScanner {
 									0.0,
 									"Item.Decompose 配置了非正分解产出 outId=" + outId + ", qty=" + outQty));
 						} else {
-							itemEdges.add(new ConversionEdge("ItemDecompose#" + item.ID, item.ID, 1L, outId, outQty, true));
+							itemEdges.add(new ConversionEdge(
+									"ItemDecompose#" + item.ID + "->" + outId,
+									EdgeKind.ITEM_DECOMPOSE,
+									item.ID,
+									1L,
+									outId,
+									outQty,
+									true));
 						}
 					}
 				}
 			}
 			if (item.ItemType == 4 && item.Para1 != null) {
 				for (int[] choice : item.Para1) {
-					if (choice == null || choice.length < 2) {
+					if (choice == null || choice.length == 0) {
 						continue;
 					}
-					int choiceId = choice[0];
-					int choiceQty = choice[1];
-					if (choiceQty <= 0) {
+					if ((choice.length & 1) != 0) {
 						directViolations.add(new ArbitrageViolation(
 								ViolationCode.NON_POSITIVE_REWARD_QUANTITY,
 								"ItemSelectChest#" + item.ID,
 								List.of(),
 								0.0,
-								"任选宝箱 Para1 配置了非正数量 choiceId=" + choiceId + ", qty=" + choiceQty));
-					} else {
-						itemEdges.add(new ConversionEdge(
-								"ItemSelectChest#" + item.ID + "->" + choiceId, item.ID, 1L, choiceId, choiceQty, true));
+								"任选宝箱 Para1 出现奇数残缺列长度=" + choice.length));
+						continue;
+					}
+					for (int j = 0; j < choice.length; j += 2) {
+						int choiceId = choice[j];
+						int choiceQty = choice[j + 1];
+						if (choiceQty <= 0) {
+							directViolations.add(new ArbitrageViolation(
+									ViolationCode.NON_POSITIVE_REWARD_QUANTITY,
+									"ItemSelectChest#" + item.ID,
+									List.of(),
+									0.0,
+									"任选宝箱 Para1 配置了非正数量 choiceId=" + choiceId + ", qty=" + choiceQty));
+						} else {
+							itemEdges.add(new ConversionEdge(
+									"ItemSelectChest#" + item.ID + "->" + choiceId,
+									EdgeKind.ITEM_SELECT_CHEST,
+									item.ID,
+									1L,
+									choiceId,
+									choiceQty,
+									true));
+						}
 					}
 				}
 			}
@@ -242,11 +347,27 @@ public final class ConfigEconomicArbitrageScanner {
 				if (rg != null && rg.MustGiven != null) {
 					Map<Integer, Long> mustTotals = new LinkedHashMap<>();
 					for (int[] row : rg.MustGiven) {
-						if (row == null) {
+						if (row == null || row.length == 0) {
 							continue;
 						}
-						for (int j = 0; j + 1 < row.length; j += 2) {
-							if (row[j + 1] > 0) {
+						if ((row.length & 1) != 0) {
+							directViolations.add(new ArbitrageViolation(
+									ViolationCode.NON_POSITIVE_REWARD_QUANTITY,
+									"ItemMustDrop#" + item.ID,
+									List.of(),
+									0.0,
+									"RandomGiven#" + rg.ID + ".MustGiven 出现奇数残缺列长度=" + row.length));
+							continue;
+						}
+						for (int j = 0; j < row.length; j += 2) {
+							if (row[j + 1] <= 0) {
+								directViolations.add(new ArbitrageViolation(
+										ViolationCode.NON_POSITIVE_REWARD_QUANTITY,
+										"ItemMustDrop#" + item.ID,
+										List.of(),
+										0.0,
+										"RandomGiven#" + rg.ID + ".MustGiven 配置了非正保底产出 itemId=" + row[j] + ", qty=" + row[j + 1]));
+							} else {
 								mustTotals.merge(row[j], (long) row[j + 1], Long::sum);
 							}
 						}
@@ -254,6 +375,7 @@ public final class ConfigEconomicArbitrageScanner {
 					for (Map.Entry<Integer, Long> entry : mustTotals.entrySet()) {
 						itemEdges.add(new ConversionEdge(
 								"ItemMustDrop#" + item.ID + "->" + entry.getKey(),
+								EdgeKind.ITEM_MUST_DROP,
 								item.ID,
 								1L,
 								entry.getKey(),
@@ -273,10 +395,19 @@ public final class ConfigEconomicArbitrageScanner {
 			List<int[]> rewardPairs = new ArrayList<>();
 			if (shop.Item != null) {
 				for (int[] row : shop.Item) {
-					if (row == null) {
+					if (row == null || row.length == 0) {
 						continue;
 					}
-					for (int j = 0; j + 1 < row.length; j += 2) {
+					if ((row.length & 1) != 0) {
+						directViolations.add(new ArbitrageViolation(
+								ViolationCode.NON_POSITIVE_REWARD_QUANTITY,
+								"ShopItem#" + shop.ID,
+								List.of(),
+								0.0,
+								"ShopItem.Item 出现奇数残缺列长度=" + row.length));
+						continue;
+					}
+					for (int j = 0; j < row.length; j += 2) {
 						rewardPairs.add(new int[] { row[j], row[j + 1] });
 					}
 				}
@@ -294,11 +425,12 @@ public final class ConfigEconomicArbitrageScanner {
 					currencyId,
 					price,
 					shop.ShopItemQuota,
+					shop.ResetType,
 					unconditional,
 					rewardPairs));
 		}
 
-		ScanReport ruleReport = analyzeShopAndItemGraph(shopInputs, itemEdges);
+		ScanReport ruleReport = analyzeShopAndItemGraph(shopInputs, itemEdges, exemptFiniteWelfareShopIds);
 		List<ArbitrageViolation> merged = new ArrayList<>(directViolations.size() + ruleReport.violations().size());
 		merged.addAll(directViolations);
 		merged.addAll(ruleReport.violations());
@@ -311,7 +443,7 @@ public final class ConfigEconomicArbitrageScanner {
 	}
 
 	/**
-	 * 对给定的商品规则集合与道具兑换边集合执行跨表经济套利与多跳正收益环分析（可供单测直接注入合成漏洞规则校准）。
+	 * 对给定的商品规则集合与道具兑换边集合执行跨表经济套利与多跳正收益环分析。
 	 *
 	 * @param shopRules 商店兑换规则集合
 	 * @param itemConversionEdges 道具分解/开箱有向边集合
@@ -320,8 +452,24 @@ public final class ConfigEconomicArbitrageScanner {
 	public static ScanReport analyzeShopAndItemGraph(
 			Collection<ShopRuleInput> shopRules,
 			Collection<ConversionEdge> itemConversionEdges) {
+		return analyzeShopAndItemGraph(shopRules, itemConversionEdges, Set.of());
+	}
+
+	/**
+	 * 对给定的商品规则集合与道具兑换边集合执行跨表经济套利分析（支持显式声明终身限购一次性福利豁免清单）。
+	 *
+	 * @param shopRules 商店兑换规则集合
+	 * @param itemConversionEdges 道具分解/开箱有向边集合
+	 * @param exemptFiniteWelfareShopIds 仅对终身不重置（{@code quota > 0 && resetType == 0}）福利商品生效的豁免 sourceId 集合
+	 * @return 扫描报告
+	 */
+	public static ScanReport analyzeShopAndItemGraph(
+			Collection<ShopRuleInput> shopRules,
+			Collection<ConversionEdge> itemConversionEdges,
+			Set<String> exemptFiniteWelfareShopIds) {
 		Objects.requireNonNull(shopRules, "shopRules must not be null");
 		Objects.requireNonNull(itemConversionEdges, "itemConversionEdges must not be null");
+		Set<String> safeExemptIds = exemptFiniteWelfareShopIds != null ? exemptFiniteWelfareShopIds : Set.of();
 
 		List<ArbitrageViolation> violations = new ArrayList<>();
 		List<ConversionEdge> repeatableEdges = new ArrayList<>();
@@ -367,7 +515,8 @@ public final class ConfigEconomicArbitrageScanner {
 				aggregatedRewards.merge(pair[0], (long) pair[1], Long::sum);
 			}
 
-			boolean unlimited = shop.quota() == 0;
+			boolean unlimited = shop.quota() <= 0;
+			boolean repeatable = shop.isRepeatableAcrossTime();
 			if (shop.freeUnconditionalPurchase() && unlimited && shop.unconditional() && !aggregatedRewards.isEmpty()) {
 				violations.add(new ArbitrageViolation(
 						ViolationCode.UNLIMITED_FREE_SHOP_ITEM,
@@ -393,8 +542,10 @@ public final class ConfigEconomicArbitrageScanner {
 
 			int currencyId = shop.currencyId();
 			long price = shop.currencyPrice();
+			boolean exemptedFiniteWelfare = !repeatable && safeExemptIds.contains(shop.sourceId());
 
-			if (unlimited || shop.unconditional()) {
+			// 对所有未纳入终身一次性福利白名单的货币商品（无论是否带 BuyCondition/UnlockCondition 解锁条件）均严格核验同币直出增值与买后分解套利
+			if (!exemptedFiniteWelfare) {
 				long directSameCurrency = aggregatedRewards.getOrDefault(currencyId, 0L);
 				if (directSameCurrency > price) {
 					double mult = (double) directSameCurrency / (double) price;
@@ -427,10 +578,11 @@ public final class ConfigEconomicArbitrageScanner {
 				}
 			}
 
-			if (unlimited) {
+			if (repeatable) {
 				for (Map.Entry<Integer, Long> entry : aggregatedRewards.entrySet()) {
 					repeatableEdges.add(new ConversionEdge(
 							shop.sourceId() + "->" + entry.getKey(),
+							EdgeKind.SHOP_BUY,
 							currencyId,
 							price,
 							entry.getKey(),
@@ -450,7 +602,11 @@ public final class ConfigEconomicArbitrageScanner {
 	}
 
 	/**
-	 * 计算 1 单位 {@code currentId} 在最多 {@code maxDepth} 步确定性道具分解/开箱内可转化为 {@code targetCurrencyId} 的最大单路/分拆收率。
+	 * 计算 1 单位 {@code currentId} 在最多 {@code maxDepth} 步确定性道具处理内可转化为 {@code targetCurrencyId} 的最大确定性收率。
+	 * <p>
+	 * 同一道具上的分解（{@link EdgeKind#ITEM_DECOMPOSE}）、开启任选箱（{@link EdgeKind#ITEM_SELECT_CHEST}）与开启掉落包保底（{@link EdgeKind#ITEM_MUST_DROP}）
+	 * 属于消耗同一物品实体的互斥动作，严格按动作类别分别聚合后取 {@code max}，杜绝分解与必掉被双重累加虚高。
+	 * </p>
 	 */
 	private static double bestDeterministicYieldToTarget(
 			int currentId,
@@ -468,23 +624,30 @@ public final class ConfigEconomicArbitrageScanner {
 			return 0.0;
 		}
 		double decomposeSum = 0.0;
-		double bestChoice = 0.0;
+		double mustDropSum = 0.0;
+		double bestSelectChoice = 0.0;
+		double bestOther = 0.0;
 		for (ConversionEdge edge : edges) {
 			double subYield = edge.unitRate()
 					* bestDeterministicYieldToTarget(edge.toResourceId(), targetCurrencyId, outgoingItemEdges, remainingDepth - 1);
-			if (edge.edgeId().startsWith("ItemSelectChest#")) {
-				if (subYield > bestChoice) {
-					bestChoice = subYield;
-				}
-			} else {
+			EdgeKind kind = edge.kind();
+			if (kind == EdgeKind.ITEM_DECOMPOSE) {
 				decomposeSum += subYield;
+			} else if (kind == EdgeKind.ITEM_MUST_DROP) {
+				mustDropSum += subYield;
+			} else if (kind == EdgeKind.ITEM_SELECT_CHEST) {
+				if (subYield > bestSelectChoice) {
+					bestSelectChoice = subYield;
+				}
+			} else if (subYield > bestOther) {
+				bestOther = subYield;
 			}
 		}
-		return Math.max(decomposeSum, bestChoice);
+		return Math.max(Math.max(decomposeSum, mustDropSum), Math.max(bestSelectChoice, bestOther));
 	}
 
 	/**
-	 * 基于对数权重 {@code weight = -ln(rate)} 的 Bellman-Ford 负权环检测，穷举所有多跳正收益乘法套利闭环。
+	 * 基于对数权重 {@code weight = -ln(rate)} 的 Bellman-Ford 负权环检测，检出跨表多跳正收益乘法套利闭环（克隆局部前驱链防多环并存时原地覆写破坏路径）。
 	 */
 	private static List<ArbitrageViolation> detectMultiHopPositiveCycles(List<ConversionEdge> repeatableEdges) {
 		if (repeatableEdges.isEmpty()) {
@@ -550,12 +713,14 @@ public final class ConfigEconomicArbitrageScanner {
 			int u = uIdxArr[i];
 			int v = vIdxArr[i];
 			if (dist[u] + edgeWeights[i] < dist[v] - PROFIT_EPSILON) {
-				predNode[v] = u;
-				predEdge[v] = validEdges.get(i);
+				int[] localPredNode = predNode.clone();
+				ConversionEdge[] localPredEdge = predEdge.clone();
+				localPredNode[v] = u;
+				localPredEdge[v] = validEdges.get(i);
 
 				int cursor = v;
 				for (int step = 0; step < n; step++) {
-					cursor = predNode[cursor];
+					cursor = localPredNode[cursor];
 					if (cursor < 0) {
 						break;
 					}
@@ -569,12 +734,12 @@ public final class ConfigEconomicArbitrageScanner {
 				int walk = cursor;
 				do {
 					reversedNodes.add(nodes.get(walk));
-					ConversionEdge pe = predEdge[walk];
+					ConversionEdge pe = localPredEdge[walk];
 					if (pe == null) {
 						break;
 					}
 					reversedEdges.add(pe);
-					walk = predNode[walk];
+					walk = localPredNode[walk];
 				} while (walk >= 0 && walk != cursor && reversedNodes.size() <= n + 1);
 
 				if (walk != cursor || reversedEdges.isEmpty()) {
@@ -608,7 +773,7 @@ public final class ConfigEconomicArbitrageScanner {
 						Collections.unmodifiableList(closedPath),
 						multiplier,
 						"检出跨表无限正收益套利闭环 path=" + closedPath
-								+ ", 单轮倍率=" + String.format(java.util.Locale.ROOT, "%.4f", multiplier)
+								+ ", 单轮倍率=" + String.format(Locale.ROOT, "%.4f", multiplier)
 								+ ", edges=" + edgeTrace));
 			}
 		}
@@ -623,7 +788,7 @@ public final class ConfigEconomicArbitrageScanner {
 				minPos = i;
 			}
 		}
-		StringBuilder sb = new StringBuilder();
+		StringBuilder sb = new StringBuilder(m * 8);
 		for (int i = 0; i < m; i++) {
 			if (i > 0) {
 				sb.append("->");
