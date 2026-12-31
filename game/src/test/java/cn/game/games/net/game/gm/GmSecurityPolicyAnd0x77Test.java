@@ -1,6 +1,7 @@
 package cn.game.games.net.game.gm;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.Proxy;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.BlockingQueue;
@@ -29,6 +30,7 @@ import cn.game.games.cache.entity.PlayerData;
 import cn.game.games.core.SimplePlayer;
 import cn.game.games.core.clazz.ClassManager;
 import cn.game.games.net.client.GameClient;
+import cn.game.games.net.game.helper.PlayerSaveCoordinator;
 import cn.game.games.net.game.manager.PlayerManager;
 import cn.game.games.core.BasePlayerModule;
 import cn.game.protocol.manual.ErrorMsgEnum;
@@ -167,6 +169,29 @@ public class GmSecurityPolicyAnd0x77Test {
 		Field procField = ServerContext.class.getDeclaredField("processor");
 		procField.setAccessible(true);
 		Processor prevProcessor = (Processor) procField.get(ServerContext.getInstance());
+		// 仅提供本单测必需的单表开关配置，避免 PlayerWriteGuard -> isSinglePlayerTable 触发 Apollo 远端连接(http://test:9888)阻塞超过 3s 轮询上限
+		Field configFacadeField = com.ctrip.framework.apollo.ConfigService.class.getDeclaredField("s_instance");
+		configFacadeField.setAccessible(true);
+		Object configFacade = configFacadeField.get(null);
+		Field configManagerField = com.ctrip.framework.apollo.ConfigService.class.getDeclaredField("m_configManager");
+		configManagerField.setAccessible(true);
+		Object prevConfigManager = configManagerField.get(configFacade);
+		Object stubConfig = Proxy.newProxyInstance(
+				com.ctrip.framework.apollo.Config.class.getClassLoader(),
+				new Class<?>[] { com.ctrip.framework.apollo.Config.class },
+				(proxy, method, args) -> {
+					if ("getBooleanProperty".equals(method.getName()) && args != null && args.length >= 2) {
+						return "player_db_single_table".equals(args[0]) ? Boolean.TRUE : args[1];
+					}
+					if ("getProperty".equals(method.getName()) && args != null && args.length >= 2) {
+						return args[1];
+					}
+					return null;
+				});
+		configManagerField.set(configFacade, Proxy.newProxyInstance(
+				configManagerField.getType().getClassLoader(),
+				new Class<?>[] { configManagerField.getType() },
+				(proxy, method, args) -> "getConfig".equals(method.getName()) ? stubConfig : null));
 
 		TaskExecutorService executor = SaveMailboxFixture.create(16);
 		IdVirtualThreadProcessor processor = new IdVirtualThreadProcessor(executor);
@@ -325,8 +350,10 @@ public class GmSecurityPolicyAnd0x77Test {
 			Assertions.assertEquals(String.valueOf(gmPlayerId), queryResp.getPlayer().getPlayerId());
 			Assertions.assertEquals("GmPlayerB", queryResp.getPlayer().getName());
 		} finally {
+			PlayerSaveCoordinator.shared().clearUnpersistedOfflineTempDirty(nonGmPlayerId, nonGmPlayer);
 			PlayerManager.getInstance().deletePlayer(nonGmPlayer);
 			PlayerManager.getInstance().getAllPlayer().remove(nonGmPlayerId, nonGmPlayer);
+			PlayerSaveCoordinator.shared().clearUnpersistedOfflineTempDirty(gmPlayerId, gmPlayer);
 			PlayerManager.getInstance().deletePlayer(gmPlayer);
 			PlayerManager.getInstance().getAllPlayer().remove(gmPlayerId, gmPlayer);
 			if (prevMode == null) {
@@ -335,6 +362,7 @@ public class GmSecurityPolicyAnd0x77Test {
 				System.setProperty(ServerContext.SERVER_RUN_MODE, prevMode);
 			}
 			ServerContext.getInstance().setRunMode();
+			configManagerField.set(configFacade, prevConfigManager);
 			procField.set(ServerContext.getInstance(), prevProcessor);
 			processor.close();
 			Field handlersField = DispatcherImpl.class.getDeclaredField("MODULE_HANDLERS");
