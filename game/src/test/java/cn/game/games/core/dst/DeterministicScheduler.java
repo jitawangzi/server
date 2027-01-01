@@ -57,14 +57,17 @@ public final class DeterministicScheduler implements AsyncSimulationHook {
 		private final String label;
 		/** 待执行动作体 */
 		private final Runnable action;
+		/** 是否由 await 挂起混沌注入器排期的异步混沌事件（执行期间保持 awaitChaosDepth>0 防止递归放大） */
+		private final boolean inChaosEvent;
 		/** 幂等取消标记 */
 		private final AtomicBoolean cancelled = new AtomicBoolean(false);
 
-		private ScheduledEvent(long executeAtMs, long seqNo, String label, Runnable action) {
+		private ScheduledEvent(long executeAtMs, long seqNo, String label, Runnable action, boolean inChaosEvent) {
 			this.executeAtMs = executeAtMs;
 			this.seqNo = seqNo;
 			this.label = label;
 			this.action = action;
+			this.inChaosEvent = inChaosEvent;
 		}
 
 		@Override
@@ -101,6 +104,8 @@ public final class DeterministicScheduler implements AsyncSimulationHook {
 	private AwaitChaosInjector awaitChaosInjector;
 	/** 挂起混沌注入重入深度，防止混沌事件内部再次递归触发无限注入 */
 	private int awaitChaosDepth = 0;
+	/** 可选的事件执行上下文隔离器（用于 stepOne 清理外层栈遗留的 CURRENT_NODE，防上下文串台） */
+	private java.util.function.Consumer<Runnable> stepContextIsolator;
 
 	/**
 	 * 以默认安全上限构造确定性调度器。
@@ -188,6 +193,29 @@ public final class DeterministicScheduler implements AsyncSimulationHook {
 	}
 
 	/**
+	 * 在指定确定性逻辑 Actor ID 作用域内执行带返回值动作。
+	 *
+	 * @param actorId 逻辑主体 ID
+	 * @param callable 待执行任务
+	 * @param <V> 返回值类型
+	 * @return 执行结果
+	 * @throws Exception 任务执行抛出的异常
+	 */
+	public static <V> V callAsActor(long actorId, java.util.concurrent.Callable<V> callable) throws Exception {
+		Objects.requireNonNull(callable, "callable must not be null");
+		return ScopedValue.where(CURRENT_ACTOR_ID, actorId).call(callable::call);
+	}
+
+	/**
+	 * 注册单步事件执行上下文隔离器（用于隔离外层 await/join 栈帧上的节点 ScopedValue）。
+	 *
+	 * @param isolator 隔离包装器，可为 {@code null}
+	 */
+	public void setStepContextIsolator(java.util.function.Consumer<Runnable> isolator) {
+		this.stepContextIsolator = isolator;
+	}
+
+	/**
 	 * 设置异步等待挂起窗口的混沌注入器。
 	 *
 	 * @param injector 混沌注入回调，可为 {@code null} 表示关闭
@@ -243,7 +271,7 @@ public final class DeterministicScheduler implements AsyncSimulationHook {
 	public Runnable scheduleAt(long executeAtMs, String label, Runnable action) {
 		Objects.requireNonNull(action, "action must not be null");
 		long normalized = Math.max(clock.nowMillis(), executeAtMs);
-		ScheduledEvent event = new ScheduledEvent(normalized, nextSeq++, label == null ? "event" : label, action);
+		ScheduledEvent event = new ScheduledEvent(normalized, nextSeq++, label == null ? "event" : label, action, awaitChaosDepth > 0);
 		queue.offer(event);
 		return () -> event.cancelled.set(true);
 	}
@@ -280,7 +308,7 @@ public final class DeterministicScheduler implements AsyncSimulationHook {
 		long target = saturatedAdd(clock.nowMillis(), delayMs);
 		long normalized = Math.max(clock.nowMillis(), target);
 		long seq = nextSeq++;
-		ScheduledEvent event = new ScheduledEvent(normalized, seq, label == null ? "event" : label, action);
+		ScheduledEvent event = new ScheduledEvent(normalized, seq, label == null ? "event" : label, action, awaitChaosDepth > 0);
 		queue.offer(event);
 		return seq;
 	}
@@ -368,11 +396,21 @@ public final class DeterministicScheduler implements AsyncSimulationHook {
 					stepsExecuted,
 					"nextEvents=" + sampleHeadEvents(5) + ", maxSteps=" + maxSteps);
 		}
+		// 先校验时间上限再弹出队首事件，确保 MAX_VIRTUAL_TIME_EXCEEDED 异常诊断仍包含该罪魁祸首事件
+		advanceClockWithLimit(head.executeAtMs, head.label);
 		ScheduledEvent next = queue.poll();
-		advanceClockWithLimit(next.executeAtMs, next.label);
 		stepsExecuted++;
+		if (next.inChaosEvent) {
+			awaitChaosDepth++;
+		}
 		try {
-			next.action.run();
+			Runnable isolatedRun = () -> ScopedValue.where(CURRENT_ACTOR_ID, DEFAULT_ACTOR_ID).run(next.action);
+			java.util.function.Consumer<Runnable> isolator = this.stepContextIsolator;
+			if (isolator != null) {
+				isolator.accept(isolatedRun);
+			} else {
+				isolatedRun.run();
+			}
 		} catch (Throwable t) {
 			ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(t);
 			if (invariant != null) {
@@ -387,6 +425,10 @@ public final class DeterministicScheduler implements AsyncSimulationHook {
 				throw err;
 			}
 			throw new RuntimeException("DST scheduled event failed: " + next.label, t);
+		} finally {
+			if (next.inChaosEvent) {
+				awaitChaosDepth--;
+			}
 		}
 		return true;
 	}
@@ -461,36 +503,60 @@ public final class DeterministicScheduler implements AsyncSimulationHook {
 		// 亚毫秒正超时（如 500 MICROSECONDS）向上取整为 1ms，避免静默截断为 0ms 导致立即超时
 		long timeoutMs = (timeout > 0L && rawTimeoutMs == 0L) ? 1L : rawTimeoutMs;
 		long deadline = saturatedAdd(clock.nowMillis(), timeoutMs);
-		long[] completedAtMs = new long[] { Long.MIN_VALUE };
-		future.onComplete(ar -> completedAtMs[0] = clock.nowMillis());
-
-		triggerAwaitChaos("awaitWithException", timeoutMs);
-
-		while (!future.isComplete()) {
-			if (deadline != Long.MAX_VALUE && clock.nowMillis() > deadline) {
-				trace.record("SCHEDULER", "AWAIT_TIMEOUT", "timeoutMs=" + timeoutMs + ",clockPastDeadline=" + clock.nowMillis());
-				throw new TimeoutException("DST virtual await timeout after " + timeoutMs + "ms (clock jumped past deadline=" + deadline + ", seed=" + seed + ")");
+		long[] completedAtMs = new long[] { Long.MAX_VALUE };
+		Runnable beforeClockAdvance = () -> {
+			if (future.isComplete() && completedAtMs[0] == Long.MAX_VALUE) {
+				completedAtMs[0] = clock.nowMillis();
 			}
-			long nextAt = peekNextEventTimeMs();
-			if (nextAt < 0L || nextAt > deadline) {
-				if (deadline == Long.MAX_VALUE) {
-					// 饱和至 Long.MAX_VALUE 表示实质无界等待，事件队列耗尽且 Future 未完成时判定为虚拟死锁而非伪超时
-					throw new DeterministicDeadlockException(
-							"VIRTUAL_DEADLOCK",
-							seed,
-							clock.nowMillis(),
-							stepsExecuted,
-							"awaitWithException(saturated deadline) with no pending events, head=" + sampleHeadEvents(5));
-				}
-				if (deadline > clock.nowMillis()) {
-					advanceClockWithLimit(deadline, "awaitTimeout");
-				}
-				trace.record("SCHEDULER", "AWAIT_TIMEOUT", "timeoutMs=" + timeoutMs);
-				throw new TimeoutException("DST virtual await timeout after " + timeoutMs + "ms (seed=" + seed + ")");
+		};
+		clock.addBeforeAdvanceListener(beforeClockAdvance);
+		try {
+			future.onComplete(ar -> completedAtMs[0] = Math.min(completedAtMs[0], clock.nowMillis()));
+
+			triggerAwaitChaos("awaitWithException", timeoutMs);
+			if (future.isComplete()) {
+				completedAtMs[0] = Math.min(completedAtMs[0], clock.nowMillis());
 			}
-			stepOne();
+
+			while (!future.isComplete()) {
+				if (deadline != Long.MAX_VALUE && clock.nowMillis() > deadline) {
+					trace.record("SCHEDULER", "AWAIT_TIMEOUT", "timeoutMs=" + timeoutMs + ",clockPastDeadline=" + clock.nowMillis());
+					throw new TimeoutException("DST virtual await timeout after " + timeoutMs + "ms (clock jumped past deadline=" + deadline + ", seed=" + seed + ")");
+				}
+				long nextAt = peekNextEventTimeMs();
+				if (nextAt < 0L || nextAt > deadline) {
+					if (deadline == Long.MAX_VALUE) {
+						// 饱和至 Long.MAX_VALUE 表示实质无界等待，事件队列耗尽且 Future 未完成时判定为虚拟死锁而非伪超时
+						throw new DeterministicDeadlockException(
+								"VIRTUAL_DEADLOCK",
+								seed,
+								clock.nowMillis(),
+								stepsExecuted,
+								"awaitWithException(saturated deadline) with no pending events, head=" + sampleHeadEvents(5));
+					}
+					if (deadline > clock.nowMillis()) {
+						advanceClockWithLimit(deadline, "awaitTimeout");
+					}
+					trace.record("SCHEDULER", "AWAIT_TIMEOUT", "timeoutMs=" + timeoutMs);
+					throw new TimeoutException("DST virtual await timeout after " + timeoutMs + "ms (seed=" + seed + ")");
+				}
+				stepOne();
+				if (future.isComplete()) {
+					completedAtMs[0] = Math.min(completedAtMs[0], clock.nowMillis());
+				}
+			}
+		} finally {
+			clock.removeBeforeAdvanceListener(beforeClockAdvance);
 		}
-		if (deadline != Long.MAX_VALUE && completedAtMs[0] > deadline) {
+		// 架构不变量违背享有最高重抛优先级，严禁被超 deadline 的 TimeoutException 掩盖
+		if (future.failed()) {
+			ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(future.cause());
+			if (invariant != null) {
+				log.error("DST awaitWithException 透传架构不变量违背（优先于超时） code={}", invariant.getInvariantCode(), invariant);
+				throw invariant;
+			}
+		}
+		if (deadline != Long.MAX_VALUE && completedAtMs[0] != Long.MAX_VALUE && completedAtMs[0] > deadline) {
 			trace.record("SCHEDULER", "AWAIT_TIMEOUT",
 					"timeoutMs=" + timeoutMs + ",completedAfterDeadlineAt=" + completedAtMs[0]);
 			throw new TimeoutException("DST virtual await timeout after " + timeoutMs + "ms (completed after deadline at "

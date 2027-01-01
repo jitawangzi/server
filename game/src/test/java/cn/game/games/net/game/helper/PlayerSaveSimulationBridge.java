@@ -122,7 +122,11 @@ public final class PlayerSaveSimulationBridge {
 				16,
 				30_000L,
 				(data, insert) -> writeToSimulatedDb(boundNodeId, boundEpoch, data, insert),
-				(action, delayMillis) -> scheduler.scheduleAfter(delayMillis, "save.timeout:" + boundNodeId, action),
+				(action, delayMillis) -> {
+					long capturedActorId = DeterministicScheduler.currentActorId();
+					return scheduler.scheduleAfter(delayMillis, "save.timeout:" + boundNodeId,
+							() -> runInNodeAndActorContext(boundNodeId, capturedActorId, action));
+				},
 				clock::nowMillis,
 				PlayerSaveCoordinator.RiskPolicy.defaults(),
 				sample -> {
@@ -168,6 +172,12 @@ public final class PlayerSaveSimulationBridge {
 				try {
 					task.cancelHandle.run();
 				} catch (Throwable t) {
+					ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(t);
+					if (invariant != null) {
+						log.error("取消崩溃节点主表保存调度句柄透传架构不变量违背 node={} playerId={} code={}",
+								normalizedNode, task.playerId, invariant.getInvariantCode(), invariant);
+						throw invariant;
+					}
 					log.warn("取消崩溃节点主表保存调度句柄异常 node={} playerId={}", normalizedNode, task.playerId, t);
 				}
 			}
@@ -177,6 +187,12 @@ public final class PlayerSaveSimulationBridge {
 								PlayerSaveCoordinator.Outcome.NOT_WRITTEN,
 								new SimulatedDB.SimulatedPowerLossException(normalizedNode, PowerLossCutPoint.BEFORE_MAIN_SAVE))));
 			} catch (Throwable t) {
+				ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(t);
+				if (invariant != null) {
+					log.error("排空崩溃节点在途主表保存通知透传架构不变量违背 node={} playerId={} code={}",
+							normalizedNode, task.playerId, invariant.getInvariantCode(), invariant);
+					throw invariant;
+				}
 				log.warn("排空崩溃节点在途主表保存通知异常 node={} playerId={}", normalizedNode, task.playerId, t);
 			}
 		}

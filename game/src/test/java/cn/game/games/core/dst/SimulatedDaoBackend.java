@@ -152,13 +152,42 @@ public final class SimulatedDaoBackend implements DaoSimulationHook {
 	 *
 	 * @param nodeId 发生断电崩溃的节点 ID
 	 */
+	/** 两阶段节点崩溃独立表清理句柄：阶段一仅推进代次并取消在途句柄，阶段二统一派发失败通知 */
+	public static final class PreparedDaoNodeCrash {
+		private final String normalizedNode;
+		private final int nextEpoch;
+		private final int cancelledLanes;
+		private final List<PendingLaneEntry> cancelledEntries;
+		private final List<PendingUnkeyedTask> cancelledUnkeyed;
+
+		private PreparedDaoNodeCrash(
+				String normalizedNode,
+				int nextEpoch,
+				int cancelledLanes,
+				List<PendingLaneEntry> cancelledEntries,
+				List<PendingUnkeyedTask> cancelledUnkeyed) {
+			this.normalizedNode = normalizedNode;
+			this.nextEpoch = nextEpoch;
+			this.cancelledLanes = cancelledLanes;
+			this.cancelledEntries = cancelledEntries;
+			this.cancelledUnkeyed = cancelledUnkeyed;
+		}
+	}
+
 	public void discardPendingForNode(String nodeId) {
+		drainPreparedNodeCrash(prepareNodeCrash(nodeId));
+	}
+
+	/**
+	 * 节点崩溃独立表清理阶段一（纯状态销毁，不触发任何同步用户 Promise 回调）。
+	 */
+	public PreparedDaoNodeCrash prepareNodeCrash(String nodeId) {
 		String normalizedNode = normalizeNode(nodeId);
 		int nextEpoch = nodeEpochs.getOrDefault(normalizedNode, 1) + 1;
 		nodeEpochs.put(normalizedNode, nextEpoch);
 
 		int cancelledLanes = 0;
-		int cancelledEntries = 0;
+		List<PendingLaneEntry> cancelledEntries = new ArrayList<>();
 		Map<Long, VirtualOwnerLane> nodeLanes = lanesByNode.remove(normalizedNode);
 		if (nodeLanes != null) {
 			for (VirtualOwnerLane lane : nodeLanes.values()) {
@@ -169,42 +198,71 @@ public final class SimulatedDaoBackend implements DaoSimulationHook {
 				}
 				lane.scheduled = false;
 				while (!lane.queue.isEmpty()) {
-					PendingLaneEntry entry = lane.queue.pollFirst();
-					cancelledEntries++;
-					if (entry.promise != null) {
-						try {
-							runInNodeAndActorContext(normalizedNode, entry.actorId, () ->
-									entry.promise.tryFail(new SimulatedDB.SimulatedPowerLossException(
-											normalizedNode, PowerLossCutPoint.BEFORE_STANDALONE_DAO)));
-						} catch (Throwable t) {
-							log.warn("崩溃取消独立表通道 Promise 回调异常 node={}", normalizedNode, t);
-						}
-					}
+					cancelledEntries.add(lane.queue.pollFirst());
 				}
 			}
 		}
 
-		int cancelledUnkeyed = 0;
+		List<PendingUnkeyedTask> cancelledUnkeyed = new ArrayList<>();
 		List<PendingUnkeyedTask> unkeyed = unkeyedByNode.remove(normalizedNode);
 		if (unkeyed != null) {
 			for (PendingUnkeyedTask task : unkeyed) {
 				if (task.cancelHandle != null) {
 					task.cancelHandle.run();
 				}
-				if (task.promise != null) {
-					try {
-						runInNodeAndActorContext(normalizedNode, task.actorId, () ->
-								task.promise.tryFail(new SimulatedDB.SimulatedPowerLossException(
-										normalizedNode, PowerLossCutPoint.BEFORE_STANDALONE_DAO)));
-					} catch (Throwable t) {
-						log.warn("崩溃取消无归属独立表 Promise 回调异常 node={}", normalizedNode, t);
-					}
-				}
-				cancelledUnkeyed++;
+				cancelledUnkeyed.add(task);
 			}
 		}
-		trace.record(normalizedNode, "DAO_DISCARD_PENDING",
-				"epoch=" + nextEpoch + ",lanes=" + cancelledLanes + ",entries=" + cancelledEntries + ",unkeyed=" + cancelledUnkeyed);
+		return new PreparedDaoNodeCrash(normalizedNode, nextEpoch, cancelledLanes, cancelledEntries, cancelledUnkeyed);
+	}
+
+	/**
+	 * 节点崩溃独立表清理阶段二（失败回调派发，透传 {@link ArchitectureInvariantError}）。
+	 */
+	public void drainPreparedNodeCrash(PreparedDaoNodeCrash prepared) {
+		if (prepared == null) {
+			return;
+		}
+		ArchitectureInvariantError highestInvariant = null;
+		for (PendingLaneEntry entry : prepared.cancelledEntries) {
+			if (entry.promise != null) {
+				try {
+					runInNodeAndActorContext(prepared.normalizedNode, entry.actorId, () ->
+							entry.promise.tryFail(new SimulatedDB.SimulatedPowerLossException(
+									prepared.normalizedNode, PowerLossCutPoint.BEFORE_STANDALONE_DAO)));
+				} catch (Throwable t) {
+					ArchitectureInvariantError inv = ArchitectureInvariantError.findInChain(t);
+					if (inv != null && highestInvariant == null) {
+						highestInvariant = inv;
+					} else {
+						log.warn("崩溃取消独立表通道 Promise 回调异常 node={}", prepared.normalizedNode, t);
+					}
+				}
+			}
+		}
+		for (PendingUnkeyedTask task : prepared.cancelledUnkeyed) {
+			if (task.promise != null) {
+				try {
+					runInNodeAndActorContext(prepared.normalizedNode, task.actorId, () ->
+							task.promise.tryFail(new SimulatedDB.SimulatedPowerLossException(
+									prepared.normalizedNode, PowerLossCutPoint.BEFORE_STANDALONE_DAO)));
+				} catch (Throwable t) {
+					ArchitectureInvariantError inv = ArchitectureInvariantError.findInChain(t);
+					if (inv != null && highestInvariant == null) {
+						highestInvariant = inv;
+					} else {
+						log.warn("崩溃取消无归属独立表 Promise 回调异常 node={}", prepared.normalizedNode, t);
+					}
+				}
+			}
+		}
+		trace.record(prepared.normalizedNode, "DAO_DISCARD_PENDING",
+				"epoch=" + prepared.nextEpoch + ",lanes=" + prepared.cancelledLanes
+						+ ",entries=" + prepared.cancelledEntries.size()
+						+ ",unkeyed=" + prepared.cancelledUnkeyed.size());
+		if (highestInvariant != null) {
+			throw highestInvariant;
+		}
 	}
 
 	@Override
@@ -215,7 +273,7 @@ public final class SimulatedDaoBackend implements DaoSimulationHook {
 		enqueueTask(capturedNode, ownerId, capturedActorId, "dao." + (mapperClass == null ? "null" : mapperClass.getSimpleName()) + "." + method, promise, () ->
 				runInNodeAndActorContext(capturedNode, capturedActorId, () -> {
 					try {
-						T result = invokeMapperInternal(capturedNode, mapperClass, method, args);
+						T result = invokeMapperInternal(capturedNode, ownerId, mapperClass, method, args);
 						promise.tryComplete(result);
 					} catch (Throwable t) {
 						ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(t);
@@ -233,7 +291,7 @@ public final class SimulatedDaoBackend implements DaoSimulationHook {
 
 	@Override
 	public <T> T invokeSync(Class<?> mapperClass, String method, Object... args) {
-		return invokeMapperInternal(currentNodeId(), mapperClass, method, args);
+		return invokeMapperInternal(currentNodeId(), 0L, mapperClass, method, args);
 	}
 
 	@Override
@@ -318,7 +376,7 @@ public final class SimulatedDaoBackend implements DaoSimulationHook {
 				continue;
 			}
 			Object[] args = new Object[] { task.getArg() };
-			results.add(invokeMapperInternal(nodeId, task.getMapper(), task.getMethod(), args));
+			results.add(invokeMapperInternal(nodeId, 0L, task.getMapper(), task.getMethod(), args));
 		}
 		return results;
 	}
@@ -411,7 +469,7 @@ public final class SimulatedDaoBackend implements DaoSimulationHook {
 		if (unkeyed != null) {
 			for (PendingUnkeyedTask task : new ArrayList<>(unkeyed)) {
 				if (!task.future.isComplete()) {
-					barriers.add(task.future.mapEmpty());
+					barriers.add(task.future.<Void>mapEmpty().recover(err -> Future.succeededFuture()));
 				}
 			}
 		}
@@ -522,7 +580,7 @@ public final class SimulatedDaoBackend implements DaoSimulationHook {
 	}
 
 	@SuppressWarnings("unchecked")
-	private <T> T invokeMapperInternal(String nodeId, Class<?> mapperClass, String method, Object[] args) {
+	private <T> T invokeMapperInternal(String nodeId, long ownerId, Class<?> mapperClass, String method, Object[] args) {
 		String normalizedNode = normalizeNode(nodeId);
 		boolean isWriteOp = method != null && RequestInvariantAuditor.isKnownWriteDaoMethod(method);
 		String stagedOpKey = (mapperClass == null ? "null" : mapperClass.getSimpleName()) + "." + method;
@@ -604,7 +662,7 @@ public final class SimulatedDaoBackend implements DaoSimulationHook {
 				db.putStandaloneRow(tableKey, rowKey, entity);
 				return (T) Integer.valueOf(1);
 			}
-			String compositeKey = formatKeyArgs(args);
+			String compositeKey = formatKeyArgs(args, ownerId);
 			if (method != null && RequestInvariantAuditor.isKnownReadDaoMethod(method)) {
 				return db.getStandaloneRow(tableKey, compositeKey);
 			}
@@ -655,10 +713,13 @@ public final class SimulatedDaoBackend implements DaoSimulationHook {
 	private String resolveRowKey(DbEntity entity) {
 		Object pk = entity.primaryKey();
 		if (pk instanceof Object[] arr) {
-			return Arrays.toString(arr);
+			if (arr.length == 1) {
+				return formatKeyComponent(arr[0]);
+			}
+			return formatKeyArray(arr);
 		}
 		if (pk != null) {
-			return String.valueOf(pk);
+			return formatKeyComponent(pk);
 		}
 		long ownerId = DAO.resolveOwnerId(entity);
 		if (ownerId == 0L) {
@@ -668,12 +729,63 @@ public final class SimulatedDaoBackend implements DaoSimulationHook {
 		return String.valueOf(ownerId);
 	}
 
-	private String formatKeyArgs(Object[] args) {
+	private String formatKeyArgs(Object[] args, long ownerId) {
 		if (args.length == 1) {
 			Object single = args[0];
-			return single instanceof Object[] arr ? Arrays.toString(arr) : String.valueOf(single);
+			if (single == null && ownerId > 0L) {
+				return String.valueOf(ownerId);
+			}
+			if (single instanceof Object[] arr) {
+				return arr.length == 1 ? formatKeyComponent(arr[0]) : formatKeyArray(arr);
+			}
+			return formatKeyComponent(single);
 		}
-		return Arrays.toString(args);
+		return formatKeyArray(args);
+	}
+
+	private static String formatKeyArray(Object[] arr) {
+		StringBuilder sb = new StringBuilder("[");
+		for (int i = 0; i < arr.length; i++) {
+			if (i > 0) {
+				sb.append(", ");
+			}
+			sb.append(formatKeyComponent(arr[i]));
+		}
+		return sb.append(']').toString();
+	}
+
+	private static String formatKeyComponent(Object value) {
+		if (value == null) {
+			return "null";
+		}
+		if (value instanceof Object[] arr) {
+			return formatKeyArray(arr);
+		}
+		if (value instanceof byte[] b) {
+			return Arrays.toString(b);
+		}
+		if (value instanceof short[] s) {
+			return Arrays.toString(s);
+		}
+		if (value instanceof int[] a) {
+			return Arrays.toString(a);
+		}
+		if (value instanceof long[] l) {
+			return Arrays.toString(l);
+		}
+		if (value instanceof float[] f) {
+			return Arrays.toString(f);
+		}
+		if (value instanceof double[] d) {
+			return Arrays.toString(d);
+		}
+		if (value instanceof boolean[] z) {
+			return Arrays.toString(z);
+		}
+		if (value instanceof char[] c) {
+			return Arrays.toString(c);
+		}
+		return String.valueOf(value);
 	}
 
 	private String currentNodeId() {

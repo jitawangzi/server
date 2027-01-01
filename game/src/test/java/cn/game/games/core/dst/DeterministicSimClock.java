@@ -20,6 +20,29 @@ public final class DeterministicSimClock {
 	private final ZoneId zoneId;
 	/** 当前虚拟毫秒时间戳 */
 	private long currentMillis;
+	/** 时钟前进前钩子（仅由 DeterministicScheduler.awaitWithException 短期注册，用于捕获回调跳时钟前的真实完成时间） */
+	private final java.util.List<Runnable> beforeAdvanceListeners = new java.util.ArrayList<>();
+
+	synchronized void addBeforeAdvanceListener(Runnable listener) {
+		if (listener != null) {
+			beforeAdvanceListeners.add(listener);
+		}
+	}
+
+	synchronized void removeBeforeAdvanceListener(Runnable listener) {
+		if (listener != null) {
+			beforeAdvanceListeners.remove(listener);
+		}
+	}
+
+	private void notifyBeforeAdvance(long nextMillis) {
+		if (nextMillis <= currentMillis || beforeAdvanceListeners.isEmpty()) {
+			return;
+		}
+		for (Runnable listener : new java.util.ArrayList<>(beforeAdvanceListeners)) {
+			listener.run();
+		}
+	}
 
 	/**
 	 * 以指定初始毫秒时间戳与默认固定时区构造虚拟时钟。
@@ -69,7 +92,9 @@ public final class DeterministicSimClock {
 		if (deltaMillis < 0L) {
 			throw new IllegalArgumentException("deltaMillis must be >= 0, actual=" + deltaMillis);
 		}
-		currentMillis = DeterministicScheduler.saturatedAdd(currentMillis, deltaMillis);
+		long next = DeterministicScheduler.saturatedAdd(currentMillis, deltaMillis);
+		notifyBeforeAdvance(next);
+		currentMillis = next;
 		return currentMillis;
 	}
 
@@ -83,6 +108,7 @@ public final class DeterministicSimClock {
 		if (targetMillis < currentMillis) {
 			throw new IllegalArgumentException("Cannot rewind virtual clock: current=" + currentMillis + ", target=" + targetMillis);
 		}
+		notifyBeforeAdvance(targetMillis);
 		currentMillis = targetMillis;
 		return currentMillis;
 	}
@@ -105,7 +131,9 @@ public final class DeterministicSimClock {
 	 * @return 跳转后的虚拟毫秒时间戳
 	 */
 	public synchronized long advanceAcrossNextMidnight() {
-		currentMillis = peekNextMidnightMillis();
+		long next = peekNextMidnightMillis();
+		notifyBeforeAdvance(next);
+		currentMillis = next;
 		return currentMillis;
 	}
 
@@ -128,7 +156,9 @@ public final class DeterministicSimClock {
 	 * @return 跳转后的虚拟毫秒时间戳
 	 */
 	public synchronized long advanceAcrossNextBusinessDay5() {
-		currentMillis = peekNextBusinessDay5Millis();
+		long next = peekNextBusinessDay5Millis();
+		notifyBeforeAdvance(next);
+		currentMillis = next;
 		return currentMillis;
 	}
 }

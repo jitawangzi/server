@@ -135,8 +135,14 @@ public final class SnapshotCompatCorpusVerifier {
 
 		List<VerifiedSnapshotEntry> verified = new ArrayList<>(entries.size());
 		for (int i = 0; i < entries.size(); i++) {
-			JSONObject spec = entries.getJSONObject(i);
 			long probeId = probeBasePlayerId + i + 1L;
+			Object rawEntry = entries.get(i);
+			if (!(rawEntry instanceof JSONObject spec)) {
+				throw new ArchitectureInvariantError(
+						CODE_SNAPSHOT_BACKWARD_COMPAT_BROKEN,
+						probeId,
+						"CORPUS_ENTRY_INVALID_OBJECT: index=" + i + ", value=" + rawEntry);
+			}
 			verified.add(verifySingleEntry(corpusDir, spec, probeId));
 		}
 		return List.copyOf(verified);
@@ -210,9 +216,16 @@ public final class SnapshotCompatCorpusVerifier {
 					"CORPUS_SHA256_MISMATCH: file=" + fileName + ", expected=" + expectedSha256 + ", actual=" + actualSha256);
 		}
 
+		Object rawSemantics = spec.get("expectedSemantics");
+		if (rawSemantics != null && !(rawSemantics instanceof JSONObject)) {
+			throw new ArchitectureInvariantError(
+					CODE_SNAPSHOT_BACKWARD_COMPAT_BROKEN,
+					probeId,
+					"CORPUS_EXPECTED_SEMANTICS_INVALID_TYPE: file=" + fileName + ", actualType=" + rawSemantics.getClass().getName());
+		}
 		java.util.Set<String> rawDecodedModuleKeys = extractRawDecodedModuleKeys(fileName, probeId, rawBytes);
 		Player rebuilt = verifyRawSnapshotBytes(fileName, probeId, rawBytes);
-		verifySemanticExpectations(fileName, probeId, rebuilt, rawDecodedModuleKeys, spec.getJSONObject("expectedSemantics"));
+		verifySemanticExpectations(fileName, probeId, rebuilt, rawDecodedModuleKeys, (JSONObject) rawSemantics);
 		return new VerifiedSnapshotEntry(fileName, schemaVersion != null ? schemaVersion : "unknown", rawBytes.length, actualSha256);
 	}
 
@@ -277,7 +290,7 @@ public final class SnapshotCompatCorpusVerifier {
 					throw new IllegalStateException("反序列化后缺少 ShopModule");
 				}
 				if (expected.containsKey("expectedFreeOpenBoxCount")) {
-					int expBoxCount = expected.getIntValue("expectedFreeOpenBoxCount");
+					int expBoxCount = requireIntSemantic(expected, "expectedFreeOpenBoxCount");
 					if (shopModule.getFreeOpenBoxCount() != expBoxCount) {
 						throw new IllegalStateException("ShopModule.freeOpenBoxCount 语义回退: expected="
 								+ expBoxCount + ", actual=" + shopModule.getFreeOpenBoxCount());
@@ -290,8 +303,8 @@ public final class SnapshotCompatCorpusVerifier {
 							"INCOMPLETE_HEISHI_SEMANTIC_PAIR: expectedHeishiShopId 与 expectedHeishiRefreshTimes 必须成对声明");
 				}
 				if (hasHeishiShopId) {
-					int shopId = expected.getIntValue("expectedHeishiShopId");
-					int expTimes = expected.getIntValue("expectedHeishiRefreshTimes");
+					int shopId = requireIntSemantic(expected, "expectedHeishiShopId");
+					int expTimes = requireIntSemantic(expected, "expectedHeishiRefreshTimes");
 					int actualTimes = shopModule.getHeishiRefreshTimesMap().getValue(shopId);
 					if (actualTimes != expTimes) {
 						throw new IllegalStateException("ShopModule.heishiRefreshTimesMap[" + shopId
@@ -299,7 +312,7 @@ public final class SnapshotCompatCorpusVerifier {
 					}
 				}
 				if (expected.containsKey("expectedMinGold")) {
-					long expMinGold = expected.getLongValue("expectedMinGold");
+					long expMinGold = requireLongSemantic(expected, "expectedMinGold");
 					long actualGold = rebuilt.getCurrencyModule().getCount(cn.game.protocol.generated.enume.Asset.gold.ID);
 					if (actualGold < expMinGold) {
 						throw new IllegalStateException("CurrencyModule.gold 语义回退: expectedMin="
@@ -307,7 +320,7 @@ public final class SnapshotCompatCorpusVerifier {
 					}
 				}
 				if (expected.containsKey("expectedMinDiamond")) {
-					long expMinDiamond = expected.getLongValue("expectedMinDiamond");
+					long expMinDiamond = requireLongSemantic(expected, "expectedMinDiamond");
 					long actualDiamond = rebuilt.getCurrencyModule().getCount(cn.game.protocol.generated.enume.Asset.diamond.ID);
 					if (actualDiamond < expMinDiamond) {
 						throw new IllegalStateException("CurrencyModule.diamond 语义回退: expectedMin="
@@ -315,7 +328,7 @@ public final class SnapshotCompatCorpusVerifier {
 					}
 				}
 				if (expected.containsKey("expectedMinModuleCount")) {
-					int minModules = expected.getIntValue("expectedMinModuleCount");
+					int minModules = requireIntSemantic(expected, "expectedMinModuleCount");
 					// 统计原始 CBOR 快照中真实反序列化出的模块数（而非 Player 构造器默认 newInstance() 补齐后的总数）
 					if (rawDecodedModuleCount < minModules) {
 						throw new IllegalStateException("原始快照反序列化模块数不足: expectedMin="
@@ -323,7 +336,10 @@ public final class SnapshotCompatCorpusVerifier {
 					}
 				}
 				if (expected.containsKey("expectedRequiredModules")) {
-					JSONArray reqModules = expected.getJSONArray("expectedRequiredModules");
+					Object rawReq = expected.get("expectedRequiredModules");
+					if (!(rawReq instanceof JSONArray reqModules)) {
+						throw new IllegalStateException("expectedRequiredModules 必须为 JSON 数组，actual=" + rawReq);
+					}
 					if (reqModules == null || reqModules.isEmpty()) {
 						throw new IllegalStateException("expectedRequiredModules 不允许为空数组");
 					}
@@ -355,6 +371,22 @@ public final class SnapshotCompatCorpusVerifier {
 					"SEMANTIC_REGRESSION: file=" + fileName + ", detail=" + t.getMessage(),
 					t);
 		}
+	}
+
+	private static int requireIntSemantic(JSONObject expected, String key) {
+		Object raw = expected.get(key);
+		if (!(raw instanceof Number num)) {
+			throw new IllegalStateException("INVALID_NUMERIC_SEMANTIC: key=" + key + ", expected integer Number, actual=" + raw);
+		}
+		return num.intValue();
+	}
+
+	private static long requireLongSemantic(JSONObject expected, String key) {
+		Object raw = expected.get(key);
+		if (!(raw instanceof Number num)) {
+			throw new IllegalStateException("INVALID_NUMERIC_SEMANTIC: key=" + key + ", expected long Number, actual=" + raw);
+		}
+		return num.longValue();
 	}
 
 	private static Player rebuildIsolatedPlayer(long probePlayerId, byte[] rawBytes) throws Exception {

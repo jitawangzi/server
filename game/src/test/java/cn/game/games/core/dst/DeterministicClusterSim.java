@@ -142,6 +142,7 @@ public final class DeterministicClusterSim implements AutoCloseable {
 					this.rootRandom.derive(SALT_RPC),
 					this.trace,
 					chaosPolicy);
+			this.scheduler.setStepContextIsolator(this.rpcTransport::runInDetachedNodeContext);
 			this.lockManager = new SimulatedLockManager(
 					this.scheduler,
 					this.clock,
@@ -346,20 +347,54 @@ public final class DeterministicClusterSim implements AutoCloseable {
 	public void crashAndColdBoot(String nodeId) {
 		SimNode target = node(nodeId);
 		target.setOnline(false);
-		// 第一阶段（纯状态销毁）：先销毁易失内存、递增 bootEpoch、丢弃暂存写、释锁/降级 Watchdog 并移除旧保存协调器，
-		// 杜绝同步失败回调在触发瞬间观测到崩溃前脏内存、旧代次、旧协调器或未释放旧锁
+		// 第一阶段（全组件纯状态销毁）：在触发任何同步失败回调之前，统一完成易失内存销毁、bootEpoch 递增、
+		// 未提交写丢弃以及锁/RPC/DAO/保存协调器四大组件的代次推进与句柄摘除，杜绝任意回调观测到旧态或跳过后续组件清理
 		target.wipeMemoryAndAdvanceEpoch();
 		db.discardUncommittedForNode(nodeId);
 		var preparedLockCrash = lockManager.prepareNodeCrash(nodeId);
+		var preparedRpcCrash = rpcTransport.prepareNodeCrash(nodeId);
+		var preparedDaoCrash = daoBackend.prepareNodeCrash(nodeId);
 		var pendingSaves = saveBridge.prepareColdBoot(nodeId);
-		// 第二阶段（失败回调派发）：仅在锁表/协调器/易失内存全部销毁后，按组件统一派发在途锁/RPC/DAO/主表保存失败通知
-		lockManager.drainPreparedNodeCrash(preparedLockCrash);
-		rpcTransport.discardPendingForNode(nodeId);
-		daoBackend.discardPendingForNode(nodeId);
-		saveBridge.drainPreparedColdBoot(nodeId, pendingSaves);
-		// 第三阶段（冷启上线）：待所有崩溃前失败回调排空后再将目标节点恢复在线
-		target.setOnline(true);
-		trace.record(nodeId, "NODE_CRASH_AND_COLD_BOOT", "bootEpoch=" + target.bootEpoch());
+
+		// 第二阶段（全组件失败回调派发）+ 第三阶段（finally 保底冷启上线）：
+		// 即使早先回调抛出 ArchitectureInvariantError 或普通异常，仍完整排空其余组件并恢复节点在线，随后按最高优先级重抛
+		cn.game.core.guard.ArchitectureInvariantError highestInvariant = null;
+		Throwable firstError = null;
+		try {
+			Runnable[] drainSteps = new Runnable[] {
+					() -> lockManager.drainPreparedNodeCrash(preparedLockCrash),
+					() -> rpcTransport.drainPreparedNodeCrash(preparedRpcCrash),
+					() -> daoBackend.drainPreparedNodeCrash(preparedDaoCrash),
+					() -> saveBridge.drainPreparedColdBoot(nodeId, pendingSaves)
+			};
+			for (Runnable step : drainSteps) {
+				try {
+					step.run();
+				} catch (Throwable t) {
+					cn.game.core.guard.ArchitectureInvariantError inv = cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
+					if (inv != null && highestInvariant == null) {
+						highestInvariant = inv;
+					} else if (firstError == null) {
+						firstError = t;
+					}
+				}
+			}
+		} finally {
+			target.setOnline(true);
+			trace.record(nodeId, "NODE_CRASH_AND_COLD_BOOT", "bootEpoch=" + target.bootEpoch());
+		}
+		if (highestInvariant != null) {
+			throw highestInvariant;
+		}
+		if (firstError != null) {
+			if (firstError instanceof RuntimeException re) {
+				throw re;
+			}
+			if (firstError instanceof Error err) {
+				throw err;
+			}
+			throw new RuntimeException("crashAndColdBoot drain failed node=" + nodeId, firstError);
+		}
 	}
 
 	/**

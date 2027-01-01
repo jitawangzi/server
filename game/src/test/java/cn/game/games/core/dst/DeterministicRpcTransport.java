@@ -121,6 +121,22 @@ public final class DeterministicRpcTransport implements RpcSimulationHook {
 	/** ByteBuddy 具体类代理子类缓存（按原始服务类缓存，避免反复生成子类推高 Metaspace） */
 	private static final Map<Class<?>, Class<?>> BYTEBUDDY_SUBCLASS_CACHE = new ConcurrentHashMap<>();
 
+	/** 未绑定节点哨兵（用于 stepOne 与未注册节点显式清除外层栈遗留的 CURRENT_NODE） */
+	private static final SimNodeIdentity DETACHED_NODE = new SimNodeIdentity(null, null);
+
+	/** 两阶段节点崩溃 RPC 清理句柄：阶段一仅摘除映射并取消排期句柄，阶段二统一派发失败通知 */
+	public static final class PreparedRpcNodeCrash {
+		private final String nodeId;
+		private final List<PendingRpcCall> targetCalls;
+		private final List<PendingRpcCall> callerCalls;
+
+		private PreparedRpcNodeCrash(String nodeId, List<PendingRpcCall> targetCalls, List<PendingRpcCall> callerCalls) {
+			this.nodeId = nodeId;
+			this.targetCalls = targetCalls;
+			this.callerCalls = callerCalls;
+		}
+	}
+
 	/** 当前调用线程所处仿真节点的 ScopedValue 身份上下文 */
 	private static final ScopedValue<SimNodeIdentity> CURRENT_NODE = ScopedValue.newInstance();
 
@@ -205,49 +221,91 @@ public final class DeterministicRpcTransport implements RpcSimulationHook {
 	 * @return 目标侧与调用方侧合计被清理的在途 RPC 数量
 	 */
 	public int discardPendingForNode(String nodeId) {
+		return drainPreparedNodeCrash(prepareNodeCrash(nodeId));
+	}
+
+	/**
+	 * 节点崩溃 RPC 清理阶段一（纯状态销毁，不触发任何同步用户 Promise 回调）：
+	 * 摘除目标侧与调用方侧在途 RPC 映射并取消待执行调度句柄。
+	 */
+	public PreparedRpcNodeCrash prepareNodeCrash(String nodeId) {
 		if (nodeId == null || nodeId.isBlank()) {
-			return 0;
+			return new PreparedRpcNodeCrash(nodeId, List.of(), List.of());
 		}
-		int targetCancelled = 0;
-		List<PendingRpcCall> targetCalls = pendingByTargetNode.remove(nodeId);
-		if (targetCalls != null && !targetCalls.isEmpty()) {
-			for (PendingRpcCall call : new ArrayList<>(targetCalls)) {
-				targetCancelled++;
-				removeFromCallerMap(call);
+		List<PendingRpcCall> removedTarget = pendingByTargetNode.remove(nodeId);
+		List<PendingRpcCall> targetSnapshot = removedTarget == null ? List.of() : new ArrayList<>(removedTarget);
+		for (PendingRpcCall call : targetSnapshot) {
+			removeFromCallerMap(call);
+			if (call.cancelHandle != null) {
+				call.cancelHandle.run();
+			}
+		}
+
+		List<PendingRpcCall> removedCaller = pendingByCallerNode.remove(nodeId);
+		List<PendingRpcCall> callerSnapshot = removedCaller == null ? List.of() : new ArrayList<>(removedCaller);
+		for (PendingRpcCall call : callerSnapshot) {
+			if (call.hasRemoteDelivery) {
+				call.callerFailed = true;
+			} else {
+				removeFromTargetMap(call);
 				if (call.cancelHandle != null) {
 					call.cancelHandle.run();
 				}
+			}
+		}
+		return new PreparedRpcNodeCrash(nodeId, targetSnapshot, callerSnapshot);
+	}
+
+	/**
+	 * 节点崩溃 RPC 清理阶段二（失败回调派发）：
+	 * 在全组件状态销毁完毕后统一失败化在途 Promise，任何回调触发的 {@link ArchitectureInvariantError} 直接透传。
+	 */
+	public int drainPreparedNodeCrash(PreparedRpcNodeCrash prepared) {
+		if (prepared == null || prepared.nodeId == null || prepared.nodeId.isBlank()) {
+			return 0;
+		}
+		ArchitectureInvariantError highestInvariant = null;
+		int targetCancelled = 0;
+		for (PendingRpcCall call : prepared.targetCalls) {
+			targetCancelled++;
+			try {
 				runInCallerContext(call.callerIdentity, call.callerActorId, () -> call.promise.tryFail(new TimeoutException(
 						"DST_RPC_TARGET_CRASHED from=" + call.callerId + " to=" + call.targetNodeId
 								+ " method=" + call.methodName)));
+			} catch (Throwable t) {
+				ArchitectureInvariantError inv = ArchitectureInvariantError.findInChain(t);
+				if (inv != null && highestInvariant == null) {
+					highestInvariant = inv;
+				} else {
+					log.warn("崩溃派发目标侧 RPC 失败回调异常 node={} method={}", prepared.nodeId, call.methodName, t);
+				}
 			}
 		}
 
 		int callerCancelled = 0;
-		List<PendingRpcCall> callerCalls = pendingByCallerNode.remove(nodeId);
-		if (callerCalls != null && !callerCalls.isEmpty()) {
-			for (PendingRpcCall call : new ArrayList<>(callerCalls)) {
-				callerCancelled++;
-				if (call.hasRemoteDelivery) {
-					// 调用方已崩溃：保留发往健康远端的在途网络包及目标侧索引（若目标随后崩溃可精准取消事件），
-					// 同时立即失败化旧调用方本地 Promise 阻断僵尸回调
-					call.callerFailed = true;
-				} else {
-					removeFromTargetMap(call);
-					if (call.cancelHandle != null) {
-						call.cancelHandle.run();
-					}
-				}
+		for (PendingRpcCall call : prepared.callerCalls) {
+			callerCancelled++;
+			try {
 				runInCallerContext(call.callerIdentity, call.callerActorId, () -> call.promise.tryFail(new TimeoutException(
 						"DST_RPC_CALLER_CRASHED from=" + call.callerId + " to=" + call.targetNodeId
 								+ " method=" + call.methodName)));
+			} catch (Throwable t) {
+				ArchitectureInvariantError inv = ArchitectureInvariantError.findInChain(t);
+				if (inv != null && highestInvariant == null) {
+					highestInvariant = inv;
+				} else {
+					log.warn("崩溃派发调用方侧 RPC 失败回调异常 node={} method={}", prepared.nodeId, call.methodName, t);
+				}
 			}
 		}
 
 		int total = targetCancelled + callerCancelled;
 		if (total > 0) {
-			trace.record(nodeId, "RPC_DISCARD_PENDING",
+			trace.record(prepared.nodeId, "RPC_DISCARD_PENDING",
 					"targetCancelled=" + targetCancelled + ",callerCancelled=" + callerCancelled);
+		}
+		if (highestInvariant != null) {
+			throw highestInvariant;
 		}
 		return total;
 	}
@@ -366,6 +424,16 @@ public final class DeterministicRpcTransport implements RpcSimulationHook {
 	 * @param nodeId 逻辑节点 ID
 	 * @param action 待执行回调
 	 */
+	/**
+	 * 在脱离任意逻辑节点的洁净上下文中执行动作（清除外层 await/join 栈帧残留的 {@link #CURRENT_NODE}）。
+	 *
+	 * @param action 待执行动作
+	 */
+	public void runInDetachedNodeContext(Runnable action) {
+		Objects.requireNonNull(action, "action must not be null");
+		ScopedValue.where(CURRENT_NODE, DETACHED_NODE).run(action);
+	}
+
 	public void runInNodeContext(String nodeId, Runnable action) {
 		Objects.requireNonNull(action, "action must not be null");
 		SimNode node = nodeId == null ? null : nodes.get(nodeId);
@@ -373,20 +441,23 @@ public final class DeterministicRpcTransport implements RpcSimulationHook {
 			ScopedValue.where(CURRENT_NODE, new SimNodeIdentity(node.nodeId(), node.serverType())).run(action);
 			return;
 		}
-		action.run();
+		// 未注册节点显式解绑 CURRENT_NODE，严禁静默继承外层栈帧的其他节点身份
+		ScopedValue.where(CURRENT_NODE, DETACHED_NODE).run(action);
 	}
 
 	private void runInCallerContext(SimNodeIdentity callerIdentity, long callerActorId, Runnable action) {
-		if (callerIdentity != null) {
-			ScopedValue.where(CURRENT_NODE, callerIdentity).run(() -> DeterministicScheduler.runAsActor(callerActorId, action));
-		} else {
-			DeterministicScheduler.runAsActor(callerActorId, action);
-		}
+		SimNodeIdentity effectiveIdentity = (callerIdentity != null && callerIdentity.nodeId() != null)
+				? callerIdentity
+				: DETACHED_NODE;
+		ScopedValue.where(CURRENT_NODE, effectiveIdentity).run(() -> DeterministicScheduler.runAsActor(callerActorId, action));
 	}
 
 	private SimNodeIdentity resolveCallerIdentity(String callerId, SimNode callerNode) {
 		if (CURRENT_NODE.isBound()) {
-			return CURRENT_NODE.get();
+			SimNodeIdentity current = CURRENT_NODE.get();
+			if (current != null && current.nodeId() != null) {
+				return current;
+			}
 		}
 		if (callerNode != null) {
 			return new SimNodeIdentity(callerNode.nodeId(), callerNode.serverType());
@@ -424,7 +495,10 @@ public final class DeterministicRpcTransport implements RpcSimulationHook {
 	@Override
 	public String currentCallerServerId() {
 		if (CURRENT_NODE.isBound()) {
-			return CURRENT_NODE.get().nodeId();
+			SimNodeIdentity id = CURRENT_NODE.get();
+			if (id != null && id.nodeId() != null) {
+				return id.nodeId();
+			}
 		}
 		return defaultCallerNodeId;
 	}
@@ -546,7 +620,14 @@ public final class DeterministicRpcTransport implements RpcSimulationHook {
 
 		// 先判定物理分区/离线，避免在已不可达链路上提前深拷贝入参、错误消费定点故障队列或污染乱序指标
 		boolean hardPartitionOrOffline = chaosPolicy.isPartitioned(callerId, target.nodeId()) || !target.isOnline();
-		ChaosFaultKind forced = hardPartitionOrOffline ? null : forcedFaultQueue.pollFirst();
+		// Broadcast fire-and-forget 不支持 COMMITTED_BUT_TIMEOUT，避免从队列误消费该定点故障
+		ChaosFaultKind forced = null;
+		if (!hardPartitionOrOffline) {
+			ChaosFaultKind headFault = forcedFaultQueue.peekFirst();
+			if (!(fireAndForgetBroadcast && headFault == ChaosFaultKind.RPC_COMMITTED_BUT_TIMEOUT)) {
+				forced = forcedFaultQueue.pollFirst();
+			}
+		}
 		boolean partitioned = hardPartitionOrOffline
 				|| forced == ChaosFaultKind.RPC_DROP_PARTITION
 				|| (forced == null && random.chance(chaosPolicy.rpcDropProbability()));
@@ -567,7 +648,7 @@ public final class DeterministicRpcTransport implements RpcSimulationHook {
 			if (fireAndForgetBroadcast) {
 				return null;
 			}
-			return finishReturn(returnsFuture, promise, callerId, target.nodeId(), method, cancel, null);
+			return finishReturn(returnsFuture, promise, callerId, target.nodeId(), method, cancel, null, null);
 		}
 		Object[] isolatedArgs = deepCopyArgs(args);
 
@@ -679,8 +760,8 @@ public final class DeterministicRpcTransport implements RpcSimulationHook {
 				}
 			});
 			recordRef[0] = trackPendingRpc(callerId, callerIdentity, callerActorId, target.nodeId(), method.getName(), cancel, promise, true);
-			// COMMITTED_BUT_TIMEOUT 刻意保留远端提交，故不在调用方超时分支取消远端事件
-			return finishReturn(returnsFuture, promise, callerId, target.nodeId(), method, null, null);
+			// COMMITTED_BUT_TIMEOUT 刻意保留远端提交，故不在调用方超时分支取消远端事件，同时保留目标侧索引以便后续目标崩溃精准取消
+			return finishReturn(returnsFuture, promise, callerId, target.nodeId(), method, null, null, recordRef[0]);
 		}
 
 		trace.record(callerId, "RPC_SEND",
@@ -800,7 +881,7 @@ public final class DeterministicRpcTransport implements RpcSimulationHook {
 		if (fireAndForgetBroadcast) {
 			return null;
 		}
-		return finishReturn(returnsFuture, promise, callerId, target.nodeId(), method, cancel, delivered);
+		return finishReturn(returnsFuture, promise, callerId, target.nodeId(), method, cancel, delivered, deliverRecordRef[0]);
 	}
 
 	private PendingRpcCall trackPendingRpc(
@@ -834,7 +915,8 @@ public final class DeterministicRpcTransport implements RpcSimulationHook {
 			String targetNodeId,
 			Method method,
 			Runnable cancelOnSyncTimeout,
-			java.util.concurrent.atomic.AtomicBoolean delivered)
+			java.util.concurrent.atomic.AtomicBoolean delivered,
+			PendingRpcCall record)
 			throws Throwable {
 		if (returnsFuture) {
 			return promise.future();
@@ -848,6 +930,9 @@ public final class DeterministicRpcTransport implements RpcSimulationHook {
 			}
 			if (cancelOnSyncTimeout != null) {
 				cancelOnSyncTimeout.run();
+			} else if (record != null) {
+				// 保留远端在途事件时标记 callerFailed=true，阻止 promise.onComplete 过早把记录从 pendingByTargetNode 摘除
+				record.callerFailed = true;
 			}
 			promise.tryFail(te);
 			log.warn("DST 同步 RPC 等待超时 method={} delivered={}", method.getName(), delivered != null && delivered.get(), te);
@@ -907,9 +992,11 @@ public final class DeterministicRpcTransport implements RpcSimulationHook {
 				|| value instanceof Enum<?>
 				|| value instanceof Future<?>
 				|| value instanceof Message
-				|| value instanceof IProtocol<?>
 				|| Proxy.isProxyClass(value.getClass())) {
 			return value;
+		}
+		if (value instanceof cn.game.core.net.protocol.BaseProtocol<?> proto) {
+			return deepCopyProtocol(proto);
 		}
 		if (value instanceof JsonObject jsonObject) {
 			return jsonObject.copy();
@@ -941,14 +1028,51 @@ public final class DeterministicRpcTransport implements RpcSimulationHook {
 		}
 	}
 
+	@SuppressWarnings({ "rawtypes", "unchecked" })
+	private static Object deepCopyProtocol(cn.game.core.net.protocol.BaseProtocol<?> proto) {
+		try {
+			if (proto instanceof cn.game.core.net.protocol.object.ProtobufProtocol pb) {
+				cn.game.core.net.protocol.object.ProtobufProtocol copy =
+						new cn.game.core.net.protocol.object.ProtobufProtocol(pb.getMsgID(), pb.getData(), pb.getSeq());
+				copy.setErrorCode(pb.getErrorCode());
+				return copy;
+			}
+			if (proto instanceof cn.game.core.net.protocol.bytes.ByteArrayProtocol ba) {
+				byte[] raw = ba.getData();
+				cn.game.core.net.protocol.bytes.ByteArrayProtocol copy =
+						new cn.game.core.net.protocol.bytes.ByteArrayProtocol(
+								ba.getMsgID(), raw == null ? null : raw.clone(), ba.getSeq(), ba.getErrorCode());
+				return copy;
+			}
+			cn.game.core.net.protocol.BaseProtocol copy = proto.getClass().getDeclaredConstructor().newInstance();
+			copy.setMsgID(proto.getMsgID());
+			copy.setSeq(proto.getSeq());
+			copy.setErrorCode(proto.getErrorCode());
+			Object data = proto.getData();
+			if (data != null) {
+				if (data instanceof byte[] b) {
+					copy.setData(b.clone());
+				} else {
+					copy.setData(deepCopyValue(data));
+				}
+			}
+			return copy;
+		} catch (Throwable t) {
+			log.error("DST 跨节点 RPC IProtocol 深拷贝失败（Fail-Closed 拒绝共享可变协议包装） type={}",
+					proto.getClass().getName(), t);
+			throw new IllegalStateException("DST_RPC_DEEP_COPY_FAILED type=" + proto.getClass().getName(), t);
+		}
+	}
+
 	private Object invokeOnTargetNode(SimNode target, Object serviceImpl, Method method, Object[] args) throws Throwable {
 		SimNodeIdentity targetIdentity = new SimNodeIdentity(target.nodeId(), target.serverType());
-		return ScopedValue.where(CURRENT_NODE, targetIdentity).call(() -> {
-			try {
-				Method targetMethod = serviceImpl.getClass().getMethod(method.getName(), method.getParameterTypes());
-				targetMethod.setAccessible(true);
-				return targetMethod.invoke(serviceImpl, args);
-			} catch (InvocationTargetException ite) {
+		return ScopedValue.where(CURRENT_NODE, targetIdentity).call(() ->
+				DeterministicScheduler.callAsActor(DeterministicScheduler.DEFAULT_ACTOR_ID, () -> {
+					try {
+						Method targetMethod = serviceImpl.getClass().getMethod(method.getName(), method.getParameterTypes());
+						targetMethod.setAccessible(true);
+						return targetMethod.invoke(serviceImpl, args);
+					} catch (InvocationTargetException ite) {
 				Throwable targetEx = ite.getTargetException();
 				ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(targetEx);
 				if (invariant != null) {
@@ -960,12 +1084,12 @@ public final class DeterministicRpcTransport implements RpcSimulationHook {
 				if (targetEx instanceof Error err) {
 					throw err;
 				}
-				if (targetEx instanceof Exception ex) {
-					throw ex;
-				}
-				throw new RuntimeException(targetEx);
-			}
-		});
+						if (targetEx instanceof Exception ex) {
+							throw ex;
+						}
+						throw new RuntimeException(targetEx);
+					}
+				}));
 	}
 
 	private SimNode resolveTargetNode(CallType callType, String explicitServerId, ServerType serverType) {

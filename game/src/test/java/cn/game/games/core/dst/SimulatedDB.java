@@ -433,7 +433,7 @@ public final class SimulatedDB {
 	 * @param accountId 账户/玩家 ID
 	 * @param initialBalance 初始余额
 	 */
-	public void initCrossAccount(long accountId, long initialBalance) {
+	public synchronized void initCrossAccount(long accountId, long initialBalance) {
 		crossAccountBalances.put(accountId, initialBalance);
 	}
 
@@ -443,7 +443,7 @@ public final class SimulatedDB {
 	 * @param accountId 账户/玩家 ID
 	 * @return 当前余额
 	 */
-	public long getCrossAccountBalance(long accountId) {
+	public synchronized long getCrossAccountBalance(long accountId) {
 		return crossAccountBalances.getOrDefault(accountId, 0L);
 	}
 
@@ -520,7 +520,7 @@ public final class SimulatedDB {
 	 * @param accountId 目标账户 ID
 	 * @param delta 变更金额
 	 */
-	public void commitCrossTxNonIdempotent(String txId, long accountId, long delta) {
+	public synchronized void commitCrossTxNonIdempotent(String txId, long accountId, long delta) {
 		committedCrossTxIds.add(txId);
 		long next = crossAccountBalances.getOrDefault(accountId, 0L) + delta;
 		crossAccountBalances.put(accountId, next);
@@ -535,7 +535,7 @@ public final class SimulatedDB {
 	 * @param txId 事务标识
 	 * @return 提交次数
 	 */
-	public int getCrossTxCommitCount(String txId) {
+	public synchronized int getCrossTxCommitCount(String txId) {
 		return crossTxCommitCounts.getOrDefault(txId, 0);
 	}
 
@@ -544,7 +544,7 @@ public final class SimulatedDB {
 	 *
 	 * @return 跨服所有账户总余额
 	 */
-	public long totalCrossAccountBalance() {
+	public synchronized long totalCrossAccountBalance() {
 		long sum = 0L;
 		for (Long val : crossAccountBalances.values()) {
 			sum += val;

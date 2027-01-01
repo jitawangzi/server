@@ -566,14 +566,17 @@ public final class ConcurrencyModelCheckHarness {
 					cancelAll(futures);
 					String msg = deadlockDiag != null
 							? deadlockDiag
-							: ("Workers(" + threadKind + ") failed to reach start barrier");
+							: ("virtual".equals(threadKind)
+									? "VIRTUAL_THREAD_TIMEOUT_POSSIBLE_DEADLOCK: Workers(virtual) failed to reach start barrier (ThreadMXBean does not report virtual-thread deadlocks)"
+									: ("Workers(" + threadKind + ") failed to reach start barrier"));
 					return new CheckReport(targetName, EngineMode.JDK25_DETERMINISTIC_INTERLEAVING,
 							false, round, round + 1, msg, "round=" + round + " detail=" + msg);
 				}
 				start.countDown();
 
-				// 优先扫描全量 worker，确保任意线程抛出的 ArchitectureInvariantError 享有最高重抛优先级，绝不被普通异常或违背文本掩盖
+				// 优先扫描全量 worker，确保任意线程抛出的 ArchitectureInvariantError 与 VirtualMachineError 享有最高重抛优先级
 				ArchitectureInvariantError highestPriorityInvariant = null;
+				VirtualMachineError firstVmError = null;
 				Throwable firstWorkerCause = null;
 				String firstWorkerViolation = null;
 				TimeoutException firstTimeout = null;
@@ -590,6 +593,8 @@ public final class ConcurrencyModelCheckHarness {
 						ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(cause);
 						if (invariant != null && highestPriorityInvariant == null) {
 							highestPriorityInvariant = invariant;
+						} else if (cause instanceof VirtualMachineError vmErr && firstVmError == null) {
+							firstVmError = vmErr;
 						} else if (firstWorkerCause == null) {
 							firstWorkerCause = cause;
 						}
@@ -605,6 +610,11 @@ public final class ConcurrencyModelCheckHarness {
 							threadKind, targetName, round, highestPriorityInvariant.getInvariantCode(), highestPriorityInvariant);
 					throw highestPriorityInvariant;
 				}
+				if (firstVmError != null) {
+					cancelAll(futures);
+					log.error("并发屏障({})遇到致命 JVM 错误 target={} round={}", threadKind, targetName, round, firstVmError);
+					throw firstVmError;
+				}
 				if (firstTimeout != null) {
 					String deadlockDiag = detectJvmDeadlockDiagnostic();
 					cancelAll(futures);
@@ -614,11 +624,15 @@ public final class ConcurrencyModelCheckHarness {
 								false, round, round + 1, deadlockDiag,
 								"round=" + round + " threadKind=" + threadKind + " " + deadlockDiag);
 					}
+					String timeoutSummary = "virtual".equals(threadKind)
+							? ("VIRTUAL_THREAD_TIMEOUT_POSSIBLE_DEADLOCK(" + threadKind + ") at round=" + round + " after "
+									+ workerTimeoutMillis + "ms (ThreadMXBean does not report virtual-thread deadlocks)")
+							: ("WorkerTimeout(" + threadKind + ") at round=" + round + " after " + workerTimeoutMillis + "ms");
 					log.error("并发屏障({})工作线程等待超时 target={} round={} timeoutMs={}",
 							threadKind, targetName, round, workerTimeoutMillis, firstTimeout);
 					return new CheckReport(targetName, EngineMode.JDK25_DETERMINISTIC_INTERLEAVING,
 							false, round, round + 1,
-							"WorkerTimeout(" + threadKind + ") at round=" + round + " after " + workerTimeoutMillis + "ms",
+							timeoutSummary,
 							"round=" + round + " cause=" + formatThrowable(firstTimeout));
 				}
 				if (firstWorkerCause != null) {
@@ -656,28 +670,25 @@ public final class ConcurrencyModelCheckHarness {
 					false, currentRound, currentRound + 1,
 					"Interrupted(" + threadKind + ") at round=" + currentRound,
 					"round=" + currentRound + " cause=" + formatThrowable(e));
-		} catch (Exception e) {
+		} catch (Throwable t) {
+			// roundFactory / 参数契约 / postRoundVerifier / Error 异常绝不伪装为普通竞态失败报告（防止负例校准假绿灯）
 			cancelAll(activeFutures);
-			ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(e);
-			if (invariant != null) {
-				log.error("并发屏障({})透传异常链中的架构不变量违背 target={} round={} code={}",
-						threadKind, targetName, currentRound, invariant.getInvariantCode(), invariant);
-				throw invariant;
-			}
-			log.error("并发屏障({})检查捕获异常 target={} round={}", threadKind, targetName, currentRound, e);
-			return new CheckReport(targetName, EngineMode.JDK25_DETERMINISTIC_INTERLEAVING,
-					false, currentRound, currentRound + 1,
-					"Exception(" + threadKind + ") at round=" + currentRound + ": " + formatThrowable(e),
-					"round=" + currentRound + " cause=" + formatThrowable(e));
+			throw t;
 		} finally {
 			pool.shutdownNow();
+			// 先清除当前线程中断位再 awaitTermination，避免已被中断时立即跳过等待导致活跃工作线程泄漏
+			boolean wasInterrupted = Thread.interrupted();
 			try {
 				if (!pool.awaitTermination(3, TimeUnit.SECONDS)) {
 					log.warn("并发屏障({})线程池在 3 秒内未完全退出 target={}", threadKind, targetName);
 				}
 			} catch (InterruptedException e) {
-				Thread.currentThread().interrupt();
+				wasInterrupted = true;
 				log.warn("等待并发屏障({})线程池退出时被中断 target={}", threadKind, targetName, e);
+			} finally {
+				if (wasInterrupted) {
+					Thread.currentThread().interrupt();
+				}
 			}
 		}
 	}

@@ -62,22 +62,27 @@ public final class SimulatedLockManager implements LockSimulationHook {
 		private final long ownerActorId;
 		/** 当前持锁逻辑节点 ID（对齐 Redisson 客户端 UUID，跨节点互斥不可重入） */
 		private final String ownerNodeId;
-		/** 同节点同主体可重入持锁计数 */
+		/** 持锁时所属节点的启动代次（对齐新 JVM 重启后生成全新 Redisson Client UUID，禁止冷启新进程重入/解锁旧 Watchdog 锁） */
+		private final int ownerNodeEpoch;
+		/** 同节点同代次同主体可重入持锁计数 */
 		private int holdCount;
 		/** 虚拟时钟租约到期毫秒时间戳（{@link Long#MAX_VALUE} 表示 Watchdog 自动续期中） */
 		private long expiresAtMs;
 		/** 阻塞等待此锁释放或过期的唤醒回调列表 */
 		private final List<Runnable> releaseListeners = new ArrayList<>();
 
-		private LockState(long ownerActorId, String ownerNodeId, int initialHoldCount, long expiresAtMs) {
+		private LockState(long ownerActorId, String ownerNodeId, int ownerNodeEpoch, int initialHoldCount, long expiresAtMs) {
 			this.ownerActorId = ownerActorId;
 			this.ownerNodeId = ownerNodeId;
+			this.ownerNodeEpoch = ownerNodeEpoch;
 			this.holdCount = initialHoldCount;
 			this.expiresAtMs = expiresAtMs;
 		}
 
-		private boolean isOwnedBy(long actorId, String nodeId) {
-			return this.ownerActorId == actorId && this.ownerNodeId.equals(nodeId);
+		private boolean isOwnedBy(long actorId, String nodeId, int nodeEpoch) {
+			return this.ownerActorId == actorId
+					&& this.ownerNodeId.equals(nodeId)
+					&& this.ownerNodeEpoch == nodeEpoch;
 		}
 	}
 
@@ -174,7 +179,7 @@ public final class SimulatedLockManager implements LockSimulationHook {
 				promise.tryFail(new CancellationException("DST_LOCK_NODE_CRASHED node=" + ownerNodeId));
 				return;
 			}
-			if (tryAcquireKeys(keys, ownerId, ownerNodeId, leaseMs)) {
+			if (tryAcquireKeys(keys, ownerId, ownerNodeId, expectedNodeEpoch, leaseMs)) {
 				cancelAndDetach();
 				promise.tryComplete(Boolean.TRUE);
 				return;
@@ -182,7 +187,7 @@ public final class SimulatedLockManager implements LockSimulationHook {
 			long earliestExpiry = Long.MAX_VALUE;
 			for (String key : keys) {
 				LockState state = locks.get(key);
-				if (state != null && !state.isOwnedBy(ownerId, ownerNodeId)) {
+				if (state != null && !state.isOwnedBy(ownerId, ownerNodeId, expectedNodeEpoch)) {
 					if (state.expiresAtMs < earliestExpiry) {
 						earliestExpiry = state.expiresAtMs;
 					}
@@ -541,18 +546,21 @@ public final class SimulatedLockManager implements LockSimulationHook {
 	 * @param ownerActorId 目标逻辑主体 ID
 	 */
 	public void releaseAllLocksForActor(long ownerActorId) {
+		String nodeId = currentNodeId();
+		int nodeEpoch = currentNodeEpoch(nodeId);
 		List<String> heldKeys = new ArrayList<>();
 		for (Map.Entry<String, LockState> entry : new ArrayList<>(locks.entrySet())) {
-			if (entry.getValue().ownerActorId == ownerActorId) {
+			if (entry.getValue().isOwnedBy(ownerActorId, nodeId, nodeEpoch)) {
 				heldKeys.add(entry.getKey());
 			}
 		}
 		if (!heldKeys.isEmpty()) {
-			releaseKeys(heldKeys, ownerActorId, currentNodeId(), true, false);
+			releaseKeys(heldKeys, ownerActorId, nodeId, nodeEpoch, true, false);
 		}
 		List<String> heldBuckets = new ArrayList<>();
 		for (Map.Entry<String, ExclusiveBucketState> entry : new ArrayList<>(exclusiveBuckets.entrySet())) {
-			if (entry.getValue().ownerActorId == ownerActorId) {
+			ExclusiveBucketState bucket = entry.getValue();
+			if (bucket.ownerActorId == ownerActorId && nodeId.equals(bucket.ownerNodeId)) {
 				heldBuckets.add(entry.getKey());
 			}
 		}
@@ -560,7 +568,7 @@ public final class SimulatedLockManager implements LockSimulationHook {
 			exclusiveBuckets.remove(bucket);
 		}
 		if (!heldBuckets.isEmpty()) {
-			trace.record("LOCK", "EXCLUSIVE_BUCKETS_RELEASED", "actor=" + ownerActorId + ",count=" + heldBuckets.size());
+			trace.record("LOCK", "EXCLUSIVE_BUCKETS_RELEASED", "actor=" + ownerActorId + ",node=" + nodeId + ",count=" + heldBuckets.size());
 		}
 	}
 
@@ -876,7 +884,7 @@ public final class SimulatedLockManager implements LockSimulationHook {
 					throw new RuntimeException("lockAndRunAsync callback failed", t);
 				} finally {
 					if (ok) {
-						releaseKeys(normalized, ownerId, ownerNode, false, false);
+						releaseKeys(normalized, ownerId, ownerNode, capturedEpoch, false, false);
 					}
 				}
 			});
@@ -925,7 +933,7 @@ public final class SimulatedLockManager implements LockSimulationHook {
 					}
 					throw new RuntimeException("lockAndRunAsyncBatch callback failed", t);
 				} finally {
-					releaseKeys(normalized, ownerId, ownerNode, false, false);
+					releaseKeys(normalized, ownerId, ownerNode, capturedEpoch, false, false);
 				}
 			});
 		});
@@ -1006,7 +1014,7 @@ public final class SimulatedLockManager implements LockSimulationHook {
 				runInOwnerContext(ownerNode, ownerId, () -> tryState.complete(Boolean.FALSE));
 				return;
 			}
-			if (tryAcquireKeys(internalKeys, ownerId, ownerNode, leaseMs)) {
+			if (tryAcquireKeys(internalKeys, ownerId, ownerNode, capturedEpoch, leaseMs)) {
 				untrackPendingNodeOp(ownerNode, opCancel);
 				runInOwnerContext(ownerNode, ownerId, () -> tryState.complete(Boolean.TRUE));
 				return;
@@ -1030,7 +1038,7 @@ public final class SimulatedLockManager implements LockSimulationHook {
 				if (tryState.isDone()) {
 					if (ar.succeeded() && Boolean.TRUE.equals(ar.result())) {
 						// 若极端竞态下 RFuture 已被取消但等待者刚获锁，立即回滚释放防止漏锁
-						releaseKeys(internalKeys, ownerId, ownerNode, false, false);
+						releaseKeys(internalKeys, ownerId, ownerNode, capturedEpoch, false, false);
 					}
 					return;
 				}
@@ -1052,7 +1060,7 @@ public final class SimulatedLockManager implements LockSimulationHook {
 				}
 				if (!waitPromise.future().isComplete()
 						&& clock.nowMillis() == waitDeadline
-						&& tryAcquireKeys(internalKeys, ownerId, ownerNode, leaseMs)) {
+						&& tryAcquireKeys(internalKeys, ownerId, ownerNode, capturedEpoch, leaseMs)) {
 					waitPromise.tryComplete(Boolean.TRUE);
 					return;
 				}
@@ -1069,11 +1077,15 @@ public final class SimulatedLockManager implements LockSimulationHook {
 	}
 
 	private boolean tryAcquireKeys(List<String> keys, long ownerId, String ownerNode, long leaseMs) {
+		return tryAcquireKeys(keys, ownerId, ownerNode, currentNodeEpoch(ownerNode), leaseMs);
+	}
+
+	private boolean tryAcquireKeys(List<String> keys, long ownerId, String ownerNode, int ownerEpoch, long leaseMs) {
 		long now = clock.nowMillis();
 		for (String key : keys) {
 			purgeExpiredLock(key);
 			LockState existing = locks.get(key);
-			if (existing != null && !existing.isOwnedBy(ownerId, ownerNode)) {
+			if (existing != null && !existing.isOwnedBy(ownerId, ownerNode, ownerEpoch)) {
 				return false;
 			}
 		}
@@ -1081,25 +1093,29 @@ public final class SimulatedLockManager implements LockSimulationHook {
 		for (String key : keys) {
 			LockState existing = locks.get(key);
 			if (existing == null) {
-				locks.put(key, new LockState(ownerId, ownerNode, 1, expiresAt));
+				locks.put(key, new LockState(ownerId, ownerNode, ownerEpoch, 1, expiresAt));
 			} else {
 				existing.holdCount++;
-				// 同节点同主体重入保长不缩租约
+				// 同节点同代次同主体重入保长不缩租约
 				existing.expiresAtMs = Math.max(existing.expiresAtMs, expiresAt);
 			}
 		}
-		trace.record("LOCK", "LOCK_ACQUIRED", "keys=" + keys + ",owner=" + ownerId + ",node=" + ownerNode + ",leaseMs=" + leaseMs);
+		trace.record("LOCK", "LOCK_ACQUIRED", "keys=" + keys + ",owner=" + ownerId + ",node=" + ownerNode + ",epoch=" + ownerEpoch + ",leaseMs=" + leaseMs);
 		return true;
 	}
 
 	private boolean releaseKeys(List<String> keys, long ownerId, String releaseNodeId, boolean force, boolean strictOwnerCheck) {
+		return releaseKeys(keys, ownerId, releaseNodeId, currentNodeEpoch(releaseNodeId), force, strictOwnerCheck);
+	}
+
+	private boolean releaseKeys(List<String> keys, long ownerId, String releaseNodeId, int releaseEpoch, boolean force, boolean strictOwnerCheck) {
 		if (strictOwnerCheck && !force) {
 			for (String key : keys) {
 				purgeExpiredLock(key);
 				LockState state = locks.get(key);
-				if (state == null || !state.isOwnedBy(ownerId, releaseNodeId)) {
+				if (state == null || !state.isOwnedBy(ownerId, releaseNodeId, releaseEpoch)) {
 					throw new IllegalMonitorStateException(
-							"attempt to unlock lock, not locked by current (node=" + releaseNodeId + ", actorId=" + ownerId + "), key=" + key);
+							"attempt to unlock lock, not locked by current (node=" + releaseNodeId + ", epoch=" + releaseEpoch + ", actorId=" + ownerId + "), key=" + key);
 				}
 			}
 		}
@@ -1112,7 +1128,7 @@ public final class SimulatedLockManager implements LockSimulationHook {
 			if (state == null) {
 				continue;
 			}
-			if (!force && !state.isOwnedBy(ownerId, releaseNodeId)) {
+			if (!force && !state.isOwnedBy(ownerId, releaseNodeId, releaseEpoch)) {
 				continue;
 			}
 			boolean fullyReleased = force || (--state.holdCount <= 0);
@@ -1317,7 +1333,7 @@ public final class SimulatedLockManager implements LockSimulationHook {
 						}
 						runInOwnerContext(callerNode, targetOwner, () -> {
 							try {
-								releaseKeys(keys, targetOwner, callerNode, false, true);
+								releaseKeys(keys, targetOwner, callerNode, unlockEpoch, false, true);
 								unlockState.complete(null);
 							} catch (IllegalMonitorStateException imse) {
 								log.warn("DST unlockAsync 非持有者或已过期锁释放失败 keys={} owner={}", keys, targetOwner, imse);
@@ -1345,6 +1361,10 @@ public final class SimulatedLockManager implements LockSimulationHook {
 				effectiveOwner = num.longValue();
 			} else if (args.length == 2 && args[1] instanceof TimeUnit unit) {
 				asyncWaitMs = toPositiveMillis(((Number) args[0]).longValue(), unit);
+			} else if (args.length == 3 && args[1] instanceof TimeUnit unit && args[2] instanceof Number threadIdNum) {
+				// Redisson 3 参重载：tryLockAsync(long waitTime, TimeUnit unit, long threadId)
+				asyncWaitMs = toPositiveMillis(((Number) args[0]).longValue(), unit);
+				effectiveOwner = threadIdNum.longValue();
 			} else if (args.length == 3 && args[2] instanceof TimeUnit unit) {
 				asyncWaitMs = toPositiveMillis(((Number) args[0]).longValue(), unit);
 				long rawLease = ((Number) args[1]).longValue();
@@ -1363,10 +1383,11 @@ public final class SimulatedLockManager implements LockSimulationHook {
 		if (keys.isEmpty()) {
 			return false;
 		}
+		int nodeEpoch = currentNodeEpoch(ownerNode);
 		for (String k : keys) {
 			purgeExpiredLock(k);
 			LockState st = locks.get(k);
-			if (st == null || !st.isOwnedBy(ownerId, ownerNode)) {
+			if (st == null || !st.isOwnedBy(ownerId, ownerNode, nodeEpoch)) {
 				return false;
 			}
 		}
@@ -1377,11 +1398,12 @@ public final class SimulatedLockManager implements LockSimulationHook {
 		if (keys.isEmpty()) {
 			return 0;
 		}
+		int nodeEpoch = currentNodeEpoch(ownerNode);
 		int minHold = Integer.MAX_VALUE;
 		for (String k : keys) {
 			purgeExpiredLock(k);
 			LockState st = locks.get(k);
-			if (st == null || !st.isOwnedBy(ownerId, ownerNode)) {
+			if (st == null || !st.isOwnedBy(ownerId, ownerNode, nodeEpoch)) {
 				return 0;
 			}
 			minHold = Math.min(minHold, st.holdCount);
@@ -1443,8 +1465,39 @@ public final class SimulatedLockManager implements LockSimulationHook {
 					return proxy;
 				case "await":
 				case "awaitUninterruptibly":
-					scheduler.runUntil(cf::isDone, "RFuture." + name);
-					return proxy;
+					if (args == null || args.length == 0) {
+						scheduler.runUntil(cf::isDone, "RFuture." + name);
+						return proxy;
+					}
+					long awaitTimeout = ((Number) args[0]).longValue();
+					TimeUnit awaitUnit = args.length >= 2 ? (TimeUnit) args[1] : TimeUnit.MILLISECONDS;
+					if (cf.isDone()) {
+						return Boolean.TRUE;
+					}
+					Promise<Boolean> awaitBridge = Promise.promise();
+					BiConsumer<V, Throwable> awaitListener = (v, err) -> {
+						ArchitectureInvariantError inv = ArchitectureInvariantError.findInChain(err);
+						if (inv != null) {
+							awaitBridge.tryFail(inv);
+						} else {
+							awaitBridge.tryComplete(Boolean.TRUE);
+						}
+					};
+					state.addOnComplete(awaitListener);
+					try {
+						scheduler.awaitWithException(awaitBridge.future(), awaitTimeout, awaitUnit);
+						return Boolean.TRUE;
+					} catch (TimeoutException te) {
+						return Boolean.FALSE;
+					} catch (ExecutionException ee) {
+						ArchitectureInvariantError inv = ArchitectureInvariantError.findInChain(ee);
+						if (inv != null) {
+							throw inv;
+						}
+						return Boolean.TRUE;
+					} finally {
+						state.removeOnComplete(awaitListener);
+					}
 				case "get":
 					if (args != null && args.length == 2) {
 						long timeout = ((Number) args[0]).longValue();
@@ -1480,7 +1533,16 @@ public final class SimulatedLockManager implements LockSimulationHook {
 					return cf;
 				default:
 					Method target = CompletableFuture.class.getMethod(name, method.getParameterTypes());
-					return target.invoke(cf, args);
+					try {
+						return target.invoke(cf, args);
+					} catch (java.lang.reflect.InvocationTargetException ite) {
+						Throwable targetEx = ite.getTargetException();
+						ArchitectureInvariantError inv = ArchitectureInvariantError.findInChain(targetEx);
+						if (inv != null) {
+							throw inv;
+						}
+						throw targetEx;
+					}
 			}
 		};
 		return (RFuture<V>) Proxy.newProxyInstance(RFuture.class.getClassLoader(), new Class<?>[] { RFuture.class }, handler);

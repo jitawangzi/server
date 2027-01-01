@@ -10,7 +10,12 @@
 			"sha256":"093ce6965975447891d9f3ff3218e6e6dc62195397b830335326ba3ca1e61eff",
 			"expectedSemantics":{
 				"expectedMinGold":1500,
-				"expectedMinModuleCount":3
+				"expectedMinModuleCount":3,
+				"expectedRequiredModules":[
+					"PlayerModule",
+					"CurrencyModule",
+					"ShopModule"
+				]
 			}
 		},
 		{
@@ -35,7 +40,13 @@
 			"expectedSemantics":{
 				"expectedFreeOpenBoxCount":0,
 				"expectedMinGold":12000,
-				"expectedMinModuleCount":10
+				"expectedMinModuleCount":10,
+				"expectedRequiredModules":[
+					"PlayerModule",
+					"CurrencyModule",
+					"ShopModule",
+					"ItemModule"
+				]
 			}
 		}
 	]
