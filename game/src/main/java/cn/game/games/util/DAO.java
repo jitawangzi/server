@@ -13,6 +13,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLongArray;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
 import java.util.function.ToLongFunction;
@@ -62,6 +63,8 @@ public class DAO {
 	private static final ConcurrentHashMap<Long, OwnerWriteLane> OWNER_LANES = new ConcurrentHashMap<>();
 	/** 无归属 ID（ownerId <= 0）的在途异步任务集合，供停服 {@link #flushAllAsync()} 统一等待。 */
 	private static final Set<Future<?>> IN_FLIGHT_UNKEYED = ConcurrentHashMap.newKeySet();
+	/** 分片独立表写纪元计数器（固定 1024 槽，零分配零泄漏），供异常脏实例自愈判定请求期间是否发生过独立分表写入。 */
+	private static final AtomicLongArray STANDALONE_WRITE_EPOCHS = new AtomicLongArray(1024);
 
 	/** 为未显式覆写 {@link DbEntity#ownerId()} 的 MBG 生成实体提供零参 {@code getPlayerId()} 缓存提取器。 */
 	private static final ClassValue<ToLongFunction<DbEntity>> OWNER_EXTRACTOR_CACHE = new ClassValue<>() {
@@ -111,6 +114,35 @@ public class DAO {
 	 */
 	public static int activeLaneCount() {
 		return OWNER_LANES.size();
+	}
+
+	/**
+	 * 判断指定归属实体是否存在尚未排空的独立表有序异步写队列。
+	 *
+	 * @param ownerId 归属实体 ID（如 playerId）
+	 * @return true 表示存在在途或排队中的独立表异步写任务
+	 */
+	public static boolean hasPendingWrites(long ownerId) {
+		return ownerId > 0L && OWNER_LANES.containsKey(ownerId);
+	}
+
+	/**
+	 * 读取指定归属实体的分片独立表写纪元计数，用于低开销检测请求期间是否触发过独立分表写入。
+	 *
+	 * @param ownerId 归属实体 ID（如 playerId）
+	 * @return 当前分片单调写计数
+	 */
+	public static long standaloneWriteEpochFor(long ownerId) {
+		if (ownerId <= 0L) {
+			return 0L;
+		}
+		return STANDALONE_WRITE_EPOCHS.get(Long.hashCode(ownerId) & 1023);
+	}
+
+	private static void markStandaloneWrite(long ownerId) {
+		if (ownerId > 0L) {
+			STANDALONE_WRITE_EPOCHS.incrementAndGet(Long.hashCode(ownerId) & 1023);
+		}
 	}
 
 	/**
@@ -349,6 +381,9 @@ public class DAO {
 	public static <T> T executeSyncAfterFlush(long ownerId, Class<?> mapper, String method, Object... args) {
 		AsyncUtils.checkEventLoop();
 		if (ownerId > 0L) {
+			if (!isReadOnlyMethodName(method)) {
+				markStandaloneWrite(ownerId);
+			}
 			flushSync(ownerId);
 		}
 		return invoke(mapper, method, args);
@@ -533,6 +568,9 @@ public class DAO {
 	@SuppressWarnings("unchecked")
 	public static <T> Future<@Nullable T> execute(long ownerId, Class<?> mapperClass, String method, Object... args) {
 		cn.game.games.core.guard.RequestInvariantAuditor.recordDaoOperation(mapperClass, method, args);
+		if (ownerId > 0L && !isReadOnlyMethodName(method)) {
+			markStandaloneWrite(ownerId);
+		}
 		DaoSimulationHook dst = DaoSimulationHooks.current();
 		if (dst != null) {
 			return dst.executeAsync(ownerId, mapperClass, method, args);
@@ -751,6 +789,9 @@ public class DAO {
 	}
 
 	private static void enqueueToOwnerLane(long ownerId, LaneJob<?> job) {
+		if (job != null && !job.barrier) {
+			markStandaloneWrite(ownerId);
+		}
 		AtomicBoolean startWorker = new AtomicBoolean(false);
 		OWNER_LANES.compute(ownerId, (id, current) -> {
 			OwnerWriteLane lane = current != null ? current : new OwnerWriteLane();

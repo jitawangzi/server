@@ -313,9 +313,8 @@ public final class RequestInvariantAuditor {
 					|| !session.recordedWriteMappers.isEmpty()) {
 				return;
 			}
-			session.beforeMainByModule.clear();
-			session.beforeStandaloneByModule.clear();
-			captureBeforeSnapshots(session);
+			// 仅刷新失败路径允许的懒重置基线，保留 beforeMainByModule/beforeStandaloneByModule 原始入口基线供成功路径双域持久化审计
+			captureFailedBaselineSnapshots(session);
 		}
 	}
 
@@ -350,11 +349,11 @@ public final class RequestInvariantAuditor {
 								continue;
 							}
 							Map<String, Object> curMain = PersistenceAuditSnapshotter.extractMainDomainSnapshot(mod);
-							if (Objects.equals(session.beforeMainByModule.get(key), curMain)) {
+							if (Objects.equals(session.failedBaselineMainByModule.get(key), curMain)) {
 								cleanMainModulesBeforeReset.add(key);
 							}
 							Map<Class<?>, Map<String, Object>> curStandalone = PersistenceAuditSnapshotter.extractStandaloneByMapper(mod);
-							if (Objects.equals(session.beforeStandaloneByModule.getOrDefault(key, Map.of()), curStandalone)) {
+							if (Objects.equals(session.failedBaselineStandaloneByModule.getOrDefault(key, Map.of()), curStandalone)) {
 								cleanStandaloneModulesBeforeReset.add(key);
 							}
 						}
@@ -381,18 +380,19 @@ public final class RequestInvariantAuditor {
 					if (mod == null) {
 						continue;
 					}
+					// 仅更新失败请求允许的懒重置基线，严禁覆盖 beforeMainByModule/beforeStandaloneByModule 导致成功路径跳过持久化往返审计
 					if (cleanMainModulesBeforeReset.contains(key)) {
 						Map<String, Object> updatedMain = PersistenceAuditSnapshotter.extractMainDomainSnapshot(mod);
 						if (updatedMain != null) {
-							session.beforeMainByModule.put(key, updatedMain);
+							session.failedBaselineMainByModule.put(key, updatedMain);
 						}
 					}
 					if (cleanStandaloneModulesBeforeReset.contains(key)) {
 						Map<Class<?>, Map<String, Object>> updatedStandalone = PersistenceAuditSnapshotter.extractStandaloneByMapper(mod);
 						if (!updatedStandalone.isEmpty()) {
-							session.beforeStandaloneByModule.put(key, updatedStandalone);
+							session.failedBaselineStandaloneByModule.put(key, updatedStandalone);
 						} else {
-							session.beforeStandaloneByModule.remove(key);
+							session.failedBaselineStandaloneByModule.remove(key);
 						}
 					}
 				}
@@ -665,25 +665,28 @@ public final class RequestInvariantAuditor {
 					String reason = thrown != null
 							? "thrown=" + thrown.getClass().getSimpleName()
 							: "errorCode=" + session.lastErrorCode;
-					if (!session.totalCreditedLedger.isEmpty()) {
-						handleViolation(
-								session,
-								CODE_FAILED_REQUEST_PARTIAL_CREDIT,
-								"msg=" + HexUtil.toHexString(session.msgId)
-										+ ", " + reason
-										+ ", creditedLedger=" + session.totalCreditedLedger);
-					}
-					if (!session.totalDebitedLedger.isEmpty()) {
-						handleViolation(
-								session,
-								CODE_FAILED_REQUEST_PARTIAL_DEBIT,
-								"msg=" + HexUtil.toHexString(session.msgId)
-										+ ", " + reason
-										+ ", debitedLedger=" + formatDebitedLedger(session));
+					boolean noRootInvariantError = thrown == null || ArchitectureInvariantError.findInChain(thrown) == null;
+					if (noRootInvariantError) {
+						if (!session.totalCreditedLedger.isEmpty()) {
+							handleViolation(
+									session,
+									CODE_FAILED_REQUEST_PARTIAL_CREDIT,
+									"msg=" + HexUtil.toHexString(session.msgId)
+											+ ", " + reason
+											+ ", creditedLedger=" + session.totalCreditedLedger);
+						}
+						if (!session.totalDebitedLedger.isEmpty()) {
+							handleViolation(
+									session,
+									CODE_FAILED_REQUEST_PARTIAL_DEBIT,
+									"msg=" + HexUtil.toHexString(session.msgId)
+											+ ", " + reason
+											+ ", debitedLedger=" + formatDebitedLedger(session));
+						}
 					}
 					verifyOutboundNotExceedCredited(session);
 					// 失败/抛异常分支同样校验半截内存/独立表脏改与模块内生不变量（原异常本身已是架构不变量错误时不覆盖根因）
-					if (thrown == null || ArchitectureInvariantError.findInChain(thrown) == null) {
+					if (noRootInvariantError) {
 						verifyFailedRequestNoPartialMutation(session, reason);
 						verifyModuleInvariants(session.player, session.enforcementMode, "REQUEST_END_FAILED", session.msgId);
 					}
@@ -839,10 +842,37 @@ public final class RequestInvariantAuditor {
 				Map<String, Object> mainSnap = PersistenceAuditSnapshotter.extractMainDomainSnapshot(module);
 				if (mainSnap != null) {
 					session.beforeMainByModule.put(entry.getKey(), mainSnap);
+					session.failedBaselineMainByModule.put(entry.getKey(), mainSnap);
 				}
 				Map<Class<?>, Map<String, Object>> standaloneSnap = PersistenceAuditSnapshotter.extractStandaloneByMapper(module);
 				if (!standaloneSnap.isEmpty()) {
 					session.beforeStandaloneByModule.put(entry.getKey(), standaloneSnap);
+					session.failedBaselineStandaloneByModule.put(entry.getKey(), standaloneSnap);
+				}
+			}
+		});
+	}
+
+	private static void captureFailedBaselineSnapshots(RequestAuditSession session) {
+		session.failedBaselineMainByModule.clear();
+		session.failedBaselineStandaloneByModule.clear();
+		Map<String, BasePlayerModule> modules = session.player.getModules();
+		if (modules == null || modules.isEmpty()) {
+			return;
+		}
+		MailboxExecutionScope.runWithExemption(ExemptionReason.GM_AND_INSPECT, () -> {
+			for (Map.Entry<String, BasePlayerModule> entry : modules.entrySet()) {
+				BasePlayerModule module = entry.getValue();
+				if (module == null) {
+					continue;
+				}
+				Map<String, Object> mainSnap = PersistenceAuditSnapshotter.extractMainDomainSnapshot(module);
+				if (mainSnap != null) {
+					session.failedBaselineMainByModule.put(entry.getKey(), mainSnap);
+				}
+				Map<Class<?>, Map<String, Object>> standaloneSnap = PersistenceAuditSnapshotter.extractStandaloneByMapper(module);
+				if (!standaloneSnap.isEmpty()) {
+					session.failedBaselineStandaloneByModule.put(entry.getKey(), standaloneSnap);
 				}
 			}
 		});
@@ -887,7 +917,7 @@ public final class RequestInvariantAuditor {
 					continue;
 				}
 				Map<Class<?>, Map<String, Object>> afterStandalone = PersistenceAuditSnapshotter.extractStandaloneByMapper(module);
-				Map<Class<?>, Map<String, Object>> beforeStandalone = session.beforeStandaloneByModule.getOrDefault(key, Map.of());
+				Map<Class<?>, Map<String, Object>> beforeStandalone = session.failedBaselineStandaloneByModule.getOrDefault(key, Map.of());
 				Set<Class<?>> allMappers = new java.util.LinkedHashSet<>(beforeStandalone.keySet());
 				allMappers.addAll(afterStandalone.keySet());
 				for (Class<?> mapperClass : allMappers) {
@@ -904,7 +934,7 @@ public final class RequestInvariantAuditor {
 										+ ", dirtyFields=" + diffKeys(beforeFields, afterFields));
 					}
 				}
-				Map<String, Object> beforeMain = session.beforeMainByModule.get(key);
+				Map<String, Object> beforeMain = session.failedBaselineMainByModule.get(key);
 				Map<String, Object> afterMain = PersistenceAuditSnapshotter.extractMainDomainSnapshot(module);
 				if (afterMain != null && !Objects.equals(beforeMain, afterMain)) {
 					handleViolation(
@@ -941,7 +971,7 @@ public final class RequestInvariantAuditor {
 					afterMainSnapshots.put(key, afterMain);
 				}
 				Map<Class<?>, Map<String, Object>> afterStandalone = PersistenceAuditSnapshotter.extractStandaloneByMapper(module);
-				Map<Class<?>, Map<String, Object>> beforeStandalone = session.beforeStandaloneByModule.getOrDefault(key, Map.of());
+				Map<Class<?>, Map<String, Object>> beforeStandalone = session.failedBaselineStandaloneByModule.getOrDefault(key, Map.of());
 				java.util.Set<Class<?>> allStandaloneMappers = new java.util.LinkedHashSet<>(beforeStandalone.keySet());
 				allStandaloneMappers.addAll(afterStandalone.keySet());
 				for (Class<?> mapperClass : allStandaloneMappers) {
@@ -1298,10 +1328,14 @@ public final class RequestInvariantAuditor {
 		private final Map<String, BigInteger> debitedOverflowExact = new HashMap<>();
 		/** 本次请求登记的独立表写意图 Mapper 集合（支持 Worker 线程继承写入） */
 		private final Set<Class<?>> recordedWriteMappers = ConcurrentHashMap.newKeySet();
-		/** 请求前各模块主表 CBOR 域快照 */
+		/** 请求前各模块主表 CBOR 域原始入口快照（仅用于成功请求双域持久化往返审计，不被幂等懒重置覆盖） */
 		private final Map<String, Map<String, Object>> beforeMainByModule = new HashMap<>();
-		/** 请求前各独立/混合模块按 Mapper 分组的 DbEntity 快照 */
+		/** 请求前各独立/混合模块按 Mapper 分组的原始 DbEntity 快照（仅用于成功请求独立表持久化审计） */
 		private final Map<String, Map<Class<?>, Map<String, Object>>> beforeStandaloneByModule = new HashMap<>();
+		/** 失败请求半截脏改检查专用主表基线（允许经 runIdempotentLazyReset 吸收干净模块的合法跨周期重置） */
+		private final Map<String, Map<String, Object>> failedBaselineMainByModule = new HashMap<>();
+		/** 失败请求半截脏改检查专用独立表基线 */
+		private final Map<String, Map<Class<?>, Map<String, Object>>> failedBaselineStandaloneByModule = new HashMap<>();
 
 		private RequestAuditSession(
 				Player player,

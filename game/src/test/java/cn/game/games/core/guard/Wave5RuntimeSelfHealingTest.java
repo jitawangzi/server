@@ -204,10 +204,10 @@ class Wave5RuntimeSelfHealingTest {
 		Player offender = null;
 		Player innocent = null;
 		try {
-			System.setProperty(ServerContext.SERVER_RUN_MODE, RunMode.PRODUCTION.name());
-			ServerContext.getInstance().setRunMode();
 			ProductionAssetFuse.resetForTest(offenderPid);
 			ProductionAssetFuse.resetForTest(innocentPid);
+			System.setProperty(ServerContext.SERVER_RUN_MODE, RunMode.PRODUCTION.name());
+			ServerContext.getInstance().setRunMode();
 			PlayerFlightRecorder.clearAllForPlayer(offenderPid);
 			PlayerFlightRecorder.clearAllForPlayer(innocentPid);
 
@@ -308,6 +308,10 @@ class Wave5RuntimeSelfHealingTest {
 			Assertions.assertEquals(27_900L, offender.getCurrencyModule().getCount(Asset.diamond.ID));
 			Assertions.assertFalse(PlayerSaveCoordinator.shared().status(offenderPid).writeProtected());
 		} finally {
+			if (prevMode != null) {
+				System.setProperty(ServerContext.SERVER_RUN_MODE, prevMode.name());
+				ServerContext.getInstance().setRunMode();
+			}
 			DateUtil.setTimeOffsetMillis(prevOffset);
 			ProductionAssetFuse.resetForTest(offenderPid);
 			ProductionAssetFuse.resetForTest(innocentPid);
@@ -315,10 +319,6 @@ class Wave5RuntimeSelfHealingTest {
 			cleanupNonSandboxPlayer(innocentPid, innocent);
 			PlayerFlightRecorder.clearAllForPlayer(offenderPid);
 			PlayerFlightRecorder.clearAllForPlayer(innocentPid);
-			if (prevMode != null) {
-				System.setProperty(ServerContext.SERVER_RUN_MODE, prevMode.name());
-				ServerContext.getInstance().setRunMode();
-			}
 		}
 	}
 	/**
@@ -500,11 +500,11 @@ class Wave5RuntimeSelfHealingTest {
 		boolean prevFlight = PlayerFlightRecorder.isEnabled();
 		Player player = null;
 		try {
+			ProductionAssetFuse.resetForTest(pid);
 			System.setProperty(ServerContext.SERVER_RUN_MODE, RunMode.PRODUCTION.name());
 			ServerContext.getInstance().setRunMode();
 			PlayerFlightRecorder.setEnabled(true);
 			PlayerFlightRecorder.clearAllForPlayer(pid);
-			ProductionAssetFuse.resetForTest(pid);
 			ProductionAssetFuse.configureThreshold(Asset.diamond.ID, 1_000L, 2_500L);
 			ProductionAssetFuse.setMode(FuseMode.FREEZE_AND_ALERT);
 
@@ -569,14 +569,14 @@ class Wave5RuntimeSelfHealingTest {
 			Assertions.assertEquals(ErrorMsgEnum.resource_not_enough.ID, nestedFrames.getFirst().responseErrorCode(),
 					"内层结束后外层继续下发的业务错误码不得因作用域被提前清空而丢失");
 		} finally {
-			PlayerFlightRecorder.setEnabled(prevFlight);
-			ProductionAssetFuse.resetForTest(pid);
-			cleanupNonSandboxPlayer(pid, player);
-			PlayerFlightRecorder.clearAllForPlayer(pid);
 			if (prevMode != null) {
 				System.setProperty(ServerContext.SERVER_RUN_MODE, prevMode.name());
 				ServerContext.getInstance().setRunMode();
 			}
+			PlayerFlightRecorder.setEnabled(prevFlight);
+			ProductionAssetFuse.resetForTest(pid);
+			cleanupNonSandboxPlayer(pid, player);
+			PlayerFlightRecorder.clearAllForPlayer(pid);
 		}
 	}
 
@@ -671,9 +671,9 @@ class Wave5RuntimeSelfHealingTest {
 		long prevOffset = DateUtil.getTimeOffsetMillis();
 		Player player = null;
 		try {
+			ProductionAssetFuse.resetForTest(pid);
 			System.setProperty(ServerContext.SERVER_RUN_MODE, RunMode.PRODUCTION.name());
 			ServerContext.getInstance().setRunMode();
-			ProductionAssetFuse.resetForTest(pid);
 			PlayerFlightRecorder.clearAllForPlayer(pid);
 
 			player = registerNonSandboxOnlinePlayer(pid, 0L);
@@ -707,10 +707,7 @@ class Wave5RuntimeSelfHealingTest {
 			// 推进满 61 秒进入全新窗口：先入账 2000 钻石，再连刷 70 种不同低价值道具（> 64 槽位上限），随后尝试再刷 600 钻石仍必须命中熔断
 			long tClean = t59900 + 65_000L;
 			DateUtil.setTimeOffsetMillis(tClean - rawNow);
-			for (int junkId = 201_001; junkId <= 201_070; junkId++) {
-				ProductionAssetFuse.configureThreshold(junkId, 100L, 500L);
-			}
-			// 恢复上述 70 个杂物为普通非自定义资源，仅保留钻石为钉选核心货币
+			// 仅保留钻石为钉选核心货币，普通 70 种杂物道具不配置自定义阈值
 			ProductionAssetFuse.clearCustomThresholds();
 			ProductionAssetFuse.configureThreshold(Asset.diamond.ID, 2_000L, 2_500L);
 
@@ -740,14 +737,14 @@ class Wave5RuntimeSelfHealingTest {
 			Assertions.assertEquals(trips0 + 2L, ProductionAssetFuse.getTotalTripCount(),
 					"ALERT_ONLY 下首笔触发 SINGLE_ADD_EXCEEDED 后必须计入窗口，使第二笔 1000 触发 MINUTE_WINDOW_EXCEEDED");
 		} finally {
-			DateUtil.setTimeOffsetMillis(prevOffset);
-			ProductionAssetFuse.resetForTest(pid);
-			cleanupNonSandboxPlayer(pid, player);
-			PlayerFlightRecorder.clearAllForPlayer(pid);
 			if (prevMode != null) {
 				System.setProperty(ServerContext.SERVER_RUN_MODE, prevMode.name());
 				ServerContext.getInstance().setRunMode();
 			}
+			DateUtil.setTimeOffsetMillis(prevOffset);
+			ProductionAssetFuse.resetForTest(pid);
+			cleanupNonSandboxPlayer(pid, player);
+			PlayerFlightRecorder.clearAllForPlayer(pid);
 		}
 	}
 
@@ -762,9 +759,9 @@ class Wave5RuntimeSelfHealingTest {
 		DirtyExceptionSelfHealMode prevEvictMode = PlayerHelper.getDirtySelfHealMode();
 		Player player = null;
 		try {
+			ProductionAssetFuse.resetForTest(pid);
 			System.setProperty(ServerContext.SERVER_RUN_MODE, RunMode.PRODUCTION.name());
 			ServerContext.getInstance().setRunMode();
-			ProductionAssetFuse.resetForTest(pid);
 			PlayerFlightRecorder.clearAllForPlayer(pid);
 
 			// 核验生产态 RBAC：guard.status 与 guard.flightexport 对 READONLY 角色开放，写控制动作仅限 REPAIR/ADMIN
@@ -873,14 +870,14 @@ class Wave5RuntimeSelfHealingTest {
 					ProductionAssetFuse.DEFAULT_PREMIUM_CURRENCY_RULE.maxSingleAdd(),
 					ProductionAssetFuse.resolveThreshold(Asset.diamond.ID).maxSingleAdd());
 		} finally {
-			PlayerHelper.setDirtySelfHealMode(prevEvictMode);
-			ProductionAssetFuse.resetForTest(pid);
-			cleanupNonSandboxPlayer(pid, player);
-			PlayerFlightRecorder.clearAllForPlayer(pid);
 			if (prevMode != null) {
 				System.setProperty(ServerContext.SERVER_RUN_MODE, prevMode.name());
 				ServerContext.getInstance().setRunMode();
 			}
+			PlayerHelper.setDirtySelfHealMode(prevEvictMode);
+			ProductionAssetFuse.resetForTest(pid);
+			cleanupNonSandboxPlayer(pid, player);
+			PlayerFlightRecorder.clearAllForPlayer(pid);
 		}
 	}
 
@@ -942,6 +939,344 @@ class Wave5RuntimeSelfHealingTest {
 		Assertions.assertEquals(2L, cycleViolations, "并存的两条独立周期重置正收益闭环均须被 Bellman-Ford 完整提取");
 	}
 
+	/**
+	 * Batch A（D1-C1）：验证真实生产入站路径（IdVirtualThreadProcessor + MailboxProcessor 提前注入 LogContext traceId/msgId/msgName）下，
+	 * GameBaseHandler#dispatch 依然准确识别 outermost=true，飞行记录仪与未知异常脏内存驱逐自愈 100% 生效。
+	 */
+	@Test
+	void testPrepopulatedMailboxLogContextStillActivatesFlightRecorderAndDirtySelfHeal() throws Exception {
+		long pid = 77_600_501L;
+		RunMode prevMode = ServerContext.getInstance().getRunMode();
+		boolean prevFlight = PlayerFlightRecorder.isEnabled();
+		DirtyExceptionSelfHealMode prevEvictMode = PlayerHelper.getDirtySelfHealMode();
+		Player player = null;
+		try {
+			ProductionAssetFuse.resetForTest(pid);
+			System.setProperty(ServerContext.SERVER_RUN_MODE, RunMode.PRODUCTION.name());
+			ServerContext.getInstance().setRunMode();
+			PlayerFlightRecorder.setEnabled(true);
+			PlayerFlightRecorder.clearAllForPlayer(pid);
+			PlayerHelper.setDirtySelfHealMode(DirtyExceptionSelfHealMode.ENFORCE);
+
+			player = registerNonSandboxOnlinePlayer(pid, 1_000L);
+			final Player target = player;
+			SilentRecordingClient client = (SilentRecordingClient) target.getGameClient();
+			NoOpProbeHandler okHandler = new NoOpProbeHandler();
+			HalfMutatingCrashHandler crashHandler = new HalfMutatingCrashHandler();
+
+			ShopItemBuyRequest_15000003 req1 = ShopItemBuyRequest_15000003.newBuilder().setShopId(1).setItemId(10).setCount(1).build();
+			ProtobufProtocol proto1 = new ProtobufProtocol(PbProtocol.ShopItemBuyRequest_15000003, req1, 1);
+			String msgIdHex = cn.game.util.HexUtil.toHexString(PbProtocol.ShopItemBuyRequest_15000003);
+			String msgName = req1.getClass().getSimpleName();
+
+			// 模拟 IdVirtualThreadProcessor + TaskWrapper + MailboxProcessor 入箱前已注入同协议的 traceId/msgId/msgName
+			try (cn.game.util.log.LogContext.Scope prePopulated = cn.game.util.log.LogContext.replaceFromHeaders(
+					"trace-prod-mailbox-001", Long.toString(pid), "acc_" + pid, "test_s1", msgIdHex, msgName)) {
+				MailboxExecutionScope.runWithEntity(pid, () -> okHandler.dispatch(client, proto1));
+			}
+			List<FlightFrame> frames = PlayerFlightRecorder.getRecentFrames(pid);
+			Assertions.assertEquals(1, frames.size(),
+					"即使 IdVirtualThreadProcessor/MailboxProcessor 已预置同协议 LogContext，最外层 dispatch 仍必须激活飞行记录仪");
+			Assertions.assertEquals(PbProtocol.ShopItemBuyRequest_15000003, frames.getFirst().msgId());
+
+			// 在预置同协议 LogContext 下继续发第 2 包并触发未知 NPE：因第 1 包已打开写作用域留下未确认变更，必须固化 2 帧快照并激活写保护冻结
+			ShopItemBuyRequest_15000003 req2 = ShopItemBuyRequest_15000003.newBuilder().setShopId(1).setItemId(11).setCount(1).build();
+			ProtobufProtocol proto2 = new ProtobufProtocol(PbProtocol.ShopItemBuyRequest_15000003, req2, 2);
+			try (cn.game.util.log.LogContext.Scope prePopulated = cn.game.util.log.LogContext.replaceFromHeaders(
+					"trace-prod-mailbox-002", Long.toString(pid), "acc_" + pid, "test_s1", msgIdHex, msgName)) {
+				MailboxExecutionScope.runWithEntity(pid, () -> crashHandler.dispatch(client, proto2));
+			}
+			AnomalyFlightDump dump = PlayerFlightRecorder.getPreservedAnomalySnapshot(pid);
+			Assertions.assertNotNull(dump, "预置 LogContext 下触发未知异常时仍须自动固化案发飞行快照");
+			Assertions.assertEquals(2, dump.frames().size());
+			Assertions.assertEquals("ANOMALY_FROZEN", PlayerSaveCoordinator.shared().status(pid).state(),
+					"预置 LogContext 下已有前序未确认变更的实例遭遇未知异常须激活单账号写保护冻结");
+
+			// 重建全新干净玩家并在预置同协议 LogContext 下首包触发未知 NPE：因请求前无未确认变更，必须固化首包快照并原子驱逐脏内存实例
+			PlayerFlightRecorder.clearAllForPlayer(pid);
+			player = registerNonSandboxOnlinePlayer(pid, 1_000L);
+			SilentRecordingClient cleanClient = (SilentRecordingClient) player.getGameClient();
+			try (cn.game.util.log.LogContext.Scope prePopulated = cn.game.util.log.LogContext.replaceFromHeaders(
+					"trace-prod-mailbox-003", Long.toString(pid), "acc_" + pid, "test_s1", msgIdHex, msgName)) {
+				MailboxExecutionScope.runWithEntity(pid, () -> crashHandler.dispatch(cleanClient, proto2));
+			}
+			AnomalyFlightDump cleanDump = PlayerFlightRecorder.getPreservedAnomalySnapshot(pid);
+			Assertions.assertNotNull(cleanDump, "预置 LogContext 下干净实例首包异常仍须固化案发飞行快照");
+			Assertions.assertEquals(1, cleanDump.frames().size());
+			Assertions.assertNull(PlayerManager.getInstance().getPlayer(pid),
+					"预置 LogContext 下请求前干净实例遭遇未知异常仍须执行原子驱逐回滚");
+		} finally {
+			if (prevMode != null) {
+				System.setProperty(ServerContext.SERVER_RUN_MODE, prevMode.name());
+				ServerContext.getInstance().setRunMode();
+			}
+			PlayerHelper.setDirtySelfHealMode(prevEvictMode);
+			PlayerFlightRecorder.setEnabled(prevFlight);
+			ProductionAssetFuse.resetForTest(pid);
+			cleanupNonSandboxPlayer(pid, player);
+			PlayerFlightRecorder.clearAllForPlayer(pid);
+		}
+	}
+
+	/**
+	 * Batch A（D1-C2 & D1-M4）：验证驱逐前置清理在内存实例仍占位于 PlayerManager 期间完成（阻断快速重登脑裂），
+	 * 以及请求期间发生中途 confirmedVersion 提交或独立表 DAO 写入时，降级为写保护冻结而非盲目驱逐。
+	 */
+	@Test
+	void testEvictionPreCleanupOrderMidRequestCommitAndStandaloneWriteProtection() throws Exception {
+		long pid = 77_600_502L;
+		RunMode prevMode = ServerContext.getInstance().getRunMode();
+		Player player = null;
+		try {
+			ProductionAssetFuse.resetForTest(pid);
+			System.setProperty(ServerContext.SERVER_RUN_MODE, RunMode.PRODUCTION.name());
+			ServerContext.getInstance().setRunMode();
+
+			player = registerNonSandboxOnlinePlayer(pid, 100L);
+			final Player target = player;
+			AtomicBoolean residentDuringPreCleanup = new AtomicBoolean(false);
+			AtomicBoolean unfreezeRejectedDuringEvicting = new AtomicBoolean(false);
+			AtomicBoolean removedAfterPreCleanup = new AtomicBoolean(false);
+
+			// 1. 验证两阶段驱逐顺序：beforeRemoveCleanup 执行期间实例仍在 PlayerManager 占位且 clearAnomalyFreeze 被拒
+			PlayerSaveCoordinator.UnexpectedFailureDisposition disp =
+					PlayerSaveCoordinator.shared().handleUnexpectedRequestFailure(
+							pid,
+							target,
+							true,
+							PlayerSaveCoordinator.shared().confirmedVersion(pid, target),
+							new NullPointerException("evict-order-check"),
+							() -> {
+								residentDuringPreCleanup.set(PlayerManager.getInstance().getPlayer(pid) == target);
+								unfreezeRejectedDuringEvicting.set(!PlayerSaveCoordinator.shared().clearAnomalyFreeze(pid, target));
+							},
+							() -> {
+								boolean removed = PlayerManager.getInstance().removeExactResidentInstance(target);
+								removedAfterPreCleanup.set(removed);
+								return removed;
+							});
+			Assertions.assertEquals(PlayerSaveCoordinator.UnexpectedFailureDisposition.EVICTED_CLEAN_ROLLBACK, disp);
+			Assertions.assertTrue(residentDuringPreCleanup.get(), "beforeRemoveCleanup 执行期间旧实例必须仍在 PlayerManager 占位以阻断同服快速重登竞态");
+			Assertions.assertTrue(unfreezeRejectedDuringEvicting.get(), "evicting 过渡态期间必须拒绝并发 clearAnomalyFreeze");
+			Assertions.assertTrue(removedAfterPreCleanup.get());
+			Assertions.assertNull(PlayerManager.getInstance().getPlayer(pid));
+
+			// 2. 验证请求期间中途 confirmedVersion 变化（initialConfirmedVersion >= 0 且 != current）时降级为 FROZEN_WRITE_PROTECTED，禁止驱逐
+			player = registerNonSandboxOnlinePlayer(pid, 200L);
+			final Player target2 = player;
+			long initialConfirmed = PlayerSaveCoordinator.shared().confirmedVersion(pid, target2);
+			Assertions.assertTrue(initialConfirmed >= 0L, "已注册在线玩家必须具有非负 confirmedVersion");
+			long mismatchedNonNegativeVersion = initialConfirmed + 1L;
+			PlayerSaveCoordinator.UnexpectedFailureDisposition midCommitDisp =
+					PlayerSaveCoordinator.shared().handleUnexpectedRequestFailure(
+							pid,
+							target2,
+							true,
+							mismatchedNonNegativeVersion,
+							new IllegalStateException("after-mid-commit"),
+							() -> Assertions.fail("中途 confirmedVersion 变化后不得进入驱逐前置清理"),
+							() -> {
+								Assertions.fail("中途 confirmedVersion 变化后不得摘除内存实例");
+								return false;
+							});
+			Assertions.assertEquals(PlayerSaveCoordinator.UnexpectedFailureDisposition.FROZEN_WRITE_PROTECTED, midCommitDisp,
+					"请求期间主表已发生中途落盘提交时必须降级为写保护冻结，严禁盲目驱逐");
+			Assertions.assertSame(target2, PlayerManager.getInstance().getPlayer(pid));
+		} finally {
+			if (prevMode != null) {
+				System.setProperty(ServerContext.SERVER_RUN_MODE, prevMode.name());
+				ServerContext.getInstance().setRunMode();
+			}
+			ProductionAssetFuse.resetForTest(pid);
+			cleanupNonSandboxPlayer(pid, player);
+			PlayerFlightRecorder.clearAllForPlayer(pid);
+		}
+	}
+
+	/**
+	 * Batch A（D1-H1, D1-H3, D1-H4, D1-M1, D1-L2）：验证 GuardOpsGm 拒绝跨玩家邮箱伪造切入、自定义熔断阈值 32 项上限与非生产复位门禁、
+	 * Rnd 全 64 位区间拒绝采样与 SEQUENCE 防跨队列偷吃/重入安全，以及字节码转换器跳过新生产守卫类。
+	 */
+	@Test
+	void testGuardOpsCrossMailboxRejectionFuseCapNonProdResetGuardRndAndTransformerSkip() throws Exception {
+		long targetPid = 77_600_503L;
+		long otherPid = 77_600_504L;
+		RunMode prevMode = ServerContext.getInstance().getRunMode();
+		Player targetPlayer = null;
+		try {
+			// D1-M1：新增生产守卫类及其嵌套类必须在字节码织入跳过白名单内
+			Assertions.assertTrue(ModuleFieldAccessTransformer.isProductionGuardClass("cn/game/games/core/guard/PlayerFlightRecorder"));
+			Assertions.assertTrue(ModuleFieldAccessTransformer.isProductionGuardClass("cn/game/games/core/guard/PlayerFlightRecorder$RecordingScope"));
+			Assertions.assertTrue(ModuleFieldAccessTransformer.isProductionGuardClass("cn/game/games/core/guard/ProductionAssetFuse"));
+			Assertions.assertTrue(ModuleFieldAccessTransformer.isProductionGuardClass("cn/game/games/core/guard/ProductionAssetFuse$PlayerAssetWindow"));
+
+			// D1-H4：nextLong(Long.MIN_VALUE, Long.MAX_VALUE) 拒绝采样覆盖正负两半区且不越界；SEQUENCE 整型耗尽不偷吃 doubleQueue；endThreadTap 防重复/乱序关闭
+			Rnd.resetControlledRandom();
+			Rnd.setControlledRandomSeed(20270101L);
+			boolean sawNegative = false;
+			boolean sawPositive = false;
+			for (int i = 0; i < 64; i++) {
+				long v = Rnd.getRandom().nextLong(Long.MIN_VALUE, Long.MAX_VALUE);
+				Assertions.assertTrue(v >= Long.MIN_VALUE && v < Long.MAX_VALUE);
+				if (v < 0L) {
+					sawNegative = true;
+				} else {
+					sawPositive = true;
+				}
+			}
+			Assertions.assertTrue(sawNegative && sawPositive, "全 64 位范围 nextLong(MIN, MAX) 必须能产出正负值而非饱和钳制在 -1L");
+
+			Rnd.setControlledRandomSequence(List.of(7), List.of(0.125, 0.875), 999L);
+			Assertions.assertEquals(7, Rnd.nextInt(10));
+			Assertions.assertEquals(2, Rnd.getControlledRandomStatus().get("remainingDoubles"));
+			// intQueue 已耗尽，继续调用整型随机绝不可偷吃 doubleQueue
+			int fallbackInt = Rnd.nextInt(100);
+			Assertions.assertTrue(fallbackInt >= 0 && fallbackInt < 100);
+			Assertions.assertEquals(2, Rnd.getControlledRandomStatus().get("remainingDoubles"),
+					"SEQUENCE 模式整型队列耗尽后严禁偷吃 doubleQueue 破坏浮点序列对齐");
+			Assertions.assertEquals(0.125, Rnd.get(), 1e-9);
+			Assertions.assertEquals(0.875, Rnd.get(), 1e-9);
+			Rnd.resetControlledRandom();
+
+			Rnd.TapSession outerTap = Rnd.beginThreadTap();
+			Rnd.TapSession innerTap = Rnd.beginThreadTap();
+			Rnd.nextInt(10);
+			// 提前错序关闭外层 session 不得破坏栈顶活跃的 innerTap
+			Rnd.TapSnapshot outerEarly = Rnd.endThreadTap(outerTap);
+			Assertions.assertTrue(outerEarly.isEmpty());
+			Rnd.nextInt(20);
+			Rnd.TapSnapshot innerSnap = Rnd.endThreadTap(innerTap);
+			Assertions.assertEquals(2, innerSnap.ints().length, "错序关闭外层 TapSession 不得影响内层活跃采样");
+			Assertions.assertTrue(Rnd.endThreadTap(innerTap).isEmpty(), "重复关闭同一 TapSession 必须幂等返回 EMPTY");
+
+			// D1-H3：自定义熔断阈值上限 32 条，第 33 条硬拒绝且 GuardOpsGm 返回明确失败
+			ProductionAssetFuse.resetForTest(targetPid);
+			for (int i = 1; i <= ProductionAssetFuse.MAX_CUSTOM_THRESHOLDS; i++) {
+				ProductionAssetFuse.configureThreshold(800_000 + i, 100L, 500L);
+			}
+			Assertions.assertThrows(IllegalStateException.class,
+					() -> ProductionAssetFuse.configureThreshold(800_999, 100L, 500L),
+					"超出 MAX_CUSTOM_THRESHOLDS(32) 必须硬拒绝，防止自定义资源占满 64 槽");
+			GuardOpsGm guardGm = new GuardOpsGm();
+			GmResult capFail = guardGm.fusethreshold(800_999, 100L, 500L);
+			Assertions.assertFalse(capFail.isOk());
+
+			// D1-L2：PRODUCTION 模式下 resetForTest 与 setEnforceOnSandboxForTest 必须被 DstNonProdGuard 硬阻断
+			System.setProperty(ServerContext.SERVER_RUN_MODE, RunMode.PRODUCTION.name());
+			ServerContext.getInstance().setRunMode();
+			Assertions.assertThrows(IllegalStateException.class, () -> ProductionAssetFuse.resetForTest(targetPid),
+					"PRODUCTION 模式下严禁调用 ProductionAssetFuse.resetForTest");
+			Assertions.assertThrows(IllegalStateException.class, () -> ProductionAssetFuse.setEnforceOnSandboxForTest(true),
+					"PRODUCTION 模式下严禁调用 ProductionAssetFuse.setEnforceOnSandboxForTest");
+
+			// D1-H1：处于玩家 A 邮箱时调用 GuardOpsGm 操作玩家 B，必须明确拒绝而非伪造切入玩家 B 邮箱
+			System.setProperty(ServerContext.SERVER_RUN_MODE, RunMode.TEST.name());
+			ServerContext.getInstance().setRunMode();
+			targetPlayer = registerNonSandboxOnlinePlayer(targetPid, 50L);
+			PlayerSaveCoordinator.shared().freezeAnomaly(targetPid, targetPlayer, "TEST_LOCK", null);
+			GmResult crossMailboxRes = MailboxExecutionScope.callWithEntity(otherPid,
+					() -> guardGm.unfreeze(targetPid, false, "cross-mailbox-attempt"));
+			Assertions.assertFalse(crossMailboxRes.isOk(), "跨玩家邮箱调用 guard.unfreeze 必须拒绝而非伪造切入目标玩家邮箱");
+			Assertions.assertEquals("ANOMALY_FROZEN", PlayerSaveCoordinator.shared().status(targetPid).state(),
+					"被拒绝的跨邮箱调用不得修改目标玩家冻结状态");
+		} finally {
+			Rnd.resetControlledRandom();
+			if (prevMode != null) {
+				System.setProperty(ServerContext.SERVER_RUN_MODE, prevMode.name());
+				ServerContext.getInstance().setRunMode();
+			}
+			ProductionAssetFuse.resetForTest(targetPid);
+			cleanupNonSandboxPlayer(targetPid, targetPlayer);
+			PlayerFlightRecorder.clearAllForPlayer(targetPid);
+		}
+	}
+
+	/**
+	 * Batch A（D1-H2 & D1-M3）：验证 runIdempotentLazyReset 在失败路径放行合法跨周期重置，但成功路径仍基于原始入口快照执行双域持久化审计；
+	 * 同时验证 PersistenceAuditSnapshotter 大容器尾部无序集合、JsonArray 与 POJO Map Key 语义一致性。
+	 */
+	@Test
+	void testLazyResetPreservesSuccessDualDomainPersistenceAuditAndSnapshotterTailConsistency() throws Exception {
+		long pid = 77_600_505L;
+		RunMode prevMode = ServerContext.getInstance().getRunMode();
+		Player player = null;
+		try {
+			System.setProperty(ServerContext.SERVER_RUN_MODE, RunMode.TEST.name());
+			ServerContext.getInstance().setRunMode();
+
+			player = registerNonSandboxOnlinePlayer(pid, 100L);
+			final Player target = player;
+			final int probeMsgId = PbProtocol.ShopItemBuyRequest_15000003;
+			ProtobufProtocol proto = new ProtobufProtocol(
+					probeMsgId,
+					ShopItemBuyRequest_15000003.newBuilder().setShopId(1).setItemId(1).setCount(1).build(),
+					1);
+
+			// 1. 失败路径：在 runIdempotentLazyReset 内修改主表字段后请求以业务错码失败 -> 不误报 FAILED_REQUEST_PARTIAL_MUTATION
+			MailboxExecutionScope.runWithEntity(pid, () -> {
+				RequestInvariantAuditor.RequestAuditSession sFail = RequestInvariantAuditor.beginRequest(null, target, proto);
+				Assertions.assertNotNull(sFail);
+				RequestInvariantAuditor.markInvokerEntered(true);
+				RequestInvariantAuditor.runIdempotentLazyReset(target, () -> target.getCurrencyModule().setCount(Asset.gold.ID, 120L));
+				Assertions.assertDoesNotThrow(() -> RequestInvariantAuditor.endRequestAndVerify(
+						sFail, new LogicException(ErrorMsgEnum.resource_not_enough.ID)));
+			});
+
+			// 2. 成功路径：在 runIdempotentLazyReset 内修改主表字段但未进 PlayerWriteGuard（writeGuardEntered=false）且请求成功 ->
+			//    必须仍基于原始入口基线检测到主表变更未受写保护（CODE_PERSISTENCE_ROUNDTRIP_MISMATCH），绝不可因懒重置逃逸持久化审计
+			MailboxExecutionScope.runWithEntity(pid, () -> {
+				RequestInvariantAuditor.RequestAuditSession sSuccess = RequestInvariantAuditor.beginRequest(null, target, proto);
+				Assertions.assertNotNull(sSuccess);
+				RequestInvariantAuditor.markInvokerEntered(false);
+				RequestInvariantAuditor.runIdempotentLazyReset(target, () -> target.getCurrencyModule().setCount(Asset.gold.ID, 150L));
+				cn.game.core.guard.ArchitectureInvariantError err = Assertions.assertThrows(
+						cn.game.core.guard.ArchitectureInvariantError.class,
+						() -> RequestInvariantAuditor.endRequestAndVerify(sSuccess, null),
+						"成功路径必须保留原始入口基线，防止 runIdempotentLazyReset 中的主表变更逃逸双域持久化审计");
+				Assertions.assertEquals(RequestInvariantAuditor.CODE_PERSISTENCE_ROUNDTRIP_MISMATCH, err.getInvariantCode());
+			});
+
+			// 3. D1-M3：PersistenceAuditSnapshotter 大容器（>200 项）尾部含无序 PriorityQueue 与 POJO Map Key 异构类型隔离
+			java.util.List<Object> listA = new ArrayList<>();
+			java.util.List<Object> listB = new ArrayList<>();
+			for (int i = 0; i < 205; i++) {
+				listA.add(i);
+				listB.add(i);
+			}
+			java.util.PriorityQueue<String> pqA = new java.util.PriorityQueue<>(List.of("zeta", "alpha", "mid"));
+			java.util.PriorityQueue<String> pqB = new java.util.PriorityQueue<>(List.of("mid", "zeta", "alpha"));
+			listA.add(pqA);
+			listB.add(pqB);
+			Assertions.assertEquals(
+					PersistenceAuditSnapshotter.toDeterministicSnapshot(listA, 0, new java.util.IdentityHashMap<>()),
+					PersistenceAuditSnapshotter.toDeterministicSnapshot(listB, 0, new java.util.IdentityHashMap<>()),
+					"超过 200 项容器尾部的无序 PriorityQueue 必须经排序规范化摘要保持一致");
+
+			Map<Object, String> pojoKeyMap1 = new LinkedHashMap<>();
+			pojoKeyMap1.put(new PojoKeyProbe(1L), "long-val");
+			Map<Object, String> pojoKeyMap2 = new LinkedHashMap<>();
+			pojoKeyMap2.put(new PojoKeyProbe("1"), "str-val");
+			Assertions.assertNotEquals(
+					PersistenceAuditSnapshotter.toDeterministicSnapshot(pojoKeyMap1, 0, new java.util.IdentityHashMap<>()),
+					PersistenceAuditSnapshotter.toDeterministicSnapshot(pojoKeyMap2, 0, new java.util.IdentityHashMap<>()),
+					"POJO Map Key 内部字段 Long(1) 与 String(\"1\") 必须通过类型前缀隔离杜绝键碰撞");
+		} finally {
+			if (prevMode != null) {
+				System.setProperty(ServerContext.SERVER_RUN_MODE, prevMode.name());
+				ServerContext.getInstance().setRunMode();
+			}
+			cleanupNonSandboxPlayer(pid, player);
+		}
+	}
+
+	private static final class PojoKeyProbe {
+		@SuppressWarnings("unused")
+		private final Object value;
+
+		private PojoKeyProbe(Object value) {
+			this.value = value;
+		}
+	}
 	// ==================== 测试辅助方法与探针夹具 ====================
 	private static final class DedupToggleClient extends GameClient {
 		volatile boolean allowNeedProcess = true;

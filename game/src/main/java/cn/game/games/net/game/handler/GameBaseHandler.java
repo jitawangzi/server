@@ -70,12 +70,20 @@ public abstract class GameBaseHandler extends BaseHandler {
         int depth = stack != null ? stack.size() : 0;
         Integer prevGlobalDepthObj = GLOBAL_DISPATCH_DEPTH.get();
         int globalDepth = prevGlobalDepthObj != null ? prevGlobalDepthObj : 0;
-        boolean outermost = (globalDepth == 0) && (depth == 0) && !sameOuterProtocolContext;
+        // 真实入站协议经 IdVirtualThreadProcessor 预置 LogContext 后再进 dispatch，sameOuterProtocolContext 仅用于避免重复 push，绝不可参与 outermost 判定
+        boolean outermost = (globalDepth == 0) && (depth == 0);
         boolean managedBySharedRegistry = outermost
                 && existingPlayer != null
                 && PlayerManager.getInstance().getPlayer(playerId) == existingPlayer;
         boolean cleanBeforeRequest = managedBySharedRegistry
-                && !PlayerSaveCoordinator.shared().hasUnconfirmedChanges(playerId, existingPlayer);
+                && !PlayerSaveCoordinator.shared().hasUnconfirmedChanges(playerId, existingPlayer)
+                && !cn.game.games.util.DAO.hasPendingWrites(playerId);
+        long initialConfirmedVersion = cleanBeforeRequest
+                ? PlayerSaveCoordinator.shared().confirmedVersion(playerId, existingPlayer)
+                : -1L;
+        long initialDaoWriteEpoch = cleanBeforeRequest
+                ? cn.game.games.util.DAO.standaloneWriteEpochFor(playerId)
+                : 0L;
         CaughtDispatchFailure prevCaught = caughtFailures.get();
         if (prevCaught != null) {
             caughtFailures.remove();
@@ -239,8 +247,15 @@ public abstract class GameBaseHandler extends BaseHandler {
                                         playerId,
                                         activeFailure.getClass().getSimpleName() + ": " + String.valueOf(activeFailure.getMessage()));
                                 if (managedBySharedRegistry) {
+                                    boolean noStandaloneWriteDuringRequest = cleanBeforeRequest
+                                            && !cn.game.games.util.DAO.hasPendingWrites(playerId)
+                                            && cn.game.games.util.DAO.standaloneWriteEpochFor(playerId) == initialDaoWriteEpoch;
                                     cn.game.games.net.game.helper.PlayerHelper.handleUnexpectedProtocolException(
-                                            existingPlayer, client, cleanBeforeRequest, activeFailure);
+                                            existingPlayer,
+                                            client,
+                                            noStandaloneWriteDuringRequest,
+                                            initialConfirmedVersion,
+                                            activeFailure);
                                 }
                             }
                         } catch (Throwable selfHealErr) {

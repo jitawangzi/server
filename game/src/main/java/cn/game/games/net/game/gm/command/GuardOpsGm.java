@@ -117,7 +117,8 @@ public class GuardOpsGm extends AbstractGm {
 		if (includeModules) {
 			Player resident = PlayerManager.getInstance().getPlayer(targetPlayerId);
 			if (resident != null) {
-				baseCbor = executeOnPlayerMailboxOrInline(targetPlayerId, () -> {
+				try {
+					baseCbor = executeOnPlayerMailboxOrInline(targetPlayerId, () -> {
 					Player current = PlayerManager.getInstance().getPlayer(targetPlayerId);
 					if (current == null) {
 						return null;
@@ -132,7 +133,10 @@ public class GuardOpsGm extends AbstractGm {
 						log.warn("运维导出飞行记录时压缩在线玩家模块快照异常 playerId={}", targetPlayerId, e);
 						throw new IllegalStateException("压缩在线玩家模块快照失败 playerId=" + targetPlayerId, e);
 					}
-				});
+					});
+				} catch (GuardMailboxDispatchRejectedException rejected) {
+					return GmResult.fail(ErrorMsgEnum.gm_cmd_param, rejected.getMessage());
+				}
 			}
 		}
 		String effectiveReason = (reason != null && !reason.isBlank())
@@ -207,7 +211,11 @@ public class GuardOpsGm extends AbstractGm {
 		if (maxSingleAdd <= 0L || maxPerMinute < maxSingleAdd) {
 			return GmResult.fail(ErrorMsgEnum.gm_cmd_param, "阈值必须满足 0 < maxSingleAdd <= maxPerMinute");
 		}
-		ProductionAssetFuse.configureThreshold(resourceId, maxSingleAdd, maxPerMinute);
+		try {
+			ProductionAssetFuse.configureThreshold(resourceId, maxSingleAdd, maxPerMinute);
+		} catch (IllegalStateException e) {
+			return GmResult.fail(ErrorMsgEnum.gm_cmd_param, e.getMessage());
+		}
 		log.warn("[OPS_GUARD_CONTROL] 运维在线更新资源自定义熔断阈值 resourceId={} maxSingleAdd={} maxPerMinute={}",
 				resourceId, maxSingleAdd, maxPerMinute);
 		data.put("effectiveMaxSingleAdd", maxSingleAdd);
@@ -258,9 +266,10 @@ public class GuardOpsGm extends AbstractGm {
 		if (targetPlayerId <= 0L) {
 			return GmResult.fail(ErrorMsgEnum.gm_cmd_param, "targetPlayerId 必须大于 0");
 		}
-		return executeOnPlayerMailboxOrInline(targetPlayerId, () -> {
-			Player resident = PlayerManager.getInstance().getPlayer(targetPlayerId);
-			boolean cleared = PlayerSaveCoordinator.shared().clearAnomalyFreeze(targetPlayerId, resident);
+		try {
+			return executeOnPlayerMailboxOrInline(targetPlayerId, () -> {
+				Player resident = PlayerManager.getInstance().getPlayer(targetPlayerId);
+				boolean cleared = PlayerSaveCoordinator.shared().clearAnomalyFreeze(targetPlayerId, resident);
 			if (!cleared) {
 				PlayerSaveCoordinator.Status cur = PlayerSaveCoordinator.shared().status(targetPlayerId);
 				return GmResult.fail(ErrorMsgEnum.gm_cmd_param,
@@ -291,7 +300,10 @@ public class GuardOpsGm extends AbstractGm {
 			}
 			data.put("postStatus", PlayerSaveCoordinator.shared().status(targetPlayerId));
 			return GmResult.success("已解除玩家 ANOMALY_FROZEN 异常冻结", data);
-		});
+			});
+		} catch (GuardMailboxDispatchRejectedException rejected) {
+			return GmResult.fail(ErrorMsgEnum.gm_cmd_param, rejected.getMessage());
+		}
 	}
 
 	@GmAction(
@@ -310,9 +322,10 @@ public class GuardOpsGm extends AbstractGm {
 		if (reason == null || reason.isBlank()) {
 			return GmResult.fail(ErrorMsgEnum.gm_cmd_param, "强制驱逐必须填写非空 reason 审计原因");
 		}
-		return executeOnPlayerMailboxOrInline(targetPlayerId, () -> {
-			Player resident = PlayerManager.getInstance().getPlayer(targetPlayerId);
-			if (resident == null) {
+		try {
+			return executeOnPlayerMailboxOrInline(targetPlayerId, () -> {
+				Player resident = PlayerManager.getInstance().getPlayer(targetPlayerId);
+				if (resident == null) {
 				return GmResult.fail(ErrorMsgEnum.gm_cmd_param, "目标玩家当前未驻留本服内存，无需驱逐");
 			}
 			PlayerSaveCoordinator.Status before = PlayerSaveCoordinator.shared().status(targetPlayerId);
@@ -328,7 +341,10 @@ public class GuardOpsGm extends AbstractGm {
 			data.put("reason", reason.trim());
 			data.put("residentAfter", PlayerManager.getInstance().getPlayer(targetPlayerId) != null);
 			return GmResult.success("已安全驱逐 ANOMALY_FROZEN 脏内存实例，玩家重连将从数据库冷读恢复", data);
-		});
+			});
+		} catch (GuardMailboxDispatchRejectedException rejected) {
+			return GmResult.fail(ErrorMsgEnum.gm_cmd_param, rejected.getMessage());
+		}
 	}
 
 	private static Map<String, Map<String, Long>> formatCustomThresholds(Map<Integer, ThresholdRule> snapshot) {
@@ -342,14 +358,28 @@ public class GuardOpsGm extends AbstractGm {
 		return out;
 	}
 
+	private static final class GuardMailboxDispatchRejectedException extends RuntimeException {
+		private static final long serialVersionUID = 1L;
+
+		private GuardMailboxDispatchRejectedException(String message) {
+			super(message);
+		}
+	}
+
 	private static <T> T executeOnPlayerMailboxOrInline(long targetPlayerId, Supplier<T> action) {
 		if (PlayerWriteGuard.isInPlayerMailbox(targetPlayerId)) {
 			return action.get();
 		}
 		Processor processor = resolveOptionalProcessor();
-		if (processor != null
-				&& !PlayerWriteGuard.isInOtherPlayerMailbox(targetPlayerId)
-				&& !AsyncUtils.isEventLoopThread()) {
+		if (processor != null) {
+			if (AsyncUtils.isEventLoopThread()) {
+				throw new GuardMailboxDispatchRejectedException(
+						"禁止在 Vert.x EventLoop 线程同步执行目标玩家邮箱恢复操作，请通过 HTTP 异步工作线程调用 targetPlayerId=" + targetPlayerId);
+			}
+			if (isInOtherPlayerMailboxContext(targetPlayerId)) {
+				throw new GuardMailboxDispatchRejectedException(
+						"禁止在另一玩家邮箱上下文内跨玩家操作目标实例，请通过 HTTP GM 控制台执行 guard.* 运维指令 targetPlayerId=" + targetPlayerId);
+			}
 			return AsyncUtils.await(PlayerHelper.submitRecovery(targetPlayerId, () -> {
 				try {
 					return Future.succeededFuture(action.get());
@@ -357,6 +387,11 @@ public class GuardOpsGm extends AbstractGm {
 					return Future.failedFuture(t);
 				}
 			}));
+		}
+		// 仅在未初始化 Processor 的离线单元测试环境中允许内联邮箱作用域执行
+		if (isInOtherPlayerMailboxContext(targetPlayerId)) {
+			throw new GuardMailboxDispatchRejectedException(
+					"禁止在另一玩家邮箱作用域内伪造切入目标玩家邮箱 targetPlayerId=" + targetPlayerId);
 		}
 		try {
 			return MailboxExecutionScope.callWithEntity(targetPlayerId, action::get);
@@ -366,6 +401,18 @@ public class GuardOpsGm extends AbstractGm {
 			log.warn("运维恢复指令在内联玩家邮箱作用域执行异常 playerId={}", targetPlayerId, e);
 			throw new IllegalStateException("内联玩家邮箱作用域执行异常 playerId=" + targetPlayerId, e);
 		}
+	}
+
+	private static boolean isInOtherPlayerMailboxContext(long targetPlayerId) {
+		if (PlayerWriteGuard.isInOtherPlayerMailbox(targetPlayerId)) {
+			return true;
+		}
+		Long scopedId = MailboxExecutionScope.currentEntityId();
+		if (scopedId == null) {
+			return false;
+		}
+		long id = scopedId.longValue();
+		return id > 0L && id != targetPlayerId && !cn.game.core.execute.OneToOneMailboxManager.isAnonymousPoolMailboxId(id);
 	}
 
 	private static Processor resolveOptionalProcessor() {

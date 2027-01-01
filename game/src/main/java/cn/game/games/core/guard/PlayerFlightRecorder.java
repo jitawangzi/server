@@ -54,6 +54,10 @@ public final class PlayerFlightRecorder {
 	public static final int MAX_ACTIVE_PLAYER_BUFFERS = 20_000;
 	/** 进程内保留的最近异常/熔断固化现场上限 */
 	public static final int MAX_PRESERVED_ANOMALY_DUMPS = 256;
+	/** 活跃缓冲池满载时单次批量回收目标数 */
+	private static final int EVICT_BATCH_TARGET = 256;
+	/** 活跃缓冲池满载全表清扫最小冷却间隔（毫秒） */
+	private static final long EVICT_SWEEP_COOLDOWN_MS = 1_000L;
 
 	/** 明确排除在飞行记录之外的生命周期与含敏感认证凭证协议集合 */
 	private static final Set<Integer> EXCLUDED_OR_SENSITIVE_MSG_IDS = Set.of(
@@ -71,6 +75,7 @@ public final class PlayerFlightRecorder {
 	private static final AtomicBoolean ENABLED = new AtomicBoolean(
 			!"false".equalsIgnoreCase(System.getProperty("game.flight.recorder.enabled", "true")));
 	private static final ConcurrentHashMap<Long, PlayerRingBuffer> ACTIVE_BUFFERS = new ConcurrentHashMap<>();
+	private static final AtomicLong LAST_BUFFER_SWEEP_MS = new AtomicLong(0L);
 	private static final ConcurrentHashMap<Long, AnomalyFlightDump> ANOMALY_DUMPS_BY_PLAYER = new ConcurrentHashMap<>();
 	private static final Object ANOMALY_DUMP_LOCK = new Object();
 	private static final ThreadLocal<RecordingScope> ACTIVE_SCOPE = new ThreadLocal<>();
@@ -182,8 +187,10 @@ public final class PlayerFlightRecorder {
 		private final long playerId;
 		private final int msgId;
 		private final int clientSeq;
-		private final byte[] requestBytes;
-		private final boolean truncated;
+		private Object deferredRawProtocolData;
+		private byte[] requestBytes;
+		private boolean truncated;
+		private boolean payloadCaptured;
 		private final long entryTimestampMs;
 		private final Rnd.TapSession rndTap;
 		private int outboundErrorCode;
@@ -195,18 +202,40 @@ public final class PlayerFlightRecorder {
 				long playerId,
 				int msgId,
 				int clientSeq,
-				byte[] requestBytes,
-				boolean truncated,
+				Object deferredRawProtocolData,
 				long entryTimestampMs,
 				Rnd.TapSession rndTap) {
 			this.previous = previous;
 			this.playerId = playerId;
 			this.msgId = msgId;
 			this.clientSeq = clientSeq;
-			this.requestBytes = requestBytes;
-			this.truncated = truncated;
+			this.deferredRawProtocolData = deferredRawProtocolData;
+			this.requestBytes = EMPTY_BYTES;
 			this.entryTimestampMs = entryTimestampMs;
 			this.rndTap = rndTap;
+		}
+
+		private void capturePayloadIfNeeded() {
+			if (payloadCaptured) {
+				return;
+			}
+			payloadCaptured = true;
+			Object data = deferredRawProtocolData;
+			deferredRawProtocolData = null;
+			if (data instanceof Message msg) {
+				int serializedSize = msg.getSerializedSize();
+				if (serializedSize > MAX_FRAME_PAYLOAD_BYTES) {
+					truncated = true;
+				} else if (serializedSize > 0) {
+					requestBytes = msg.toByteArray();
+				}
+			} else if (data instanceof byte[] bytes) {
+				if (bytes.length > MAX_FRAME_PAYLOAD_BYTES) {
+					truncated = true;
+				} else if (bytes.length > 0) {
+					requestBytes = bytes.clone();
+				}
+			}
 		}
 	}
 
@@ -364,42 +393,29 @@ public final class PlayerFlightRecorder {
 		}
 		long entryMs = DateUtil.currentTimeMillis();
 		if (!ACTIVE_BUFFERS.containsKey(playerId) && ACTIVE_BUFFERS.size() >= MAX_ACTIVE_PLAYER_BUFFERS) {
-			evictOfflineOrOldestActiveBuffer();
+			evictOfflineOrOldestActiveBuffersBatch(entryMs);
 			if (ACTIVE_BUFFERS.size() >= MAX_ACTIVE_PLAYER_BUFFERS) {
 				return null;
 			}
 		}
 
-		byte[] rawBytes = EMPTY_BYTES;
-		boolean truncated = false;
-		Object data = protocol.getData();
-		if (data instanceof Message msg) {
-			int serializedSize = msg.getSerializedSize();
-			if (serializedSize > MAX_FRAME_PAYLOAD_BYTES) {
-				// 预先通过 getSerializedSize() 拦截超大包，避免在热路径分配整块大字节数组再截断丢弃
-				truncated = true;
-			} else if (serializedSize > 0) {
-				rawBytes = msg.toByteArray();
-			}
-		} else if (data instanceof byte[] bytes) {
-			if (bytes.length > MAX_FRAME_PAYLOAD_BYTES) {
-				truncated = true;
-			} else if (bytes.length > 0) {
-				rawBytes = bytes.clone();
-			}
-		}
-
+		// 延迟到 beforeInvokerInvoke 确认通过去重与前置门禁后再执行 msg.toByteArray()，避免被去重/拒收包浪费热路径序列化开销
 		Rnd.TapSession tap = Rnd.beginThreadTap();
 		RecordingScope prev = ACTIVE_SCOPE.get();
-		RecordingScope scope = new RecordingScope(prev, playerId, msgId, protocol.getSeq(), rawBytes, truncated, entryMs, tap);
+		RecordingScope scope = new RecordingScope(prev, playerId, msgId, protocol.getSeq(), protocol.getData(), entryMs, tap);
 		ACTIVE_SCOPE.set(scope);
 		return scope;
 	}
 
-	private static void evictOfflineOrOldestActiveBuffer() {
-		Long oldestKey = null;
-		long oldestTouch = Long.MAX_VALUE;
-		int evictedOffline = 0;
+	private static void evictOfflineOrOldestActiveBuffersBatch(long nowMs) {
+		long lastSweep = LAST_BUFFER_SWEEP_MS.get();
+		if (lastSweep > 0L && (nowMs - lastSweep) < EVICT_SWEEP_COOLDOWN_MS) {
+			return;
+		}
+		if (!LAST_BUFFER_SWEEP_MS.compareAndSet(lastSweep, nowMs)) {
+			return;
+		}
+		int evicted = 0;
 		for (Map.Entry<Long, PlayerRingBuffer> entry : ACTIVE_BUFFERS.entrySet()) {
 			Long pid = entry.getKey();
 			PlayerRingBuffer buf = entry.getValue();
@@ -408,23 +424,55 @@ public final class PlayerFlightRecorder {
 			}
 			if (PlayerManager.getInstance().getPlayer(pid) == null) {
 				if (ACTIVE_BUFFERS.remove(pid, buf)) {
-					evictedOffline++;
+					evicted++;
 				}
+			}
+		}
+		if (evicted >= EVICT_BATCH_TARGET && ACTIVE_BUFFERS.size() < MAX_ACTIVE_PLAYER_BUFFERS) {
+			return;
+		}
+		int limit = Math.min(EVICT_BATCH_TARGET, Math.max(1, ACTIVE_BUFFERS.size()));
+		long[] oldestTimes = new long[limit];
+		long[] oldestPids = new long[limit];
+		int filled = 0;
+		long worstInTop = Long.MIN_VALUE;
+		int worstIdx = 0;
+		for (Map.Entry<Long, PlayerRingBuffer> entry : ACTIVE_BUFFERS.entrySet()) {
+			Long pid = entry.getKey();
+			PlayerRingBuffer buf = entry.getValue();
+			if (pid == null || buf == null) {
 				continue;
 			}
 			long touched = buf.lastTouchedMs;
-			if (touched < oldestTouch) {
-				oldestTouch = touched;
-				oldestKey = pid;
+			if (filled < limit) {
+				oldestTimes[filled] = touched;
+				oldestPids[filled] = pid;
+				if (touched > worstInTop) {
+					worstInTop = touched;
+					worstIdx = filled;
+				}
+				filled++;
+			} else if (touched < worstInTop) {
+				oldestTimes[worstIdx] = touched;
+				oldestPids[worstIdx] = pid;
+				worstInTop = oldestTimes[0];
+				worstIdx = 0;
+				for (int i = 1; i < limit; i++) {
+					if (oldestTimes[i] > worstInTop) {
+						worstInTop = oldestTimes[i];
+						worstIdx = i;
+					}
+				}
 			}
 		}
-		if (evictedOffline == 0 && oldestKey != null && ACTIVE_BUFFERS.size() >= MAX_ACTIVE_PLAYER_BUFFERS) {
-			ACTIVE_BUFFERS.remove(oldestKey);
+		for (int i = 0; i < filled; i++) {
+			ACTIVE_BUFFERS.remove(oldestPids[i]);
 		}
 	}
 
 	/**
-	 * 标记当前请求已实际通过 {@code GameClient#needProcess} 去重与 {@code checkExt} 前置门禁进入业务 {@code Invoker}。
+	 * 标记当前请求已实际通过 {@code GameClient#needProcess} 去重与 {@code checkExt} 前置门禁进入业务 {@code Invoker}，
+	 * 并在此刻按需完成请求载荷字节捕获（被去重/前置拦截的包零序列化开销）。
 	 *
 	 * @param playerId 玩家 ID
 	 */
@@ -432,6 +480,7 @@ public final class PlayerFlightRecorder {
 		RecordingScope scope = ACTIVE_SCOPE.get();
 		if (scope != null && scope.playerId == playerId) {
 			scope.invokerEntered = true;
+			scope.capturePayloadIfNeeded();
 		}
 	}
 
@@ -484,12 +533,23 @@ public final class PlayerFlightRecorder {
 			Rnd.TapSnapshot rngSnap = Rnd.endThreadTap(scope.rndTap);
 			// 被 needProcess 去重或前置门禁挡回且无未知崩溃/挂起熔断的请求不写入环形缓冲，防止重放时误执行重发包
 			if (!scope.invokerEntered && thrown == null && scope.pendingAnomalyReason == null) {
+				scope.deferredRawProtocolData = null;
 				return;
 			}
+			scope.capturePayloadIfNeeded();
 			int effectiveErr = errorCode != 0 ? errorCode : scope.outboundErrorCode;
 			String exName = thrown != null ? thrown.getClass().getSimpleName() : null;
-			PlayerRingBuffer ring = ACTIVE_BUFFERS.computeIfAbsent(
-					scope.playerId, k -> new PlayerRingBuffer(scope.entryTimestampMs));
+			PlayerRingBuffer ring = ACTIVE_BUFFERS.get(scope.playerId);
+			if (ring == null) {
+				if (ACTIVE_BUFFERS.size() >= MAX_ACTIVE_PLAYER_BUFFERS) {
+					evictOfflineOrOldestActiveBuffersBatch(scope.entryTimestampMs);
+				}
+				if (ACTIVE_BUFFERS.size() >= MAX_ACTIVE_PLAYER_BUFFERS && scope.pendingAnomalyReason == null && thrown == null) {
+					return;
+				}
+				ring = ACTIVE_BUFFERS.computeIfAbsent(
+						scope.playerId, k -> new PlayerRingBuffer(scope.entryTimestampMs));
+			}
 			ring.append(
 					scope.msgId,
 					scope.clientSeq,

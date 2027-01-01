@@ -2253,6 +2253,15 @@ public class PlayerHelper {
 			cn.game.core.net.client.NetClient client,
 			boolean cleanBeforeRequest,
 			Throwable failure) {
+		return handleUnexpectedProtocolException(existingPlayer, client, cleanBeforeRequest, -1L, failure);
+	}
+
+	public static PlayerSaveCoordinator.UnexpectedFailureDisposition handleUnexpectedProtocolException(
+			Player existingPlayer,
+			cn.game.core.net.client.NetClient client,
+			boolean cleanBeforeRequest,
+			long initialConfirmedVersion,
+			Throwable failure) {
 		if (existingPlayer == null) {
 			return PlayerSaveCoordinator.UnexpectedFailureDisposition.IGNORED;
 		}
@@ -2269,15 +2278,18 @@ public class PlayerHelper {
 					playerId, cleanBeforeRequest, failure);
 			return PlayerSaveCoordinator.UnexpectedFailureDisposition.IGNORED;
 		}
+		boolean effectiveClean = cleanBeforeRequest && !DAO.hasPendingWrites(playerId);
 		PlayerSaveCoordinator.UnexpectedFailureDisposition disposition =
 				PlayerSaveCoordinator.shared().handleUnexpectedRequestFailure(
 						playerId,
 						existingPlayer,
-						cleanBeforeRequest,
+						effectiveClean,
+						initialConfirmedVersion,
 						failure,
+						() -> prepareEvictedDirtyResidentBeforeRemoval(existingPlayer),
 						() -> PlayerManager.getInstance().removeExactResidentInstance(existingPlayer));
 		if (disposition == PlayerSaveCoordinator.UnexpectedFailureDisposition.EVICTED_CLEAN_ROLLBACK) {
-			cleanupEvictedDirtyResidentPlayer(existingPlayer, client);
+			disconnectEvictedGameClients(existingPlayer, client);
 			log.error("[DIRTY_PLAYER_EVICTED_ON_UNEXPECTED_EXCEPTION] 请求前无未落盘脏改，已安全驱逐被未知异常污染的内存实例以强制下次从数据库冷读恢复 playerId={}",
 					playerId, failure);
 		} else if (disposition == PlayerSaveCoordinator.UnexpectedFailureDisposition.FROZEN_WRITE_PROTECTED) {
@@ -2303,47 +2315,61 @@ public class PlayerHelper {
 		if (resident == null) {
 			return false;
 		}
+		GameClient boundClient = resident.getGameClient();
 		boolean evicted = PlayerSaveCoordinator.shared().forceEvictFrozenAnomaly(
 				playerId,
 				resident,
 				operatorReason,
+				() -> prepareEvictedDirtyResidentBeforeRemoval(resident),
 				() -> PlayerManager.getInstance().removeExactResidentInstance(resident));
 		if (evicted) {
-			cleanupEvictedDirtyResidentPlayer(resident, resident.getGameClient());
+			disconnectEvictedGameClients(resident, boundClient);
 		}
 		return evicted;
 	}
 
-	private static void cleanupEvictedDirtyResidentPlayer(Player evictedPlayer, cn.game.core.net.client.NetClient requestClient) {
+	/**
+	 * 在内存实例仍占位于 {@code PlayerManager}（且 {@code isIslogouting=true} 阻断并发同服重登）期间，
+	 * 先行完成定时器取消、飞行/熔断缓冲清理、跨服下线广播、二级缓存与 Redis {@code PLAYER_SERVER_ID} 路由锁释放，
+	 * 杜绝先断连触发快速重登后旧线程 CAS 误删新会话路由锁导致的双登脑裂。
+	 */
+	private static void prepareEvictedDirtyResidentBeforeRemoval(Player evictedPlayer) {
 		long playerId = evictedPlayer.getPlayerId();
 		try {
 			evictedPlayer.setOnline(false);
-			evictedPlayer.setIslogouting(false);
+			evictedPlayer.setIslogouting(true);
 			evictedPlayer.cancelAllTimer();
 			cn.game.games.core.guard.PlayerFlightRecorder.removeActiveBuffer(playerId);
 			cn.game.games.core.guard.ProductionAssetFuse.removePlayerWindow(playerId);
-			GameClient boundClient = evictedPlayer.getGameClient();
-			if (requestClient instanceof GameClient gameClient) {
-				GameClientManager.getInstance().removeGameClient(gameClient, LogoutType.Unknown);
-			}
-			if (boundClient != null && boundClient != requestClient) {
-				GameClientManager.getInstance().removeGameClient(boundClient, LogoutType.Unknown);
-			}
 			if (StringUtils.isNotEmpty(ServerContext.getInstance().getServerId())) {
 				try {
 					GameClientManager.getInstance().broadcastOnlineToOtherServer(playerId, false, null);
 				} catch (Throwable t) {
-					log.warn("脏实例驱逐后广播跨服下线通知异常 playerId={}", playerId, t);
+					log.warn("脏实例驱逐前广播跨服下线通知异常 playerId={}", playerId, t);
 				}
 			}
 			try {
 				PushService.getInstance().delPlayerTags(playerId);
 				GameCacheService.getInstance().onPlayerLogout(playerId);
 			} catch (Throwable t) {
-				log.warn("脏实例驱逐后清理本地推送标签与二级缓存异常 playerId={}", playerId, t);
+				log.warn("脏实例驱逐前清理本地推送标签与二级缓存异常 playerId={}", playerId, t);
 			}
 		} finally {
 			deletePlayerServerIdRouteIfOwnedBySelf(playerId);
+		}
+	}
+
+	/**
+	 * 在内存实例与 Redis 路由锁均已彻底释放后，再断开旧客户端连接通知重连冷读。
+	 */
+	private static void disconnectEvictedGameClients(Player evictedPlayer, cn.game.core.net.client.NetClient requestClient) {
+		evictedPlayer.setIslogouting(false);
+		GameClient boundClient = evictedPlayer.getGameClient();
+		if (requestClient instanceof GameClient gameClient) {
+			GameClientManager.getInstance().removeGameClient(gameClient, LogoutType.Unknown);
+		}
+		if (boundClient != null && boundClient != requestClient) {
+			GameClientManager.getInstance().removeGameClient(boundClient, LogoutType.Unknown);
 		}
 	}
 

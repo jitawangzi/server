@@ -20,6 +20,7 @@ import cn.game.games.net.game.manager.PlayerManager;
 import cn.game.protocol.generated.enume.Asset;
 import cn.game.protocol.manual.OpType;
 import cn.game.util.DateUtil;
+import cn.game.util.dst.DstNonProdGuard;
 
 /**
  * 生产运行期纳米级「单账号资产异常熔断器（Production Nano-Asset Fuse）」。
@@ -48,6 +49,12 @@ public final class ProductionAssetFuse {
 	public static final int MAX_TRACKED_PLAYERS = 20_000;
 	/** 单玩家窗口内跟踪的不同资源 ID 槽位上限 */
 	public static final int MAX_RESOURCE_SLOTS_PER_PLAYER = 64;
+	/** 允许同时配置的自定义监控资源上限（预留足够非钉选槽位防占满 64 槽导致其他资源失去分钟累计保护） */
+	public static final int MAX_CUSTOM_THRESHOLDS = 32;
+	/** 玩家窗口池满载时单次批量淘汰目标数，防止每包 O(N) 扫描抖动雪崩 */
+	private static final int EVICT_BATCH_TARGET = 256;
+	/** 玩家窗口池满载全表清扫最小冷却间隔（毫秒） */
+	private static final long EVICT_SWEEP_COOLDOWN_MS = 1_000L;
 
 	/** 高价值核心货币（元宝、代金券）默认阈值：单笔 50 万、每分钟 200 万 */
 	public static final ThresholdRule DEFAULT_PREMIUM_CURRENCY_RULE = new ThresholdRule(500_000L, 2_000_000L);
@@ -62,6 +69,7 @@ public final class ProductionAssetFuse {
 	private static final AtomicLong TOTAL_TRIP_COUNT = new AtomicLong(0L);
 	private static final ConcurrentHashMap<Integer, ThresholdRule> CUSTOM_THRESHOLDS = new ConcurrentHashMap<>();
 	private static final ConcurrentHashMap<Long, PlayerAssetWindow> PLAYER_WINDOWS = new ConcurrentHashMap<>();
+	private static final AtomicLong LAST_EVICT_SWEEP_MS = new AtomicLong(0L);
 
 	private ProductionAssetFuse() {
 	}
@@ -360,12 +368,17 @@ public final class ProductionAssetFuse {
 		CURRENT_MODE.set(Objects.requireNonNull(mode, "fuse mode must not be null"));
 	}
 
-	public static void setEnforceOnSandboxForTest(boolean enforce) {
+	static void setEnforceOnSandboxForTest(boolean enforce) {
+		DstNonProdGuard.requireNonProduction("ProductionAssetFuse#setEnforceOnSandboxForTest");
 		ENFORCE_ON_SANDBOX_FOR_TEST.set(enforce);
 	}
 
 	public static void configureThreshold(int resourceId, long maxSingleAdd, long maxPerMinute) {
-		CUSTOM_THRESHOLDS.put(resourceId, new ThresholdRule(maxSingleAdd, maxPerMinute));
+		ThresholdRule rule = new ThresholdRule(maxSingleAdd, maxPerMinute);
+		if (!CUSTOM_THRESHOLDS.containsKey(resourceId) && CUSTOM_THRESHOLDS.size() >= MAX_CUSTOM_THRESHOLDS) {
+			throw new IllegalStateException("自定义资产熔断阈值数量已达上限 " + MAX_CUSTOM_THRESHOLDS + "，请先清除不再需要的自定义规则");
+		}
+		CUSTOM_THRESHOLDS.put(resourceId, rule);
 	}
 
 	public static boolean removeCustomThreshold(int resourceId) {
@@ -483,18 +496,22 @@ public final class ProductionAssetFuse {
 			return existing;
 		}
 		if (PLAYER_WINDOWS.size() >= MAX_TRACKED_PLAYERS) {
-			evictOfflineOrOldestPlayerWindow(nowMs);
-			if (PLAYER_WINDOWS.size() >= MAX_TRACKED_PLAYERS) {
-				return null;
-			}
+			evictBatchWithCooldown(nowMs);
 		}
+		// 严禁因窗口表触顶返回 null 而静默绕过 60 秒累计熔断检查，必返回有效统计窗口
 		return PLAYER_WINDOWS.computeIfAbsent(playerId, k -> new PlayerAssetWindow(nowMs));
 	}
 
-	private static void evictOfflineOrOldestPlayerWindow(long nowMs) {
-		Long oldestKey = null;
-		long oldestTouch = Long.MAX_VALUE;
+	private static void evictBatchWithCooldown(long nowMs) {
+		long lastSweep = LAST_EVICT_SWEEP_MS.get();
+		if (lastSweep > 0L && (nowMs - lastSweep) < EVICT_SWEEP_COOLDOWN_MS) {
+			return;
+		}
+		if (!LAST_EVICT_SWEEP_MS.compareAndSet(lastSweep, nowMs)) {
+			return;
+		}
 		int evicted = 0;
+		// 第一遍优先回收离线或已过期的窗口
 		for (Map.Entry<Long, PlayerAssetWindow> entry : PLAYER_WINDOWS.entrySet()) {
 			Long pid = entry.getKey();
 			PlayerAssetWindow win = entry.getValue();
@@ -506,15 +523,52 @@ public final class ProductionAssetFuse {
 				if (PLAYER_WINDOWS.remove(pid, win)) {
 					evicted++;
 				}
-				continue;
-			}
-			if (win.lastWindowTouchMs < oldestTouch) {
-				oldestTouch = win.lastWindowTouchMs;
-				oldestKey = pid;
 			}
 		}
-		if (evicted == 0 && oldestKey != null && PLAYER_WINDOWS.size() >= MAX_TRACKED_PLAYERS) {
-			PLAYER_WINDOWS.remove(oldestKey);
+		if (evicted >= EVICT_BATCH_TARGET && PLAYER_WINDOWS.size() < MAX_TRACKED_PLAYERS) {
+			return;
+		}
+		// 若全员在线活跃仍触顶，单次批量淘汰最多 EVICT_BATCH_TARGET 个最老窗口，彻底消除逐包 O(N) 扫描抖动
+		int need = Math.max(EVICT_BATCH_TARGET - evicted, PLAYER_WINDOWS.size() - MAX_TRACKED_PLAYERS + EVICT_BATCH_TARGET);
+		if (need <= 0) {
+			return;
+		}
+		int limit = Math.min(need, EVICT_BATCH_TARGET);
+		long[] oldestTimes = new long[limit];
+		long[] oldestPids = new long[limit];
+		int filled = 0;
+		long worstInTop = Long.MIN_VALUE;
+		int worstIdx = 0;
+		for (Map.Entry<Long, PlayerAssetWindow> entry : PLAYER_WINDOWS.entrySet()) {
+			Long pid = entry.getKey();
+			PlayerAssetWindow win = entry.getValue();
+			if (pid == null || win == null) {
+				continue;
+			}
+			long t = win.lastWindowTouchMs;
+			if (filled < limit) {
+				oldestTimes[filled] = t;
+				oldestPids[filled] = pid;
+				if (t > worstInTop) {
+					worstInTop = t;
+					worstIdx = filled;
+				}
+				filled++;
+			} else if (t < worstInTop) {
+				oldestTimes[worstIdx] = t;
+				oldestPids[worstIdx] = pid;
+				worstInTop = oldestTimes[0];
+				worstIdx = 0;
+				for (int i = 1; i < limit; i++) {
+					if (oldestTimes[i] > worstInTop) {
+						worstInTop = oldestTimes[i];
+						worstIdx = i;
+					}
+				}
+			}
+		}
+		for (int i = 0; i < filled; i++) {
+			PLAYER_WINDOWS.remove(oldestPids[i]);
 		}
 	}
 
@@ -558,12 +612,14 @@ public final class ProductionAssetFuse {
 		PLAYER_WINDOWS.remove(playerId);
 	}
 
-	public static void resetForTest(long playerId) {
+	static void resetForTest(long playerId) {
+		DstNonProdGuard.requireNonProduction("ProductionAssetFuse#resetForTest");
 		if (playerId > 0L) {
 			PLAYER_WINDOWS.remove(playerId);
 		}
 		CUSTOM_THRESHOLDS.clear();
 		ENFORCE_ON_SANDBOX_FOR_TEST.set(false);
+		LAST_EVICT_SWEEP_MS.set(0L);
 		CURRENT_MODE.set(parseInitialMode(System.getProperty(PROP_FUSE_MODE)));
 	}
 }

@@ -577,7 +577,7 @@ public final class PersistenceAuditSnapshotter {
 		}
 		// 对自定义 POJO/复合对象 Key 走确定性字段快照序列化，并使用全限定类名防跨包同名碰撞
 		Object snap = toDeterministicSnapshot(key, depth, activeAncestors);
-		return "O:" + key.getClass().getName() + ":" + snap;
+		return "O:" + key.getClass().getName() + ":" + formatTypedSetKey(snap);
 	}
 
 	private static List<Object> convertUnorderedCollection(Collection<?> set, int depth, IdentityHashMap<Object, Boolean> activeAncestors) {
@@ -976,7 +976,8 @@ public final class PersistenceAuditSnapshotter {
 			return mixDigest(hash, "<circular:" + value.getClass().getSimpleName() + ">");
 		}
 		// 无序容器（Map/Set）尾部复用规范快照并按递归类型标签混合摘要，严格保持跨 CBOR 往返排序确定性且杜绝类型碰撞
-		if (value instanceof Map<?, ?> || value instanceof Set<?>) {
+		if (value instanceof Map<?, ?> || value instanceof Set<?>
+				|| (value instanceof Collection<?> && !(value instanceof List<?>) && !(value instanceof java.util.SequencedCollection<?>))) {
 			return mixCanonicalDigest(hash, toDeterministicSnapshot(value, depth, activeAncestors));
 		}
 		activeAncestors.put(value, Boolean.TRUE);
@@ -1001,7 +1002,7 @@ public final class PersistenceAuditSnapshotter {
 				return mixCanonicalDigest(h, convertMap(jsonObj.getMap(), depth, activeAncestors));
 			}
 			if (value instanceof io.vertx.core.json.JsonArray jsonArr) {
-				return mixObjectDigest(h, jsonArr.getList(), depth + 1, activeAncestors);
+				return mixObjectDigest(h, jsonArr.getList(), depth, activeAncestors);
 			}
 			if (isOpaquePackageType(value.getClass())) {
 				return mixDigest(h, "<opaque:" + value.getClass().getSimpleName() + ">");

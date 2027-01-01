@@ -151,6 +151,13 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 		return Collections.unmodifiableSet(new HashSet<>(installModuleFailureClasses));
 	}
 
+	/** 获取本轮安装周期内已真实完成字节码织入的全部类内部名快照（供熔断卸载后还原原始字节码消除分裂态） */
+	Set<String> getInstallAllWovenClassesSnapshot() {
+		Set<String> merged = new HashSet<>(installModuleWovenClasses);
+		merged.addAll(installOtherWovenClasses);
+		return Collections.unmodifiableSet(merged);
+	}
+
 	@Override
 	public byte[] transform(
 			ClassLoader loader,
@@ -258,6 +265,8 @@ public final class ModuleFieldAccessTransformer implements ClassFileTransformer 
 			"cn/game/games/core/guard/ModuleFieldAccessTransformer",
 			"cn/game/games/core/guard/ModuleMailboxGuardInstaller",
 			"cn/game/games/core/guard/PersistenceAuditSnapshotter",
+			"cn/game/games/core/guard/PlayerFlightRecorder",
+			"cn/game/games/core/guard/ProductionAssetFuse",
 			"cn/game/games/core/guard/RequestInvariantAuditor",
 			"cn/game/games/core/guard/RewardLedgerNormalizer");
 

@@ -132,6 +132,7 @@ public final class ModuleMailboxGuardInstaller {
 				int moduleFailureCount;
 				int otherFailureCount;
 				java.util.Set<String> moduleFailureClasses;
+				java.util.Set<String> wovenClassNamesForRollback;
 				transformer.beginInstallTracking();
 				try {
 					result = retransformLoadedModuleSubclasses(inst);
@@ -142,6 +143,7 @@ public final class ModuleMailboxGuardInstaller {
 					moduleFailureCount = transformer.getInstallModuleFailureCount();
 					otherFailureCount = transformer.getInstallOtherFailureCount();
 					moduleFailureClasses = transformer.getInstallModuleFailureClasses();
+					wovenClassNamesForRollback = transformer.getInstallAllWovenClassesSnapshot();
 					transformer.endInstallTracking();
 				}
 				int transformFailureCount = moduleFailureCount + otherFailureCount;
@@ -154,7 +156,7 @@ public final class ModuleMailboxGuardInstaller {
 				waitingBackoff = false;
 				boolean allFailedByException = result.candidateCount > 0 && result.succeededCount == 0;
 				// TEST/CHECK（FAIL_FAST）下任意 BasePlayerModule 子类织入失败即熔断，避免部分静默丢守卫；DEV（WARN_ONLY）保持全失败熔断
-				boolean failFastMode = GuardEnforcementMode.resolveWriteMode(runMode) == GuardEnforcementMode.FAIL_FAST;
+				boolean failFastMode = !runMode.isDev();
 				boolean moduleGuardBroken = failFastMode
 						? moduleFailureCount > 0
 						: (moduleFailureCount > 0 && moduleWovenCount == 0);
@@ -164,8 +166,9 @@ public final class ModuleMailboxGuardInstaller {
 					registeredTransformer = null;
 					HotUpdateInstrumentationBridge.setPostCaptureRetransformPredicate(null);
 					HotUpdateInstrumentationBridge.setPostRedefineCommitHook(null);
-					log.error("模块串行域字节码守卫重转换失败已熔断并移除转换器 failFast={} candidates={} succeeded={} failed={} woven={} moduleWoven={} moduleSucceeded={} moduleFailures={} moduleFailureClasses={} otherFailures={}",
-							failFastMode, result.candidateCount, result.succeededCount, result.failedCount, wovenCount, moduleWovenCount, moduleSucceededCount, moduleFailureCount, lastModuleFailureClasses, otherFailureCount);
+					int restoredCount = rollbackWovenClassesOnCircuitBreak(inst, wovenClassNamesForRollback);
+					log.error("模块串行域字节码守卫重转换失败已熔断并移除转换器 failFast={} candidates={} succeeded={} failed={} woven={} restoredAfterRollback={} moduleWoven={} moduleSucceeded={} moduleFailures={} moduleFailureClasses={} otherFailures={}",
+							failFastMode, result.candidateCount, result.succeededCount, result.failedCount, wovenCount, restoredCount, moduleWovenCount, moduleSucceededCount, moduleFailureCount, lastModuleFailureClasses, otherFailureCount);
 					return false;
 				}
 				instrumented = true;
@@ -198,6 +201,32 @@ public final class ModuleMailboxGuardInstaller {
 				return false;
 			}
 		}
+	}
+
+	private static int rollbackWovenClassesOnCircuitBreak(Instrumentation inst, java.util.Set<String> wovenInternalNames) {
+		if (inst == null || wovenInternalNames == null || wovenInternalNames.isEmpty() || !inst.isRetransformClassesSupported()) {
+			return 0;
+		}
+		List<Class<?>> toRestore = new ArrayList<>();
+		for (Class<?> loaded : inst.getAllLoadedClasses()) {
+			if (loaded == null || !inst.isModifiableClass(loaded)) {
+				continue;
+			}
+			String internalName = loaded.getName().replace('.', '/');
+			if (wovenInternalNames.contains(internalName)) {
+				toRestore.add(loaded);
+			}
+		}
+		int restored = 0;
+		for (Class<?> clazz : toRestore) {
+			try {
+				inst.retransformClasses(clazz);
+				restored++;
+			} catch (Throwable rollbackErr) {
+				log.warn("字节码守卫熔断回滚单个已织入类失败 class={}", clazz.getName(), rollbackErr);
+			}
+		}
+		return restored;
 	}
 
 	private static void recordAttachFailure(boolean permanent) {

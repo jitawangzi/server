@@ -304,7 +304,7 @@ public final class PlayerSaveCoordinator {
         /** 已到期但因保护尚未执行的一次性任务，最多64个，不重放业务异常。 */
         final ArrayDeque<DeferredTimer> deferredTimers = new ArrayDeque<>();
         boolean timerPending;
-        boolean protectedWrite, warned, automaticPending, automaticBlocked;
+        boolean protectedWrite, warned, automaticPending, automaticBlocked, evicting;
         /** 最近一次由真实数据库写入失败建立的自动保存阻断标记（不被 clearAnomalyFreeze 误抹）。 */
         boolean dbFailureBlocked;
         int failures;
@@ -1007,6 +1007,27 @@ public final class PlayerSaveCoordinator {
      * @param owner 权威玩家实例
      * @return true 表示存在未确认状态，发生未知异常时不可直接驱逐内存对象
      */
+    /**
+     * 查询指定玩家通道当前已确认落盘的版本号（供请求入口快照基线比对，防御异常前中途已提交落盘仍被误驱逐）。
+     *
+     * @param id 玩家 ID
+     * @param owner 权威玩家实例
+     * @return 已确认落盘版本号；通道不存在或实例不匹配时返回 -1
+     */
+    public long confirmedVersion(long id, Object owner) {
+        if (owner == null) {
+            return -1L;
+        }
+        AtomicReference<Long> confirmed = new AtomicReference<>(-1L);
+        lanes.computeIfPresent(id, (key, lane) -> {
+            if (lane.owner == owner) {
+                confirmed.set(lane.confirmedVersion);
+            }
+            return lane;
+        });
+        return confirmed.get();
+    }
+
     public boolean hasUnconfirmedChanges(long id, Object owner) {
         if (owner == null) {
             return false;
@@ -1070,7 +1091,7 @@ public final class PlayerSaveCoordinator {
             if (owner != null && lane.owner != owner) {
                 return lane;
             }
-            if (lane.anomalyFrozen) {
+            if (lane.anomalyFrozen && !lane.evicting) {
                 lane.anomalyFrozen = false;
                 if (!lane.paymentFrozen && !lane.unknown) {
                     lane.protectedWrite = false;
@@ -1107,9 +1128,25 @@ public final class PlayerSaveCoordinator {
             Object owner,
             String operatorReason,
             BooleanSupplier removeAction) {
+        return forceEvictFrozenAnomaly(id, owner, operatorReason, null, removeAction);
+    }
+
+    /**
+     * 两阶段安全驱逐已处于 {@code ANOMALY_FROZEN} 的脏内存玩家实例：
+     * 第一阶段在通道临界区先标 {@code evicting=true} 封锁一切写入/解冻，随后在临界区外且实例仍占位于 {@code PlayerManager} 期间执行
+     * {@code beforeRemoveCleanup}（清理在线态、跨服下线广播、缓存与 Redis {@code PLAYER_SERVER_ID} 路由锁），杜绝快速重登脑裂，
+     * 最后原子摘除内存实例并释放保存通道。
+     */
+    public boolean forceEvictFrozenAnomaly(
+            long id,
+            Object owner,
+            String operatorReason,
+            Runnable beforeRemoveCleanup,
+            BooleanSupplier removeAction) {
         if (removeAction == null) {
             return false;
         }
+        AtomicReference<Boolean> reserved = new AtomicReference<>(false);
         AtomicReference<Boolean> evicted = new AtomicReference<>(false);
         List<Job> rejected = new ArrayList<>();
         lanes.compute(id, (key, lane) -> {
@@ -1117,26 +1154,54 @@ public final class PlayerSaveCoordinator {
                 return lane;
             }
             if (!lane.anomalyFrozen
+                    || lane.evicting
                     || lane.paymentFrozen
                     || lane.unknown
                     || lane.active != null
                     || !lane.mutations.isEmpty()) {
                 return lane;
             }
-            boolean removed = removeAction.getAsBoolean();
-            if (!removed) {
-                return lane;
-            }
             rejected.addAll(lane.queue);
             lane.queue.clear();
-            lane.deferredTimers.clear();
-            MEMORY_ONLY_SANDBOX_IDS.remove(id);
-            evicted.set(true);
-            return null;
+            if (beforeRemoveCleanup == null) {
+                boolean removed = removeAction.getAsBoolean();
+                if (!removed) {
+                    return lane;
+                }
+                lane.deferredTimers.clear();
+                MEMORY_ONLY_SANDBOX_IDS.remove(id);
+                evicted.set(true);
+                return null;
+            }
+            lane.evicting = true;
+            lane.protectedWrite = true;
+            lane.automaticBlocked = true;
+            reserved.set(true);
+            return lane;
         });
         for (Job job : rejected) {
             cancelTimerSafely(id, job);
             job.waiter.tryFail(new SaveFailure("FORCE_EVICTED_ANOMALY", id, job.generation, null));
+        }
+        if (reserved.get()) {
+            try {
+                beforeRemoveCleanup.run();
+            } finally {
+                lanes.compute(id, (key, lane) -> {
+                    if (lane == null || (owner != null && lane.owner != owner)) {
+                        return lane;
+                    }
+                    boolean removed = removeAction.getAsBoolean();
+                    if (!removed) {
+                        lane.evicting = false;
+                        return lane;
+                    }
+                    lane.deferredTimers.clear();
+                    MEMORY_ONLY_SANDBOX_IDS.remove(id);
+                    evicted.set(true);
+                    return null;
+                });
+            }
         }
         if (evicted.get()) {
             log.warn("运维强制驱逐 ANOMALY_FROZEN 脏内存实例，玩家下次登录将从数据库冷读恢复 playerId={} reason={}",
@@ -1161,18 +1226,37 @@ public final class PlayerSaveCoordinator {
             boolean cleanBeforeRequest,
             Throwable cause,
             BooleanSupplier removeAction) {
+        return handleUnexpectedRequestFailure(id, owner, cleanBeforeRequest, -1L, cause, null, removeAction);
+    }
+
+    /**
+     * 在最外层请求遭遇未知运行时异常且写作用域已全部关闭后，按请求前净脏状态、确认版本一致性与外部清理回调原子执行驱逐回滚或写保护冻结。
+     * 若请求期间已发生中途主表落盘（{@code confirmedVersion != initialConfirmedVersion}），禁止盲目驱逐，统一降级为写保护冻结。
+     */
+    public UnexpectedFailureDisposition handleUnexpectedRequestFailure(
+            long id,
+            Object owner,
+            boolean cleanBeforeRequest,
+            long initialConfirmedVersion,
+            Throwable cause,
+            Runnable beforeRemoveCleanup,
+            BooleanSupplier removeAction) {
         if (owner == null || removeAction == null) {
             return UnexpectedFailureDisposition.IGNORED;
         }
         AtomicReference<UnexpectedFailureDisposition> disposition =
                 new AtomicReference<>(UnexpectedFailureDisposition.IGNORED);
+        AtomicReference<Boolean> reservedForEvict = new AtomicReference<>(false);
         List<Job> rejected = new ArrayList<>();
         String reason = "UNEXPECTED_EXCEPTION_PROTECTED:" + (cause != null ? cause.getClass().getSimpleName() : "Unknown");
         lanes.compute(id, (key, lane) -> {
-            if (lane == null || lane.owner != owner) {
+            if (lane == null || lane.owner != owner || lane.evicting) {
                 return lane;
             }
+            boolean confirmedVersionUnchanged = initialConfirmedVersion < 0L
+                    || lane.confirmedVersion == initialConfirmedVersion;
             boolean safeToEvict = cleanBeforeRequest
+                    && confirmedVersionUnchanged
                     && lane.active == null
                     && lane.queue.isEmpty()
                     && lane.deferredTimers.isEmpty()
@@ -1181,11 +1265,21 @@ public final class PlayerSaveCoordinator {
                     && !lane.anomalyFrozen
                     && lane.mutations.isEmpty();
             if (safeToEvict) {
-                boolean removed = removeAction.getAsBoolean();
-                if (removed) {
-                    MEMORY_ONLY_SANDBOX_IDS.remove(id);
-                    disposition.set(UnexpectedFailureDisposition.EVICTED_CLEAN_ROLLBACK);
-                    return null;
+                if (beforeRemoveCleanup == null) {
+                    boolean removed = removeAction.getAsBoolean();
+                    if (removed) {
+                        MEMORY_ONLY_SANDBOX_IDS.remove(id);
+                        disposition.set(UnexpectedFailureDisposition.EVICTED_CLEAN_ROLLBACK);
+                        return null;
+                    }
+                } else {
+                    lane.evicting = true;
+                    lane.anomalyFrozen = true;
+                    lane.protectedWrite = true;
+                    lane.automaticBlocked = true;
+                    lane.failure = reason;
+                    reservedForEvict.set(true);
+                    return lane;
                 }
             }
             lane.anomalyFrozen = true;
@@ -1200,6 +1294,26 @@ public final class PlayerSaveCoordinator {
         for (Job job : rejected) {
             cancelTimerSafely(id, job);
             job.waiter.tryFail(new SaveFailure("ANOMALY_FROZEN", id, job.generation, cause));
+        }
+        if (reservedForEvict.get()) {
+            try {
+                beforeRemoveCleanup.run();
+            } finally {
+                lanes.compute(id, (key, lane) -> {
+                    if (lane == null || lane.owner != owner) {
+                        return lane;
+                    }
+                    boolean removed = removeAction.getAsBoolean();
+                    if (removed) {
+                        MEMORY_ONLY_SANDBOX_IDS.remove(id);
+                        disposition.set(UnexpectedFailureDisposition.EVICTED_CLEAN_ROLLBACK);
+                        return null;
+                    }
+                    lane.evicting = false;
+                    disposition.set(UnexpectedFailureDisposition.FROZEN_WRITE_PROTECTED);
+                    return lane;
+                });
+            }
         }
         return disposition.get();
     }
