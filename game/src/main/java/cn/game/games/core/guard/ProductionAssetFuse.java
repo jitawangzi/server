@@ -54,7 +54,7 @@ public final class ProductionAssetFuse {
 	/** 玩家窗口池满载时单次批量淘汰目标数，防止每包 O(N) 扫描抖动雪崩 */
 	private static final int EVICT_BATCH_TARGET = 256;
 	/** 玩家窗口池满载全表清扫最小冷却间隔（毫秒） */
-	private static final long EVICT_SWEEP_COOLDOWN_MS = 1_000L;
+	private static final long EVICT_SWEEP_COOLDOWN_NS = 1_000_000_000L;
 
 	/** 高价值核心货币（元宝、代金券）默认阈值：单笔 50 万、每分钟 200 万 */
 	public static final ThresholdRule DEFAULT_PREMIUM_CURRENCY_RULE = new ThresholdRule(500_000L, 2_000_000L);
@@ -69,7 +69,7 @@ public final class ProductionAssetFuse {
 	private static final AtomicLong TOTAL_TRIP_COUNT = new AtomicLong(0L);
 	private static final ConcurrentHashMap<Integer, ThresholdRule> CUSTOM_THRESHOLDS = new ConcurrentHashMap<>();
 	private static final ConcurrentHashMap<Long, PlayerAssetWindow> PLAYER_WINDOWS = new ConcurrentHashMap<>();
-	private static final AtomicLong LAST_EVICT_SWEEP_MS = new AtomicLong(0L);
+	private static final AtomicLong LAST_EVICT_SWEEP_NS = new AtomicLong(Long.MIN_VALUE);
 
 	private ProductionAssetFuse() {
 	}
@@ -495,19 +495,22 @@ public final class ProductionAssetFuse {
 		if (existing != null) {
 			return existing;
 		}
-		if (PLAYER_WINDOWS.size() >= MAX_TRACKED_PLAYERS) {
-			evictBatchWithCooldown(nowMs);
+		int currentSize = PLAYER_WINDOWS.size();
+		if (currentSize >= MAX_TRACKED_PLAYERS) {
+			boolean hardOverflow = currentSize >= (MAX_TRACKED_PLAYERS + EVICT_BATCH_TARGET);
+			evictBatchWithCooldown(nowMs, hardOverflow);
 		}
 		// 严禁因窗口表触顶返回 null 而静默绕过 60 秒累计熔断检查，必返回有效统计窗口
 		return PLAYER_WINDOWS.computeIfAbsent(playerId, k -> new PlayerAssetWindow(nowMs));
 	}
 
-	private static void evictBatchWithCooldown(long nowMs) {
-		long lastSweep = LAST_EVICT_SWEEP_MS.get();
-		if (lastSweep > 0L && (nowMs - lastSweep) < EVICT_SWEEP_COOLDOWN_MS) {
+	private static void evictBatchWithCooldown(long nowMs, boolean bypassCooldownOnOverflow) {
+		long nowNs = System.nanoTime();
+		long lastSweep = LAST_EVICT_SWEEP_NS.get();
+		if (!bypassCooldownOnOverflow && lastSweep != Long.MIN_VALUE && (nowNs - lastSweep) < EVICT_SWEEP_COOLDOWN_NS) {
 			return;
 		}
-		if (!LAST_EVICT_SWEEP_MS.compareAndSet(lastSweep, nowMs)) {
+		if (!LAST_EVICT_SWEEP_NS.compareAndSet(lastSweep, nowNs)) {
 			return;
 		}
 		int evicted = 0;
@@ -525,20 +528,20 @@ public final class ProductionAssetFuse {
 				}
 			}
 		}
-		if (evicted >= EVICT_BATCH_TARGET && PLAYER_WINDOWS.size() < MAX_TRACKED_PLAYERS) {
+		int remainingSize = PLAYER_WINDOWS.size();
+		if (remainingSize < MAX_TRACKED_PLAYERS) {
 			return;
 		}
-		// 若全员在线活跃仍触顶，单次批量淘汰最多 EVICT_BATCH_TARGET 个最老窗口，彻底消除逐包 O(N) 扫描抖动
-		int need = Math.max(EVICT_BATCH_TARGET - evicted, PLAYER_WINDOWS.size() - MAX_TRACKED_PLAYERS + EVICT_BATCH_TARGET);
+		// 若全员在线活跃仍超 MAX_TRACKED_PLAYERS，按实际超额量一次性收敛至安全水位，防止 >256 人/秒突增时无界膨胀 OOM；
+		// 采用原始数组二叉大顶堆 O(N log K) 选出最老 K 个窗口，避免 O(N * K) 线性扫描毛刺
+		int need = Math.max(EVICT_BATCH_TARGET - evicted, remainingSize - MAX_TRACKED_PLAYERS + EVICT_BATCH_TARGET);
 		if (need <= 0) {
 			return;
 		}
-		int limit = Math.min(need, EVICT_BATCH_TARGET);
-		long[] oldestTimes = new long[limit];
-		long[] oldestPids = new long[limit];
+		int limit = Math.min(need, remainingSize);
+		long[] heapTimes = new long[limit];
+		long[] heapPids = new long[limit];
 		int filled = 0;
-		long worstInTop = Long.MIN_VALUE;
-		int worstIdx = 0;
 		for (Map.Entry<Long, PlayerAssetWindow> entry : PLAYER_WINDOWS.entrySet()) {
 			Long pid = entry.getKey();
 			PlayerAssetWindow win = entry.getValue();
@@ -547,28 +550,51 @@ public final class ProductionAssetFuse {
 			}
 			long t = win.lastWindowTouchMs;
 			if (filled < limit) {
-				oldestTimes[filled] = t;
-				oldestPids[filled] = pid;
-				if (t > worstInTop) {
-					worstInTop = t;
-					worstIdx = filled;
-				}
-				filled++;
-			} else if (t < worstInTop) {
-				oldestTimes[worstIdx] = t;
-				oldestPids[worstIdx] = pid;
-				worstInTop = oldestTimes[0];
-				worstIdx = 0;
-				for (int i = 1; i < limit; i++) {
-					if (oldestTimes[i] > worstInTop) {
-						worstInTop = oldestTimes[i];
-						worstIdx = i;
+				int idx = filled++;
+				heapTimes[idx] = t;
+				heapPids[idx] = pid;
+				while (idx > 0) {
+					int parent = (idx - 1) >>> 1;
+					if (heapTimes[parent] >= heapTimes[idx]) {
+						break;
 					}
+					long tmpT = heapTimes[parent];
+					long tmpP = heapPids[parent];
+					heapTimes[parent] = heapTimes[idx];
+					heapPids[parent] = heapPids[idx];
+					heapTimes[idx] = tmpT;
+					heapPids[idx] = tmpP;
+					idx = parent;
+				}
+			} else if (t < heapTimes[0]) {
+				heapTimes[0] = t;
+				heapPids[0] = pid;
+				int idx = 0;
+				while (true) {
+					int left = (idx << 1) + 1;
+					if (left >= limit) {
+						break;
+					}
+					int largest = left;
+					int right = left + 1;
+					if (right < limit && heapTimes[right] > heapTimes[left]) {
+						largest = right;
+					}
+					if (heapTimes[idx] >= heapTimes[largest]) {
+						break;
+					}
+					long tmpT = heapTimes[idx];
+					long tmpP = heapPids[idx];
+					heapTimes[idx] = heapTimes[largest];
+					heapPids[idx] = heapPids[largest];
+					heapTimes[largest] = tmpT;
+					heapPids[largest] = tmpP;
+					idx = largest;
 				}
 			}
 		}
 		for (int i = 0; i < filled; i++) {
-			PLAYER_WINDOWS.remove(oldestPids[i]);
+			PLAYER_WINDOWS.remove(heapPids[i]);
 		}
 	}
 
@@ -619,7 +645,7 @@ public final class ProductionAssetFuse {
 		}
 		CUSTOM_THRESHOLDS.clear();
 		ENFORCE_ON_SANDBOX_FOR_TEST.set(false);
-		LAST_EVICT_SWEEP_MS.set(0L);
+		LAST_EVICT_SWEEP_NS.set(Long.MIN_VALUE);
 		CURRENT_MODE.set(parseInitialMode(System.getProperty(PROP_FUSE_MODE)));
 	}
 }

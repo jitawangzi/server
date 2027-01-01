@@ -174,16 +174,13 @@ public final class Rnd {
 			if (d != null) {
 				return d;
 			}
-			Integer val = intQueue.poll();
-			if (val != null) {
-				return (Math.floorMod(val, 10000)) / 10000.0;
-			}
+			// 严禁跨队列偷吃 intQueue 导致后续 nextInt 序列错位，空队列统一走独立 fallbackRandom
 			return getFallbackRandom().nextDouble();
 		}
 
 		@Override
 		public float nextFloat() {
-			return (float) nextDouble();
+			return Math.min((float) nextDouble(), Math.nextDown(1.0f));
 		}
 
 		@Override
@@ -473,7 +470,7 @@ public final class Rnd {
 
 		@Override
 		public float nextFloat() {
-			return (float) nextDouble();
+			return Math.min((float) nextDouble(), Math.nextDown(1.0f));
 		}
 
 		@Override
@@ -507,7 +504,13 @@ public final class Rnd {
 			}
 			int attempts = 0;
 			while (true) {
-				long r = (++attempts <= 64) ? nextLong() : ThreadLocalRandom.current().nextLong();
+				long r;
+				if (++attempts <= 64) {
+					r = nextLong();
+				} else {
+					r = currentDelegate().nextLong();
+					tap.recordLong(r);
+				}
 				if (r >= origin && r < bound) {
 					return r;
 				}

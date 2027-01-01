@@ -111,8 +111,6 @@ public class GuardOpsGm extends AbstractGm {
 		if (targetPlayerId <= 0L) {
 			return GmResult.fail(ErrorMsgEnum.gm_cmd_param, "targetPlayerId 必须大于 0");
 		}
-		List<FlightFrame> frames = PlayerFlightRecorder.getRecentFrames(targetPlayerId);
-		AnomalyFlightDump preserved = PlayerFlightRecorder.getPreservedAnomalySnapshot(targetPlayerId);
 		byte[] baseCbor = null;
 		if (includeModules) {
 			Player resident = PlayerManager.getInstance().getPlayer(targetPlayerId);
@@ -139,14 +137,19 @@ public class GuardOpsGm extends AbstractGm {
 				}
 			}
 		}
+		// 单次原子采集帧快照与来源标识，确保返回的 frameCount / fromPreservedAnomalyDump 与 bundleJson 100% 一致
+		PlayerFlightRecorder.RecentFramesSnapshot snap = PlayerFlightRecorder.snapshotRecentFrames(targetPlayerId);
+		AnomalyFlightDump preserved = snap.preservedDump();
 		String effectiveReason = (reason != null && !reason.isBlank())
 				? reason.trim()
 				: (preserved != null ? preserved.triggerReason() : "OPS_GM_EXPORT");
-		String bundleJson = PlayerFlightRecorder.exportBundleJson(targetPlayerId, effectiveReason, baseCbor);
+		String bundleJson = PlayerFlightRecorder.exportBundleJsonFromFrames(
+				targetPlayerId, effectiveReason, null, baseCbor, snap.frames());
 		Map<String, Object> data = new LinkedHashMap<>();
 		data.put("targetPlayerId", targetPlayerId);
-		data.put("frameCount", frames.size());
-		data.put("fromPreservedAnomalyDump", preserved != null);
+		data.put("frameCount", snap.frames().size());
+		data.put("fromPreservedAnomalyDump", snap.fromPreservedAnomalyDump());
+		data.put("hasPreservedAnomalyDump", preserved != null);
 		data.put("includedCborModuleBytes", baseCbor != null ? baseCbor.length : 0);
 		data.put("bundleJson", bundleJson);
 		return GmResult.success("导出玩家飞行记录重放包成功", data);
@@ -275,15 +278,25 @@ public class GuardOpsGm extends AbstractGm {
 				return GmResult.fail(ErrorMsgEnum.gm_cmd_param,
 						"目标玩家未处于 ANOMALY_FROZEN 冻结态，当前状态: " + (cur != null ? cur.state() : "NOT_REGISTERED"));
 			}
-			log.warn("[OPS_GUARD_CONTROL] 运维解除玩家 ANOMALY_FROZEN 写保护冻结 playerId={} saveImmediately={} reason={}",
-					targetPlayerId, saveImmediately, reason);
+			boolean wasLogouting = resident != null && resident.isIslogouting();
+			if (wasLogouting) {
+				// 冻结期间玩家曾触发登出/超时，先复位 isIslogouting 防止解冻后驻留僵尸实例永久阻塞 PlayerHelper.modifyPlayer
+				resident.setIslogouting(false);
+			}
+			log.warn("[OPS_GUARD_CONTROL] 运维解除玩家 ANOMALY_FROZEN 写保护冻结 playerId={} saveImmediately={} wasLogouting={} reason={}",
+					targetPlayerId, saveImmediately, wasLogouting, reason);
 
 			boolean saveSucceeded = false;
+			boolean offlineResidentFinalized = false;
 			String saveError = null;
 			if (saveImmediately && resident != null && resident.isActive() && !PlayerSaveCoordinator.isSandboxPlayerId(targetPlayerId)) {
 				try {
 					AsyncUtils.await(Future.all(PlayerHelper.saveClientCache(targetPlayerId), DAO.flushAsync(targetPlayerId)));
 					saveSucceeded = true;
+					if (wasLogouting && !resident.isOnline()
+							&& cn.game.games.net.game.manager.GameClientManager.getInstance().getGameClientByPlayer(targetPlayerId) == null) {
+						offlineResidentFinalized = PlayerHelper.finalizeDisconnectedResidentAfterUnfreezeSave(resident);
+					}
 				} catch (Throwable saveEx) {
 					saveError = saveEx.getClass().getSimpleName() + ": " + String.valueOf(saveEx.getMessage());
 					log.warn("运维解冻后立即触发在线保存未成功 playerId={}", targetPlayerId, saveEx);
@@ -293,8 +306,10 @@ public class GuardOpsGm extends AbstractGm {
 			Map<String, Object> data = new LinkedHashMap<>();
 			data.put("targetPlayerId", targetPlayerId);
 			data.put("unfrozen", true);
+			data.put("resetStaleLogoutingFlag", wasLogouting);
 			data.put("saveImmediatelyRequested", saveImmediately);
 			data.put("saveSucceeded", saveSucceeded);
+			data.put("offlineResidentFinalized", offlineResidentFinalized);
 			if (saveError != null) {
 				data.put("saveError", saveError);
 			}

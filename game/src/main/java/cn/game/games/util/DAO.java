@@ -139,7 +139,26 @@ public class DAO {
 		return STANDALONE_WRITE_EPOCHS.get(Long.hashCode(ownerId) & 1023);
 	}
 
+	/** 当前线程单调独立表写计数（捕获同步/批量/无归属/跨实体/Callable 等全部独立表写入口，防异常自愈误驱逐导致跨表分裂）。 */
+	private static final ThreadLocal<Long> CURRENT_THREAD_WRITE_EPOCH = new ThreadLocal<>();
+
+	/**
+	 * 读取当前线程独立表写计数（只读零分配）。
+	 *
+	 * @return 当前线程单调独立表写计数
+	 */
+	public static long currentThreadWriteEpoch() {
+		Long val = CURRENT_THREAD_WRITE_EPOCH.get();
+		return val != null ? val : 0L;
+	}
+
+	private static void markCurrentThreadWrite() {
+		Long cur = CURRENT_THREAD_WRITE_EPOCH.get();
+		CURRENT_THREAD_WRITE_EPOCH.set(cur != null ? cur + 1L : 1L);
+	}
+
 	private static void markStandaloneWrite(long ownerId) {
+		markCurrentThreadWrite();
 		if (ownerId > 0L) {
 			STANDALONE_WRITE_EPOCHS.incrementAndGet(Long.hashCode(ownerId) & 1023);
 		}
@@ -417,6 +436,8 @@ public class DAO {
 		if (blockingCode == null) {
 			return null;
 		}
+		// 自定义数据库 Callable 可能执行任意独立表写操作，保守标记当前线程写纪元防异常自愈误驱逐
+		markCurrentThreadWrite();
 		DaoSimulationHook dst = DaoSimulationHooks.current();
 		if (dst != null) {
 			return dst.executeCallableSync(blockingCode);
@@ -462,6 +483,10 @@ public class DAO {
 					// 在沙盒短路之前登记写意图，确保独立分表验收玩家也能完成持久化闭环对账
 					cn.game.games.core.guard.RequestInvariantAuditor.recordDaoOperation(
 							dbTask.getMapper(), dbTask.getMethod(), dbTask.getArg());
+					if (!isReadOnlyMethodName(dbTask.getMethod())) {
+						long taskOwner = dbTask.getArg() instanceof DbEntity entity ? resolveOwnerId(entity) : 0L;
+						markStandaloneWrite(taskOwner);
+					}
 				}
 			}
 		}
@@ -507,6 +532,10 @@ public class DAO {
 					// 在沙盒短路之前登记写意图，确保独立分表验收玩家也能完成持久化闭环对账
 					cn.game.games.core.guard.RequestInvariantAuditor.recordDaoOperation(
 							dbTask.getMapper(), dbTask.getMethod(), dbTask.getArg());
+					if (!isReadOnlyMethodName(dbTask.getMethod())) {
+						long taskOwner = dbTask.getArg() instanceof DbEntity entity ? resolveOwnerId(entity) : 0L;
+						markStandaloneWrite(taskOwner);
+					}
 				}
 			}
 		}
@@ -568,7 +597,7 @@ public class DAO {
 	@SuppressWarnings("unchecked")
 	public static <T> Future<@Nullable T> execute(long ownerId, Class<?> mapperClass, String method, Object... args) {
 		cn.game.games.core.guard.RequestInvariantAuditor.recordDaoOperation(mapperClass, method, args);
-		if (ownerId > 0L && !isReadOnlyMethodName(method)) {
+		if (!isReadOnlyMethodName(method)) {
 			markStandaloneWrite(ownerId);
 		}
 		DaoSimulationHook dst = DaoSimulationHooks.current();
@@ -606,6 +635,7 @@ public class DAO {
 		if (blockingCode == null) {
 			return Future.succeededFuture(null);
 		}
+		markStandaloneWrite(ownerId);
 		cn.game.games.core.guard.RequestInvariantAuditor.RequestAuditSession auditSession =
 				cn.game.games.core.guard.RequestInvariantAuditor.currentSession();
 		Callable<T> effectiveAction = auditSession == null
@@ -947,6 +977,11 @@ public class DAO {
 	private static <T> T invokeInternal(Class<?> mapperClass, String method, boolean recordAudit, Object... args) {
 		if (recordAudit) {
 			cn.game.games.core.guard.RequestInvariantAuditor.recordDaoOperation(mapperClass, method, args);
+			if (!isReadOnlyMethodName(method)) {
+				long inferredOwner = (args != null && args.length >= 1 && args[0] instanceof DbEntity entity)
+						? resolveOwnerId(entity) : 0L;
+				markStandaloneWrite(inferredOwner);
+			}
 		}
 		DaoSimulationHook dst = DaoSimulationHooks.current();
 		if (dst != null) {

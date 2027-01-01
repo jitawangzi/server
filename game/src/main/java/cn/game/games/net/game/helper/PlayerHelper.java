@@ -2289,7 +2289,11 @@ public class PlayerHelper {
 						() -> prepareEvictedDirtyResidentBeforeRemoval(existingPlayer),
 						() -> PlayerManager.getInstance().removeExactResidentInstance(existingPlayer));
 		if (disposition == PlayerSaveCoordinator.UnexpectedFailureDisposition.EVICTED_CLEAN_ROLLBACK) {
-			disconnectEvictedGameClients(existingPlayer, client);
+			try {
+				deletePlayerServerIdRouteIfOwnedBySelf(playerId);
+			} finally {
+				disconnectEvictedGameClients(existingPlayer, client);
+			}
 			log.error("[DIRTY_PLAYER_EVICTED_ON_UNEXPECTED_EXCEPTION] 请求前无未落盘脏改，已安全驱逐被未知异常污染的内存实例以强制下次从数据库冷读恢复 playerId={}",
 					playerId, failure);
 		} else if (disposition == PlayerSaveCoordinator.UnexpectedFailureDisposition.FROZEN_WRITE_PROTECTED) {
@@ -2323,39 +2327,65 @@ public class PlayerHelper {
 				() -> prepareEvictedDirtyResidentBeforeRemoval(resident),
 				() -> PlayerManager.getInstance().removeExactResidentInstance(resident));
 		if (evicted) {
-			disconnectEvictedGameClients(resident, boundClient);
+			try {
+				deletePlayerServerIdRouteIfOwnedBySelf(playerId);
+			} finally {
+				disconnectEvictedGameClients(resident, boundClient);
+			}
 		}
 		return evicted;
 	}
 
 	/**
+	 * 供运维 {@code guard.unfreeze} 在成功补救落盘后，对“冻结期间已断连登出但被冻结拦下的离线僵尸驻留实例”完成收尾清理与 Redis 路由锁释放。
+	 *
+	 * @param resident 已解冻且刚刚落盘确认的无连接离线玩家实例
+	 * @return true 表示已安全摘除并释放路由锁
+	 */
+	public static boolean finalizeDisconnectedResidentAfterUnfreezeSave(Player resident) {
+		if (resident == null) {
+			return false;
+		}
+		long playerId = resident.getPlayerId();
+		if (GameClientManager.getInstance().getGameClientByPlayer(playerId) != null || resident.isOnline()) {
+			return false;
+		}
+		if (!clearPlayer(resident)) {
+			return false;
+		}
+		completePostClearLogoutSideEffectsAndReleaseRouteLock(resident);
+		return true;
+	}
+
+	/**
 	 * 在内存实例仍占位于 {@code PlayerManager}（且 {@code isIslogouting=true} 阻断并发同服重登）期间，
-	 * 先行完成定时器取消、飞行/熔断缓冲清理、跨服下线广播、二级缓存与 Redis {@code PLAYER_SERVER_ID} 路由锁释放，
-	 * 杜绝先断连触发快速重登后旧线程 CAS 误删新会话路由锁导致的双登脑裂。
+	 * 先行完成定时器取消、飞行/熔断缓冲清理、跨服下线广播与二级缓存清理；
+	 * Redis {@code PLAYER_SERVER_ID} 路由锁严格延后至 Phase 3 摘除内存实例与保存通道后再释放，
+	 * 彻底阻断匿名登录线程在 Phase 2 与 Phase 3 窗口间抢占 Redis 锁后遭遇旧实例残留导致路由锁孤儿泄漏。
 	 */
 	private static void prepareEvictedDirtyResidentBeforeRemoval(Player evictedPlayer) {
 		long playerId = evictedPlayer.getPlayerId();
+		evictedPlayer.setOnline(false);
+		evictedPlayer.setIslogouting(true);
 		try {
-			evictedPlayer.setOnline(false);
-			evictedPlayer.setIslogouting(true);
 			evictedPlayer.cancelAllTimer();
-			cn.game.games.core.guard.PlayerFlightRecorder.removeActiveBuffer(playerId);
-			cn.game.games.core.guard.ProductionAssetFuse.removePlayerWindow(playerId);
-			if (StringUtils.isNotEmpty(ServerContext.getInstance().getServerId())) {
-				try {
-					GameClientManager.getInstance().broadcastOnlineToOtherServer(playerId, false, null);
-				} catch (Throwable t) {
-					log.warn("脏实例驱逐前广播跨服下线通知异常 playerId={}", playerId, t);
-				}
-			}
+		} catch (Throwable t) {
+			log.warn("脏实例驱逐前取消玩家定时器异常 playerId={}", playerId, t);
+		}
+		cn.game.games.core.guard.PlayerFlightRecorder.removeActiveBuffer(playerId);
+		cn.game.games.core.guard.ProductionAssetFuse.removePlayerWindow(playerId);
+		if (StringUtils.isNotEmpty(ServerContext.getInstance().getServerId())) {
 			try {
-				PushService.getInstance().delPlayerTags(playerId);
-				GameCacheService.getInstance().onPlayerLogout(playerId);
+				GameClientManager.getInstance().broadcastOnlineToOtherServer(playerId, false, null);
 			} catch (Throwable t) {
-				log.warn("脏实例驱逐前清理本地推送标签与二级缓存异常 playerId={}", playerId, t);
+				log.warn("脏实例驱逐前广播跨服下线通知异常 playerId={}", playerId, t);
 			}
-		} finally {
-			deletePlayerServerIdRouteIfOwnedBySelf(playerId);
+		}
+		try {
+			PushService.getInstance().delPlayerTags(playerId);
+			GameCacheService.getInstance().onPlayerLogout(playerId);
+		} catch (Throwable t) {
+			log.warn("脏实例驱逐前清理本地推送标签与二级缓存异常 playerId={}", playerId, t);
 		}
 	}
 

@@ -21,6 +21,8 @@ import cn.game.protocol.protobuf.PlayerMsg.PlayerErrorPush_01000099;
 public abstract class GameBaseHandler extends BaseHandler {
     /** 跨 Handler 实例共享的全局协议分发嵌套深度（最外层归零即 remove，防御跨 Handler 嵌套 dispatch 误判 outermost）。 */
     private static final ThreadLocal<Integer> GLOBAL_DISPATCH_DEPTH = new ThreadLocal<>();
+    /** 跨 Handler 嵌套分发时从内层向上冒泡至最外层的未预期异常（防止内层被 BaseHandler 兜底吸收后外层跳过自愈与现场固化）。 */
+    private static final ThreadLocal<CaughtDispatchFailure> GLOBAL_BUBBLED_FAILURE = new ThreadLocal<>();
     /** 捕获由 BaseHandler 内部兜底转错误回包的未穿透异常快照（仅在异常发生时写入，正常请求零分配）。 */
     private record CaughtDispatchFailure(Exception exception, int errorCode) {}
     /** handler 为共享单例，作用域须随调用线程和嵌套dispatch隔离（懒分配，心跳/登出/未认证请求零额外分配）。 */
@@ -84,9 +86,15 @@ public abstract class GameBaseHandler extends BaseHandler {
         long initialDaoWriteEpoch = cleanBeforeRequest
                 ? cn.game.games.util.DAO.standaloneWriteEpochFor(playerId)
                 : 0L;
+        long initialThreadDaoWriteEpoch = cleanBeforeRequest
+                ? cn.game.games.util.DAO.currentThreadWriteEpoch()
+                : 0L;
         CaughtDispatchFailure prevCaught = caughtFailures.get();
         if (prevCaught != null) {
             caughtFailures.remove();
+        }
+        if (outermost) {
+            GLOBAL_BUBBLED_FAILURE.remove();
         }
         ArrayDeque<Integer> depthStack = null;
         boolean depthPushed = false;
@@ -103,8 +111,8 @@ public abstract class GameBaseHandler extends BaseHandler {
                 pushMsgIdHex,
                 msgName)) {
             GLOBAL_DISPATCH_DEPTH.set(globalDepth + 1);
-            flightScope = cn.game.games.core.guard.PlayerFlightRecorder.beginRequest(playerId, existingPlayer, protocol, outermost);
             try {
+                flightScope = cn.game.games.core.guard.PlayerFlightRecorder.beginRequest(playerId, existingPlayer, protocol, outermost);
                 cn.game.games.core.guard.ModuleMailboxGuardInstaller.installIfEligible();
                 auditSession = cn.game.games.core.guard.RequestInvariantAuditor.beginRequest(this, existingPlayer, protocol);
                 // 仅在真正启用请求审计时懒分配 entryDepths，确保 PRODUCTION/PRESSURE 与豁免协议零额外分配
@@ -123,10 +131,22 @@ public abstract class GameBaseHandler extends BaseHandler {
                     caughtFailures.remove();
                     errCode = caught.errorCode();
                     activeFailure = caught.exception();
+                    if (!outermost && cn.game.games.net.game.helper.PlayerHelper.isUnexpectedRuntimeAnomaly(caught.exception())) {
+                        // 跨 Handler 嵌套分发时将内层被 BaseHandler 吸收的未知运行时异常冒泡给最外层以触发自愈与案发现场固化
+                        GLOBAL_BUBBLED_FAILURE.set(caught);
+                    }
                     if (trace != null) {
                         trace.recordException(caught.exception());
                     } else if (hasExistingTrace) {
                         RequestTraceService.recordException(caught.exception());
+                    }
+                }
+                if (outermost && activeFailure == null) {
+                    CaughtDispatchFailure bubbled = GLOBAL_BUBBLED_FAILURE.get();
+                    if (bubbled != null) {
+                        GLOBAL_BUBBLED_FAILURE.remove();
+                        errCode = bubbled.errorCode();
+                        activeFailure = bubbled.exception();
                     }
                 }
             } catch (Throwable t) {
@@ -243,13 +263,15 @@ public abstract class GameBaseHandler extends BaseHandler {
                                     && activeFailure != null
                                     && msgId != PbProtocol.PlayerHeartbeatRequest_01000005
                                     && cn.game.games.net.game.helper.PlayerHelper.isUnexpectedRuntimeAnomaly(activeFailure)) {
+                                String maskedMsg = LogContext.maskSensitiveText(String.valueOf(activeFailure.getMessage()));
                                 cn.game.games.core.guard.PlayerFlightRecorder.preserveAnomalySnapshot(
                                         playerId,
-                                        activeFailure.getClass().getSimpleName() + ": " + String.valueOf(activeFailure.getMessage()));
+                                        activeFailure.getClass().getSimpleName() + ": " + maskedMsg);
                                 if (managedBySharedRegistry) {
                                     boolean noStandaloneWriteDuringRequest = cleanBeforeRequest
                                             && !cn.game.games.util.DAO.hasPendingWrites(playerId)
-                                            && cn.game.games.util.DAO.standaloneWriteEpochFor(playerId) == initialDaoWriteEpoch;
+                                            && cn.game.games.util.DAO.standaloneWriteEpochFor(playerId) == initialDaoWriteEpoch
+                                            && cn.game.games.util.DAO.currentThreadWriteEpoch() == initialThreadDaoWriteEpoch;
                                     cn.game.games.net.game.helper.PlayerHelper.handleUnexpectedProtocolException(
                                             existingPlayer,
                                             client,
@@ -264,6 +286,9 @@ public abstract class GameBaseHandler extends BaseHandler {
                         }
                         if (trace != null) {
                             RequestTraceService.getInstance().endTrace(trace, errCode);
+                        }
+                        if (outermost) {
+                            GLOBAL_BUBBLED_FAILURE.remove();
                         }
                         if (globalDepth == 0) {
                             GLOBAL_DISPATCH_DEPTH.remove();

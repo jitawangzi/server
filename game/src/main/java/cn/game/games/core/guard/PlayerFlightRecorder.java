@@ -57,7 +57,7 @@ public final class PlayerFlightRecorder {
 	/** 活跃缓冲池满载时单次批量回收目标数 */
 	private static final int EVICT_BATCH_TARGET = 256;
 	/** 活跃缓冲池满载全表清扫最小冷却间隔（毫秒） */
-	private static final long EVICT_SWEEP_COOLDOWN_MS = 1_000L;
+	private static final long EVICT_SWEEP_COOLDOWN_NS = 1_000_000_000L;
 
 	/** 明确排除在飞行记录之外的生命周期与含敏感认证凭证协议集合 */
 	private static final Set<Integer> EXCLUDED_OR_SENSITIVE_MSG_IDS = Set.of(
@@ -75,7 +75,7 @@ public final class PlayerFlightRecorder {
 	private static final AtomicBoolean ENABLED = new AtomicBoolean(
 			!"false".equalsIgnoreCase(System.getProperty("game.flight.recorder.enabled", "true")));
 	private static final ConcurrentHashMap<Long, PlayerRingBuffer> ACTIVE_BUFFERS = new ConcurrentHashMap<>();
-	private static final AtomicLong LAST_BUFFER_SWEEP_MS = new AtomicLong(0L);
+	private static final AtomicLong LAST_BUFFER_SWEEP_NS = new AtomicLong(Long.MIN_VALUE);
 	private static final ConcurrentHashMap<Long, AnomalyFlightDump> ANOMALY_DUMPS_BY_PLAYER = new ConcurrentHashMap<>();
 	private static final Object ANOMALY_DUMP_LOCK = new Object();
 	private static final ThreadLocal<RecordingScope> ACTIVE_SCOPE = new ThreadLocal<>();
@@ -408,11 +408,12 @@ public final class PlayerFlightRecorder {
 	}
 
 	private static void evictOfflineOrOldestActiveBuffersBatch(long nowMs) {
-		long lastSweep = LAST_BUFFER_SWEEP_MS.get();
-		if (lastSweep > 0L && (nowMs - lastSweep) < EVICT_SWEEP_COOLDOWN_MS) {
+		long nowNs = System.nanoTime();
+		long lastSweep = LAST_BUFFER_SWEEP_NS.get();
+		if (lastSweep != Long.MIN_VALUE && (nowNs - lastSweep) < EVICT_SWEEP_COOLDOWN_NS) {
 			return;
 		}
-		if (!LAST_BUFFER_SWEEP_MS.compareAndSet(lastSweep, nowMs)) {
+		if (!LAST_BUFFER_SWEEP_NS.compareAndSet(lastSweep, nowNs)) {
 			return;
 		}
 		int evicted = 0;
@@ -574,13 +575,27 @@ public final class PlayerFlightRecorder {
 		}
 	}
 
-	public static List<FlightFrame> getRecentFrames(long playerId) {
+	/** 单次原子采集的飞行帧快照及其精确来源标识（消除多次读取 ACTIVE_BUFFERS / ANOMALY_DUMPS 的竞态与误导元数据）。 */
+	public record RecentFramesSnapshot(
+			List<FlightFrame> frames,
+			boolean fromPreservedAnomalyDump,
+			AnomalyFlightDump preservedDump) {
+	}
+
+	public static RecentFramesSnapshot snapshotRecentFrames(long playerId) {
+		AnomalyFlightDump dump = ANOMALY_DUMPS_BY_PLAYER.get(playerId);
 		PlayerRingBuffer ring = ACTIVE_BUFFERS.get(playerId);
 		if (ring == null) {
-			AnomalyFlightDump dump = ANOMALY_DUMPS_BY_PLAYER.get(playerId);
-			return dump != null ? dump.frames() : List.of();
+			return new RecentFramesSnapshot(
+					dump != null && dump.frames() != null ? dump.frames() : List.of(),
+					dump != null,
+					dump);
 		}
-		return ring.snapshotOrdered();
+		return new RecentFramesSnapshot(ring.snapshotOrdered(), false, dump);
+	}
+
+	public static List<FlightFrame> getRecentFrames(long playerId) {
+		return snapshotRecentFrames(playerId).frames();
 	}
 
 	/**
@@ -668,15 +683,34 @@ public final class PlayerFlightRecorder {
 			String triggerReason,
 			PlayerScalarBaseline playerBaseline,
 			byte[] baseCborModules) {
-		List<FlightFrame> frames = getRecentFrames(playerId);
+		return exportBundleJsonFromFrames(playerId, triggerReason, playerBaseline, baseCborModules, getRecentFrames(playerId));
+	}
+
+	public static String exportBundleJsonFromFrames(
+			long playerId,
+			String triggerReason,
+			PlayerScalarBaseline playerBaseline,
+			byte[] baseCborModules,
+			List<FlightFrame> frames) {
+		PlayerScalarBaseline effectiveBaseline = playerBaseline;
+		if (effectiveBaseline == null) {
+			Player online = PlayerManager.getInstance().getPlayer(playerId);
+			effectiveBaseline = capturePlayerBaseline(online);
+			if (effectiveBaseline == null) {
+				AnomalyFlightDump preserved = ANOMALY_DUMPS_BY_PLAYER.get(playerId);
+				if (preserved != null) {
+					effectiveBaseline = preserved.playerBaseline();
+				}
+			}
+		}
 		FlightBundle bundle = new FlightBundle(
 				"1.1",
 				playerId,
 				DateUtil.currentTimeMillis(),
 				triggerReason != null ? triggerReason : "MANUAL_EXPORT",
-				playerBaseline,
+				effectiveBaseline,
 				baseCborModules != null ? baseCborModules.clone() : null,
-				frames);
+				frames != null ? frames : List.of());
 		try {
 			return JSON_MAPPER.writeValueAsString(bundle);
 		} catch (IOException e) {
