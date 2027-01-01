@@ -125,6 +125,9 @@ public class AcceptanceContext {
                 caseBody.run();
             }
         } catch (Throwable t) {
+            if (t instanceof VirtualMachineError || t instanceof LinkageError) {
+                throw (Error) t;
+            }
             cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
             if (invariant != null) {
                 status = AcceptanceCaseStatus.ASSERTION_FAILED;
@@ -239,6 +242,9 @@ public class AcceptanceContext {
             consecutiveFixtureFailures = 0;
             arrangeSuccess = true;
         } catch (Throwable t) {
+            if (t instanceof VirtualMachineError || t instanceof LinkageError) {
+                throw (Error) t;
+            }
             cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
             if (invariant != null) {
                 status = AcceptanceCaseStatus.ASSERTION_FAILED;
@@ -292,6 +298,9 @@ public class AcceptanceContext {
                     message = extractedMsg;
                 }
             } catch (Throwable t) {
+                if (t instanceof VirtualMachineError || t instanceof LinkageError) {
+                    throw (Error) t;
+                }
                 cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
                 if (invariant != null) {
                     status = AcceptanceCaseStatus.ASSERTION_FAILED;
@@ -333,6 +342,9 @@ public class AcceptanceContext {
                         log.warn("矩阵扫描阶段4业务断言失败: caseId={}, table={}, id={}, msg={}", caseId, configTable, configId, message, ae);
                     }
                 } catch (Throwable t) {
+                    if (t instanceof VirtualMachineError || t instanceof LinkageError) {
+                        throw (Error) t;
+                    }
                     cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
                     if (invariant != null) {
                         status = AcceptanceCaseStatus.ASSERTION_FAILED;

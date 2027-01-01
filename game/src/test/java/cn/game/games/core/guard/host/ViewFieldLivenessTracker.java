@@ -228,8 +228,9 @@ public final class ViewFieldLivenessTracker<TView> {
 				populated = count > 0;
 				val = msg.getField(fd);
 			} else if (presentFields.containsKey(fd)) {
-				populated = true;
 				val = presentFields.get(fd);
+				Object defaultVal = protoDefaultInstance.getField(fd);
+				populated = !Objects.deepEquals(val, defaultVal) && isValuePopulated(val);
 			} else {
 				val = msg.getField(fd);
 				Object defaultVal = protoDefaultInstance.getField(fd);
@@ -246,7 +247,7 @@ public final class ViewFieldLivenessTracker<TView> {
 		}
 		if (!firstObservedValues.containsKey(fieldName)) {
 			firstObservedValues.put(fieldName, value);
-		} else if (!Objects.equals(firstObservedValues.get(fieldName), value)) {
+		} else if (!Objects.deepEquals(firstObservedValues.get(fieldName), value)) {
 			liveFields.add(fieldName);
 		}
 	}
@@ -296,6 +297,15 @@ public final class ViewFieldLivenessTracker<TView> {
 				}
 			}
 			return false;
+		}
+		if (val instanceof java.util.Optional<?> opt) {
+			return opt.isPresent() && isValuePopulated(opt.get());
+		}
+		if (val instanceof java.util.BitSet bs) {
+			return !bs.isEmpty();
+		}
+		if (val instanceof Enum<?> en) {
+			return en.ordinal() != 0;
 		}
 		if (val instanceof Descriptors.EnumValueDescriptor evd) {
 			return evd.getNumber() != 0;

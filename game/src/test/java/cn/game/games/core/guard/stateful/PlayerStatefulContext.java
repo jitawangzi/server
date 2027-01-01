@@ -353,6 +353,9 @@ public final class PlayerStatefulContext implements AutoCloseable {
      * 将 {@link DateUtil} 偏移量重新对齐到当前虚拟时钟锚点，消除单测执行期间数毫秒墙钟漂移对边界毫秒校验的干扰。
      */
     public void syncVirtualClockToDateUtil() {
+        if (DateUtil.isFixedClockActive()) {
+            return;
+        }
         long wallNow = System.currentTimeMillis();
         DateUtil.setTimeOffsetMillis(virtualClockMillis - wallNow);
     }
@@ -928,6 +931,8 @@ public final class PlayerStatefulContext implements AutoCloseable {
             releaseFailure = t;
         } finally {
             extraColdReloadModules.clear();
+            cn.game.games.core.guard.PlayerFlightRecorder.clearAllForPlayer(this.playerId);
+            cn.game.games.core.guard.ProductionAssetFuse.removePlayerWindow(this.playerId);
             try {
                 restoreGlobalState();
             } catch (Throwable restoreErr) {

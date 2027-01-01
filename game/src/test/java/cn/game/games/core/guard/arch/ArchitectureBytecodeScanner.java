@@ -872,8 +872,9 @@ public final class ArchitectureBytecodeScanner {
 		if (!isHandler && !isSingletonManagerOrService) {
 			return;
 		}
-		// 子类自身类级豁免仅豁免其直接声明字段，不连带短路未豁免抽象父类的可变字段检查
-		if (!isExempted(effectiveExemptRules, ownerClass, "<class>", GuardRuleId.ARCH_STATELESS_SINGLETON)) {
+		// 子类自身类级豁免仅豁免其直接声明字段，不连带短路未豁免抽象父类的可变字段检查；同时登记 checkedSingletonParents 避免抽象 Handler 被自身扫描与子类向上追溯重复计入
+		if (checkedSingletonParents.add(internalName)
+				&& !isExempted(effectiveExemptRules, ownerClass, "<class>", GuardRuleId.ARCH_STATELESS_SINGLETON)) {
 			checkStatelessFieldsOnClass(model, internalName, ownerClass, index, effectiveExemptRules, violations);
 		}
 		// 沿继承链向上排查项目内抽象父类的可变字段（按声明父类去重报告，避免在数十个子类中重复刷屏）
@@ -3902,6 +3903,8 @@ public final class ArchitectureBytecodeScanner {
 			}
 		} else if (sig instanceof Signature.ArrayTypeSig arraySig) {
 			collectFromSignature(arraySig.componentSignature(), output);
+		} else if (sig instanceof Signature.TypeVarSig) {
+			// 类型变量边界已在类/方法级 collectFromTypeParams 中采集，显式分支确保所有 Signature 子类型均完整覆盖
 		}
 	}
 

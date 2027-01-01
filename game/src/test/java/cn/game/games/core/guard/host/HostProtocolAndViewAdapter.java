@@ -29,6 +29,8 @@ import cn.game.core.net.protocol.object.ProtobufProtocol;
 import cn.game.core.net.socket.controller.Dispatcher;
 import cn.game.core.net.socket.controller.DispatcherImpl;
 import cn.game.games.cache.entity.Player;
+import cn.game.core.util.ExceptionHelper;
+import cn.game.games.core.guard.PlayerFlightRecorder;
 import cn.game.games.core.guard.RequestInvariantAuditor;
 import io.agentsop.zerobug.spi.ActorScopeSpi;
 import io.agentsop.zerobug.spi.ProtocolAndViewSpi;
@@ -381,14 +383,19 @@ public final class HostProtocolAndViewAdapter<TView> implements ProtocolAndViewS
 				ProtocolCaptureSession captureSession = new ProtocolCaptureSession(entityId, client, false);
 				ProtocolCaptureSession prevCapture = GameClient.pushThreadLocalCapture(captureSession);
 				int explicitErrorCode = 0;
+				Throwable observedInsideHandler = null;
+				PlayerFlightRecorder.beginReplayFrameObservation();
 				try {
 					IProtocol<?> protocol = new ProtobufProtocol(msgId, request, seq);
 					dispatcher.dispatch(client, protocol);
+					observedInsideHandler = PlayerFlightRecorder.endReplayFrameObservation();
 				} catch (LogicException le) {
+					PlayerFlightRecorder.endReplayFrameObservation();
 					log.warn("宿主协议分发捕获业务异常 LogicException entityId={} msgId={} errorCode={}",
 							entityId, HexUtil.toHexString(msgId), le.getErrorCode(), le);
 					explicitErrorCode = le.getErrorCode();
 				} catch (Throwable t) {
+					PlayerFlightRecorder.endReplayFrameObservation();
 					ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(t);
 					if (invariant != null) {
 						log.error("宿主协议分发触发架构不变量违背 entityId={} msgId={} code={}",
@@ -411,6 +418,26 @@ public final class HostProtocolAndViewAdapter<TView> implements ProtocolAndViewS
 						SandboxExecutionGuard.setSandboxThreadMuted(false);
 					}
 				}
+				if (observedInsideHandler != null) {
+					ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(observedInsideHandler);
+					if (invariant != null) {
+						throw invariant;
+					}
+					LogicException le = ExceptionHelper.findCause(observedInsideHandler, LogicException.class);
+					if (le == null) {
+						if (observedInsideHandler instanceof RuntimeException re) {
+							throw re;
+						}
+						if (observedInsideHandler instanceof Error err) {
+							throw err;
+						}
+						throw new IllegalStateException(
+								"宿主协议处理器内部发生未预期异常 entityId=" + entityId + ", msgId=" + HexUtil.toHexString(msgId),
+								observedInsideHandler);
+					} else if (explicitErrorCode == 0) {
+						explicitErrorCode = le.getErrorCode();
+					}
+				}
 				return assembleDispatchResult(msgId, captureSession, explicitErrorCode);
 			});
 
@@ -430,20 +457,28 @@ public final class HostProtocolAndViewAdapter<TView> implements ProtocolAndViewS
 		ProtocolCaptureSession.CapturedPacket errorPushPacket = null;
 		List<ProtocolCaptureSession.CapturedPacket> pushPackets = new ArrayList<>();
 
+		// 先精确匹配配对 Response 协议号，避免前置辅助 *Response 抢占主回包位置
+		if (pairedRespId != null) {
+			for (ProtocolCaptureSession.CapturedPacket packet : captured) {
+				if (packet.getMsgId() == pairedRespId) {
+					mainRespPacket = packet;
+					break;
+				}
+			}
+		}
 		for (ProtocolCaptureSession.CapturedPacket packet : captured) {
-			if (packet.getMsgId() == PbProtocol.PlayerErrorPush_01000099) {
-				errorPushPacket = packet;
+			if (packet == mainRespPacket) {
 				continue;
 			}
-			if (mainRespPacket == null) {
-				if (pairedRespId != null && packet.getMsgId() == pairedRespId) {
-					mainRespPacket = packet;
-					continue;
+			if (packet.getMsgId() == PbProtocol.PlayerErrorPush_01000099) {
+				if (errorPushPacket == null || (errorPushPacket.getErrorCode() == 0 && packet.getErrorCode() != 0)) {
+					errorPushPacket = packet;
 				}
-				if (packet.getMsgName() != null && packet.getMsgName().contains("Response")) {
-					mainRespPacket = packet;
-					continue;
-				}
+				continue;
+			}
+			if (mainRespPacket == null && packet.getMsgName() != null && packet.getMsgName().contains("Response")) {
+				mainRespPacket = packet;
+				continue;
 			}
 			pushPackets.add(packet);
 		}

@@ -176,26 +176,29 @@ public final class HostStandaloneTableSimStore implements DaoSimulationHook, Aut
 
 	@Override
 	public Future<Object> insertBatch(Class<?> mapper, List<? extends DbEntity> list) {
+		int inserted = 0;
 		if (list != null) {
 			for (DbEntity entity : list) {
 				if (entity != null) {
-					upsertEntity(mapper, entity);
+					insertEntityStrict(mapper, entity);
+					inserted++;
 				}
 			}
 		}
-		return Future.succeededFuture(list == null ? 0 : list.size());
+		return Future.succeededFuture(inserted);
 	}
 
 	@Override
 	public Future<Object> deleteBatch(Class<?> mapper, List<? extends DbEntity> list) {
+		int deleted = 0;
 		if (list != null) {
 			for (DbEntity entity : list) {
-				if (entity != null) {
-					deleteEntity(mapper, entity.ownerId(), entity.primaryKey());
+				if (entity != null && deleteEntity(mapper, entity.ownerId(), entity.primaryKey())) {
+					deleted++;
 				}
 			}
 		}
-		return Future.succeededFuture(list == null ? 0 : list.size());
+		return Future.succeededFuture(deleted);
 	}
 
 	@Override
@@ -228,11 +231,15 @@ public final class HostStandaloneTableSimStore implements DaoSimulationHook, Aut
 		if (mapperClass == null || method == null) {
 			return null;
 		}
-		if (MapperConstant.insert.equals(method)
-				|| MapperConstant.insertOrUpdate.equals(method)
-				|| MapperConstant.updateByPrimaryKey.equals(method)
-				|| method.startsWith("insert")
-				|| method.startsWith("update")) {
+		if (MapperConstant.insert.equals(method) || (method.startsWith("insert") && !method.contains("OrUpdate"))) {
+			DbEntity entity = findFirstDbEntity(args);
+			if (entity != null) {
+				insertEntityStrict(mapperClass, entity);
+				return 1;
+			}
+			return 0;
+		}
+		if (MapperConstant.insertOrUpdate.equals(method) || method.contains("OrUpdate")) {
 			DbEntity entity = findFirstDbEntity(args);
 			if (entity != null) {
 				upsertEntity(mapperClass, entity);
@@ -240,18 +247,27 @@ public final class HostStandaloneTableSimStore implements DaoSimulationHook, Aut
 			}
 			return 0;
 		}
+		if (MapperConstant.updateByPrimaryKey.equals(method) || method.startsWith("update")) {
+			DbEntity entity = findFirstDbEntity(args);
+			if (entity != null) {
+				return updateExistingEntity(mapperClass, entity) ? 1 : 0;
+			}
+			return 0;
+		}
 		if (MapperConstant.deleteByPrimaryKey.equals(method) || method.startsWith("delete")) {
 			DbEntity entity = findFirstDbEntity(args);
 			if (entity != null) {
-				deleteEntity(mapperClass, entity.ownerId(), entity.primaryKey());
-				return 1;
+				return deleteEntity(mapperClass, entity.ownerId(), entity.primaryKey()) ? 1 : 0;
 			}
 			if (args != null && args.length >= 1) {
 				Object pk = args.length == 1 ? args[0] : args;
-				deleteEntity(mapperClass, ownerId, pk);
-				return 1;
+				return deleteEntity(mapperClass, ownerId, pk) ? 1 : 0;
 			}
 			return 0;
+		}
+		if (MapperConstant.selectByPrimaryKey.equals(method) && args != null && args.length >= 1) {
+			Object pk = args.length == 1 ? args[0] : args;
+			return selectByPrimaryKey(mapperClass, ownerId, pk);
 		}
 		if (MapperConstant.selectByPlayerId.equals(method) && args != null && args.length == 1 && args[0] instanceof Long pid) {
 			return loadRows(mapperClass, pid, DbEntity.class);
@@ -262,12 +278,10 @@ public final class HostStandaloneTableSimStore implements DaoSimulationHook, Aut
 		return null;
 	}
 
-	private void upsertEntity(Class<?> mapperClass, DbEntity entity) {
+	private byte[] snapshotEntityWithBeforeSave(Class<?> mapperClass, DbEntity entity) {
 		try {
-			byte[] snapshot = CborSnappyUtil.compress(entity);
-			tables.computeIfAbsent(mapperClass, ignored -> new ConcurrentHashMap<>())
-					.computeIfAbsent(entity.ownerId(), ignored -> new ConcurrentHashMap<>())
-					.put(normalizePrimaryKey(entity.primaryKey()), snapshot);
+			entity.beforeSave();
+			return CborSnappyUtil.compress(entity);
 		} catch (Exception e) {
 			log.error("独立分表仿真存储序列化实体失败 mapper={} ownerId={} pk={}",
 					mapperClass.getSimpleName(), entity.ownerId(), entity.primaryKey(), e);
@@ -275,25 +289,99 @@ public final class HostStandaloneTableSimStore implements DaoSimulationHook, Aut
 		}
 	}
 
-	private void deleteEntity(Class<?> mapperClass, long ownerId, Object pk) {
+	private void insertEntityStrict(Class<?> mapperClass, DbEntity entity) {
+		byte[] snapshot = snapshotEntityWithBeforeSave(mapperClass, entity);
+		Object pk = normalizePrimaryKey(entity.primaryKey());
+		Map<Object, byte[]> rows = tables.computeIfAbsent(mapperClass, ignored -> new ConcurrentHashMap<>())
+				.computeIfAbsent(entity.ownerId(), ignored -> new ConcurrentHashMap<>());
+		if (rows.putIfAbsent(pk, snapshot) != null) {
+			throw new IllegalStateException("DUPLICATE_PRIMARY_KEY: 独立分表重复插入主键 mapper="
+					+ mapperClass.getSimpleName() + ", ownerId=" + entity.ownerId() + ", pk=" + pk);
+		}
+	}
+
+	private void upsertEntity(Class<?> mapperClass, DbEntity entity) {
+		byte[] snapshot = snapshotEntityWithBeforeSave(mapperClass, entity);
+		tables.computeIfAbsent(mapperClass, ignored -> new ConcurrentHashMap<>())
+				.computeIfAbsent(entity.ownerId(), ignored -> new ConcurrentHashMap<>())
+				.put(normalizePrimaryKey(entity.primaryKey()), snapshot);
+	}
+
+	private boolean updateExistingEntity(Class<?> mapperClass, DbEntity entity) {
+		Map<Long, Map<Object, byte[]>> byOwner = tables.get(mapperClass);
+		if (byOwner == null) {
+			return false;
+		}
+		Map<Object, byte[]> rows = byOwner.get(entity.ownerId());
+		if (rows == null) {
+			return false;
+		}
+		Object pk = normalizePrimaryKey(entity.primaryKey());
+		if (!rows.containsKey(pk)) {
+			return false;
+		}
+		byte[] snapshot = snapshotEntityWithBeforeSave(mapperClass, entity);
+		return rows.replace(pk, snapshot) != null;
+	}
+
+	private DbEntity selectByPrimaryKey(Class<?> mapperClass, long ownerId, Object pk) {
 		if (pk == null) {
-			return;
+			return null;
 		}
 		Object normalizedPk = normalizePrimaryKey(pk);
 		Map<Long, Map<Object, byte[]>> byOwner = tables.get(mapperClass);
 		if (byOwner == null) {
-			return;
+			return null;
 		}
+		byte[] found = null;
 		if (ownerId > 0L) {
 			Map<Object, byte[]> rows = byOwner.get(ownerId);
 			if (rows != null) {
-				rows.remove(normalizedPk);
+				found = rows.get(normalizedPk);
 			}
-			return;
 		}
+		if (found == null) {
+			for (Map<Object, byte[]> rows : byOwner.values()) {
+				byte[] candidate = rows.get(normalizedPk);
+				if (candidate != null) {
+					found = candidate;
+					break;
+				}
+			}
+		}
+		if (found == null) {
+			return null;
+		}
+		try {
+			Object restored = CborSnappyUtil.decompress(found);
+			return restored instanceof DbEntity de ? de : null;
+		} catch (Exception e) {
+			throw new IllegalStateException("独立分表 selectByPrimaryKey 反序列化失败 mapper=" + mapperClass.getSimpleName(), e);
+		}
+	}
+
+	private boolean deleteEntity(Class<?> mapperClass, long ownerId, Object pk) {
+		if (pk == null) {
+			return false;
+		}
+		Object normalizedPk = normalizePrimaryKey(pk);
+		Map<Long, Map<Object, byte[]>> byOwner = tables.get(mapperClass);
+		if (byOwner == null) {
+			return false;
+		}
+		if (ownerId > 0L) {
+			Map<Object, byte[]> rows = byOwner.get(ownerId);
+			if (rows != null && rows.remove(normalizedPk) != null) {
+				return true;
+			}
+		}
+		boolean removed = false;
 		for (Map<Object, byte[]> rows : byOwner.values()) {
-			rows.remove(normalizedPk);
+			if (rows.remove(normalizedPk) != null) {
+				removed = true;
+			}
 		}
+		return removed;
 	}
 
 	private static Object normalizePrimaryKey(Object pk) {

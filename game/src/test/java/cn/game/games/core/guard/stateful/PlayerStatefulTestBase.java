@@ -633,8 +633,10 @@ public abstract class PlayerStatefulTestBase<M extends ShadowModel> {
             if (currentLast == null || currentLast.action != target) {
                 return ActionOutcome.skipped("目标业务动作不在当前执行链末尾（可能已被坍缩删除），跳过协议重放");
             }
-            if (capturedProtoCall != null) {
-                return sut.replayProtocolCall(capturedProtoCall);
+            PlayerStatefulContext.LastProtocolCall effectiveProto =
+                    currentLast.capturedProtoCall != null ? currentLast.capturedProtoCall : capturedProtoCall;
+            if (effectiveProto != null) {
+                return sut.replayProtocolCall(effectiveProto);
             }
             return target.applyToSut(sut);
         }

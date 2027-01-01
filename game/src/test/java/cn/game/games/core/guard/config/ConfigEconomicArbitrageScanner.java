@@ -14,13 +14,25 @@ import java.util.Set;
 
 import cn.game.games.core.guard.stateful.PlayerStatefulTestBase;
 import cn.game.protocol.generated.config.ConsumeConfig;
+import cn.game.protocol.generated.config.FixItemStoreConfig;
+import cn.game.protocol.generated.config.GuildBargainConfig;
+import cn.game.protocol.generated.config.GuildDonateConfig;
+import cn.game.protocol.generated.config.HeishiConfig;
 import cn.game.protocol.generated.config.ItemConfig;
 import cn.game.protocol.generated.config.RandomGivenConfig;
+import cn.game.protocol.generated.config.ResidentPackConfig;
+import cn.game.protocol.generated.config.ShopConfig;
 import cn.game.protocol.generated.config.ShopItemConfig;
 import cn.game.protocol.generated.manager.ConsumeManager;
+import cn.game.protocol.generated.manager.FixItemStoreManager;
+import cn.game.protocol.generated.manager.GuildBargainManager;
+import cn.game.protocol.generated.manager.GuildDonateManager;
+import cn.game.protocol.generated.manager.HeishiManager;
 import cn.game.protocol.generated.manager.ItemManager;
 import cn.game.protocol.generated.manager.RandomGivenManager;
+import cn.game.protocol.generated.manager.ResidentPackManager;
 import cn.game.protocol.generated.manager.ShopItemManager;
+import cn.game.protocol.generated.manager.ShopManager;
 
 /**
  * 跨模块/跨配表经济套利与无限刷正收益环静态图扫描器（Cross-Table Economic Arbitrage Scanner）。
@@ -282,6 +294,7 @@ public final class ConfigEconomicArbitrageScanner {
 							0.0,
 							"Item.Decompose 出现奇数残缺列长度=" + item.Decompose.length));
 				} else {
+					Map<Integer, Long> decomposeTotals = new LinkedHashMap<>();
 					for (int j = 0; j < item.Decompose.length; j += 2) {
 						int outId = item.Decompose[j];
 						int outQty = item.Decompose[j + 1];
@@ -293,15 +306,18 @@ public final class ConfigEconomicArbitrageScanner {
 									0.0,
 									"Item.Decompose 配置了非正分解产出 outId=" + outId + ", qty=" + outQty));
 						} else {
-							itemEdges.add(new ConversionEdge(
-									"ItemDecompose#" + item.ID + "->" + outId,
-									EdgeKind.ITEM_DECOMPOSE,
-									item.ID,
-									1L,
-									outId,
-									outQty,
-									true));
+							decomposeTotals.merge(outId, (long) outQty, Long::sum);
 						}
+					}
+					for (Map.Entry<Integer, Long> entry : decomposeTotals.entrySet()) {
+						itemEdges.add(new ConversionEdge(
+								"ItemDecompose#" + item.ID + "->" + entry.getKey(),
+								EdgeKind.ITEM_DECOMPOSE,
+								item.ID,
+								1L,
+								entry.getKey(),
+								entry.getValue(),
+								true));
 					}
 				}
 			}
@@ -386,8 +402,9 @@ public final class ConfigEconomicArbitrageScanner {
 			}
 		}
 
+		Map<Integer, Integer> inheritedShopRefreshByItemId = buildInheritedShopRefreshMap();
 		Collection<ShopItemConfig> shopItems = ShopItemManager.instance().list();
-		List<ShopRuleInput> shopInputs = new ArrayList<>(shopItems.size());
+		List<ShopRuleInput> shopInputs = new ArrayList<>(shopItems.size() + 32);
 		for (ShopItemConfig shop : shopItems) {
 			if (shop == null) {
 				continue;
@@ -418,6 +435,9 @@ public final class ConfigEconomicArbitrageScanner {
 			int currencyId = (isCurrency && pp.length >= 2) ? pp[1] : 0;
 			long price = (isCurrency && pp.length >= 3) ? pp[2] : 0L;
 			boolean unconditional = (shop.BuyCondition == 0 && shop.UnlockCondition == 0);
+			int effectiveResetType = shop.ResetType > 0
+					? shop.ResetType
+					: inheritedShopRefreshByItemId.getOrDefault(shop.ID, 0);
 			shopInputs.add(new ShopRuleInput(
 					"ShopItem#" + shop.ID,
 					isCurrency,
@@ -425,10 +445,11 @@ public final class ConfigEconomicArbitrageScanner {
 					currencyId,
 					price,
 					shop.ShopItemQuota,
-					shop.ResetType,
+					effectiveResetType,
 					unconditional,
 					rewardPairs));
 		}
+		appendGuildDonateAndBargainRules(shopInputs, directViolations);
 
 		ScanReport ruleReport = analyzeShopAndItemGraph(shopInputs, itemEdges, exemptFiniteWelfareShopIds);
 		List<ArbitrageViolation> merged = new ArrayList<>(directViolations.size() + ruleReport.violations().size());
@@ -588,6 +609,37 @@ public final class ConfigEconomicArbitrageScanner {
 							entry.getKey(),
 							entry.getValue(),
 							true));
+				}
+				// 多产出礼包跨店组合套利超边：聚合各产出项经确定性分解/开箱可共同兑换出的任意目标资源，防多件分摊掩盖跨店正收益环
+				if (aggregatedRewards.size() > 1) {
+					Set<Integer> reachableTargets = collectReachableTargets(aggregatedRewards.keySet(), outgoingItemEdges, 6);
+					for (Integer targetId : reachableTargets) {
+						if (targetId == null || targetId == currencyId) {
+							continue;
+						}
+						double combinedYield = 0.0;
+						for (Map.Entry<Integer, Long> entry : aggregatedRewards.entrySet()) {
+							int rId = entry.getKey();
+							long rQty = entry.getValue();
+							if (rId == targetId) {
+								combinedYield += rQty;
+							} else {
+								combinedYield += rQty * bestDeterministicYieldToTarget(rId, targetId, outgoingItemEdges, 6);
+							}
+						}
+						if (combinedYield > PROFIT_EPSILON) {
+							long scaledOut = Math.max(1L, Math.round(combinedYield * 1000.0));
+							long scaledIn = price * 1000L;
+							repeatableEdges.add(new ConversionEdge(
+									shop.sourceId() + "#bundle->" + targetId,
+									EdgeKind.SHOP_BUY,
+									currencyId,
+									scaledIn,
+									targetId,
+									scaledOut,
+									true));
+						}
+					}
 				}
 			}
 		}
@@ -778,6 +830,175 @@ public final class ConfigEconomicArbitrageScanner {
 			}
 		}
 		return found;
+	}
+
+	private static Map<Integer, Integer> buildInheritedShopRefreshMap() {
+		Map<Integer, Integer> shopRefreshByShopId = new HashMap<>();
+		Collection<ShopConfig> shops = ShopManager.instance().list();
+		if (shops != null) {
+			for (ShopConfig sc : shops) {
+				if (sc != null && sc.Refresh >= 1 && sc.Refresh <= 3) {
+					shopRefreshByShopId.put(sc.ID, sc.Refresh);
+				}
+			}
+		}
+		Map<Integer, Integer> byItemId = new HashMap<>();
+		if (shops != null) {
+			for (ShopConfig sc : shops) {
+				if (sc == null || sc.Refresh < 1 || sc.Refresh > 3) {
+					continue;
+				}
+				if (sc.ItemRefreshType == 2 && sc.ItemRefreshParam != null) {
+					for (int i = 0; i + 1 < sc.ItemRefreshParam.length; i += 2) {
+						List<HeishiConfig> heishiList = HeishiManager.instance().getShopIDTypeList(sc.ID, sc.ItemRefreshParam[i]);
+						if (heishiList != null) {
+							for (HeishiConfig hc : heishiList) {
+								if (hc != null && hc.Item > 0) {
+									byItemId.putIfAbsent(hc.Item, sc.Refresh);
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+		Collection<List<FixItemStoreConfig>> fixBuckets = FixItemStoreManager.instance().list();
+		if (fixBuckets != null) {
+			for (List<FixItemStoreConfig> bucket : fixBuckets) {
+				if (bucket == null) {
+					continue;
+				}
+				for (FixItemStoreConfig fc : bucket) {
+					if (fc != null && fc.Item > 0) {
+						Integer refresh = shopRefreshByShopId.get(fc.ShopID);
+						if (refresh != null) {
+							byItemId.putIfAbsent(fc.Item, refresh);
+						}
+					}
+				}
+			}
+		}
+		Collection<ResidentPackConfig> packList = ResidentPackManager.instance().list();
+		if (packList != null) {
+			for (ResidentPackConfig pc : packList) {
+				if (pc != null && pc.ShopItemId > 0) {
+					Integer refresh = shopRefreshByShopId.get(pc.ShopID);
+					if (refresh != null) {
+						byItemId.putIfAbsent(pc.ShopItemId, refresh);
+					}
+				}
+			}
+		}
+		return byItemId;
+	}
+
+	private static void appendGuildDonateAndBargainRules(
+			List<ShopRuleInput> shopInputs,
+			List<ArbitrageViolation> directViolations) {
+		Collection<GuildDonateConfig> donates = GuildDonateManager.instance().list();
+		if (donates != null) {
+			for (GuildDonateConfig gd : donates) {
+				if (gd == null) {
+					continue;
+				}
+				List<int[]> rewards = new ArrayList<>();
+				if (gd.Reward != null) {
+					for (int[] row : gd.Reward) {
+						if (row == null || row.length == 0) {
+							continue;
+						}
+						if ((row.length & 1) != 0) {
+							directViolations.add(new ArbitrageViolation(
+									ViolationCode.NON_POSITIVE_REWARD_QUANTITY,
+									"GuildDonate#" + gd.ID, List.of(), 0.0,
+									"GuildDonate.Reward 出现奇数残缺列长度=" + row.length));
+							continue;
+						}
+						for (int j = 0; j < row.length; j += 2) {
+							rewards.add(new int[] { row[j], row[j + 1] });
+						}
+					}
+				}
+				int[] p = gd.Price;
+				boolean isCurrency = p != null && p.length >= 3 && p[0] == 1;
+				boolean isFreeEmpty = p == null || p.length == 0;
+				int currencyId = isCurrency ? p[1] : 0;
+				long price = isCurrency ? p[2] : 0L;
+				shopInputs.add(new ShopRuleInput(
+						"GuildDonate#" + gd.ID,
+						isCurrency,
+						isFreeEmpty,
+						currencyId,
+						price,
+						Math.max(0, gd.DayCount),
+						1,
+						false,
+						rewards));
+			}
+		}
+		Collection<GuildBargainConfig> bargains = GuildBargainManager.instance().list();
+		if (bargains != null) {
+			for (GuildBargainConfig gb : bargains) {
+				if (gb == null) {
+					continue;
+				}
+				List<int[]> rewards = new ArrayList<>();
+				if (gb.Item != null) {
+					for (int[] row : gb.Item) {
+						if (row == null || row.length == 0) {
+							continue;
+						}
+						if ((row.length & 1) != 0) {
+							directViolations.add(new ArbitrageViolation(
+									ViolationCode.NON_POSITIVE_REWARD_QUANTITY,
+									"GuildBargain#" + gb.ID, List.of(), 0.0,
+									"GuildBargain.Item 出现奇数残缺列长度=" + row.length));
+							continue;
+						}
+						for (int j = 0; j < row.length; j += 2) {
+							rewards.add(new int[] { row[j], row[j + 1] });
+						}
+					}
+				}
+				int[] low = gb.PriceLow != null && gb.PriceLow.length >= 2 ? gb.PriceLow : gb.Price;
+				if (low != null && low.length >= 2) {
+					shopInputs.add(new ShopRuleInput(
+							"GuildBargain#" + gb.ID,
+							true,
+							false,
+							low[0],
+							low[1],
+							1,
+							1,
+							false,
+							rewards));
+				}
+			}
+		}
+	}
+
+	private static Set<Integer> collectReachableTargets(
+			Set<Integer> seeds,
+			Map<Integer, List<ConversionEdge>> outgoingItemEdges,
+			int maxDepth) {
+		Set<Integer> visited = new LinkedHashSet<>();
+		List<Integer> frontier = new ArrayList<>(seeds);
+		for (int depth = 0; depth < maxDepth && !frontier.isEmpty(); depth++) {
+			List<Integer> next = new ArrayList<>();
+			for (Integer id : frontier) {
+				List<ConversionEdge> edges = outgoingItemEdges.get(id);
+				if (edges == null) {
+					continue;
+				}
+				for (ConversionEdge e : edges) {
+					if (visited.add(e.toResourceId())) {
+						next.add(e.toResourceId());
+					}
+				}
+			}
+			frontier = next;
+		}
+		return visited;
 	}
 
 	private static String canonicalCycleKey(List<Integer> cycleNodes) {

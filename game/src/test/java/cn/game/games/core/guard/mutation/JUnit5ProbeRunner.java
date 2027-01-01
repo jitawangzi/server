@@ -178,7 +178,11 @@ public final class JUnit5ProbeRunner {
 					}
 					return ProbeExecutionResult.success(ran);
 				} catch (Throwable t) {
-					return ProbeExecutionResult.failure(0, probeName, unwrapInvocationException(t));
+					Throwable unwrapped = unwrapInvocationException(t);
+					if (unwrapped instanceof VirtualMachineError || unwrapped instanceof LinkageError) {
+						throw (Error) unwrapped;
+					}
+					return ProbeExecutionResult.failure(0, probeName, unwrapped);
 				}
 			}
 		};

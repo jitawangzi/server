@@ -152,7 +152,14 @@ public final class CleanRoomIsolationVerifier {
 			"tryToLoadClass",
 			"invokeMethod",
 			"getPropertyValue",
-			"setPropertyValue");
+			"setPropertyValue",
+			"findField",
+			"findFields",
+			"findFieldByName",
+			"findMethod",
+			"findMethods",
+			"getFieldValue",
+			"setField");
 
 	/** 需结合接收者或参数上下文判定的反射方法名（避免误杀 Protobuf msg.getField(FieldDescriptor) 或业务 cache.lookup(id)，P2-4 / T1-01） */
 	private static final Set<String> CONTEXTUAL_REFLECTION_METHODS = Set.of(
@@ -370,13 +377,7 @@ public final class CleanRoomIsolationVerifier {
 			"executeMatrixRow",
 			"runWithEntity",
 			"callWithEntity",
-			"callWithExemption",
-			"forEach",
-			"ifPresent",
-			"onSuccess",
-			"onComplete",
-			"thenAccept",
-			"thenRun");
+			"callWithExemption");
 
 	/** 函数式接口触发执行方法名集合 */
 	private static final Set<String> FUNCTIONAL_INVOCATION_METHODS = Set.of(
@@ -1315,7 +1316,7 @@ public final class CleanRoomIsolationVerifier {
 				continue;
 			}
 			String refTypedModule = extractTypedModuleGetterTarget(id, 0);
-			if (refTypedModule != null && index.isForbiddenTypeName(refTypedModule)) {
+			if (refTypedModule != null && index.isForbiddenModuleNameIgnoringSafeDecoy(refTypedModule)) {
 				violations.add(new CleanRoomViolation(
 						CleanRoomViolationKind.FORBIDDEN_IMPL_COUPLING,
 						sourceName,
@@ -1353,7 +1354,7 @@ public final class CleanRoomIsolationVerifier {
 			}
 			// P0-1: 拦截零参强类型模块 Getter（如 player.getShopModule()），命中被隔离模块策略即阻断
 			String typedModuleSimple = extractTypedModuleGetterTarget(methodName, call.getArguments().size());
-			if (typedModuleSimple != null && index.isForbiddenTypeName(typedModuleSimple)) {
+			if (typedModuleSimple != null && index.isForbiddenModuleNameIgnoringSafeDecoy(typedModuleSimple)) {
 				violations.add(new CleanRoomViolation(
 						CleanRoomViolationKind.FORBIDDEN_IMPL_COUPLING,
 						sourceName,
@@ -1635,7 +1636,7 @@ public final class CleanRoomIsolationVerifier {
 				return true;
 			}
 			String typedModuleSimple = extractTypedModuleGetterTarget(name, mc.getArguments().size());
-			if (typedModuleSimple != null && index.isForbiddenTypeName(typedModuleSimple)) {
+			if (typedModuleSimple != null && index.isForbiddenModuleNameIgnoringSafeDecoy(typedModuleSimple)) {
 				return true;
 			}
 			if ("getModule".equals(name) && mc.getArguments().size() == 1
@@ -2243,6 +2244,12 @@ public final class CleanRoomIsolationVerifier {
 	}
 
 	private static boolean isUnconditionalAssumptionAbort(Statement stmt) {
+		if (stmt instanceof ThrowStmt ts) {
+			String thrownText = ts.getExpression().toString();
+			return thrownText.contains("TestAbortedException")
+					|| thrownText.contains("TestSkippedException")
+					|| thrownText.contains("AssumptionViolatedException");
+		}
 		if (!stmt.isExpressionStmt()) {
 			return false;
 		}
@@ -2767,6 +2774,9 @@ public final class CleanRoomIsolationVerifier {
 		if ("isNotNull".equals(mName) && args.isEmpty()) {
 			return isGuaranteedNonNullExpr(subject);
 		}
+		if ("isNull".equals(mName) && args.isEmpty()) {
+			return unwrapCastAndEnclosed(subject) instanceof NullLiteralExpr;
+		}
 		if (("isEqualTo".equals(mName) || "isSameAs".equals(mName)) && args.size() == 1) {
 			if (areIdenticalPureExpressions(subject, args.get(0))) {
 				return true;
@@ -2852,6 +2862,9 @@ public final class CleanRoomIsolationVerifier {
 		if ("assertNotNull".equals(name) && !args.isEmpty()) {
 			return isGuaranteedNonNullExpr(args.get(0));
 		}
+		if ("assertNull".equals(name) && !args.isEmpty()) {
+			return unwrapCastAndEnclosed(args.get(0)) instanceof NullLiteralExpr;
+		}
 		if ("assertDoesNotThrow".equals(name) && !args.isEmpty()) {
 			return isEmptyLambda(args.get(0));
 		}
@@ -2875,6 +2888,21 @@ public final class CleanRoomIsolationVerifier {
 			return !sawExecutable;
 		}
 		return false;
+	}
+
+	private static Expression unwrapCastAndEnclosed(Expression expr) {
+		Expression cur = expr;
+		int depth = 0;
+		while (cur != null && depth++ < MAX_AST_DEPTH) {
+			if (cur instanceof EnclosedExpr ee) {
+				cur = ee.getInner();
+			} else if (cur instanceof CastExpr ce) {
+				cur = ce.getExpression();
+			} else {
+				break;
+			}
+		}
+		return cur;
 	}
 
 	private static boolean isEmptyLambda(Expression expr) {
@@ -3258,6 +3286,23 @@ public final class CleanRoomIsolationVerifier {
 						|| clean.endsWith("DAO")) {
 					return !SAFE_FRAMEWORK_SIMPLE_NAMES.contains(clean);
 				}
+			}
+			return false;
+		}
+
+		boolean isForbiddenModuleNameIgnoringSafeDecoy(String rawModuleSimpleName) {
+			if (rawModuleSimpleName == null || rawModuleSimpleName.isBlank()) {
+				return false;
+			}
+			String clean = stripGenerics(rawModuleSimpleName);
+			if (forbiddenFqcn.contains(clean) || isClassInForbiddenPackage(clean, forbiddenPackagePrefixes)) {
+				return true;
+			}
+			if (!clean.contains(".") && forbiddenSimpleNames.contains(clean)) {
+				return true;
+			}
+			if (!clean.contains(".") && implicitForbiddenPackageVisibility && clean.endsWith("Module")) {
+				return !SAFE_FRAMEWORK_SIMPLE_NAMES.contains(clean);
 			}
 			return false;
 		}

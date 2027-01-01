@@ -144,7 +144,7 @@ public final class MutationExecutionWatchdog {
 			return;
 		}
 		int state = epoch.state;
-		if (state == WatchdogEpoch.STATE_DISARMED) {
+		if (state == WatchdogEpoch.STATE_DISARMED || epoch.teardownPaused) {
 			return;
 		}
 		if (state == WatchdogEpoch.STATE_TIMED_OUT || System.nanoTime() - epoch.deadlineNanos > 0L) {
@@ -175,6 +175,7 @@ public final class MutationExecutionWatchdog {
 		private final long deadlineNanos;
 		private final Thread ownerThread;
 		private volatile int state = STATE_ARMED;
+		private volatile boolean teardownPaused;
 		private ScheduledFuture<?> timerTask;
 		private int interruptAttempts;
 
@@ -240,6 +241,7 @@ public final class MutationExecutionWatchdog {
 			if (state != STATE_TIMED_OUT) {
 				return false;
 			}
+			this.teardownPaused = true;
 			if (timerTask != null) {
 				timerTask.cancel(false);
 				timerTask = null;

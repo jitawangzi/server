@@ -72,6 +72,8 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 			Collections.synchronizedMap(new WeakHashMap<>());
 	/** GoodsModule 抽象物品/货币基类内部名（覆盖 AbstractItemIdModule/AbstractItemNoStackModule/AbstractItemOnlyOneModule 等子类，P2-2） */
 	private static final String GOODS_MODULE_INTERNAL = "cn/game/games/core/GoodsModule";
+	/** DbEntity 独立表持久化实体接口内部名 */
+	private static final String DB_ENTITY_INTERFACE_INTERNAL = "cn/game/games/cache/base/DbEntity";
 	/** Bootstrap 类加载器缓存键哨兵 */
 	private static final ClassLoader BOOTSTRAP_KEY = new ClassLoader(null) {
 	};
@@ -646,7 +648,8 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 			String fieldOwner = fi.owner().asInternalName();
 			boolean isModuleOwner = targetModuleOwnerInternals.contains(fieldOwner)
 					|| isBasePlayerModuleSubclass(loader, fieldOwner);
-			if (isModuleOwner
+			boolean isDbEntityOwner = !isModuleOwner && isDbEntityImplementor(loader, fieldOwner);
+			if ((isModuleOwner || isDbEntityOwner)
 					&& !fieldName.contains("$")
 					&& !ModuleFieldAccessTransformer.BASE_MODULE_FRAMEWORK_FIELDS.contains(fieldName)
 					&& !ModuleFieldAccessTransformer.BASE_MODULE_INTERNAL.equals(fieldOwner)) {
@@ -1005,8 +1008,9 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 					|| "executeDbTaskList".equals(name)) {
 				return true;
 			}
-			if ("execute".equals(name) || "executeSync".equals(name) || "invoke".equals(name)) {
-				if (desc.startsWith("(Ljava/lang/Class;Ljava/lang/String;")) {
+			if ("execute".equals(name) || "executeSync".equals(name) || "executeSyncAfterFlush".equals(name) || "invoke".equals(name)) {
+				if (desc.startsWith("(Ljava/lang/Class;Ljava/lang/String;")
+						|| desc.startsWith("(JLjava/lang/Class;Ljava/lang/String;")) {
 					return !isDaoExecuteReadQuery(elements, invokeIdx);
 				}
 				return true;
@@ -1311,6 +1315,52 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 	 */
 	private static boolean isBasePlayerModuleSubclass(ClassLoader loader, String internalName) {
 		return isSubclassOf(loader, internalName, ModuleFieldAccessTransformer.BASE_MODULE_INTERNAL);
+	}
+
+	private static boolean isDbEntityImplementor(ClassLoader loader, String internalName) {
+		if (loader == null || internalName == null || !internalName.startsWith("cn/game/")) {
+			return false;
+		}
+		Map<String, Boolean> cache;
+		synchronized (SUBCLASS_CACHE_BY_LOADER) {
+			cache = SUBCLASS_CACHE_BY_LOADER.computeIfAbsent(loader, ignored -> new ConcurrentHashMap<>());
+		}
+		String cacheKey = internalName + "=>" + DB_ENTITY_INTERFACE_INTERNAL;
+		Boolean cached = cache.get(cacheKey);
+		if (cached != null) {
+			return cached;
+		}
+		boolean result = resolveImplementsInterface(loader, internalName, DB_ENTITY_INTERFACE_INTERNAL, new HashSet<>(), 0);
+		cache.put(cacheKey, result);
+		return result;
+	}
+
+	private static boolean resolveImplementsInterface(
+			ClassLoader loader,
+			String internalName,
+			String targetInterface,
+			Set<String> visited,
+			int depth) {
+		if (depth > 16 || internalName == null || "java/lang/Object".equals(internalName) || !visited.add(internalName)) {
+			return false;
+		}
+		try (InputStream is = loader.getResourceAsStream(internalName + ".class")) {
+			if (is == null) {
+				return false;
+			}
+			ClassModel cm = PARSER_CF.parse(is.readAllBytes());
+			for (java.lang.classfile.constantpool.ClassEntry iface : cm.interfaces()) {
+				String ifaceName = iface.asInternalName();
+				if (targetInterface.equals(ifaceName)
+						|| resolveImplementsInterface(loader, ifaceName, targetInterface, visited, depth + 1)) {
+					return true;
+				}
+			}
+			String superInternal = cm.superclass().map(sc -> sc.asInternalName()).orElse(null);
+			return superInternal != null && resolveImplementsInterface(loader, superInternal, targetInterface, visited, depth + 1);
+		} catch (Exception ignored) {
+			return false;
+		}
 	}
 
 	/**

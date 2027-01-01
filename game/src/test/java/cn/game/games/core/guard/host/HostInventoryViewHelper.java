@@ -114,21 +114,27 @@ public final class HostInventoryViewHelper {
 
 		TreeMap<Integer, Long> assets = new TreeMap<>(current.assets());
 		TreeMap<Integer, Long> items = new TreeMap<>(current.items());
+		java.util.Set<Integer> absoluteExpIdsPushed = new java.util.HashSet<>();
 
-		// 协议处理中发出的推送按到达顺序逐条折叠
+		// 协议处理中发出的推送按到达顺序逐条折叠（先登记经验绝对值覆盖 ID，避免后续 RewardInfo 重复累加 Asset.Type==2 经验值）
+		for (Message push : dispatchResult.pushes()) {
+			if (push instanceof PlayerExpLevelPush_01100050 expPush && expPush.hasExpLevel()) {
+				absoluteExpIdsPushed.add(expPush.getExpLevel().getId());
+			}
+		}
 		for (Message push : dispatchResult.pushes()) {
 			if (push instanceof GoodsUpdatePush_55003501 goodsPush) {
 				applyGoodsUpdatePush(assets, items, goodsPush);
 			} else if (push instanceof RewardPush_55000501 rewardPush) {
-				applyRewardInfos(assets, items, rewardPush.getRewardsList());
+				applyRewardInfosExcluding(assets, items, rewardPush.getRewardsList(), absoluteExpIdsPushed);
 			} else if (push instanceof PlayerExpLevelPush_01100050 expPush && expPush.hasExpLevel()) {
 				assets.put(expPush.getExpLevel().getId(), (long) expPush.getExpLevel().getExp());
 			}
 		}
 
-		// 仅在业务成功回包时折叠回包附带的直接奖励，避免对错误码回包错误累加
+		// 仅在业务成功回包时折叠回包附带的直接奖励，避免对错误码回包错误累加及与 PlayerExpLevelPush 重复加经验
 		if (dispatchResult.errorCode() == 0 && responseRewards != null && !responseRewards.isEmpty()) {
-			applyRewardInfos(assets, items, responseRewards);
+			applyRewardInfosExcluding(assets, items, responseRewards, absoluteExpIdsPushed);
 		}
 		return new InventoryClientView(assets, items);
 	}
@@ -215,9 +221,20 @@ public final class HostInventoryViewHelper {
 			Map<Integer, Long> assets,
 			Map<Integer, Long> items,
 			Collection<RewardInfo> rewards) {
+		applyRewardInfosExcluding(assets, items, rewards, Collections.emptySet());
+	}
+
+	private static void applyRewardInfosExcluding(
+			Map<Integer, Long> assets,
+			Map<Integer, Long> items,
+			Collection<RewardInfo> rewards,
+			java.util.Set<Integer> excludedAssetIds) {
 		for (RewardInfo reward : rewards) {
 			if (reward.hasAsset()) {
 				int id = reward.getAsset().getId();
+				if (excludedAssetIds.contains(id)) {
+					continue;
+				}
 				long delta = reward.getAsset().getCount();
 				if (delta > 0L) {
 					assets.merge(id, delta, Long::sum);
