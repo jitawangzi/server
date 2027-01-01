@@ -152,22 +152,26 @@ public class ZeroBugR2RuntimeGuardRegressionTest {
 				MailboxExecutionScope.callWithExemption(ExemptionReason.INIT_AND_LOAD, () -> new Player(data)));
 		LazyResetStandaloneModule mod = new LazyResetStandaloneModule();
 		MailboxExecutionScope.runWithEntity(pid, () ->
-				MailboxExecutionScope.runWithExemption(ExemptionReason.INIT_AND_LOAD, () -> mod.initDefault(player)));
-		mod.row = new DummyStandaloneEntity(1L, pid, 10);
+				MailboxExecutionScope.runWithExemption(ExemptionReason.INIT_AND_LOAD, () -> {
+					mod.initDefault(player);
+					mod.row = new DummyStandaloneEntity(1L, pid, 10);
+				}));
 		player.getModules().put(LazyResetStandaloneModule.class.getName(), mod);
 
 		IProtocol<Message> proto = new ProtobufProtocol(TEST_CMD_OUTER, ShopBoxOpenRequest_15000040.getDefaultInstance(), 1);
-		RequestInvariantAuditor.RequestAuditSession session = RequestInvariantAuditor.beginRequest(null, player, proto);
-		Assertions.assertNotNull(session);
-		RequestInvariantAuditor.markInvokerEntered(true);
+		MailboxExecutionScope.runWithEntity(pid, () -> {
+			RequestInvariantAuditor.RequestAuditSession session = RequestInvariantAuditor.beginRequest(null, player, proto);
+			Assertions.assertNotNull(session);
+			RequestInvariantAuditor.markInvokerEntered(true);
 
-		RequestInvariantAuditor.runIdempotentLazyReset(player, () -> mod.row.setValue(99));
+			RequestInvariantAuditor.runIdempotentLazyReset(player, () -> mod.row.setValue(99));
 
-		ArchitectureInvariantError err = Assertions.assertThrows(
-				ArchitectureInvariantError.class,
-				() -> RequestInvariantAuditor.endRequestAndVerify(session, null),
-				"runIdempotentLazyReset 中修改独立分表实体且未调 DAO，成功路径必须抛出 STANDALONE_TABLE_UNPERSISTED");
-		Assertions.assertEquals(RequestInvariantAuditor.CODE_STANDALONE_TABLE_UNPERSISTED, err.getInvariantCode());
+			ArchitectureInvariantError err = Assertions.assertThrows(
+					ArchitectureInvariantError.class,
+					() -> RequestInvariantAuditor.endRequestAndVerify(session, null),
+					"runIdempotentLazyReset 中修改独立分表实体且未调 DAO，成功路径必须抛出 STANDALONE_TABLE_UNPERSISTED");
+			Assertions.assertEquals(RequestInvariantAuditor.CODE_STANDALONE_TABLE_UNPERSISTED, err.getInvariantCode());
+		});
 	}
 
 	/**
