@@ -79,8 +79,7 @@ public final class PlayerFlightRecorder {
 	private static final ConcurrentHashMap<Long, AnomalyFlightDump> ANOMALY_DUMPS_BY_PLAYER = new ConcurrentHashMap<>();
 	private static final Object ANOMALY_DUMP_LOCK = new Object();
 	private static final ThreadLocal<RecordingScope> ACTIVE_SCOPE = new ThreadLocal<>();
-	private static final ThreadLocal<Boolean> REPLAY_OBSERVATION_ENABLED = new ThreadLocal<>();
-	private static final ThreadLocal<Throwable> REPLAY_OBSERVED_FAILURE = new ThreadLocal<>();
+	private static final ThreadLocal<java.util.ArrayDeque<Throwable[]>> REPLAY_OBSERVATION_STACK = new ThreadLocal<>();
 
 	private PlayerFlightRecorder() {
 	}
@@ -502,21 +501,38 @@ public final class PlayerFlightRecorder {
 	}
 
 	public static void beginReplayFrameObservation() {
-		REPLAY_OBSERVATION_ENABLED.set(Boolean.TRUE);
-		REPLAY_OBSERVED_FAILURE.remove();
+		java.util.ArrayDeque<Throwable[]> stack = REPLAY_OBSERVATION_STACK.get();
+		if (stack == null) {
+			stack = new java.util.ArrayDeque<>(4);
+			REPLAY_OBSERVATION_STACK.set(stack);
+		}
+		stack.push(new Throwable[1]);
 	}
 
 	public static void recordObservedDispatchFailure(Throwable failure) {
-		if (failure != null && Boolean.TRUE.equals(REPLAY_OBSERVATION_ENABLED.get())) {
-			REPLAY_OBSERVED_FAILURE.set(failure);
+		if (failure == null) {
+			return;
+		}
+		java.util.ArrayDeque<Throwable[]> stack = REPLAY_OBSERVATION_STACK.get();
+		if (stack != null && !stack.isEmpty()) {
+			Throwable[] top = stack.peek();
+			if (top[0] == null) {
+				top[0] = failure;
+			}
 		}
 	}
 
 	public static Throwable endReplayFrameObservation() {
-		Throwable observed = REPLAY_OBSERVED_FAILURE.get();
-		REPLAY_OBSERVED_FAILURE.remove();
-		REPLAY_OBSERVATION_ENABLED.remove();
-		return observed;
+		java.util.ArrayDeque<Throwable[]> stack = REPLAY_OBSERVATION_STACK.get();
+		if (stack == null || stack.isEmpty()) {
+			REPLAY_OBSERVATION_STACK.remove();
+			return null;
+		}
+		Throwable[] frame = stack.pop();
+		if (stack.isEmpty()) {
+			REPLAY_OBSERVATION_STACK.remove();
+		}
+		return frame[0];
 	}
 
 	/**

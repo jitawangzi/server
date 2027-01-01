@@ -64,8 +64,9 @@ public final class FlightRecordReplayHarness {
 
 	private static final Logger log = LoggerFactory.getLogger(FlightRecordReplayHarness.class);
 	private static final long REPLAY_SANDBOX_PLAYER_BASE = 900_000_770_000L;
-	/** 串行化全局时钟、随机源与重放沙盒状态，避免并发重放互踩 */
-	private static final Object REPLAY_MUTEX = new Object();
+	/** 复用 PlayerStatefulContext 全局状态互斥锁，避免并发重放与有状态属性测试互踩全局时钟/随机源 */
+	private static final java.util.concurrent.locks.ReentrantLock GLOBAL_STATE_LOCK =
+			cn.game.games.core.guard.stateful.PlayerStatefulContext.globalStateLock();
 
 	private FlightRecordReplayHarness() {
 	}
@@ -162,17 +163,30 @@ public final class FlightRecordReplayHarness {
 		PlayerStatefulTestBase.ensureStatefulRuntimeBootstrapped();
 		ModuleMailboxGuardInstaller.installIfEligible();
 
-		synchronized (REPLAY_MUTEX) {
+		GLOBAL_STATE_LOCK.lock();
+		try {
+			if (DateUtil.isFixedClockActive()) {
+				throw new IllegalStateException(
+						"EXTERNAL_FIXED_CLOCK_ACTIVE: 检测到外部固定时钟处于激活态，禁止执行确定性飞行记录重放以免时钟冲突");
+			}
 			String prevGlobalProp = System.getProperty(GuardEnforcementMode.PROP_GLOBAL_ENFORCEMENT);
 			String prevRunModeProp = System.getProperty(ServerContext.SERVER_RUN_MODE);
 			RunMode prevMode = ServerContext.getInstance().getRunMode();
 			long prevOffset = DateUtil.getTimeOffsetMillis();
+			Map<String, Object> prevRndStatus = Rnd.getControlledRandomStatus();
 			boolean prevFlightEnabled = PlayerFlightRecorder.isEnabled();
 			boolean prevMuted = SandboxExecutionGuard.isSandboxThreadMuted();
 
 			long sandboxPlayerId = REPLAY_SANDBOX_PLAYER_BASE + Math.abs(bundle.playerId() % 100_000L) + 1L;
-			final java.util.concurrent.atomic.AtomicLong replayFixedClockMs = new java.util.concurrent.atomic.AtomicLong(
-					DateUtil.currentTimeMillis());
+			List<FlightFrame> frames = bundle.frames() != null ? bundle.frames() : List.of();
+			long initialClockMs = DateUtil.currentTimeMillis();
+			for (FlightFrame f : frames) {
+				if (f != null && f.serverTimestampMs() > 0L) {
+					initialClockMs = f.serverTimestampMs();
+					break;
+				}
+			}
+			final java.util.concurrent.atomic.AtomicLong replayFixedClockMs = new java.util.concurrent.atomic.AtomicLong(initialClockMs);
 			java.util.function.LongSupplier fixedClockSupplier = null;
 			Player player = null;
 			List<ReplayedFrameOutcome> outcomes = new ArrayList<>();
@@ -186,61 +200,70 @@ public final class FlightRecordReplayHarness {
 				PlayerFlightRecorder.setEnabled(false);
 				SandboxExecutionGuard.setSandboxThreadMuted(true);
 
-				if (!DateUtil.isFixedClockActive()) {
-					fixedClockSupplier = replayFixedClockMs::get;
-					DateUtil.setFixedClock(fixedClockSupplier);
+				fixedClockSupplier = replayFixedClockMs::get;
+				DateUtil.setFixedClock(fixedClockSupplier);
+
+				Player stale = PlayerManager.getInstance().getPlayer(sandboxPlayerId);
+				if (stale != null) {
+					SandboxExecutionGuard.releaseSandboxPlayer(stale);
 				}
 
-				player = SandboxExecutionGuard.acquireSandboxPlayer(sandboxPlayerId, targetModuleId);
 				PlayerFlightRecorder.PlayerScalarBaseline baseline = bundle.playerBaseline();
+				boolean hasCborBaseline = bundle.baseCborModules() != null && bundle.baseCborModules().length > 0;
 
-				// 若携带基准 CBOR 模块快照，通过全新 new Player(PlayerData) 冷重建（杜绝原地 clear 造成 goodsModules 脑裂与 eventBus 重复注册）
-				if (bundle.baseCborModules() != null && bundle.baseCborModules().length > 0) {
-					Player initialPlayer = player;
-					PlayerData sourceData = initialPlayer.getData();
-					Account savedAccount = initialPlayer.getAccount();
-					PlayerData coldData = new PlayerData();
-					cn.game.util.ObjUtil.setDefaultValue(coldData);
-					coldData.setPlayerId(sandboxPlayerId);
-					coldData.setUid(sandboxPlayerId);
-					coldData.setAccountId(sourceData != null ? sourceData.getAccountId() : ("sandbox_" + sandboxPlayerId));
-					coldData.setName(sourceData != null ? sourceData.getName() : ("Replay_" + sandboxPlayerId));
-					coldData.setServerId(sourceData != null && sourceData.getServerId() != null ? sourceData.getServerId() : "1");
-					coldData.setLevel(sourceData != null ? sourceData.getLevel() : 1);
-					coldData.setExp(sourceData != null ? sourceData.getExp() : 0);
-					coldData.setVipExpTotal(sourceData != null ? sourceData.getVipExpTotal() : 0);
-					coldData.setVipLevel(sourceData != null ? sourceData.getVipLevel() : 0);
-					coldData.setRefreshDay(sourceData != null ? sourceData.getRefreshDay() : DateUtil.getDay());
-					coldData.setRefreshFiveDay(sourceData != null ? sourceData.getRefreshFiveDay() : 0);
-					coldData.setRefreshWeek(sourceData != null ? sourceData.getRefreshWeek() : DateUtil.getWeek());
-					coldData.setRefreshMonth(sourceData != null ? sourceData.getRefreshMonth() : DateUtil.getMonth());
-					if (baseline != null) {
-						coldData.setLevel(baseline.level());
-						coldData.setExp(baseline.exp());
-						coldData.setVipExpTotal(baseline.vipExpTotal());
-						coldData.setRefreshDay(baseline.refreshDay());
-						coldData.setRefreshFiveDay(baseline.refreshFiveDay());
-						coldData.setRefreshWeek(baseline.refreshWeek());
-						coldData.setRefreshMonth(baseline.refreshMonth());
-						if (baseline.serverId() != null && !baseline.serverId().isBlank()) {
-							coldData.setServerId(baseline.serverId());
-						}
+				PlayerData coldData = new PlayerData();
+				cn.game.util.ObjUtil.setDefaultValue(coldData);
+				coldData.setPlayerId(sandboxPlayerId);
+				coldData.setUid(sandboxPlayerId);
+				coldData.setAccountId("sandbox_" + sandboxPlayerId);
+				coldData.setName("Replay_" + sandboxPlayerId + "_" + targetModuleId);
+				String defaultServerId = ServerContext.getInstance().getServerId();
+				coldData.setServerId(defaultServerId != null && !defaultServerId.isBlank() ? defaultServerId : "1");
+				coldData.setLevel(1);
+				coldData.setExp(0);
+				coldData.setVipExpTotal(0);
+				coldData.setVipLevel(0);
+				coldData.setRefreshDay(DateUtil.getDay());
+				int fiveTime = (int) (DateUtil.getDayHourTimestamp(5) / 1000);
+				long nowSec = DateUtil.currentTimeSeconds();
+				coldData.setRefreshFiveDay(nowSec < fiveTime ? (int) (fiveTime - DateUtil.DAY_SECONDS) : fiveTime);
+				coldData.setRefreshWeek(DateUtil.getWeek());
+				coldData.setRefreshMonth(DateUtil.getMonth());
+				String nowDateStr = DateUtil.getStringDate();
+				coldData.setCreateDate(nowDateStr);
+				coldData.setLoginDate(nowDateStr);
+				if (baseline != null) {
+					coldData.setLevel(baseline.level());
+					coldData.setExp(baseline.exp());
+					coldData.setVipExpTotal(baseline.vipExpTotal());
+					coldData.setRefreshDay(baseline.refreshDay());
+					coldData.setRefreshFiveDay(baseline.refreshFiveDay());
+					coldData.setRefreshWeek(baseline.refreshWeek());
+					coldData.setRefreshMonth(baseline.refreshMonth());
+					if (baseline.serverId() != null && !baseline.serverId().isBlank()) {
+						coldData.setServerId(baseline.serverId());
 					}
+				}
+				if (hasCborBaseline) {
 					coldData.setModules(bundle.baseCborModules().clone());
+				}
 
-					SandboxExecutionGuard.releaseSandboxPlayer(initialPlayer);
-					player = null;
-
-					final Player[] rebuiltHolder = new Player[1];
-					MailboxExecutionScope.runWithEntity(sandboxPlayerId, () -> {
-						MailboxExecutionScope.runWithExemption(ExemptionReason.INIT_AND_LOAD, () -> {
-							Player rebuilt = new Player(coldData);
-							rebuilt.setAccount(savedAccount);
-							rebuilt.setOnline(true);
-							rebuilt.setIslogining(false);
-							rebuilt.setIslogouting(false);
-							VirtualGameClient vClient = new VirtualGameClient(sandboxPlayerId);
-							rebuilt.setGameClient(vClient);
+				final Player[] rebuiltHolder = new Player[1];
+				MailboxExecutionScope.runWithEntity(sandboxPlayerId, () -> {
+					MailboxExecutionScope.runWithExemption(ExemptionReason.INIT_AND_LOAD, () -> {
+						Player rebuilt = new Player(coldData);
+						Account defaultAccount = new Account();
+						defaultAccount.sdkPayChannel = "0010";
+						defaultAccount.platform = 1;
+						defaultAccount.version = "";
+						defaultAccount.openid = "sandbox_openid_" + sandboxPlayerId;
+						rebuilt.setAccount(defaultAccount);
+						rebuilt.setOnline(true);
+						rebuilt.setIslogining(false);
+						rebuilt.setIslogouting(false);
+						VirtualGameClient vClient = new VirtualGameClient(sandboxPlayerId);
+						rebuilt.setGameClient(vClient);
+						try {
 							GameClientManager.getInstance().addGameClientPlayer(vClient);
 							PlayerManager.getInstance().initAdd(rebuilt);
 							for (BasePlayerModule mod : rebuilt.getModuleSorted()) {
@@ -259,33 +282,25 @@ public final class FlightRecordReplayHarness {
 								}
 							}
 							rebuiltHolder[0] = rebuilt;
-						});
-					});
-					player = rebuiltHolder[0];
-				} else if (baseline != null && player.getData() != null) {
-					final Player activeForBaseline = player;
-					MailboxExecutionScope.runWithEntity(sandboxPlayerId, () -> {
-						MailboxExecutionScope.runWithExemption(ExemptionReason.INIT_AND_LOAD, () -> {
-							activeForBaseline.getData().setLevel(baseline.level());
-							activeForBaseline.getData().setExp(baseline.exp());
-							activeForBaseline.getData().setVipExpTotal(baseline.vipExpTotal());
-							activeForBaseline.getData().setRefreshDay(baseline.refreshDay());
-							activeForBaseline.getData().setRefreshFiveDay(baseline.refreshFiveDay());
-							activeForBaseline.getData().setRefreshWeek(baseline.refreshWeek());
-							activeForBaseline.getData().setRefreshMonth(baseline.refreshMonth());
-							if (baseline.serverId() != null && !baseline.serverId().isBlank()) {
-								activeForBaseline.getData().setServerId(baseline.serverId());
+						} catch (Throwable initErr) {
+							try {
+								SandboxExecutionGuard.releaseSandboxPlayer(rebuilt);
+							} catch (Throwable cleanupErr) {
+								if (cleanupErr != initErr) {
+									initErr.addSuppressed(cleanupErr);
+								}
 							}
-						});
+							throw initErr;
+						}
 					});
-				}
+				});
+				player = rebuiltHolder[0];
 
 				final Player activePlayer = player;
 				if (preReplayInitializer != null) {
 					MailboxExecutionScope.runWithEntity(sandboxPlayerId, () -> preReplayInitializer.accept(activePlayer));
 				}
 
-				List<FlightFrame> frames = bundle.frames() != null ? bundle.frames() : List.of();
 				for (FlightFrame frame : frames) {
 					if (!frame.invokerEntered() && (frame.exceptionType() == null || frame.exceptionType().isBlank())) {
 						log.info("跳过未进入业务 Invoker 的去重或前置拦截帧 sandboxPlayerId={}, frameOrder={}, msgId=0x{}",
@@ -372,7 +387,11 @@ public final class FlightRecordReplayHarness {
 				return new ReplayReport(sandboxPlayerId, Collections.unmodifiableList(outcomes), firstRed);
 			} finally {
 				PlayerFlightRecorder.setEnabled(prevFlightEnabled);
-				Rnd.resetControlledRandom();
+				if (prevRndStatus != null && "SEED".equals(prevRndStatus.get("mode")) && prevRndStatus.get("seed") instanceof Number num) {
+					Rnd.setControlledRandomSeed(num.longValue());
+				} else {
+					Rnd.resetControlledRandom();
+				}
 				if (fixedClockSupplier != null) {
 					DateUtil.clearFixedClock(fixedClockSupplier);
 				}
@@ -382,6 +401,8 @@ public final class FlightRecordReplayHarness {
 						SandboxExecutionGuard.releaseSandboxPlayer(player);
 					}
 				} finally {
+					PlayerFlightRecorder.clearAllForPlayer(sandboxPlayerId);
+					cn.game.games.core.guard.ProductionAssetFuse.removePlayerWindow(sandboxPlayerId);
 					SandboxExecutionGuard.setSandboxThreadMuted(prevMuted);
 					if (prevGlobalProp == null) {
 						System.clearProperty(GuardEnforcementMode.PROP_GLOBAL_ENFORCEMENT);
@@ -399,6 +420,8 @@ public final class FlightRecordReplayHarness {
 					}
 				}
 			}
+		} finally {
+			GLOBAL_STATE_LOCK.unlock();
 		}
 	}
 

@@ -85,6 +85,12 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 	private static final ClassDesc COLLECTIONS_DESC = ClassDesc.of("java.util.Collections");
 	/** Boolean 包装类描述符 */
 	private static final ClassDesc BOOLEAN_BOX_DESC = ClassDesc.of("java.lang.Boolean");
+	/** Integer 包装类描述符 */
+	private static final ClassDesc INTEGER_BOX_DESC = ClassDesc.of("java.lang.Integer");
+	/** Long 包装类描述符 */
+	private static final ClassDesc LONG_BOX_DESC = ClassDesc.of("java.lang.Long");
+	private static final MethodTypeDesc MTD_INTEGER_VALUE_OF = MethodTypeDesc.ofDescriptor("(I)Ljava/lang/Integer;");
+	private static final MethodTypeDesc MTD_LONG_VALUE_OF = MethodTypeDesc.ofDescriptor("(J)Ljava/lang/Long;");
 	/** Vert.x Future 描述符 */
 	private static final ClassDesc VERTX_FUTURE_DESC = ClassDesc.of("io.vertx.core.Future");
 	/** PaymentReply 异步支付应答类描述符 */
@@ -634,11 +640,12 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 						}));
 			}
 			if (isPersistenceOrCycleResetCall(elements, index, owner, name, desc)) {
+				String nextCastInternal = peekNextCheckcastInternalName(elements, index);
 				return List.of(new CandidateMutation(
 						MutationOperator.GAME_PERSISTENCE_AND_RESET_REMOVAL,
 						"INVOKE " + extractSimpleName(owner) + "." + name + desc,
 						"ELIDE_PERSISTENCE_OR_RESET",
-						builder -> emitElidedInvocation(builder, inv, false)));
+						builder -> emitElidedInvocation(builder, inv, false, nextCastInternal)));
 			}
 			return Collections.emptyList();
 		}
@@ -1179,7 +1186,26 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 	 * @param inv 原方法调用指令
 	 * @param preferTrueForPay 针对扣费/支付方法在返回 boolean 或 {@code Player.pay* Future<Boolean>} 时注入伪成功真值
 	 */
+	private static String peekNextCheckcastInternalName(List<CodeElement> elements, int startIdx) {
+		for (int i = startIdx + 1; i < elements.size(); i++) {
+			CodeElement el = elements.get(i);
+			if (el instanceof LineNumber || el instanceof LabelTarget) {
+				continue;
+			}
+			if (el instanceof java.lang.classfile.instruction.TypeCheckInstruction tci
+					&& tci.opcode() == Opcode.CHECKCAST) {
+				return tci.type().asInternalName();
+			}
+			return null;
+		}
+		return null;
+	}
+
 	private static void emitElidedInvocation(CodeBuilder builder, InvokeInstruction inv, boolean preferTrueForPay) {
+		emitElidedInvocation(builder, inv, preferTrueForPay, null);
+	}
+
+	private static void emitElidedInvocation(CodeBuilder builder, InvokeInstruction inv, boolean preferTrueForPay, String nextCastInternal) {
 		MethodTypeDesc mtd = inv.typeSymbol();
 		for (int i = mtd.parameterCount() - 1; i >= 0; i--) {
 			TypeKind paramKind = TypeKind.from(mtd.parameterType(i));
@@ -1227,6 +1253,23 @@ public final class MutationClassFileTransformer implements ClassFileTransformer 
 					builder.aconst_null();
 				}
 				builder.invokestatic(VERTX_FUTURE_DESC, "succeededFuture", MTD_SUCCEEDED_FUTURE, true);
+			}
+			case "Ljava/lang/Object;" -> {
+				if ("cn/game/games/util/DAO".equals(inv.owner().asInternalName()) && nextCastInternal != null) {
+					if ("java/lang/Integer".equals(nextCastInternal)) {
+						builder.iconst_1();
+						builder.invokestatic(INTEGER_BOX_DESC, "valueOf", MTD_INTEGER_VALUE_OF);
+					} else if ("java/lang/Long".equals(nextCastInternal)) {
+						builder.lconst_1();
+						builder.invokestatic(LONG_BOX_DESC, "valueOf", MTD_LONG_VALUE_OF);
+					} else if ("java/lang/Boolean".equals(nextCastInternal)) {
+						builder.getstatic(BOOLEAN_BOX_DESC, "TRUE", BOOLEAN_BOX_DESC);
+					} else {
+						builder.aconst_null();
+					}
+				} else {
+					builder.aconst_null();
+				}
 			}
 			default -> builder.aconst_null();
 		}

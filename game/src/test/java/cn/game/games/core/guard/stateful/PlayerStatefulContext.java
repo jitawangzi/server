@@ -83,6 +83,15 @@ public final class PlayerStatefulContext implements AutoCloseable {
      */
     private static final ReentrantLock GLOBAL_STATE_LOCK = new ReentrantLock();
 
+    /**
+     * 暴露进程级全局状态互斥锁供同进程确定性重放基座共享，防止并发互踩时钟/随机源。
+     *
+     * @return 全局状态互斥锁
+     */
+    public static ReentrantLock globalStateLock() {
+        return GLOBAL_STATE_LOCK;
+    }
+
     /** 记录当前线程内正在活跃占用的沙盒玩家 ID，禁止同线程对同一 playerId 嵌套构造导致外层活跃玩家被销毁 */
     private static final ThreadLocal<Set<Long>> ACTIVE_THREAD_PLAYER_IDS = ThreadLocal.withInitial(HashSet::new);
 
@@ -249,6 +258,10 @@ public final class PlayerStatefulContext implements AutoCloseable {
                                 + activeIds + "，新 playerId=" + this.playerId
                                 + "），否则会破坏进程全局 DateUtil/Rnd 隔离或销毁外层活跃沙盒玩家");
             }
+            if (DateUtil.isFixedClockActive()) {
+                throw new IllegalStateException(
+                        "EXTERNAL_FIXED_CLOCK_ACTIVE: 检测到外部固定时钟处于激活态，禁止构造偏移时钟模式的 PlayerStatefulContext");
+            }
             this.previousMuted = SandboxExecutionGuard.isSandboxThreadMuted();
             this.previousTimeOffsetMillis = DateUtil.getTimeOffsetMillis();
             this.previousRndStatus = Rnd.getControlledRandomStatus();
@@ -354,10 +367,20 @@ public final class PlayerStatefulContext implements AutoCloseable {
      */
     public void syncVirtualClockToDateUtil() {
         if (DateUtil.isFixedClockActive()) {
-            return;
+            throw new IllegalStateException(
+                    "EXTERNAL_FIXED_CLOCK_ACTIVE: 检测到外部固定时钟激活，PlayerStatefulContext 偏移时钟同步已被阻断");
         }
         long wallNow = System.currentTimeMillis();
         DateUtil.setTimeOffsetMillis(virtualClockMillis - wallNow);
+    }
+
+    /**
+     * 供时钟适配器在切换/释放固定时钟时同步对齐虚拟时钟锚点，防止退出固定时钟后时间倒退。
+     *
+     * @param epochMillis 最新有效时间戳（毫秒）
+     */
+    public void syncVirtualClockAnchor(long epochMillis) {
+        this.virtualClockMillis = epochMillis;
     }
 
     /**
@@ -617,7 +640,7 @@ public final class PlayerStatefulContext implements AutoCloseable {
         int oldNaturalDay = DateUtil.getDay();
         int oldBusinessDay5 = DateUtil.getDayCustom();
 
-        ZoneId zone = ZoneId.systemDefault();
+        ZoneId zone = DateUtil.currentZoneId();
         LocalDate nextDate = Instant.ofEpochMilli(oldMillis).atZone(zone).toLocalDate().plusDays(1);
         long nextMidnightPlus5s = nextDate.atTime(0, 0, 5).atZone(zone).toInstant().toEpochMilli();
 
@@ -648,7 +671,7 @@ public final class PlayerStatefulContext implements AutoCloseable {
         int oldNaturalDay = DateUtil.getDay();
         int oldBusinessDay5 = DateUtil.getDayCustom();
 
-        ZoneId zone = ZoneId.systemDefault();
+        ZoneId zone = DateUtil.currentZoneId();
         LocalDateTime nowDt = Instant.ofEpochMilli(oldMillis).atZone(zone).toLocalDateTime();
         LocalDate targetDate = nowDt.getHour() < 5 ? nowDt.toLocalDate() : nowDt.toLocalDate().plusDays(1);
         long targetDay5Plus5s = targetDate.atTime(5, 0, 5).atZone(zone).toInstant().toEpochMilli();
@@ -818,6 +841,7 @@ public final class PlayerStatefulContext implements AutoCloseable {
             if (extraModulesBytes != null) {
                 final byte[] bytesToRead = extraModulesBytes;
                 Map<String, BasePlayerModule> restoredExtras;
+                List<BasePlayerModule> initializedExtras = new ArrayList<>();
                 try {
                     restoredExtras = MailboxExecutionScope.callWithExemption(
                             ExemptionReason.INIT_AND_LOAD, () -> {
@@ -826,16 +850,28 @@ public final class PlayerStatefulContext implements AutoCloseable {
                                     for (BasePlayerModule m : decompressed.values()) {
                                         if (m != null) {
                                             m.initDefault(finalReloaded);
+                                            initializedExtras.add(m);
                                             m.initFromDbAfter();
                                         }
                                     }
                                 }
                                 return decompressed;
                             });
-                } catch (RuntimeException | Error e) {
-                    throw e;
-                } catch (Exception e) {
-                    throw new RuntimeException("冷重载反序列化扩展夹具模块失败 playerId=" + playerId, e);
+                } catch (Throwable t) {
+                    for (BasePlayerModule m : initializedExtras) {
+                        try {
+                            if (m instanceof cn.game.games.core.event.PlayerEventHandler handler) { finalReloaded.getPlayerEventBus().unregister(handler); }
+                        } catch (Throwable ignored) {
+                            // 清理半初始化扩展夹具监听防事件总线残留幽灵实例
+                        }
+                    }
+                    if (t instanceof RuntimeException re) {
+                        throw re;
+                    }
+                    if (t instanceof Error err) {
+                        throw err;
+                    }
+                    throw new RuntimeException("冷重载反序列化扩展夹具模块失败 playerId=" + playerId, t);
                 }
                 extraColdReloadModules.clear();
                 if (restoredExtras != null) {

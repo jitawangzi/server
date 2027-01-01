@@ -365,7 +365,7 @@ public abstract class PlayerStatefulTestBase<M extends ShadowModel> {
         // 跨期/跨赛季重开携带旧期残留数据 + CBOR 冷重载（专杀旧期已领位污染新赛季、旧积分跨期不归零或反序列化残留）
         if (isSeasonReopenEvilEnabled() && 0.30 * scale > 0.0) {
             registry.register("EvilSeasonReopenWithOldData", ActionKind.EVIL_ADVANCE_TIME_BOUNDARY, 0.30 * scale,
-                    (rng, model) -> new SeasonReopenWithOldDataAction<>(this, seasonStepCounter));
+                    (rng, model) -> new SeasonReopenWithOldDataAction<>(this, seasonStepCounter, seasonStepCounter.get() + 1));
         }
     }
 
@@ -627,23 +627,33 @@ public abstract class PlayerStatefulTestBase<M extends ShadowModel> {
             return target.canApply(model);
         }
 
+        private StatefulAction<PlayerStatefulContext, M> lastExecutedTarget;
+
         @Override
         public ActionOutcome applyToSut(PlayerStatefulContext sut) throws Exception {
             LastBusinessRecord<M> currentLast = lastBusinessActionRef.get();
-            if (currentLast == null || currentLast.action != target) {
+            if (currentLast == null) {
                 return ActionOutcome.skipped("目标业务动作不在当前执行链末尾（可能已被坍缩删除），跳过协议重放");
             }
+            boolean sameAction = currentLast.action == target
+                    || (currentLast.action != null && target.name().equals(currentLast.action.name()));
+            if (!sameAction) {
+                return ActionOutcome.skipped("目标业务动作不在当前执行链末尾（可能已被坍缩删除），跳过协议重放");
+            }
+            this.lastExecutedTarget = currentLast.action;
             PlayerStatefulContext.LastProtocolCall effectiveProto =
                     currentLast.capturedProtoCall != null ? currentLast.capturedProtoCall : capturedProtoCall;
             if (effectiveProto != null) {
                 return sut.replayProtocolCall(effectiveProto);
             }
-            return target.applyToSut(sut);
+            return currentLast.action.applyToSut(sut);
         }
 
         @Override
         public void applyToModelAndVerifyOutcome(M model, ActionOutcome sutOutcome) {
-            target.applyToModelAndVerifyOutcome(model, sutOutcome);
+            StatefulAction<PlayerStatefulContext, M> effectiveTarget =
+                    this.lastExecutedTarget != null ? this.lastExecutedTarget : target;
+            effectiveTarget.applyToModelAndVerifyOutcome(model, sutOutcome);
         }
     }
 
@@ -651,10 +661,13 @@ public abstract class PlayerStatefulTestBase<M extends ShadowModel> {
             implements StatefulAction<PlayerStatefulContext, M> {
         private final PlayerStatefulTestBase<M> ownerSuite;
         private final AtomicInteger seasonStepCounter;
+        private final int plannedNextSeason;
+        private volatile Boolean lastRequestColdReload;
 
-        SeasonReopenWithOldDataAction(PlayerStatefulTestBase<M> ownerSuite, AtomicInteger seasonStepCounter) {
+        SeasonReopenWithOldDataAction(PlayerStatefulTestBase<M> ownerSuite, AtomicInteger seasonStepCounter, int plannedNextSeason) {
             this.ownerSuite = ownerSuite;
             this.seasonStepCounter = seasonStepCounter;
+            this.plannedNextSeason = plannedNextSeason;
         }
 
         @Override
@@ -669,16 +682,18 @@ public abstract class PlayerStatefulTestBase<M extends ShadowModel> {
 
         @Override
         public String describe() {
-            return "EvilSeasonReopenWithOldData(carryOldArchive + CborColdReload)";
+            return "EvilSeasonReopenWithOldData(targetSeason=" + plannedNextSeason
+                    + ", requestColdReload=" + (lastRequestColdReload != null ? lastRequestColdReload : "?") + ")";
         }
 
         @Override
         public ActionOutcome applyToSut(PlayerStatefulContext sut) throws Exception {
-            int nextSeason = seasonStepCounter.get() + 1;
+            int nextSeason = Math.max(plannedNextSeason, seasonStepCounter.get() + 1);
             SeasonReopenResult res = ownerSuite.simulateSeasonReopenWithOldData(sut, nextSeason);
             if (res == null) {
                 return ActionOutcome.skipped("当前状态不支持跨期重开");
             }
+            this.lastRequestColdReload = res.requestColdReload();
             seasonStepCounter.set(res.nextSeasonId());
             if (res.requestColdReload()) {
                 sut.flushAndColdReload();

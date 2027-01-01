@@ -15,6 +15,14 @@ public final class HostGuardPreconditions {
 	/** 禁止在受保护运行模式下调用宿主薄适配入口的错误前缀 */
 	public static final String CODE_HOST_GUARD_MODE_FORBIDDEN = "HOST_GUARD_MODE_FORBIDDEN";
 
+	private static final java.util.function.Function<Throwable, QualityInvariantError.InvariantErrorInfo> HOST_INVARIANT_CLASSIFIER = t -> {
+		if (t instanceof ArchitectureInvariantError aie) {
+			return new QualityInvariantError.InvariantErrorInfo(
+					aie.getInvariantCode(), aie.getPlayerId(), aie.getContextSummary(), aie);
+		}
+		return null;
+	};
+
 	static {
 		registerHostInvariantBridge();
 	}
@@ -26,13 +34,7 @@ public final class HostGuardPreconditions {
 	 * 幂等注册本服 {@link ArchitectureInvariantError} 到通用 {@link QualityInvariantError} 的外部不变量分类桥接器。
 	 */
 	public static void registerHostInvariantBridge() {
-		QualityInvariantError.registerForeignClassifier(t -> {
-			if (t instanceof ArchitectureInvariantError aie) {
-				return new QualityInvariantError.InvariantErrorInfo(
-						aie.getInvariantCode(), aie.getPlayerId(), aie.getContextSummary(), aie);
-			}
-			return null;
-		});
+		QualityInvariantError.registerForeignClassifier(HOST_INVARIANT_CLASSIFIER);
 	}
 
 	/**

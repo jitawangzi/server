@@ -9,6 +9,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Isolated;
 
 import cn.game.games.cache.base.DbEntity;
 import cn.game.games.core.guard.cleanroom.CleanRoomIsolationPolicy;
@@ -37,6 +38,7 @@ import io.agentsop.zerobug.spi.ProtocolDispatchResult;
 /**
  * Batch C（领域 2 & 领域 3）测试引擎、净室隔离、看门狗、套利扫描、独立分表仿真库、视图活性与经验折叠专项回归套件。
  */
+@Isolated
 public class ZeroBugBatchCEngineRegressionTest {
 
 	enum SamplePhase {

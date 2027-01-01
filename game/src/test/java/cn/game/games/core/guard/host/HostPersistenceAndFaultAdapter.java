@@ -108,18 +108,20 @@ public final class HostPersistenceAndFaultAdapter implements PersistenceAndFault
 			return;
 		}
 
-		// 精确命中第 k 个切点
-		session.faultTriggered = true;
+		// 精确命中第 k 个切点（先校验合法故障类型，避免未知类型错误置位 faultTriggered）
 		String faultKind = session.faultKind;
 		if (FAULT_TIMEOUT.equals(faultKind)) {
+			session.faultTriggered = true;
 			throw new InjectedCutPointFaultException(index, label, faultKind);
 		}
 		if (FAULT_COMMITTED_BUT_TIMEOUT.equals(faultKind)) {
+			session.faultTriggered = true;
 			// 先真实提交副作用，再向调用方抛出超时，精确模拟远端已落盘但调用方以为失败的窗口
 			commitAction.run();
 			throw new InjectedCutPointFaultException(index, label, faultKind);
 		}
 		if (FAULT_POWER_LOSS.equals(faultKind)) {
+			session.faultTriggered = true;
 			if (session.powerLossHook != null) {
 				session.powerLossHook.run();
 			}
@@ -216,37 +218,55 @@ public final class HostPersistenceAndFaultAdapter implements PersistenceAndFault
 				probeData.setUid(entityId);
 				probeData.setAccountId("snapshot_probe_" + entityId);
 				probeData.setName("SnapshotProbe_" + entityId);
+				String srvId = cn.game.core.base.ServerContext.getInstance().getServerId();
+				probeData.setServerId(srvId != null && !srvId.isBlank() ? srvId : "1");
+				String nowStr = cn.game.util.DateUtil.getStringDate();
+				probeData.setCreateDate(nowStr);
+				probeData.setLoginDate(nowStr);
+				probeData.setRefreshDay(cn.game.util.DateUtil.getDay());
+				probeData.setRefreshWeek(cn.game.util.DateUtil.getWeek());
+				probeData.setRefreshMonth(cn.game.util.DateUtil.getMonth());
 				probeData.setModules(rawBytes.clone());
 
 				Player rebuilt = MailboxExecutionScope.callWithExemption(
 						ExemptionReason.INIT_AND_LOAD,
 						() -> new Player(probeData));
-				for (Class<? extends BasePlayerModule> modClass : decodedModuleClasses) {
-					if (rebuilt.getModule(modClass) == null) {
-						throw new IllegalStateException(
-								"SNAPSHOT_UNREGISTERED_MODULE_CLASS: 历史快照模块未注册到当前 Player 运行时: "
-										+ modClass.getName() + ", entityId=" + entityId);
-					}
-				}
-				MailboxExecutionScope.runWithExemption(ExemptionReason.INIT_AND_LOAD, () -> {
-					List<BasePlayerModule> modules = rebuilt.getModuleSorted();
-					if (modules != null) {
-						for (BasePlayerModule m : modules) {
-							// 跳过其他测试类留在 test-classes classpath 上的故障注入内部夹具模块，仅对真实业务模块执行 initFromDbAfter
-							if (m != null && !m.getClass().getName().contains("Test$")) {
-								m.initFromDbAfter();
-							}
+				try {
+					for (Class<? extends BasePlayerModule> modClass : decodedModuleClasses) {
+						if (rebuilt.getModule(modClass) == null) {
+							throw new IllegalStateException(
+									"SNAPSHOT_UNREGISTERED_MODULE_CLASS: 历史快照模块未注册到当前 Player 运行时: "
+											+ modClass.getName() + ", entityId=" + entityId);
 						}
 					}
-				});
-				RequestInvariantAuditor.verifyModuleInvariants(
-						rebuilt, GuardEnforcementMode.FAIL_FAST, "SNAPSHOT_COMPAT_VERIFY", 0);
+					MailboxExecutionScope.runWithExemption(ExemptionReason.INIT_AND_LOAD, () -> {
+						List<BasePlayerModule> modules = rebuilt.getModuleSorted();
+						if (modules != null) {
+							for (BasePlayerModule m : modules) {
+								// 跳过其他测试类留在 test-classes classpath 上的故障注入内部夹具模块，仅对真实业务模块执行 initFromDbAfter
+								if (m != null && !m.getClass().getName().contains("Test$")) {
+									m.initFromDbAfter();
+								}
+							}
+						}
+					});
+					RequestInvariantAuditor.verifyModuleInvariants(
+							rebuilt, GuardEnforcementMode.FAIL_FAST, "SNAPSHOT_COMPAT_VERIFY", 0);
+				} finally {
+					try {
+						rebuilt.cancelAllTimer();
+					} catch (Throwable ignored) {
+						// 忽略探测实例定时器清理异常
+					}
+				}
 				return null;
 			});
 		} catch (ArchitectureInvariantError aie) {
 			log.error("快照冷反序列化后触发模块内生不变量违背 entityId={} code={}",
 					entityId, aie.getInvariantCode(), aie);
 			throw aie;
+		} catch (VirtualMachineError | AssertionError err) {
+			throw err;
 		} catch (Throwable t) {
 			log.warn("快照冷反序列化装配 Player 失败 entityId={}", entityId, t);
 			throw new IllegalStateException(
@@ -282,6 +302,11 @@ public final class HostPersistenceAndFaultAdapter implements PersistenceAndFault
 		}
 		if (faultKind == null || faultKind.isBlank()) {
 			throw new IllegalArgumentException("faultKind 不允许为空");
+		}
+		if (!FAULT_TIMEOUT.equals(faultKind)
+				&& !FAULT_COMMITTED_BUT_TIMEOUT.equals(faultKind)
+				&& !FAULT_POWER_LOSS.equals(faultKind)) {
+			throw new IllegalArgumentException("UNKNOWN_FAULT_KIND: 不支持的故障注入类型=" + faultKind);
 		}
 		CutPointSession previous = ACTIVE_SESSION.get();
 		if (previous != null) {

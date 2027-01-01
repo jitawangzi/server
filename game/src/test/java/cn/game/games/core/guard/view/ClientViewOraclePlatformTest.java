@@ -302,6 +302,7 @@ public class ClientViewOraclePlatformTest {
 					.build();
 			ProtocolDispatchResult buyResult = oracle.dispatchAndVerify(PbProtocol.ShopItemBuyRequest_15000003, buyReq);
 			Assertions.assertEquals(0, buyResult.errorCode(), "购买资源付费商品应返回成功");
+			liveness.observeOracle(oracle);
 
 			// 刷新黑市商店并验证三态视图全等
 			ShopHeishiRefreshRequest_15000005 refreshReq = ShopHeishiRefreshRequest_15000005.newBuilder()

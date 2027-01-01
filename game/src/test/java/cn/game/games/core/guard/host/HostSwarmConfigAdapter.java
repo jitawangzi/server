@@ -105,7 +105,8 @@ public final class HostSwarmConfigAdapter implements SwarmConfigSpi {
 			}
 
 			Map<String, Integer> applied = new LinkedHashMap<>();
-			if (pristineBaseline.shopItemManager != null && pristineBaseline.originalShopItems != null) {
+			if (pristineBaseline.shopItemManager != null && pristineBaseline.originalShopItems != null
+					&& !pristineBaseline.originalShopItems.isEmpty()) {
 				applied.put(KEY_SHOP_QUOTA, targetShopQuota);
 			}
 			applied.put(KEY_BOX_ADVERT_NUM, targetBoxAdvertNum);
@@ -116,7 +117,6 @@ public final class HostSwarmConfigAdapter implements SwarmConfigSpi {
 
 			SwarmScopeFrame frame = new SwarmScopeFrame(
 					this,
-					this.lastAppliedLimits,
 					Map.copyOf(applied),
 					targetShopQuota,
 					targetBoxAdvertNum,
@@ -326,7 +326,6 @@ public final class HostSwarmConfigAdapter implements SwarmConfigSpi {
 
 	private static final class SwarmScopeFrame {
 		private final HostSwarmConfigAdapter ownerAdapter;
-		private final Map<String, Integer> previousAdapterLimits;
 		private final Map<String, Integer> appliedLimits;
 		private final int targetShopQuota;
 		private final int targetBoxAdvertNum;
@@ -335,14 +334,12 @@ public final class HostSwarmConfigAdapter implements SwarmConfigSpi {
 
 		private SwarmScopeFrame(
 				HostSwarmConfigAdapter ownerAdapter,
-				Map<String, Integer> previousAdapterLimits,
 				Map<String, Integer> appliedLimits,
 				int targetShopQuota,
 				int targetBoxAdvertNum,
 				int targetHeishiFreeRefresh,
 				Integer targetBoxAdvertTime) {
 			this.ownerAdapter = ownerAdapter;
-			this.previousAdapterLimits = previousAdapterLimits;
 			this.appliedLimits = appliedLimits;
 			this.targetShopQuota = targetShopQuota;
 			this.targetBoxAdvertNum = targetBoxAdvertNum;
@@ -361,10 +358,18 @@ public final class HostSwarmConfigAdapter implements SwarmConfigSpi {
 
 		@Override
 		public void close() {
-			if (!closed.compareAndSet(false, true)) {
-				return;
-			}
 			synchronized (SWARM_LOCK) {
+				if (closed.get()) {
+					return;
+				}
+				if (activeOwnerThread != null && activeOwnerThread != Thread.currentThread()) {
+					throw new IllegalStateException(
+							"SWARM_CROSS_THREAD_CLOSE_FORBIDDEN: 禁止非持有线程关闭 Swarm 配表作用域 owner="
+									+ activeOwnerThread.getName() + ", current=" + Thread.currentThread().getName());
+				}
+				if (!closed.compareAndSet(false, true)) {
+					return;
+				}
 				ACTIVE_FRAMES.remove(frame);
 				if (ACTIVE_FRAMES.isEmpty()) {
 					PristineBaseline baseline = pristineBaseline;

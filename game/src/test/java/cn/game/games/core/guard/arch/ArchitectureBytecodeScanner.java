@@ -833,6 +833,17 @@ public final class ArchitectureBytecodeScanner {
 			violations.add(new ArchViolation(
 					GuardRuleId.ARCH_FORBIDDEN_API, ownerClass, memberSig, target,
 					"禁止业务层调用 CompletableFuture.delayedExecutor()/orTimeout()/completeOnTimeout()，请复用统一邮箱定时调度"));
+		} else if (!isThreadInfra
+				&& (ownerClass.startsWith("cn.game.games.net.game.module.")
+						|| ownerClass.startsWith("cn.game.games.net.cross.")
+						|| ownerClass.startsWith("cn.game.games.net.game.helper.")
+						|| ownerClass.startsWith("cn.game.games.net.game.manager."))
+				&& "java/util/concurrent/CompletableFuture".equals(targetOwner)
+				&& ("runAsync".equals(name) || "supplyAsync".equals(name) || "completeAsync".equals(name))
+				&& !desc.contains("Ljava/util/concurrent/Executor;")) {
+			violations.add(new ArchViolation(
+					GuardRuleId.ARCH_FORBIDDEN_API, ownerClass, memberSig, target,
+					"禁止业务层调用无显式 Executor 的 CompletableFuture.runAsync/supplyAsync/completeAsync()（隐式投递 ForkJoinPool.commonPool）"));
 		} else if (isPlayerBusiness
 				&& ("java/util/concurrent/CompletableFuture".equals(targetOwner)
 						|| "java/util/concurrent/CompletionStage".equals(targetOwner))
@@ -2225,6 +2236,9 @@ public final class ArchitectureBytecodeScanner {
 			return true;
 		}
 		if (existing.size() != incoming.size()) {
+			STACK_ABORT_COUNT.incrementAndGet();
+			log.warn("[ARCH_SCANNER_STACK_MISMATCH] 操作数栈深度合并失配 targetIdx={} existing={} incoming={}",
+					targetIdx, existing.size(), incoming.size());
 			return false;
 		}
 		boolean changed = false;
@@ -2249,6 +2263,7 @@ public final class ArchitectureBytecodeScanner {
 
 	private static boolean popN(List<StackSlot> stack, int count) {
 		if (stack.size() < count) {
+			STACK_ABORT_COUNT.incrementAndGet();
 			return false;
 		}
 		for (int k = 0; k < count; k++) {
@@ -2513,27 +2528,35 @@ public final class ArchitectureBytecodeScanner {
 			String targetDesc,
 			Map<String, ClassModel> index,
 			Set<String> visitedMethods) {
-		for (MethodModel helper : model.methods()) {
-			if (!targetName.equals(helper.methodName().stringValue())
-					|| !targetDesc.equals(helper.methodType().stringValue())) {
-				continue;
-			}
-			Optional<CodeModel> codeOpt = helper.code();
-			if (codeOpt.isEmpty()) {
+		Set<String> visitedOwners = new HashSet<>();
+		ClassModel curModel = model;
+		String curInternal = internalName;
+		while (curModel != null && curInternal != null && !"java/lang/Object".equals(curInternal)
+				&& visitedOwners.add(curInternal)) {
+			for (MethodModel helper : curModel.methods()) {
+				if (!targetName.equals(helper.methodName().stringValue())
+						|| !targetDesc.equals(helper.methodType().stringValue())) {
+					continue;
+				}
+				Optional<CodeModel> codeOpt = helper.code();
+				if (codeOpt.isEmpty()) {
+					return false;
+				}
+				boolean helperIsStatic = (helper.flags().flagsMask() & ClassFile.ACC_STATIC) != 0;
+				CodeModel helperCode = codeOpt.get();
+				List<Instruction> helperInsts = extractInstructions(helperCode);
+				ControlFlowInfo helperCfg = collectControlFlowInfo(helperCode);
+				for (int i = 0; i < helperInsts.size(); i++) {
+					if (helperInsts.get(i).opcode() == Opcode.ARETURN
+							&& isUnsafeContainerProducerAt(curModel, curInternal, helperInsts, helperCfg, i,
+									helperIsStatic, index, new HashSet<>(), visitedMethods, new HashSet<>(), new HashSet<>())) {
+						return true;
+					}
+				}
 				return false;
 			}
-			boolean helperIsStatic = (helper.flags().flagsMask() & ClassFile.ACC_STATIC) != 0;
-			CodeModel helperCode = codeOpt.get();
-			List<Instruction> helperInsts = extractInstructions(helperCode);
-			ControlFlowInfo helperCfg = collectControlFlowInfo(helperCode);
-			for (int i = 0; i < helperInsts.size(); i++) {
-				if (helperInsts.get(i).opcode() == Opcode.ARETURN
-						&& isUnsafeContainerProducerAt(model, internalName, helperInsts, helperCfg, i,
-								helperIsStatic, index, new HashSet<>(), visitedMethods, new HashSet<>(), new HashSet<>())) {
-					return true;
-				}
-			}
-			return false;
+			curInternal = curModel.superclass().map(ClassEntry::asInternalName).orElse(null);
+			curModel = curInternal != null ? index.get(curInternal) : null;
 		}
 		return false;
 	}
@@ -2545,27 +2568,35 @@ public final class ArchitectureBytecodeScanner {
 			String targetDesc,
 			Map<String, ClassModel> index,
 			Set<String> visitedMethods) {
-		for (MethodModel helper : model.methods()) {
-			if (!targetName.equals(helper.methodName().stringValue())
-					|| !targetDesc.equals(helper.methodType().stringValue())) {
-				continue;
-			}
-			Optional<CodeModel> codeOpt = helper.code();
-			if (codeOpt.isEmpty()) {
+		Set<String> visitedOwners = new HashSet<>();
+		ClassModel curModel = model;
+		String curInternal = internalName;
+		while (curModel != null && curInternal != null && !"java/lang/Object".equals(curInternal)
+				&& visitedOwners.add(curInternal)) {
+			for (MethodModel helper : curModel.methods()) {
+				if (!targetName.equals(helper.methodName().stringValue())
+						|| !targetDesc.equals(helper.methodType().stringValue())) {
+					continue;
+				}
+				Optional<CodeModel> codeOpt = helper.code();
+				if (codeOpt.isEmpty()) {
+					return false;
+				}
+				boolean helperIsStatic = (helper.flags().flagsMask() & ClassFile.ACC_STATIC) != 0;
+				CodeModel helperCode = codeOpt.get();
+				List<Instruction> helperInsts = extractInstructions(helperCode);
+				ControlFlowInfo helperCfg = collectControlFlowInfo(helperCode);
+				for (int i = 0; i < helperInsts.size(); i++) {
+					if (helperInsts.get(i).opcode() == Opcode.ARETURN
+							&& isUnsafeCollectorProducerAt(curModel, curInternal, helperInsts, helperCfg, i,
+									helperIsStatic, index, visitedMethods, new HashSet<>(), new HashSet<>(), new HashSet<>(), true)) {
+						return true;
+					}
+				}
 				return false;
 			}
-			boolean helperIsStatic = (helper.flags().flagsMask() & ClassFile.ACC_STATIC) != 0;
-			CodeModel helperCode = codeOpt.get();
-			List<Instruction> helperInsts = extractInstructions(helperCode);
-			ControlFlowInfo helperCfg = collectControlFlowInfo(helperCode);
-			for (int i = 0; i < helperInsts.size(); i++) {
-				if (helperInsts.get(i).opcode() == Opcode.ARETURN
-						&& isUnsafeCollectorProducerAt(model, internalName, helperInsts, helperCfg, i,
-								helperIsStatic, index, visitedMethods, new HashSet<>(), new HashSet<>(), new HashSet<>(), true)) {
-					return true;
-				}
-			}
-			return false;
+			curInternal = curModel.superclass().map(ClassEntry::asInternalName).orElse(null);
+			curModel = curInternal != null ? index.get(curInternal) : null;
 		}
 		return false;
 	}
@@ -3062,7 +3093,8 @@ public final class ArchitectureBytecodeScanner {
 			if (model == null) {
 				continue;
 			}
-			if (hasMutableStaticState(model, index, nestedByOuter, evalVisited)) {
+			if (hasMutableStaticState(model, index, nestedByOuter, evalVisited)
+					|| hasSelfTypedStaticFieldOrHolder(model, cur, nestedByOuter)) {
 				return true;
 			}
 			for (ClassEntry superIface : model.interfaces()) {
@@ -3355,16 +3387,22 @@ public final class ArchitectureBytecodeScanner {
 
 	private static Map<String, String> buildDbEntityMapperMap(Map<String, ClassModel> index) {
 		Map<String, String> result = new HashMap<>();
+		result.put(DB_ENTITY_INTERFACE, WILDCARD_MAPPER);
 		for (ClassModel model : index.values()) {
 			String internalName = model.thisClass().asInternalName();
-			if ((model.flags().flagsMask() & ClassFile.ACC_INTERFACE) != 0) {
+			if (!implementsInterface(internalName, DB_ENTITY_INTERFACE, index)) {
 				continue;
 			}
-			if (!implementsInterface(internalName, DB_ENTITY_INTERFACE, index)) {
+			int flags = model.flags().flagsMask();
+			if ((flags & ClassFile.ACC_INTERFACE) != 0) {
+				result.put(internalName, WILDCARD_MAPPER);
 				continue;
 			}
 			MethodModel method = findMethodInClassHierarchy(internalName, "getMapperClass", "()Ljava/lang/Class;", index);
 			if (method == null || isConstantNullReturnMethod(method)) {
+				if ((flags & ClassFile.ACC_ABSTRACT) != 0) {
+					result.put(internalName, WILDCARD_MAPPER);
+				}
 				continue;
 			}
 			// 仅当 getMapperClass() 流入 ARETURN 的 *Mapper 字面量唯一时才精确绑定；
@@ -4043,6 +4081,12 @@ public final class ArchitectureBytecodeScanner {
 		}
 		if ("java/util/concurrent/ForkJoinPool".equals(targetOwner)) {
 			return "<init>".equals(methodName) || "commonPool".equals(methodName);
+		}
+		if ("java/util/concurrent/ForkJoinTask".equals(targetOwner)
+				|| "java/util/concurrent/RecursiveAction".equals(targetOwner)
+				|| "java/util/concurrent/RecursiveTask".equals(targetOwner)
+				|| "java/util/concurrent/CountedCompleter".equals(targetOwner)) {
+			return "fork".equals(methodName) || "invokeAll".equals(methodName);
 		}
 		if (targetOwner.startsWith("java/util/concurrent/StructuredTaskScope")) {
 			return "<init>".equals(methodName) || "open".equals(methodName);

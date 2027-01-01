@@ -355,12 +355,34 @@ public class DynamicMutationTargetRunner {
 			if (!audited.add(helperFile)) {
 				continue;
 			}
-			List<CleanRoomViolation> violations = CleanRoomIsolationVerifier.verifyFile(helperFile, helperPolicy);
+			CleanRoomIsolationPolicy effectivePolicy = declaresJUnitTestMethods(helperFile) ? strictPolicy : helperPolicy;
+			List<CleanRoomViolation> violations = CleanRoomIsolationVerifier.verifyFile(helperFile, effectivePolicy);
 			if (!violations.isEmpty()) {
 				throw new AssertionError(CleanRoomIsolationVerifier.formatViolations(violations));
 			}
 			enqueueReferencedTestHelpers(helperFile, normalizedRoots, audited, helperQueue);
 		}
+	}
+
+	private static boolean declaresJUnitTestMethods(Path javaFile) throws IOException {
+		String raw = Files.readString(javaFile, StandardCharsets.UTF_8);
+		if (!raw.isEmpty() && raw.charAt(0) == '\uFEFF') {
+			raw = raw.substring(1);
+		}
+		ParserConfiguration cfg = new ParserConfiguration()
+				.setLanguageLevel(ParserConfiguration.LanguageLevel.BLEEDING_EDGE)
+				.setPreprocessUnicodeEscapes(true);
+		ParseResult<CompilationUnit> parsed = new JavaParser(cfg).parse(raw);
+		if (!parsed.isSuccessful() || parsed.getResult().isEmpty()) {
+			return true;
+		}
+		return parsed.getResult().get().findAll(com.github.javaparser.ast.body.MethodDeclaration.class).stream()
+				.anyMatch(md -> md.getAnnotations().stream().anyMatch(a -> {
+					String n = a.getNameAsString();
+					int dot = n.lastIndexOf('.');
+					String simple = dot >= 0 ? n.substring(dot + 1) : n;
+					return "Test".equals(simple) || "ParameterizedTest".equals(simple) || "RepeatedTest".equals(simple);
+				}));
 	}
 
 	/**

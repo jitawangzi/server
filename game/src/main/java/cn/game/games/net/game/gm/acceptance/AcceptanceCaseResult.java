@@ -36,11 +36,21 @@ public class AcceptanceCaseResult {
     private final String stackExcerpt;
     /** 单条耗时（毫秒） */
     private final long elapsedMs;
+    /** 进程内原始失败异常引用（不序列化至 JSON，供变异探针保留 ArchitectureInvariantError 等因果链） */
+    private final Throwable failureThrowable;
 
     public AcceptanceCaseResult(String caseId, String title, AcceptanceRunMode mode,
             AcceptanceCaseStatus status, String defectCategory, String configTable,
             int configId, String branchKey, int errorCode, String errorName,
             String message, String stackExcerpt, long elapsedMs) {
+        this(caseId, title, mode, status, defectCategory, configTable, configId, branchKey,
+                errorCode, errorName, message, stackExcerpt, elapsedMs, null);
+    }
+
+    public AcceptanceCaseResult(String caseId, String title, AcceptanceRunMode mode,
+            AcceptanceCaseStatus status, String defectCategory, String configTable,
+            int configId, String branchKey, int errorCode, String errorName,
+            String message, String stackExcerpt, long elapsedMs, Throwable failureThrowable) {
         this.caseId = caseId == null ? "" : caseId;
         this.title = title == null ? "" : title;
         this.mode = mode == null ? AcceptanceRunMode.ALL : mode;
@@ -54,6 +64,7 @@ public class AcceptanceCaseResult {
         this.message = message == null ? "" : message;
         this.stackExcerpt = stackExcerpt == null ? "" : stackExcerpt;
         this.elapsedMs = elapsedMs;
+        this.failureThrowable = failureThrowable;
     }
 
     public String getCaseId() {
@@ -106,6 +117,10 @@ public class AcceptanceCaseResult {
 
     public long getElapsedMs() {
         return elapsedMs;
+    }
+
+    public Throwable getFailureThrowable() {
+        return failureThrowable;
     }
 
     /**

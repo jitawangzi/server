@@ -117,6 +117,7 @@ public class AcceptanceContext {
         String errorName = "ok";
         String message = "";
         String stackExcerpt = "";
+        Throwable failureThrowable = null;
 
         try {
             if (sandboxPlayer != null && isOutsidePlayerMailbox(sandboxPlayer)) {
@@ -125,23 +126,24 @@ public class AcceptanceContext {
                 caseBody.run();
             }
         } catch (Throwable t) {
-            if (t instanceof VirtualMachineError || t instanceof LinkageError) {
-                throw (Error) t;
-            }
+            rethrowIfFatalOrMutationTimeout(t);
             cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
             if (invariant != null) {
+                failureThrowable = invariant;
                 status = AcceptanceCaseStatus.ASSERTION_FAILED;
                 defectCategory = "[ARCHITECTURE_INVARIANT_VIOLATION]";
                 message = invariant.getMessage() != null ? invariant.getMessage() : invariant.getInvariantCode();
                 stackExcerpt = extractStackExcerpt(invariant);
                 log.error("功能契约用例触发架构不变量违背: caseId={}, code={}", caseId, invariant.getInvariantCode(), invariant);
             } else if (t instanceof AssertionError) {
+                failureThrowable = t;
                 status = AcceptanceCaseStatus.ASSERTION_FAILED;
                 defectCategory = "[CODE_DEFECT]";
                 message = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
                 stackExcerpt = extractStackExcerpt(t);
                 log.warn("功能契约用例未通过: caseId={}, status={}", caseId, status, t);
             } else if (t instanceof AcceptanceFixtureException) {
+                failureThrowable = t;
                 AcceptanceFixtureException afe = (AcceptanceFixtureException) t;
                 status = afe.isProvisionFailed() ? AcceptanceCaseStatus.PROVISION_FAILED : AcceptanceCaseStatus.FIXTURE_DEFECT;
                 defectCategory = "[FIXTURE_DEFECT]";
@@ -149,6 +151,7 @@ public class AcceptanceContext {
                 stackExcerpt = extractStackExcerpt(t);
                 log.warn("功能契约用例未通过: caseId={}, status={}", caseId, status, t);
             } else {
+                failureThrowable = t;
                 status = AcceptanceCaseStatus.SUT_FAILURE;
                 defectCategory = "[CODE_DEFECT]";
                 message = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
@@ -176,8 +179,32 @@ public class AcceptanceContext {
 
         long elapsedMs = Math.max(0L, (System.nanoTime() - startNs) / 1_000_000L);
         AcceptanceCaseResult result = new AcceptanceCaseResult(caseId, title, AcceptanceRunMode.CONTRACT, status, defectCategory,
-                "", 0, "", errorCode, errorName, message, stackExcerpt, elapsedMs);
+                "", 0, "", errorCode, errorName, message, stackExcerpt, elapsedMs, failureThrowable);
         results.add(result);
+    }
+
+    private static void rethrowIfFatalOrMutationTimeout(Throwable t) {
+        if (t == null) {
+            return;
+        }
+        Error timeout = findMutationTimeoutError(t);
+        if (timeout != null) {
+            throw timeout;
+        }
+        if ((t instanceof VirtualMachineError && !(t instanceof StackOverflowError)) || t instanceof LinkageError) {
+            throw (Error) t;
+        }
+    }
+
+    private static Error findMutationTimeoutError(Throwable root) {
+        java.util.Set<Throwable> visited = Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        for (Throwable cur = root; cur != null && visited.add(cur); cur = cur.getCause()) {
+            if (cur instanceof Error err
+                    && "cn.game.games.core.guard.mutation.MutationTimeoutError".equals(err.getClass().getName())) {
+                return err;
+            }
+        }
+        return null;
     }
 
     private static boolean isOutsidePlayerMailbox(Player player) {
@@ -230,6 +257,7 @@ public class AcceptanceContext {
         String errorName = "ok";
         String message = "";
         String stackExcerpt = "";
+        Throwable failureThrowable = null;
 
         // 阶段 ARRANGE 与 PRE_CHECK
         boolean arrangeSuccess = false;
@@ -242,17 +270,17 @@ public class AcceptanceContext {
             consecutiveFixtureFailures = 0;
             arrangeSuccess = true;
         } catch (Throwable t) {
-            if (t instanceof VirtualMachineError || t instanceof LinkageError) {
-                throw (Error) t;
-            }
+            rethrowIfFatalOrMutationTimeout(t);
             cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
             if (invariant != null) {
+                failureThrowable = invariant;
                 status = AcceptanceCaseStatus.ASSERTION_FAILED;
                 defectCategory = "[ARCHITECTURE_INVARIANT_VIOLATION]";
                 message = invariant.getMessage() != null ? invariant.getMessage() : invariant.getInvariantCode();
                 stackExcerpt = extractStackExcerpt(invariant);
                 recordMatrixInvariantFailure("造数阶段", caseId, configTable, configId, invariant);
             } else {
+                failureThrowable = t;
                 consecutiveFixtureFailures++;
                 if (t instanceof AcceptanceFixtureException) {
                     AcceptanceFixtureException afe = (AcceptanceFixtureException) t;
@@ -298,17 +326,17 @@ public class AcceptanceContext {
                     message = extractedMsg;
                 }
             } catch (Throwable t) {
-                if (t instanceof VirtualMachineError || t instanceof LinkageError) {
-                    throw (Error) t;
-                }
+                rethrowIfFatalOrMutationTimeout(t);
                 cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
                 if (invariant != null) {
+                    failureThrowable = invariant;
                     status = AcceptanceCaseStatus.ASSERTION_FAILED;
                     defectCategory = "[ARCHITECTURE_INVARIANT_VIOLATION]";
                     message = invariant.getMessage() != null ? invariant.getMessage() : invariant.getInvariantCode();
                     stackExcerpt = extractStackExcerpt(invariant);
                     recordMatrixInvariantFailure("协议执行阶段", caseId, configTable, configId, invariant);
                 } else {
+                    failureThrowable = t;
                     status = AcceptanceCaseStatus.SUT_FAILURE;
                     defectCategory = detectDefectCategory(0, t.getMessage());
                     message = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
@@ -331,28 +359,30 @@ public class AcceptanceContext {
                     cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(ae);
                     status = AcceptanceCaseStatus.ASSERTION_FAILED;
                     if (invariant != null) {
+                        failureThrowable = invariant;
                         defectCategory = "[ARCHITECTURE_INVARIANT_VIOLATION]";
                         message = invariant.getMessage() != null ? invariant.getMessage() : invariant.getInvariantCode();
                         stackExcerpt = extractStackExcerpt(invariant);
                         recordMatrixInvariantFailure("断言验证阶段", caseId, configTable, configId, invariant);
                     } else {
-                        defectCategory = detectDefectCategory(0, ae.getMessage());
+                        failureThrowable = ae;
+                        defectCategory = "[CODE_DEFECT]";
                         message = ae.getMessage() != null ? ae.getMessage() : ae.getClass().getSimpleName();
                         stackExcerpt = extractStackExcerpt(ae);
                         log.warn("矩阵扫描阶段4业务断言失败: caseId={}, table={}, id={}, msg={}", caseId, configTable, configId, message, ae);
                     }
                 } catch (Throwable t) {
-                    if (t instanceof VirtualMachineError || t instanceof LinkageError) {
-                        throw (Error) t;
-                    }
+                    rethrowIfFatalOrMutationTimeout(t);
                     cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
                     if (invariant != null) {
+                        failureThrowable = invariant;
                         status = AcceptanceCaseStatus.ASSERTION_FAILED;
                         defectCategory = "[ARCHITECTURE_INVARIANT_VIOLATION]";
                         message = invariant.getMessage() != null ? invariant.getMessage() : invariant.getInvariantCode();
                         stackExcerpt = extractStackExcerpt(invariant);
                         recordMatrixInvariantFailure("断言验证阶段", caseId, configTable, configId, invariant);
                     } else {
+                        failureThrowable = t;
                         status = AcceptanceCaseStatus.SUT_FAILURE;
                         defectCategory = detectDefectCategory(0, t.getMessage());
                         message = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
@@ -398,7 +428,7 @@ public class AcceptanceContext {
         }
 
         AcceptanceCaseResult result = new AcceptanceCaseResult(caseId, configTable + ":" + configId, AcceptanceRunMode.MATRIX_SCAN,
-                status, defectCategory, configTable, configId, branchKey, errorCode, errorName, message, stackExcerpt, elapsedMs);
+                status, defectCategory, configTable, configId, branchKey, errorCode, errorName, message, stackExcerpt, elapsedMs, failureThrowable);
         results.add(result);
     }
 
@@ -441,6 +471,7 @@ public class AcceptanceContext {
             }
         }
 
+        List<String> reportWarnings = new ArrayList<>(warnings);
         List<Map<String, Object>> branchCoverageList = new ArrayList<>();
         for (Map.Entry<String, int[]> entry : branchStats.entrySet()) {
             Map<String, Object> bm = new LinkedHashMap<>();
@@ -452,13 +483,14 @@ public class AcceptanceContext {
             bm.put("covered", covered);
             branchCoverageList.add(bm);
             if (!covered) {
-                warnings.add("UNCOVERED_BRANCH:" + entry.getKey());
+                reportWarnings.add("UNCOVERED_BRANCH:" + entry.getKey());
             }
         }
 
         return new ModuleAcceptanceReport(moduleId, moduleKey, title, mode, totalCases, passedCases, failedCases,
                 provisionFailures, fixtureDefects, sutFailures, assertionFailures, totalElapsedMs,
-                branchCoverageList, failedItems, warnings, results, clusterTopology);
+                Collections.unmodifiableList(branchCoverageList), Collections.unmodifiableList(failedItems),
+                Collections.unmodifiableList(reportWarnings), List.copyOf(results), clusterTopology);
     }
 
     private static boolean hasTraceErrors(Map<String, Object> invokeResult) {

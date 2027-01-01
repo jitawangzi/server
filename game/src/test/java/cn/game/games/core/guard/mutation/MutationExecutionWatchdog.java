@@ -135,6 +135,16 @@ public final class MutationExecutionWatchdog {
 	}
 
 	/**
+	 * 查询当前线程是否正处于单变异执行保护窗口内（用于区分基线校验与变异体评估阶段）。
+	 *
+	 * @return true 表示处于激活的变异评估窗口
+	 */
+	public static boolean isArmedForCurrentThread() {
+		WatchdogEpoch epoch = CURRENT_EPOCH.get();
+		return epoch != null && Thread.currentThread() == epoch.ownerThread;
+	}
+
+	/**
 	 * 供织入字节码高频调用的超轻量截止时间检查钩子。
 	 * 仅对发起当前变异会话的 {@code ownerThread} 生效，避免无关后台线程（Vert.x/Netty/Apollo）误触超时或污染状态。
 	 */

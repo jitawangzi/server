@@ -87,7 +87,7 @@ public final class HostInventoryViewHelper {
 		TreeMap<Integer, Long> items = new TreeMap<>();
 		for (ItemInfo info : allInfo.getItemsList()) {
 			if (info.getCount() > 0) {
-				items.put(info.getId(), (long) info.getCount());
+				items.merge(info.getId(), (long) info.getCount(), Long::sum);
 			}
 		}
 		return new InventoryClientView(assets, items);
@@ -232,14 +232,16 @@ public final class HostInventoryViewHelper {
 		for (RewardInfo reward : rewards) {
 			if (reward.hasAsset()) {
 				int id = reward.getAsset().getId();
-				if (excludedAssetIds.contains(id)) {
-					continue;
+				cn.game.protocol.generated.enume.Asset assetEnum = cn.game.protocol.generated.enume.Asset.getNullable(id);
+				boolean isExpAsset = assetEnum != null && assetEnum.Type == 2;
+				if (!isExpAsset && !excludedAssetIds.contains(id)) {
+					long delta = reward.getAsset().getCount();
+					if (delta > 0L) {
+						assets.merge(id, delta, Long::sum);
+					}
 				}
-				long delta = reward.getAsset().getCount();
-				if (delta > 0L) {
-					assets.merge(id, delta, Long::sum);
-				}
-			} else if (reward.hasItem()) {
+			}
+			if (reward.hasItem()) {
 				int id = reward.getItem().getId();
 				long delta = reward.getItem().getCount();
 				if (delta > 0L) {

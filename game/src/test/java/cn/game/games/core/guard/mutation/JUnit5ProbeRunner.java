@@ -127,11 +127,14 @@ public final class JUnit5ProbeRunner {
 								single.failingCaseName(),
 								single.failureThrowable());
 					}
-					// P1-8: 多类探针中任一测试类实际执行 0 用例（如全部被 Assumptions 中止）时立即 Fail-Closed，防止被其他类掩盖
+					// P1-8: 基线阶段任一测试类实际执行 0 用例立即 Fail-Closed；变异评估阶段若变异导致全部 Assumptions 跳过则按 SURVIVED 返回 0 用例
 					if (copy.size() > 1 && single.executedCases() <= 0) {
-						throw new IllegalStateException(
-								"EMPTY_TEST_CLASS_EXECUTED: 多类探针中的测试类 " + testClass.getName()
-										+ " 实际执行用例数为 0（疑似全部被 Assumptions 中止），拒绝被其他测试类掩盖");
+						if (!MutationExecutionWatchdog.isArmedForCurrentThread()) {
+							throw new IllegalStateException(
+									"EMPTY_TEST_CLASS_EXECUTED: 多类探针中的测试类 " + testClass.getName()
+											+ " 实际执行用例数为 0（疑似全部被 Assumptions 中止），拒绝被其他测试类掩盖");
+						}
+						return ProbeExecutionResult.success(0);
 					}
 				}
 				return ProbeExecutionResult.success(totalExecuted);
@@ -171,15 +174,25 @@ public final class JUnit5ProbeRunner {
 					int ran = report.getTotalCases();
 					if (!report.isSuccess() || report.getFailedCases() > 0) {
 						String failDetail = probeName + " failedCases=" + report.getFailedCases();
+						Throwable primaryCause = null;
+						if (report.getResults() != null) {
+							for (cn.game.games.net.game.gm.acceptance.AcceptanceCaseResult cr : report.getResults()) {
+								if (cr != null && cr.getFailureThrowable() != null) {
+									primaryCause = cr.getFailureThrowable();
+									break;
+								}
+							}
+						}
 						return ProbeExecutionResult.failure(
 								ran,
 								failDetail,
-								new AssertionError("模块验收套件断言失败: " + report.toMap()));
+								new AssertionError("模块验收套件断言失败: " + report.toMap(), primaryCause));
 					}
 					return ProbeExecutionResult.success(ran);
 				} catch (Throwable t) {
 					Throwable unwrapped = unwrapInvocationException(t);
-					if (unwrapped instanceof VirtualMachineError || unwrapped instanceof LinkageError) {
+					if ((unwrapped instanceof VirtualMachineError && !(unwrapped instanceof StackOverflowError))
+							|| unwrapped instanceof LinkageError) {
 						throw (Error) unwrapped;
 					}
 					return ProbeExecutionResult.failure(0, probeName, unwrapped);
@@ -219,8 +232,11 @@ public final class JUnit5ProbeRunner {
 						return ProbeExecutionResult.failure(totalRan, res.failingCaseName(), res.failureThrowable());
 					}
 					if (res.executedCases() <= 0) {
-						throw new IllegalStateException(
-								"EMPTY_SUB_PROBE_EXECUTED: 复合探针中的子探针 " + probe.getProbeName() + " 实际执行用例数为 0，拒绝被其他探针掩盖");
+						if (!MutationExecutionWatchdog.isArmedForCurrentThread()) {
+							throw new IllegalStateException(
+									"EMPTY_SUB_PROBE_EXECUTED: 复合探针中的子探针 " + probe.getProbeName() + " 实际执行用例数为 0，拒绝被其他探针掩盖");
+						}
+						return ProbeExecutionResult.success(0);
 					}
 				}
 				return ProbeExecutionResult.success(totalRan);

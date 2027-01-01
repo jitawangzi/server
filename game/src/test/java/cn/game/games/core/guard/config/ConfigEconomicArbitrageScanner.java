@@ -108,11 +108,23 @@ public final class ConfigEconomicArbitrageScanner {
 			long inputCount,
 			int toResourceId,
 			long outputCount,
-			boolean unlimitedRepeatable) {
+			boolean unlimitedRepeatable,
+			double exactUnitRate) {
 
 		public ConversionEdge {
 			Objects.requireNonNull(edgeId, "edgeId must not be null");
 			kind = (kind != null) ? kind : inferKindFromEdgeId(edgeId);
+		}
+
+		public ConversionEdge(
+				String edgeId,
+				EdgeKind kind,
+				int fromResourceId,
+				long inputCount,
+				int toResourceId,
+				long outputCount,
+				boolean unlimitedRepeatable) {
+			this(edgeId, kind, fromResourceId, inputCount, toResourceId, outputCount, unlimitedRepeatable, 0.0);
 		}
 
 		public ConversionEdge(
@@ -122,7 +134,7 @@ public final class ConfigEconomicArbitrageScanner {
 				int toResourceId,
 				long outputCount,
 				boolean unlimitedRepeatable) {
-			this(edgeId, inferKindFromEdgeId(edgeId), fromResourceId, inputCount, toResourceId, outputCount, unlimitedRepeatable);
+			this(edgeId, inferKindFromEdgeId(edgeId), fromResourceId, inputCount, toResourceId, outputCount, unlimitedRepeatable, 0.0);
 		}
 
 		private static EdgeKind inferKindFromEdgeId(String edgeId) {
@@ -141,7 +153,7 @@ public final class ConfigEconomicArbitrageScanner {
 		}
 
 		public double unitRate() {
-			return (double) outputCount / (double) inputCount;
+			return exactUnitRate > 0.0 ? exactUnitRate : ((double) outputCount / (double) inputCount);
 		}
 	}
 
@@ -431,7 +443,7 @@ public final class ConfigEconomicArbitrageScanner {
 			}
 			int[] pp = shop.PurchaseParameter;
 			boolean isCurrency = pp != null && pp.length >= 1 && pp[0] == 1;
-			boolean isFreeEmpty = pp == null || pp.length == 0;
+			boolean isFreeEmpty = pp == null || pp.length == 0 || (pp.length == 1 && pp[0] == 0);
 			int currencyId = (isCurrency && pp.length >= 2) ? pp[1] : 0;
 			long price = (isCurrency && pp.length >= 3) ? pp[2] : 0L;
 			boolean unconditional = (shop.BuyCondition == 0 && shop.UnlockCondition == 0);
@@ -628,16 +640,16 @@ public final class ConfigEconomicArbitrageScanner {
 							}
 						}
 						if (combinedYield > PROFIT_EPSILON) {
-							long scaledOut = Math.max(1L, Math.round(combinedYield * 1000.0));
-							long scaledIn = price * 1000L;
+							double exactRate = combinedYield / (double) price;
 							repeatableEdges.add(new ConversionEdge(
 									shop.sourceId() + "#bundle->" + targetId,
 									EdgeKind.SHOP_BUY,
 									currencyId,
-									scaledIn,
+									price,
 									targetId,
-									scaledOut,
-									true));
+									Math.max(1L, Math.round(combinedYield)),
+									true,
+									exactRate));
 						}
 					}
 				}
@@ -920,10 +932,10 @@ public final class ConfigEconomicArbitrageScanner {
 					}
 				}
 				int[] p = gd.Price;
-				boolean isCurrency = p != null && p.length >= 3 && p[0] == 1;
-				boolean isFreeEmpty = p == null || p.length == 0;
-				int currencyId = isCurrency ? p[1] : 0;
-				long price = isCurrency ? p[2] : 0L;
+				boolean isCurrency = p != null && p.length >= 1 && p[0] == 1;
+				boolean isFreeEmpty = p == null || p.length == 0 || (p.length == 1 && p[0] == 0);
+				int currencyId = (isCurrency && p.length >= 2) ? p[1] : 0;
+				long price = (isCurrency && p.length >= 3) ? p[2] : 0L;
 				shopInputs.add(new ShopRuleInput(
 						"GuildDonate#" + gd.ID,
 						isCurrency,

@@ -224,9 +224,8 @@ public final class ViewFieldLivenessTracker<TView> {
 			boolean populated;
 			Object val;
 			if (fd.isRepeated()) {
-				int count = msg.getRepeatedFieldCount(fd);
-				populated = count > 0;
 				val = msg.getField(fd);
+				populated = msg.getRepeatedFieldCount(fd) > 0 && isValuePopulated(val);
 			} else if (presentFields.containsKey(fd)) {
 				val = presentFields.get(fd);
 				Object defaultVal = protoDefaultInstance.getField(fd);
@@ -247,8 +246,6 @@ public final class ViewFieldLivenessTracker<TView> {
 		}
 		if (!firstObservedValues.containsKey(fieldName)) {
 			firstObservedValues.put(fieldName, value);
-		} else if (!Objects.deepEquals(firstObservedValues.get(fieldName), value)) {
-			liveFields.add(fieldName);
 		}
 	}
 
@@ -258,6 +255,9 @@ public final class ViewFieldLivenessTracker<TView> {
 		}
 		if (val instanceof Boolean b) {
 			return b.booleanValue();
+		}
+		if (val instanceof Character ch) {
+			return ch.charValue() != '\0';
 		}
 		if (val instanceof Byte || val instanceof Short || val instanceof Integer || val instanceof Long) {
 			return ((Number) val).longValue() != 0L;
@@ -272,14 +272,33 @@ public final class ViewFieldLivenessTracker<TView> {
 		if (val instanceof CharSequence cs) {
 			return !cs.isEmpty();
 		}
+		if (val instanceof com.google.protobuf.ByteString bs) {
+			return !bs.isEmpty();
+		}
 		if (val instanceof Collection<?> col) {
-			return !col.isEmpty();
+			for (Object elem : col) {
+				if (isValuePopulated(elem)) {
+					return true;
+				}
+			}
+			return false;
 		}
 		if (val instanceof Map<?, ?> map) {
-			return !map.isEmpty();
+			for (Object mapVal : map.values()) {
+				if (isValuePopulated(mapVal)) {
+					return true;
+				}
+			}
+			return false;
 		}
 		if (val.getClass().isArray()) {
-			return Array.getLength(val) > 0;
+			int len = Array.getLength(val);
+			for (int i = 0; i < len; i++) {
+				if (isValuePopulated(Array.get(val, i))) {
+					return true;
+				}
+			}
+			return false;
 		}
 		if (val instanceof Message protoMsg) {
 			return !protoMsg.getAllFields().isEmpty();
@@ -300,6 +319,15 @@ public final class ViewFieldLivenessTracker<TView> {
 		}
 		if (val instanceof java.util.Optional<?> opt) {
 			return opt.isPresent() && isValuePopulated(opt.get());
+		}
+		if (val instanceof java.util.OptionalInt oi) {
+			return oi.isPresent() && oi.getAsInt() != 0;
+		}
+		if (val instanceof java.util.OptionalLong ol) {
+			return ol.isPresent() && ol.getAsLong() != 0L;
+		}
+		if (val instanceof java.util.OptionalDouble od) {
+			return od.isPresent() && !Double.isNaN(od.getAsDouble()) && od.getAsDouble() != 0.0d;
 		}
 		if (val instanceof java.util.BitSet bs) {
 			return !bs.isEmpty();

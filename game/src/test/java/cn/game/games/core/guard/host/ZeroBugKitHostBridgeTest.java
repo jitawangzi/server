@@ -7,6 +7,7 @@ import java.util.Set;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Isolated;
 
 import cn.game.protocol.generated.config.GlobalConst;
 import cn.game.util.DateUtil;
@@ -30,6 +31,7 @@ import io.agentsop.zerobug.stateful.SwarmConfigMutator;
  * 验证宿主 4 大 SPI 适配器原生实现 {@code io.agentsop.zerobug.spi.*}、{@code host-semantics.json}
  * 驱动配置化字节码扫描器以及 Swarm / 穷举故障 / Actor 驱逐引擎在本服测试进程内零冲突运行。
  */
+@Isolated
 public class ZeroBugKitHostBridgeTest {
 
 	/** 供配置化字节码守卫负例校准使用的违规类（直接调用原生系统时钟） */

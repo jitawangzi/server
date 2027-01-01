@@ -159,7 +159,12 @@ public final class CleanRoomIsolationVerifier {
 			"findMethod",
 			"findMethods",
 			"getFieldValue",
-			"setField");
+			"setField",
+			"invokePublic",
+			"findSubclasses",
+			"findMethodByArgs",
+			"lookupInstanceMethod",
+			"invokeMethodHandle");
 
 	/** 需结合接收者或参数上下文判定的反射方法名（避免误杀 Protobuf msg.getField(FieldDescriptor) 或业务 cache.lookup(id)，P2-4 / T1-01） */
 	private static final Set<String> CONTEXTUAL_REFLECTION_METHODS = Set.of(
@@ -229,7 +234,13 @@ public final class CleanRoomIsolationVerifier {
 			"ScriptEngineManager",
 			"Whitebox",
 			"PowerMockito",
-			"VirtualMachine");
+			"VirtualMachine",
+			"Invokers",
+			"ClassHelper",
+			"MethodHandleUtils",
+			"BeanMap",
+			"BeanUtil",
+			"SpelExpressionParser");
 
 	/** 严禁出现的底层内存操作全限定类型 */
 	private static final Set<String> FORBIDDEN_UNSAFE_FQCNS = Set.of(
@@ -246,7 +257,8 @@ public final class CleanRoomIsolationVerifier {
 			"sun.reflect",
 			"jdk.internal.reflect",
 			"com.sun.tools.attach",
-			"org.junit.platform.commons.support");
+			"org.junit.platform.commons.support",
+			"cn.game.util.reflect");
 
 	/** Player 上严禁在净室测试中调用的批量模块表/替换/动态初始化模块入口（P0-1 / P2-3 / T1-08） */
 	private static final Set<String> FORBIDDEN_PLAYER_BULK_MODULE_METHODS = Set.of(
@@ -304,6 +316,20 @@ public final class CleanRoomIsolationVerifier {
 	/** 禁止在测试源码内部以同名类型遮蔽或从非规范包导入的可信框架类型简名 */
 	private static final Set<String> SHADOW_FORBIDDEN_TYPE_NAMES = CANONICAL_FQCNS_BY_SIMPLE.keySet();
 
+	/** 禁止在测试源码内部以同名变量/字段/参数遮蔽可信框架类名或安全工厂类名 */
+	private static final Set<String> SHADOW_FORBIDDEN_VAR_NAMES = Set.of(
+			"Assertions",
+			"Assert",
+			"MatcherAssert",
+			ACCEPTANCE_KIT_SIMPLE,
+			"DocumentBuilderFactory",
+			"SAXParserFactory",
+			"TransformerFactory",
+			"XMLInputFactory",
+			"KeyFactory",
+			"SecretKeyFactory",
+			"CertificateFactory");
+
 	/** 禁止在测试源码内部以同名方法遮蔽的豁免、串行域执行或契约执行入口方法名（T1-02） */
 	private static final Set<String> SHADOW_FORBIDDEN_METHOD_NAMES = Set.of(
 			"ensureHandlerRegistered",
@@ -311,7 +337,12 @@ public final class CleanRoomIsolationVerifier {
 			"executeMatrixRow",
 			"runWithEntity",
 			"callWithEntity",
-			"callWithExemption");
+			"callWithExemption",
+			"assertThrows",
+			"assertDoesNotThrow",
+			"assertAll",
+			"assertTimeout",
+			"assertTimeoutPreemptively");
 
 	/** AssertJ 必须链式衔接终结断言方法的构建器入口（裸调 assertThat(x); 不构成有效断言，T1-03） */
 	private static final Set<String> ASSERTJ_BUILDER_ENTRY_METHODS = Set.of(
@@ -688,6 +719,40 @@ public final class CleanRoomIsolationVerifier {
 						"禁止在净室测试中局部声明同名方法 (" + methodName + ") 伪造处理器注册豁免或空壳断言"));
 			}
 		}
+		for (VariableDeclarator vd : cu.findAll(VariableDeclarator.class)) {
+			String varName = vd.getNameAsString();
+			if (SHADOW_FORBIDDEN_VAR_NAMES.contains(varName)) {
+				CleanRoomViolationKind kind = SAFE_JDK_FACTORY_SIMPLE_NAMES.contains(varName)
+						? CleanRoomViolationKind.REFLECTION_BACKDOOR
+						: (ACCEPTANCE_KIT_SIMPLE.equals(varName)
+								? CleanRoomViolationKind.FORBIDDEN_IMPL_COUPLING
+								: CleanRoomViolationKind.VACUOUS_TEST_NO_ASSERTION);
+				violations.add(new CleanRoomViolation(
+						kind,
+						sourceName,
+						enclosingMemberName(vd),
+						lineOf(vd),
+						"var " + varName,
+						"禁止在净室测试中声明与可信框架或安全工厂同名的变量/字段 (" + varName + ") 遮蔽静态接收者"));
+			}
+		}
+		for (Parameter p : cu.findAll(Parameter.class)) {
+			String paramName = p.getNameAsString();
+			if (SHADOW_FORBIDDEN_VAR_NAMES.contains(paramName)) {
+				CleanRoomViolationKind kind = SAFE_JDK_FACTORY_SIMPLE_NAMES.contains(paramName)
+						? CleanRoomViolationKind.REFLECTION_BACKDOOR
+						: (ACCEPTANCE_KIT_SIMPLE.equals(paramName)
+								? CleanRoomViolationKind.FORBIDDEN_IMPL_COUPLING
+								: CleanRoomViolationKind.VACUOUS_TEST_NO_ASSERTION);
+				violations.add(new CleanRoomViolation(
+						kind,
+						sourceName,
+						enclosingMemberName(p),
+						lineOf(p),
+						"param " + paramName,
+						"禁止在净室测试中声明与可信框架或安全工厂同名的参数 (" + paramName + ") 遮蔽静态接收者"));
+			}
+		}
 	}
 
 	private static void checkImports(
@@ -868,7 +933,8 @@ public final class CleanRoomIsolationVerifier {
 			}
 		}
 		List<VariableDeclarator> allDecls = cu.findAll(VariableDeclarator.class);
-		for (int pass = 0; pass < 2; pass++) {
+		List<AssignExpr> allAssigns = cu.findAll(AssignExpr.class);
+		for (int pass = 0; pass < 3; pass++) {
 			boolean added = false;
 			for (VariableDeclarator vd : allDecls) {
 				if (isReflectionHandleType(vd.getType().asString())) {
@@ -880,6 +946,20 @@ public final class CleanRoomIsolationVerifier {
 				if (vd.getInitializer().isPresent() && isReflectionHandleInitializer(vd.getInitializer().get(), vars)) {
 					if (vars.add(vd.getNameAsString())) {
 						added = true;
+					}
+				}
+			}
+			for (AssignExpr assign : allAssigns) {
+				if (isReflectionHandleInitializer(assign.getValue(), vars)) {
+					Expression target = unwrapEnclosed(assign.getTarget());
+					if (target instanceof NameExpr ne) {
+						if (vars.add(ne.getNameAsString())) {
+							added = true;
+						}
+					} else if (target instanceof FieldAccessExpr fae && "this".equals(fae.getScope().toString())) {
+						if (vars.add(fae.getNameAsString())) {
+							added = true;
+						}
 					}
 				}
 			}
@@ -968,7 +1048,17 @@ public final class CleanRoomIsolationVerifier {
 		}
 		if (unwrapped instanceof MethodCallExpr mc) {
 			String name = mc.getNameAsString();
-			return name.startsWith("findFieldBy");
+			if (name.startsWith("findFieldBy") && mc.getScope().isPresent()) {
+				Expression scope = unwrapEnclosed(mc.getScope().get());
+				if (scope instanceof MethodCallExpr scopeCall) {
+					String sn = scopeCall.getNameAsString();
+					return "getDescriptor".equals(sn) || "getDescriptorForType".equals(sn);
+				}
+				String scopeStr = normalizeScopeText(scope);
+				return descriptorVars.contains(scopeStr)
+						|| scopeStr.endsWith("Descriptor")
+						|| scopeStr.endsWith("descriptor");
+			}
 		}
 		return false;
 	}
@@ -999,9 +1089,12 @@ public final class CleanRoomIsolationVerifier {
 				|| "Method".equals(extractSimpleName(scopeText))) {
 			return true;
 		}
+		Expression unwrappedScope = unwrapEnclosed(call.getScope().get());
+		if (unwrappedScope instanceof CastExpr ce && isReflectionHandleType(ce.getType().asString())) {
+			return true;
+		}
 		if ("invoke".equals(methodName)) {
-			Expression scopeExpr = unwrapEnclosed(call.getScope().get());
-			if (scopeExpr instanceof MethodCallExpr prevCall) {
+			if (unwrappedScope instanceof MethodCallExpr prevCall) {
 				String prevName = prevCall.getNameAsString();
 				return FORBIDDEN_REFLECTION_METHODS.contains(prevName)
 						|| CONTEXTUAL_REFLECTION_METHODS.contains(prevName);
@@ -2145,8 +2238,14 @@ public final class CleanRoomIsolationVerifier {
 		if (depth > MAX_AST_DEPTH) {
 			return false;
 		}
+		if (depth > 0 && node instanceof TypeDeclaration<?>) {
+			return false;
+		}
+		if (node instanceof ObjectCreationExpr oce && oce.getAnonymousClassBody().isPresent()) {
+			return false;
+		}
 		if (node instanceof LambdaExpr lambda && !allowDirectLambdaRoot) {
-			if (!isExecutedLambda(lambda, localMethodsByKey)) {
+			if (!isExecutedLambda(lambda, localMethodsByKey, assertionImports)) {
 				return false;
 			}
 		}
@@ -2592,7 +2691,8 @@ public final class CleanRoomIsolationVerifier {
 	 */
 	private static boolean isExecutedLambda(
 			LambdaExpr lambda,
-			Map<String, List<MethodDeclaration>> localMethodsByKey) {
+			Map<String, List<MethodDeclaration>> localMethodsByKey,
+			TrustedAssertionImports assertionImports) {
 		Optional<Node> parentOpt = lambda.getParentNode();
 		while (parentOpt.isPresent() && parentOpt.get() instanceof EnclosedExpr) {
 			parentOpt = parentOpt.get().getParentNode();
@@ -2605,7 +2705,16 @@ public final class CleanRoomIsolationVerifier {
 			if (isLocalMethodCall(mce, localMethodsByKey)) {
 				return false;
 			}
-			return EXECUTING_LAMBDA_HOST_METHODS.contains(mce.getNameAsString());
+			String hostName = mce.getNameAsString();
+			if (!EXECUTING_LAMBDA_HOST_METHODS.contains(hostName)) {
+				return false;
+			}
+			if (hostName.startsWith("assert")) {
+				return mce.getScope().isPresent()
+						? assertionImports.isTrustedAssertionReceiver(mce.getScope().get().toString())
+						: (assertionImports.wildcardTrustedStatic || assertionImports.importedStaticMethods.contains(hostName));
+			}
+			return true;
 		}
 		if (parent instanceof VariableDeclarator vd) {
 			String varName = vd.getNameAsString();
@@ -2626,6 +2735,7 @@ public final class CleanRoomIsolationVerifier {
 				if (call.getScope().isPresent()
 						&& varName.equals(normalizeScopeText(call.getScope().get()))
 						&& FUNCTIONAL_INVOCATION_METHODS.contains(call.getNameAsString())
+						&& belongsToSameLexicalCallable(call, ownerCallable)
 						&& !isNodeInPrunedDeadBranch(call, ownerCallable)) {
 					return true;
 				}
@@ -2796,6 +2906,9 @@ public final class CleanRoomIsolationVerifier {
 			return s instanceof ObjectCreationExpr || s instanceof ArrayCreationExpr
 					|| a instanceof ObjectCreationExpr || a instanceof ArrayCreationExpr;
 		}
+		if ("doesNotThrowAnyException".equals(mName) && args.isEmpty()) {
+			return isEmptyOrConstantLambda(subject);
+		}
 		return false;
 	}
 
@@ -2866,7 +2979,10 @@ public final class CleanRoomIsolationVerifier {
 			return unwrapCastAndEnclosed(args.get(0)) instanceof NullLiteralExpr;
 		}
 		if ("assertDoesNotThrow".equals(name) && !args.isEmpty()) {
-			return isEmptyLambda(args.get(0));
+			return isEmptyOrConstantLambda(args.get(0));
+		}
+		if (("assertTimeout".equals(name) || "assertTimeoutPreemptively".equals(name)) && args.size() >= 2) {
+			return isEmptyOrConstantLambda(args.get(1));
 		}
 		if ("assertAll".equals(name)) {
 			if (args.isEmpty()) {
@@ -2910,6 +3026,28 @@ public final class CleanRoomIsolationVerifier {
 		if (u instanceof LambdaExpr le) {
 			Statement body = le.getBody();
 			return body instanceof BlockStmt bs && bs.getStatements().isEmpty();
+		}
+		return false;
+	}
+
+	private static boolean isEmptyOrConstantLambda(Expression expr) {
+		Expression u = unwrapEnclosed(expr);
+		if (!(u instanceof LambdaExpr le)) {
+			return false;
+		}
+		Statement body = le.getBody();
+		if (body instanceof BlockStmt bs) {
+			if (bs.getStatements().isEmpty()) {
+				return true;
+			}
+			if (bs.getStatements().size() == 1 && bs.getStatement(0) instanceof ReturnStmt rs) {
+				return rs.getExpression().isEmpty()
+						|| extractLiteralConstantValue(rs.getExpression().get()) != null;
+			}
+			return false;
+		}
+		if (body.isExpressionStmt()) {
+			return extractLiteralConstantValue(body.asExpressionStmt().getExpression()) != null;
 		}
 		return false;
 	}

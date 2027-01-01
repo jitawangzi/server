@@ -57,7 +57,10 @@ public final class HostClockAndRngAdapter implements ClockAndRngSpi {
 		HostGuardPreconditions.requireNonProdNonPressure("HostClockAndRngAdapter#advanceMillis");
 		synchronized (clockLifecycleLock) {
 			if (activeFixedClock != null) {
-				fixedEpochMillis.addAndGet(deltaMillis);
+				long updated = fixedEpochMillis.addAndGet(deltaMillis);
+				if (statefulContext != null) {
+					statefulContext.syncVirtualClockAnchor(updated);
+				}
 				return;
 			}
 			// 检测到外部组件安装了固定时钟时快速失败，避免静默累加被 DateUtil 忽略的偏移量
@@ -88,12 +91,18 @@ public final class HostClockAndRngAdapter implements ClockAndRngSpi {
 			if (activeFixedClock != null) {
 				// 本实例已持有固定时钟句柄时仅原地更新锚点，避免重复 CAS 触发 SESSION_ALREADY_ACTIVE
 				fixedEpochMillis.set(epochMillis);
+				if (statefulContext != null) {
+					statefulContext.syncVirtualClockAnchor(epochMillis);
+				}
 				return;
 			}
 			fixedEpochMillis.set(epochMillis);
 			LongSupplier supplier = fixedEpochMillis::get;
 			DateUtil.setFixedClock(supplier);
 			activeFixedClock = supplier;
+			if (statefulContext != null) {
+				statefulContext.syncVirtualClockAnchor(epochMillis);
+			}
 		}
 	}
 
@@ -108,11 +117,19 @@ public final class HostClockAndRngAdapter implements ClockAndRngSpi {
 					log.warn("卸载 DateUtil 固定时钟 CAS 返回 false，当前活跃固定时钟句柄可能已被外部替换");
 				}
 				activeFixedClock = null;
+				if (statefulContext != null) {
+					long lastAnchor = fixedEpochMillis.get();
+					statefulContext.syncVirtualClockAnchor(lastAnchor);
+					statefulContext.syncVirtualClockToDateUtil();
+				}
 				return;
 			}
 		}
 		// 未由本实例安装固定时钟时仅重置偏移量，避免误清外部组件持有的固定时钟
 		DateUtil.resetTimeOffset();
+		if (statefulContext != null) {
+			statefulContext.syncVirtualClockAnchor(DateUtil.currentTimeMillis());
+		}
 	}
 
 	@Override

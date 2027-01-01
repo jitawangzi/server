@@ -292,9 +292,12 @@ public final class HostProtocolAndViewAdapter<TView> implements ProtocolAndViewS
 		if (entityId <= 0L) {
 			throw new IllegalArgumentException("entityId 必须大于 0，实际值=" + entityId);
 		}
-		alignClockOnceIfOffsetMode();
-		Player player = requireOnlinePlayer(entityId);
-		return captureFullViewOnPlayer(entityId, player);
+		Object entityLock = entityDispatchLocks.computeIfAbsent(entityId, ignored -> new Object());
+		synchronized (entityLock) {
+			alignClockOnceIfOffsetMode();
+			Player player = requireOnlinePlayer(entityId);
+			return captureFullViewOnPlayer(entityId, player);
+		}
 	}
 
 	@Override
@@ -313,24 +316,27 @@ public final class HostProtocolAndViewAdapter<TView> implements ProtocolAndViewS
 					"COLD_RELOAD_ENTITY_MISMATCH: 上下文玩家 ID=" + statefulContext.getPlayerId()
 							+ " 与请求 entityId=" + entityId + " 不一致");
 		}
-		alignClockOnceIfOffsetMode();
+		Object entityLock = entityDispatchLocks.computeIfAbsent(entityId, ignored -> new Object());
+		synchronized (entityLock) {
+			alignClockOnceIfOffsetMode();
 
-		// 强校验冷重载必须经 CBOR+Snappy 构建全新 Player 内存实例，防止同实例假冷重载
-		Player oldPlayer = statefulContext.getPlayer();
-		Player reloaded = statefulContext.flushAndColdReload();
-		if (reloaded == null || reloaded == oldPlayer) {
-			throw new IllegalStateException("COLD_RELOAD_INSTANCE_NOT_REPLACED: entityId=" + entityId);
+			// 强校验冷重载必须经 CBOR+Snappy 构建全新 Player 内存实例，防止同实例假冷重载
+			Player oldPlayer = statefulContext.getPlayer();
+			Player reloaded = statefulContext.flushAndColdReload();
+			if (reloaded == null || reloaded == oldPlayer) {
+				throw new IllegalStateException("COLD_RELOAD_INSTANCE_NOT_REPLACED: entityId=" + entityId);
+			}
+
+			if (postColdReloadHook != null) {
+				runInScopeUnchecked(entityId, () -> {
+					MailboxExecutionScope.runWithExemption(ExemptionReason.INIT_AND_LOAD,
+							() -> postColdReloadHook.accept(reloaded));
+					return null;
+				});
+			}
+
+			return captureFullViewOnPlayer(entityId, reloaded);
 		}
-
-		if (postColdReloadHook != null) {
-			runInScopeUnchecked(entityId, () -> {
-				MailboxExecutionScope.runWithExemption(ExemptionReason.INIT_AND_LOAD,
-						() -> postColdReloadHook.accept(reloaded));
-				return null;
-			});
-		}
-
-		return captureFullViewOnPlayer(entityId, reloaded);
 	}
 
 	@Override
@@ -339,12 +345,15 @@ public final class HostProtocolAndViewAdapter<TView> implements ProtocolAndViewS
 		if (entityId <= 0L) {
 			throw new IllegalArgumentException("entityId 必须大于 0，实际值=" + entityId);
 		}
-		Player player = requireOnlinePlayer(entityId);
-		runInScopeUnchecked(entityId, () -> {
-			RequestInvariantAuditor.verifyModuleInvariants(
-					player, GuardEnforcementMode.FAIL_FAST, "SPI_ASSERT", 0);
-			return null;
-		});
+		Object entityLock = entityDispatchLocks.computeIfAbsent(entityId, ignored -> new Object());
+		synchronized (entityLock) {
+			Player player = requireOnlinePlayer(entityId);
+			runInScopeUnchecked(entityId, () -> {
+				RequestInvariantAuditor.verifyModuleInvariants(
+						player, GuardEnforcementMode.FAIL_FAST, "SPI_ASSERT", 0);
+				return null;
+			});
+		}
 	}
 
 	private void alignClockOnceIfOffsetMode() {
@@ -560,7 +569,11 @@ public final class HostProtocolAndViewAdapter<TView> implements ProtocolAndViewS
 					ExemptionReason.GM_AND_INSPECT,
 					() -> allInfoBuilder.apply(player));
 			Objects.requireNonNull(allInfo, "allInfoBuilder 返回的 PlayerAllInfo 不允许为 null");
-			TView view = fullViewExtractor.apply(allInfo, this);
+			ProtocolAndViewSpi<TView> unfilteredSpi = new HostProtocolAndViewAdapter<>(
+					statefulContext, actorScopeSpi, dispatcher, allInfoBuilder,
+					fullViewExtractor, postColdReloadHook, UnaryOperator.identity(),
+					entityDispatchLocks, seqGenerator);
+			TView view = fullViewExtractor.apply(allInfo, unfilteredSpi);
 			return Objects.requireNonNull(view, "fullViewExtractor 返回的视图不允许为 null");
 		});
 	}
