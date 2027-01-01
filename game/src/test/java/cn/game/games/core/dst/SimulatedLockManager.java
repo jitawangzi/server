@@ -182,7 +182,7 @@ public final class SimulatedLockManager implements LockSimulationHook {
 			long earliestExpiry = Long.MAX_VALUE;
 			for (String key : keys) {
 				LockState state = locks.get(key);
-				if (state != null && state.ownerActorId != ownerId) {
+				if (state != null && !state.isOwnedBy(ownerId, ownerNodeId)) {
 					if (state.expiresAtMs < earliestExpiry) {
 						earliestExpiry = state.expiresAtMs;
 					}
@@ -331,6 +331,39 @@ public final class SimulatedLockManager implements LockSimulationHook {
 	private final SimTraceRecorder trace;
 	/** 当前逻辑节点 ID 提供者 */
 	private final Supplier<String> currentNodeIdSupplier;
+	/** 异步锁回调节点身份恢复执行器（恢复 CURRENT_NODE 上下文） */
+	private final BiConsumer<String, Runnable> nodeContextRunner;
+
+	/** 两阶段节点崩溃锁清理句柄：阶段一仅销毁锁表/递增代次并收集回调，阶段二统一派发取消与唤醒通知 */
+	public static final class PreparedNodeCrash {
+		private final String normalizedNode;
+		private final int nextEpoch;
+		private final List<Runnable> cancelledOps;
+		private final List<Runnable> orderedWakeups;
+		private final List<Runnable> orderedReschedules;
+		private final int releasedLocks;
+		private final int releasedBuckets;
+		private final int downgradedWatchdogs;
+
+		private PreparedNodeCrash(
+				String normalizedNode,
+				int nextEpoch,
+				List<Runnable> cancelledOps,
+				List<Runnable> orderedWakeups,
+				List<Runnable> orderedReschedules,
+				int releasedLocks,
+				int releasedBuckets,
+				int downgradedWatchdogs) {
+			this.normalizedNode = normalizedNode;
+			this.nextEpoch = nextEpoch;
+			this.cancelledOps = cancelledOps;
+			this.orderedWakeups = orderedWakeups;
+			this.orderedReschedules = orderedReschedules;
+			this.releasedLocks = releasedLocks;
+			this.releasedBuckets = releasedBuckets;
+			this.downgradedWatchdogs = downgradedWatchdogs;
+		}
+	}
 	/** 当前锁状态表（internalLockKey -> LockState） */
 	private final Map<String, LockState> locks = new LinkedHashMap<>();
 	/** 非重入排他标记表（acquire/acquireAsync 语义对应 Redisson RBucket.trySet） */
@@ -381,11 +414,26 @@ public final class SimulatedLockManager implements LockSimulationHook {
 			DeterministicRandomStream random,
 			SimTraceRecorder trace,
 			Supplier<String> currentNodeIdSupplier) {
+		this(scheduler, clock, random, trace, currentNodeIdSupplier, (nodeId, action) -> action.run());
+	}
+
+	public SimulatedLockManager(
+			DeterministicScheduler scheduler,
+			DeterministicSimClock clock,
+			DeterministicRandomStream random,
+			SimTraceRecorder trace,
+			Supplier<String> currentNodeIdSupplier,
+			BiConsumer<String, Runnable> nodeContextRunner) {
 		this.scheduler = Objects.requireNonNull(scheduler, "scheduler must not be null");
 		this.clock = Objects.requireNonNull(clock, "clock must not be null");
 		this.random = Objects.requireNonNull(random, "random must not be null");
 		this.trace = Objects.requireNonNull(trace, "trace must not be null");
 		this.currentNodeIdSupplier = currentNodeIdSupplier == null ? () -> "DEFAULT" : currentNodeIdSupplier;
+		this.nodeContextRunner = nodeContextRunner == null ? (nodeId, action) -> action.run() : nodeContextRunner;
+	}
+
+	private void runInOwnerContext(String ownerNode, long ownerId, Runnable action) {
+		nodeContextRunner.accept(ownerNode, () -> DeterministicScheduler.runAsActor(ownerId, action));
 	}
 
 	/**
@@ -527,36 +575,28 @@ public final class SimulatedLockManager implements LockSimulationHook {
 	 * @param nodeId 发生断电崩溃的节点 ID
 	 */
 	public void releaseAllLocksForNode(String nodeId) {
+		drainPreparedNodeCrash(prepareNodeCrash(nodeId));
+	}
+
+	/**
+	 * 节点崩溃锁清理阶段一（纯状态销毁，不触发任何同步用户回调）：
+	 * 递增目标节点代次、摘除在途等待句柄、清理/降级该节点持有锁与排他租约桶，并返回阶段二待派发清单。
+	 */
+	public PreparedNodeCrash prepareNodeCrash(String nodeId) {
 		String normalizedNode = normalizeNode(nodeId);
 		int nextEpoch = currentNodeEpoch(normalizedNode) + 1;
 		nodeEpochs.put(normalizedNode, nextEpoch);
 
-		// 无论是否立即释放已持锁，崩溃节点的在途等待者与异步抢锁任务必须全部取消退订
-		List<Runnable> cancelledOps = pendingNodeOps.remove(normalizedNode);
-		int cancelledCount = 0;
-		if (cancelledOps != null) {
-			for (Runnable cancel : new ArrayList<>(cancelledOps)) {
-				cancelledCount++;
-				try {
-					cancel.run();
-				} catch (Throwable t) {
-					ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(t);
-					if (invariant != null) {
-						log.error("取消崩溃节点在途锁任务透传架构不变量违背 node={} code={}",
-								normalizedNode, invariant.getInvariantCode(), invariant);
-						throw invariant;
-					}
-					log.warn("取消崩溃节点在途锁任务异常 node={}", normalizedNode, t);
-				}
-			}
-		}
+		List<Runnable> removedOps = pendingNodeOps.remove(normalizedNode);
+		List<Runnable> cancelledOps = removedOps == null ? List.of() : new ArrayList<>(removedOps);
 
 		int releasedLocks = 0;
 		int releasedBuckets = 0;
 		int downgradedWatchdogs = 0;
+		List<Runnable> orderedWakeups = new ArrayList<>();
+		List<Runnable> orderedReschedules = new ArrayList<>();
 		long watchdogExpiryAt = DeterministicScheduler.saturatedAdd(clock.nowMillis(), DEFAULT_LEASE_MS);
 		if (releaseLocksOnNodeCrash) {
-			List<Runnable> orderedWakeups = new ArrayList<>();
 			Set<Runnable> seenWakeups = Collections.newSetFromMap(new IdentityHashMap<>());
 			for (Map.Entry<String, LockState> entry : new ArrayList<>(locks.entrySet())) {
 				LockState state = entry.getValue();
@@ -571,12 +611,8 @@ public final class SimulatedLockManager implements LockSimulationHook {
 					state.releaseListeners.clear();
 				}
 			}
-			for (Runnable wakeup : orderedWakeups) {
-				scheduler.enqueueImmediate("lock.nodeCrashWakeup", wakeup);
-			}
 		} else {
 			// Watchdog 失活语义：将崩溃节点持有的无限租约降级为 now + DEFAULT_LEASE_MS (30s) 到期
-			List<Runnable> orderedReschedules = new ArrayList<>();
 			Set<Runnable> seenReschedules = Collections.newSetFromMap(new IdentityHashMap<>());
 			for (LockState state : locks.values()) {
 				if (normalizedNode.equals(state.ownerNodeId) && state.expiresAtMs == Long.MAX_VALUE) {
@@ -588,9 +624,6 @@ public final class SimulatedLockManager implements LockSimulationHook {
 						}
 					}
 				}
-			}
-			for (Runnable reschedule : orderedReschedules) {
-				scheduler.enqueueImmediate("lock.watchdogExpirySchedule", reschedule);
 			}
 		}
 		if (releaseExclusiveBucketsOnNodeCrash) {
@@ -615,11 +648,45 @@ public final class SimulatedLockManager implements LockSimulationHook {
 				}
 			}
 		}
-		if (cancelledCount > 0 || releasedLocks > 0 || releasedBuckets > 0 || downgradedWatchdogs > 0) {
-			trace.record(normalizedNode, "NODE_CRASH_LOCKS_RELEASED",
-					"epoch=" + nextEpoch + ",cancelledOps=" + cancelledCount
-							+ ",locks=" + releasedLocks + ",buckets=" + releasedBuckets
-							+ ",watchdogDowngraded=" + downgradedWatchdogs);
+		return new PreparedNodeCrash(
+				normalizedNode, nextEpoch, cancelledOps, orderedWakeups, orderedReschedules,
+				releasedLocks, releasedBuckets, downgradedWatchdogs);
+	}
+
+	/**
+	 * 节点崩溃锁清理阶段二（失败回调与等待者唤醒派发）：
+	 * 仅在节点易失内存/保存协调器/锁表全部销毁完毕后执行，确保用户失败回调观测到一致的冷启后状态。
+	 */
+	public void drainPreparedNodeCrash(PreparedNodeCrash prepared) {
+		if (prepared == null) {
+			return;
+		}
+		int cancelledCount = 0;
+		for (Runnable cancel : prepared.cancelledOps) {
+			cancelledCount++;
+			try {
+				cancel.run();
+			} catch (Throwable t) {
+				ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(t);
+				if (invariant != null) {
+					log.error("取消崩溃节点在途锁任务透传架构不变量违背 node={} code={}",
+							prepared.normalizedNode, invariant.getInvariantCode(), invariant);
+					throw invariant;
+				}
+				log.warn("取消崩溃节点在途锁任务异常 node={}", prepared.normalizedNode, t);
+			}
+		}
+		for (Runnable wakeup : prepared.orderedWakeups) {
+			scheduler.enqueueImmediate("lock.nodeCrashWakeup", wakeup);
+		}
+		for (Runnable reschedule : prepared.orderedReschedules) {
+			scheduler.enqueueImmediate("lock.watchdogExpirySchedule", reschedule);
+		}
+		if (cancelledCount > 0 || prepared.releasedLocks > 0 || prepared.releasedBuckets > 0 || prepared.downgradedWatchdogs > 0) {
+			trace.record(prepared.normalizedNode, "NODE_CRASH_LOCKS_RELEASED",
+					"epoch=" + prepared.nextEpoch + ",cancelledOps=" + cancelledCount
+							+ ",locks=" + prepared.releasedLocks + ",buckets=" + prepared.releasedBuckets
+							+ ",watchdogDowngraded=" + prepared.downgradedWatchdogs);
 		}
 	}
 
@@ -640,7 +707,8 @@ public final class SimulatedLockManager implements LockSimulationHook {
 			if (cancelRef[0] != null) {
 				cancelRef[0].run();
 			}
-			state.completeExceptionally(new CancellationException("DST_LOCK_NODE_CRASHED node=" + ownerNode));
+			runInOwnerContext(ownerNode, ownerId, () ->
+					state.completeExceptionally(new CancellationException("DST_LOCK_NODE_CRASHED node=" + ownerNode)));
 		};
 		state.setOnCancel(() -> {
 			untrackPendingNodeOp(ownerNode, opCancel);
@@ -653,10 +721,11 @@ public final class SimulatedLockManager implements LockSimulationHook {
 				return;
 			}
 			if (currentNodeEpoch(ownerNode) != capturedEpoch) {
-				state.completeExceptionally(new CancellationException("DST_LOCK_NODE_CRASHED node=" + ownerNode));
+				runInOwnerContext(ownerNode, ownerId, () ->
+						state.completeExceptionally(new CancellationException("DST_LOCK_NODE_CRASHED node=" + ownerNode)));
 				return;
 			}
-			DeterministicScheduler.runAsActor(ownerId, () -> state.complete(acquireForNode(key, leaseTime, unit, ownerId, ownerNode)));
+			runInOwnerContext(ownerNode, ownerId, () -> state.complete(acquireForNode(key, leaseTime, unit, ownerId, ownerNode)));
 		});
 		return wrapRFuture(state);
 	}
@@ -790,7 +859,7 @@ public final class SimulatedLockManager implements LockSimulationHook {
 				// 发起节点已断电崩溃，严禁复活执行崩溃前的业务回调
 				return;
 			}
-			DeterministicScheduler.runAsActor(ownerId, () -> {
+			runInOwnerContext(ownerNode, ownerId, () -> {
 				boolean ok = err == null && Boolean.TRUE.equals(acquired);
 				try {
 					action.accept(ok);
@@ -830,7 +899,7 @@ public final class SimulatedLockManager implements LockSimulationHook {
 				// 发起节点已断电崩溃，严禁复活执行崩溃前的批读回调
 				return;
 			}
-			DeterministicScheduler.runAsActor(ownerId, () -> {
+			runInOwnerContext(ownerNode, ownerId, () -> {
 				boolean ok = err == null && Boolean.TRUE.equals(acquired);
 				if (!ok) {
 					if (failAction != null) {
@@ -912,7 +981,8 @@ public final class SimulatedLockManager implements LockSimulationHook {
 			if (waiterRef[0] != null) {
 				waiterRef[0].cancelAndDetach();
 			}
-			tryState.completeExceptionally(new CancellationException("DST_LOCK_NODE_CRASHED node=" + ownerNode));
+			runInOwnerContext(ownerNode, ownerId, () ->
+					tryState.completeExceptionally(new CancellationException("DST_LOCK_NODE_CRASHED node=" + ownerNode)));
 		};
 		tryState.setOnCancel(() -> {
 			untrackPendingNodeOp(ownerNode, opCancel);
@@ -927,22 +997,23 @@ public final class SimulatedLockManager implements LockSimulationHook {
 			}
 			if (currentNodeEpoch(ownerNode) != capturedEpoch) {
 				untrackPendingNodeOp(ownerNode, opCancel);
-				tryState.completeExceptionally(new CancellationException("DST_LOCK_NODE_CRASHED node=" + ownerNode));
+				runInOwnerContext(ownerNode, ownerId, () ->
+						tryState.completeExceptionally(new CancellationException("DST_LOCK_NODE_CRASHED node=" + ownerNode)));
 				return;
 			}
 			if (internalKeys.isEmpty()) {
 				untrackPendingNodeOp(ownerNode, opCancel);
-				DeterministicScheduler.runAsActor(ownerId, () -> tryState.complete(Boolean.FALSE));
+				runInOwnerContext(ownerNode, ownerId, () -> tryState.complete(Boolean.FALSE));
 				return;
 			}
 			if (tryAcquireKeys(internalKeys, ownerId, ownerNode, leaseMs)) {
 				untrackPendingNodeOp(ownerNode, opCancel);
-				DeterministicScheduler.runAsActor(ownerId, () -> tryState.complete(Boolean.TRUE));
+				runInOwnerContext(ownerNode, ownerId, () -> tryState.complete(Boolean.TRUE));
 				return;
 			}
 			if (waitMs <= 0L) {
 				untrackPendingNodeOp(ownerNode, opCancel);
-				DeterministicScheduler.runAsActor(ownerId, () -> tryState.complete(Boolean.FALSE));
+				runInOwnerContext(ownerNode, ownerId, () -> tryState.complete(Boolean.FALSE));
 				return;
 			}
 			Promise<Boolean> waitPromise = Promise.promise();
@@ -964,10 +1035,10 @@ public final class SimulatedLockManager implements LockSimulationHook {
 					return;
 				}
 				if (ar.failed()) {
-					tryState.completeExceptionally(ar.cause());
+					runInOwnerContext(ownerNode, ownerId, () -> tryState.completeExceptionally(ar.cause()));
 					return;
 				}
-				DeterministicScheduler.runAsActor(ownerId, () -> tryState.complete(Boolean.TRUE.equals(ar.result())));
+				runInOwnerContext(ownerNode, ownerId, () -> tryState.complete(Boolean.TRUE.equals(ar.result())));
 			});
 			waiter.attemptOrSchedule();
 			timeoutCancelRef[0] = scheduler.scheduleAt(waitDeadline, labelPrefix + "Timeout:" + internalKeys, () -> {
@@ -1226,7 +1297,8 @@ public final class SimulatedLockManager implements LockSimulationHook {
 						if (unlockCancelRef[0] != null) {
 							unlockCancelRef[0].run();
 						}
-						unlockState.completeExceptionally(new CancellationException("DST_LOCK_NODE_CRASHED node=" + callerNode));
+						runInOwnerContext(callerNode, targetOwner, () ->
+								unlockState.completeExceptionally(new CancellationException("DST_LOCK_NODE_CRASHED node=" + callerNode)));
 					};
 					unlockState.setOnCancel(() -> {
 						untrackPendingNodeOp(callerNode, unlockOpCancel);
@@ -1239,10 +1311,11 @@ public final class SimulatedLockManager implements LockSimulationHook {
 							return;
 						}
 						if (currentNodeEpoch(callerNode) != unlockEpoch) {
-							unlockState.completeExceptionally(new CancellationException("DST_LOCK_NODE_CRASHED node=" + callerNode));
+							runInOwnerContext(callerNode, targetOwner, () ->
+									unlockState.completeExceptionally(new CancellationException("DST_LOCK_NODE_CRASHED node=" + callerNode)));
 							return;
 						}
-						DeterministicScheduler.runAsActor(targetOwner, () -> {
+						runInOwnerContext(callerNode, targetOwner, () -> {
 							try {
 								releaseKeys(keys, targetOwner, callerNode, false, true);
 								unlockState.complete(null);

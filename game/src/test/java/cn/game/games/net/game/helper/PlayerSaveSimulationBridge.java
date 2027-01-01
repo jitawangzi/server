@@ -7,6 +7,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
 import java.util.function.Supplier;
 
 import org.slf4j.Logger;
@@ -38,14 +39,17 @@ public final class PlayerSaveSimulationBridge {
 	/** 单笔在途主表保存句柄（用于单节点断电冷启时精准取消排期并排空等待者） */
 	private static final class PendingSaveTask {
 		private final long playerId;
+		private final long actorId;
 		private final Runnable cancelHandle;
 		private final Promise<PlayerSaveCoordinator.WriteResult> promise;
 
 		private PendingSaveTask(
 				long playerId,
+				long actorId,
 				Runnable cancelHandle,
 				Promise<PlayerSaveCoordinator.WriteResult> promise) {
 			this.playerId = playerId;
+			this.actorId = actorId;
 			this.cancelHandle = cancelHandle;
 			this.promise = promise;
 		}
@@ -55,6 +59,7 @@ public final class PlayerSaveSimulationBridge {
 	private final DeterministicSimClock clock;
 	private final SimulatedDB db;
 	private final Supplier<String> currentNodeIdSupplier;
+	private final BiConsumer<String, Runnable> nodeContextRunner;
 
 	/** 按逻辑节点隔离的仿真协调器实例（精确还原多 JVM 物理隔离） */
 	private final ConcurrentHashMap<String, PlayerSaveCoordinator> coordinatorsByNode = new ConcurrentHashMap<>();
@@ -86,10 +91,24 @@ public final class PlayerSaveSimulationBridge {
 			DeterministicSimClock clock,
 			SimulatedDB db,
 			Supplier<String> currentNodeIdSupplier) {
+		this(scheduler, clock, db, currentNodeIdSupplier, (nodeId, action) -> action.run());
+	}
+
+	public PlayerSaveSimulationBridge(
+			DeterministicScheduler scheduler,
+			DeterministicSimClock clock,
+			SimulatedDB db,
+			Supplier<String> currentNodeIdSupplier,
+			BiConsumer<String, Runnable> nodeContextRunner) {
 		this.scheduler = Objects.requireNonNull(scheduler, "scheduler must not be null");
 		this.clock = Objects.requireNonNull(clock, "clock must not be null");
 		this.db = Objects.requireNonNull(db, "db must not be null");
 		this.currentNodeIdSupplier = Objects.requireNonNull(currentNodeIdSupplier, "currentNodeIdSupplier must not be null");
+		this.nodeContextRunner = nodeContextRunner == null ? (nodeId, action) -> action.run() : nodeContextRunner;
+	}
+
+	private void runInNodeAndActorContext(String nodeId, long actorId, Runnable action) {
+		nodeContextRunner.accept(nodeId, () -> DeterministicScheduler.runAsActor(actorId, action));
 	}
 
 	private PlayerSaveCoordinator coordinatorForCurrentNode() {
@@ -109,7 +128,11 @@ public final class PlayerSaveSimulationBridge {
 				sample -> {
 					// 仿真态不发布至 PaymentCapacityMonitor 后台守护平台线程
 				},
-				scheduler::enqueueImmediate);
+				action -> {
+					long capturedActorId = DeterministicScheduler.currentActorId();
+					scheduler.enqueueImmediate("save.notify:" + boundNodeId,
+							() -> runInNodeAndActorContext(boundNodeId, capturedActorId, action));
+				});
 	}
 
 	/**
@@ -149,9 +172,10 @@ public final class PlayerSaveSimulationBridge {
 				}
 			}
 			try {
-				task.promise.tryComplete(new PlayerSaveCoordinator.WriteResult(
-						PlayerSaveCoordinator.Outcome.NOT_WRITTEN,
-						new SimulatedDB.SimulatedPowerLossException(normalizedNode, PowerLossCutPoint.BEFORE_MAIN_SAVE)));
+				runInNodeAndActorContext(normalizedNode, task.actorId, () ->
+						task.promise.tryComplete(new PlayerSaveCoordinator.WriteResult(
+								PlayerSaveCoordinator.Outcome.NOT_WRITTEN,
+								new SimulatedDB.SimulatedPowerLossException(normalizedNode, PowerLossCutPoint.BEFORE_MAIN_SAVE))));
 			} catch (Throwable t) {
 				log.warn("排空崩溃节点在途主表保存通知异常 node={} playerId={}", normalizedNode, task.playerId, t);
 			}
@@ -261,6 +285,7 @@ public final class PlayerSaveSimulationBridge {
 			throw new RuntimeException(syncErr);
 		}
 
+		long capturedActorId = DeterministicScheduler.currentActorId();
 		Throwable asyncErr = nextAsyncFailure.getAndSet(null);
 		if (asyncErr != null) {
 			Promise<PlayerSaveCoordinator.WriteResult> failedPromise = Promise.promise();
@@ -268,9 +293,9 @@ public final class PlayerSaveSimulationBridge {
 				if (nodeEpochs.getOrDefault(boundNodeId, 1) != boundEpoch) {
 					return;
 				}
-				failedPromise.tryFail(asyncErr);
+				runInNodeAndActorContext(boundNodeId, capturedActorId, () -> failedPromise.tryFail(asyncErr));
 			});
-			trackPending(boundNodeId, playerId, cancel, failedPromise);
+			trackPending(boundNodeId, playerId, capturedActorId, cancel, failedPromise);
 			return failedPromise.future();
 		}
 
@@ -286,28 +311,31 @@ public final class PlayerSaveSimulationBridge {
 			}
 			try {
 				db.commitStagedMainBytes(boundNodeId, playerId, staged.stageToken(), staged.bytes());
-				promise.tryComplete(new PlayerSaveCoordinator.WriteResult(PlayerSaveCoordinator.Outcome.COMMITTED, null));
+				runInNodeAndActorContext(boundNodeId, capturedActorId, () ->
+						promise.tryComplete(new PlayerSaveCoordinator.WriteResult(PlayerSaveCoordinator.Outcome.COMMITTED, null)));
 			} catch (Throwable t) {
 				ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(t);
 				if (invariant != null) {
 					log.error("仿真主表提交透传架构不变量违背 playerId={} code={}", playerId, invariant.getInvariantCode(), invariant);
-					promise.tryFail(invariant);
+					runInNodeAndActorContext(boundNodeId, capturedActorId, () -> promise.tryFail(invariant));
 					throw invariant;
 				}
 				log.warn("仿真主表提交失败 playerId={}", playerId, t);
-				promise.tryComplete(new PlayerSaveCoordinator.WriteResult(PlayerSaveCoordinator.Outcome.UNKNOWN, t));
+				runInNodeAndActorContext(boundNodeId, capturedActorId, () ->
+						promise.tryComplete(new PlayerSaveCoordinator.WriteResult(PlayerSaveCoordinator.Outcome.UNKNOWN, t)));
 			}
 		});
-		trackPending(boundNodeId, playerId, cancel, promise);
+		trackPending(boundNodeId, playerId, capturedActorId, cancel, promise);
 		return promise.future();
 	}
 
 	private void trackPending(
 			String nodeId,
 			long playerId,
+			long actorId,
 			Runnable cancelHandle,
 			Promise<PlayerSaveCoordinator.WriteResult> promise) {
-		PendingSaveTask task = new PendingSaveTask(playerId, cancelHandle, promise);
+		PendingSaveTask task = new PendingSaveTask(playerId, actorId, cancelHandle, promise);
 		pendingByNode.computeIfAbsent(nodeId, k -> new java.util.concurrent.CopyOnWriteArrayList<>()).add(task);
 		promise.future().onComplete(ar -> {
 			java.util.concurrent.CopyOnWriteArrayList<PendingSaveTask> current = pendingByNode.get(nodeId);

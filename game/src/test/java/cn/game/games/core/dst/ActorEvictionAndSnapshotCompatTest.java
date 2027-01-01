@@ -70,7 +70,7 @@ public class ActorEvictionAndSnapshotCompatTest {
 	private static final long S7_SANDBOX_BASE_ID = 900_000_077_000L;
 	private static final long DEFAULT_SEED = 2026122977L;
 	private static final long BASE_CLOCK_MILLIS = LocalDateTime.of(2026, 7, 20, 10, 0, 0)
-			.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli() + 100L;
+			.atZone(DeterministicSimClock.DEFAULT_ZONE_ID).toInstant().toEpochMilli() + 100L;
 
 	private static String suiteOriginalRunModeProp;
 	private static RunMode suiteOriginalRunMode;

@@ -265,6 +265,27 @@ public final class DeterministicScheduler implements AsyncSimulationHook {
 	}
 
 	/**
+	 * 在当前虚拟时间延迟指定毫秒后安排一个离散事件，返回单调递增的事件序列号（供标准 {@code SimEventScheduler} 桥接使用）。
+	 *
+	 * @param delayMs 延迟毫秒数（必须 {@code >= 0}）
+	 * @param label 事件诊断标签
+	 * @param action 事件执行体
+	 * @return 确定性正整数事件序号
+	 */
+	public long scheduleAfterReturningSeq(long delayMs, String label, Runnable action) {
+		Objects.requireNonNull(action, "action must not be null");
+		if (delayMs < 0L) {
+			throw new IllegalArgumentException("delayMs must be >= 0, actual=" + delayMs);
+		}
+		long target = saturatedAdd(clock.nowMillis(), delayMs);
+		long normalized = Math.max(clock.nowMillis(), target);
+		long seq = nextSeq++;
+		ScheduledEvent event = new ScheduledEvent(normalized, seq, label == null ? "event" : label, action);
+		queue.offer(event);
+		return seq;
+	}
+
+	/**
 	 * 在当前虚拟时间立即入队一个离散任务（适用于 {@code Executor} 方法引用）。
 	 *
 	 * @param action 待执行任务
@@ -440,10 +461,16 @@ public final class DeterministicScheduler implements AsyncSimulationHook {
 		// 亚毫秒正超时（如 500 MICROSECONDS）向上取整为 1ms，避免静默截断为 0ms 导致立即超时
 		long timeoutMs = (timeout > 0L && rawTimeoutMs == 0L) ? 1L : rawTimeoutMs;
 		long deadline = saturatedAdd(clock.nowMillis(), timeoutMs);
+		long[] completedAtMs = new long[] { Long.MIN_VALUE };
+		future.onComplete(ar -> completedAtMs[0] = clock.nowMillis());
 
 		triggerAwaitChaos("awaitWithException", timeoutMs);
 
 		while (!future.isComplete()) {
+			if (deadline != Long.MAX_VALUE && clock.nowMillis() > deadline) {
+				trace.record("SCHEDULER", "AWAIT_TIMEOUT", "timeoutMs=" + timeoutMs + ",clockPastDeadline=" + clock.nowMillis());
+				throw new TimeoutException("DST virtual await timeout after " + timeoutMs + "ms (clock jumped past deadline=" + deadline + ", seed=" + seed + ")");
+			}
 			long nextAt = peekNextEventTimeMs();
 			if (nextAt < 0L || nextAt > deadline) {
 				if (deadline == Long.MAX_VALUE) {
@@ -462,6 +489,12 @@ public final class DeterministicScheduler implements AsyncSimulationHook {
 				throw new TimeoutException("DST virtual await timeout after " + timeoutMs + "ms (seed=" + seed + ")");
 			}
 			stepOne();
+		}
+		if (deadline != Long.MAX_VALUE && completedAtMs[0] > deadline) {
+			trace.record("SCHEDULER", "AWAIT_TIMEOUT",
+					"timeoutMs=" + timeoutMs + ",completedAfterDeadlineAt=" + completedAtMs[0]);
+			throw new TimeoutException("DST virtual await timeout after " + timeoutMs + "ms (completed after deadline at "
+					+ completedAtMs[0] + " > " + deadline + ", seed=" + seed + ")");
 		}
 		return extractFutureResult(future);
 	}

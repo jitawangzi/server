@@ -81,6 +81,10 @@ public final class DeterministicRpcTransport implements RpcSimulationHook {
 	private static final class PendingRpcCall {
 		/** 调用方节点 ID */
 		private final String callerId;
+		/** 调用方逻辑节点身份（用于异步回调恢复 CURRENT_NODE 上下文） */
+		private final SimNodeIdentity callerIdentity;
+		/** 调用方确定性 Actor ID（用于异步回调恢复 CURRENT_ACTOR_ID 上下文） */
+		private final long callerActorId;
 		/** 目标节点 ID */
 		private final String targetNodeId;
 		/** 目标方法名 */
@@ -96,12 +100,16 @@ public final class DeterministicRpcTransport implements RpcSimulationHook {
 
 		private PendingRpcCall(
 				String callerId,
+				SimNodeIdentity callerIdentity,
+				long callerActorId,
 				String targetNodeId,
 				String methodName,
 				Runnable cancelHandle,
 				Promise<Object> promise,
 				boolean hasRemoteDelivery) {
 			this.callerId = callerId;
+			this.callerIdentity = callerIdentity;
+			this.callerActorId = callerActorId;
 			this.targetNodeId = targetNodeId;
 			this.methodName = methodName;
 			this.cancelHandle = cancelHandle;
@@ -209,9 +217,9 @@ public final class DeterministicRpcTransport implements RpcSimulationHook {
 				if (call.cancelHandle != null) {
 					call.cancelHandle.run();
 				}
-				call.promise.tryFail(new TimeoutException(
+				runInCallerContext(call.callerIdentity, call.callerActorId, () -> call.promise.tryFail(new TimeoutException(
 						"DST_RPC_TARGET_CRASHED from=" + call.callerId + " to=" + call.targetNodeId
-								+ " method=" + call.methodName));
+								+ " method=" + call.methodName)));
 			}
 		}
 
@@ -230,9 +238,9 @@ public final class DeterministicRpcTransport implements RpcSimulationHook {
 						call.cancelHandle.run();
 					}
 				}
-				call.promise.tryFail(new TimeoutException(
+				runInCallerContext(call.callerIdentity, call.callerActorId, () -> call.promise.tryFail(new TimeoutException(
 						"DST_RPC_CALLER_CRASHED from=" + call.callerId + " to=" + call.targetNodeId
-								+ " method=" + call.methodName));
+								+ " method=" + call.methodName)));
 			}
 		}
 
@@ -352,6 +360,41 @@ public final class DeterministicRpcTransport implements RpcSimulationHook {
 	}
 
 	/**
+	 * 在指定节点 ID 对应的逻辑身份上下文中执行回调（供锁/DAO/保存仿真异步回调恢复 {@link #CURRENT_NODE}）。
+	 * 若目标节点已注册则绑定其 {@link SimNodeIdentity}；否则若已有外层绑定则沿用，未注册且无外层绑定时直接执行。
+	 *
+	 * @param nodeId 逻辑节点 ID
+	 * @param action 待执行回调
+	 */
+	public void runInNodeContext(String nodeId, Runnable action) {
+		Objects.requireNonNull(action, "action must not be null");
+		SimNode node = nodeId == null ? null : nodes.get(nodeId);
+		if (node != null) {
+			ScopedValue.where(CURRENT_NODE, new SimNodeIdentity(node.nodeId(), node.serverType())).run(action);
+			return;
+		}
+		action.run();
+	}
+
+	private void runInCallerContext(SimNodeIdentity callerIdentity, long callerActorId, Runnable action) {
+		if (callerIdentity != null) {
+			ScopedValue.where(CURRENT_NODE, callerIdentity).run(() -> DeterministicScheduler.runAsActor(callerActorId, action));
+		} else {
+			DeterministicScheduler.runAsActor(callerActorId, action);
+		}
+	}
+
+	private SimNodeIdentity resolveCallerIdentity(String callerId, SimNode callerNode) {
+		if (CURRENT_NODE.isBound()) {
+			return CURRENT_NODE.get();
+		}
+		if (callerNode != null) {
+			return new SimNodeIdentity(callerNode.nodeId(), callerNode.serverType());
+		}
+		return null;
+	}
+
+	/**
 	 * 返回累计注入 {@code COMMITTED_BUT_TIMEOUT} 故障次数。
 	 *
 	 * @return 故障次数
@@ -434,11 +477,60 @@ public final class DeterministicRpcTransport implements RpcSimulationHook {
 			long objectId,
 			Method method,
 			Object[] args) throws Throwable {
-		String callerId = currentCallerServerId();
+		if (callType == CallType.Broadcast) {
+			return dispatchBroadcastRpc(serviceType, serverType, objectId, method, args);
+		}
 		SimNode target = resolveTargetNode(callType, explicitServerId, serverType);
 		if (target == null) {
 			throw new IllegalStateException("No online SimNode for callType=" + callType + ", serverId=" + explicitServerId + ", serverType=" + serverType);
 		}
+		return dispatchSingleTargetRpc(serviceType, target, objectId, method, args, false);
+	}
+
+	private Object dispatchBroadcastRpc(
+			Class<?> serviceType,
+			ServerType serverType,
+			long objectId,
+			Method method,
+			Object[] args) throws Throwable {
+		Class<?> returnType = method.getReturnType();
+		boolean returnsFuture = Future.class.isAssignableFrom(returnType);
+		boolean isVoid = returnType == void.class || returnType == Void.class;
+		if (!returnsFuture && !isVoid) {
+			throw new IllegalArgumentException(
+					"Broadcast RPC only supports void or Future return types, actual: " + returnType.getName());
+		}
+		List<SimNode> targets = new ArrayList<>();
+		for (SimNode node : nodes.values()) {
+			if (node.serverType() == serverType && node.isOnline() && node.getService(serviceType) != null) {
+				targets.add(node);
+			}
+		}
+		if (targets.isEmpty()) {
+			throw new IllegalStateException(
+					"No online SimNode with service " + serviceType.getName() + " for callType=Broadcast, serverType=" + serverType);
+		}
+		String callerId = currentCallerServerId();
+		List<String> targetIds = new ArrayList<>(targets.size());
+		for (SimNode target : targets) {
+			targetIds.add(target.nodeId());
+		}
+		trace.record(callerId, "RPC_BROADCAST",
+				"targets=" + targetIds + ",method=" + method.getName() + ",objectId=" + objectId);
+		for (SimNode target : targets) {
+			dispatchSingleTargetRpc(serviceType, target, objectId, method, args, true);
+		}
+		return returnsFuture ? Future.succeededFuture() : null;
+	}
+
+	private Object dispatchSingleTargetRpc(
+			Class<?> serviceType,
+			SimNode target,
+			long objectId,
+			Method method,
+			Object[] args,
+			boolean fireAndForgetBroadcast) throws Throwable {
+		String callerId = currentCallerServerId();
 		Object serviceImpl = target.getService(serviceType);
 		if (serviceImpl == null) {
 			throw new IllegalStateException("Service " + serviceType.getName() + " not registered on SimNode " + target.nodeId());
@@ -449,6 +541,8 @@ public final class DeterministicRpcTransport implements RpcSimulationHook {
 		int expectedBootEpoch = target.bootEpoch();
 		SimNode callerNode = callerId == null ? null : nodes.get(callerId);
 		int expectedCallerEpoch = callerNode == null ? -1 : callerNode.bootEpoch();
+		SimNodeIdentity callerIdentity = resolveCallerIdentity(callerId, callerNode);
+		long callerActorId = DeterministicScheduler.currentActorId();
 
 		// 先判定物理分区/离线，避免在已不可达链路上提前深拷贝入参、错误消费定点故障队列或污染乱序指标
 		boolean hardPartitionOrOffline = chaosPolicy.isPartitioned(callerId, target.nodeId()) || !target.isOnline();
@@ -466,9 +560,13 @@ public final class DeterministicRpcTransport implements RpcSimulationHook {
 			trace.record(callerId, "RPC_DROP_PARTITION",
 					"target=" + target.nodeId() + ",method=" + method.getName() + ",delayMs=" + dropDelay);
 			Runnable cancel = scheduler.scheduleAfter(dropDelay, "rpc.drop:" + target.nodeId() + "#" + method.getName(), () ->
-					promise.tryFail(new TimeoutException("DST_RPC_DROP_PARTITION from=" + callerId + " to=" + target.nodeId()
-							+ " method=" + method.getName())));
-			trackPendingRpc(callerId, target.nodeId(), method.getName(), cancel, promise, false);
+					runInCallerContext(callerIdentity, callerActorId, () ->
+							promise.tryFail(new TimeoutException("DST_RPC_DROP_PARTITION from=" + callerId + " to=" + target.nodeId()
+									+ " method=" + method.getName()))));
+			trackPendingRpc(callerId, callerIdentity, callerActorId, target.nodeId(), method.getName(), cancel, promise, false);
+			if (fireAndForgetBroadcast) {
+				return null;
+			}
 			return finishReturn(returnsFuture, promise, callerId, target.nodeId(), method, cancel, null);
 		}
 		Object[] isolatedArgs = deepCopyArgs(args);
@@ -485,19 +583,22 @@ public final class DeterministicRpcTransport implements RpcSimulationHook {
 		}
 		int effectiveDelay = (int) delayLong;
 
-		boolean committedButTimeout = forced == ChaosFaultKind.RPC_COMMITTED_BUT_TIMEOUT
-				|| (forced == null && random.chance(chaosPolicy.rpcCommittedButTimeoutProbability()));
+		boolean committedButTimeout = !fireAndForgetBroadcast
+				&& (forced == ChaosFaultKind.RPC_COMMITTED_BUT_TIMEOUT
+				|| (forced == null && random.chance(chaosPolicy.rpcCommittedButTimeoutProbability())));
 
 		if (committedButTimeout) {
 			trace.record(callerId, "RPC_COMMITTED_BUT_TIMEOUT",
 					"target=" + target.nodeId() + ",method=" + method.getName() + ",delayMs=" + effectiveDelay);
 			PendingRpcCall[] recordRef = new PendingRpcCall[1];
 			Runnable cancel = scheduler.scheduleAfter(effectiveDelay, "rpc.commitThenTimeout:" + target.nodeId() + "#" + method.getName(), () -> {
+				boolean asyncRemotePending = false;
 				try {
 					if (!target.isOnline() || target.bootEpoch() != expectedBootEpoch) {
 						if (isCallerAlive(callerNode, expectedCallerEpoch)) {
-							promise.tryFail(new TimeoutException("DST_RPC_TARGET_EPOCH_MISMATCH from=" + callerId
-									+ " to=" + target.nodeId() + " method=" + method.getName()));
+							runInCallerContext(callerIdentity, callerActorId, () ->
+									promise.tryFail(new TimeoutException("DST_RPC_TARGET_EPOCH_MISMATCH from=" + callerId
+											+ " to=" + target.nodeId() + " method=" + method.getName())));
 						}
 						return;
 					}
@@ -508,47 +609,58 @@ public final class DeterministicRpcTransport implements RpcSimulationHook {
 						ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(t);
 						if (invariant != null) {
 							log.error("DST RPC COMMITTED_BUT_TIMEOUT 远端同步触发架构不变量违背 code={}", invariant.getInvariantCode(), invariant);
-							promise.tryFail(invariant);
+							runInCallerContext(callerIdentity, callerActorId, () -> promise.tryFail(invariant));
 							throw invariant;
 						}
 						log.warn("DST RPC COMMITTED_BUT_TIMEOUT 远端执行失败（未提交），以超时掩码返回调用方 target={} method={}",
 								target.nodeId(), method.getName(), t);
 						if (isCallerAlive(callerNode, expectedCallerEpoch)) {
-							promise.tryFail(new TimeoutException("DST_RPC_REMOTE_FAILED_MASKED_AS_TIMEOUT from=" + callerId
-									+ " to=" + target.nodeId() + " method=" + method.getName()));
+							runInCallerContext(callerIdentity, callerActorId, () ->
+									promise.tryFail(new TimeoutException("DST_RPC_REMOTE_FAILED_MASKED_AS_TIMEOUT from=" + callerId
+											+ " to=" + target.nodeId() + " method=" + method.getName())));
 						}
 						return;
 					}
 					if (remoteResult instanceof Future<?> remoteFuture) {
-						// 必须等待远端异步提交完成，并在其失败链携带架构不变量错误时原样透传绝不吞没
+						asyncRemotePending = true;
+						// 必须等待远端异步提交完成，并在期间保留 pendingByTargetNode 索引以便目标节点崩溃时精准取消失败化
 						remoteFuture.onComplete(ar -> {
-							if (!target.isOnline() || target.bootEpoch() != expectedBootEpoch) {
+							try {
+								if (!target.isOnline() || target.bootEpoch() != expectedBootEpoch) {
+									if (isCallerAlive(callerNode, expectedCallerEpoch)) {
+										runInCallerContext(callerIdentity, callerActorId, () ->
+												promise.tryFail(new TimeoutException("DST_RPC_TARGET_EPOCH_MISMATCH from=" + callerId
+														+ " to=" + target.nodeId() + " method=" + method.getName())));
+									}
+									return;
+								}
+								if (ar.failed()) {
+									Throwable cause = ar.cause();
+									ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(cause);
+									if (invariant != null) {
+										log.error("DST RPC COMMITTED_BUT_TIMEOUT 远端异步透传架构不变量违背 code={}", invariant.getInvariantCode(), invariant);
+										runInCallerContext(callerIdentity, callerActorId, () -> promise.tryFail(invariant));
+										throw invariant;
+									}
+									log.warn("DST RPC COMMITTED_BUT_TIMEOUT 远端异步执行失败（未提交），以超时掩码返回 target={} method={}",
+											target.nodeId(), method.getName(), cause);
+									if (isCallerAlive(callerNode, expectedCallerEpoch)) {
+										runInCallerContext(callerIdentity, callerActorId, () ->
+												promise.tryFail(new TimeoutException("DST_RPC_REMOTE_FAILED_MASKED_AS_TIMEOUT from=" + callerId
+														+ " to=" + target.nodeId() + " method=" + method.getName())));
+									}
+									return;
+								}
+								committedButTimeoutCount++;
 								if (isCallerAlive(callerNode, expectedCallerEpoch)) {
-									promise.tryFail(new TimeoutException("DST_RPC_TARGET_EPOCH_MISMATCH from=" + callerId
-											+ " to=" + target.nodeId() + " method=" + method.getName()));
+									runInCallerContext(callerIdentity, callerActorId, () ->
+											promise.tryFail(new TimeoutException("DST_RPC_COMMITTED_BUT_TIMEOUT from=" + callerId
+													+ " to=" + target.nodeId() + " method=" + method.getName())));
 								}
-								return;
-							}
-							if (ar.failed()) {
-								Throwable cause = ar.cause();
-								ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(cause);
-								if (invariant != null) {
-									log.error("DST RPC COMMITTED_BUT_TIMEOUT 远端异步透传架构不变量违背 code={}", invariant.getInvariantCode(), invariant);
-									promise.tryFail(invariant);
-									throw invariant;
+							} finally {
+								if (recordRef[0] != null) {
+									removeFromTargetMap(recordRef[0]);
 								}
-								log.warn("DST RPC COMMITTED_BUT_TIMEOUT 远端异步执行失败（未提交），以超时掩码返回 target={} method={}",
-										target.nodeId(), method.getName(), cause);
-								if (isCallerAlive(callerNode, expectedCallerEpoch)) {
-									promise.tryFail(new TimeoutException("DST_RPC_REMOTE_FAILED_MASKED_AS_TIMEOUT from=" + callerId
-											+ " to=" + target.nodeId() + " method=" + method.getName()));
-								}
-								return;
-							}
-							committedButTimeoutCount++;
-							if (isCallerAlive(callerNode, expectedCallerEpoch)) {
-								promise.tryFail(new TimeoutException("DST_RPC_COMMITTED_BUT_TIMEOUT from=" + callerId
-										+ " to=" + target.nodeId() + " method=" + method.getName()));
 							}
 						});
 						return;
@@ -556,16 +668,17 @@ public final class DeterministicRpcTransport implements RpcSimulationHook {
 					// 同步返回：远端已经真实执行并落库，但调用方收到 TimeoutException
 					committedButTimeoutCount++;
 					if (isCallerAlive(callerNode, expectedCallerEpoch)) {
-						promise.tryFail(new TimeoutException("DST_RPC_COMMITTED_BUT_TIMEOUT from=" + callerId + " to=" + target.nodeId()
-								+ " method=" + method.getName()));
+						runInCallerContext(callerIdentity, callerActorId, () ->
+								promise.tryFail(new TimeoutException("DST_RPC_COMMITTED_BUT_TIMEOUT from=" + callerId + " to=" + target.nodeId()
+										+ " method=" + method.getName())));
 					}
 				} finally {
-					if (recordRef[0] != null) {
+					if (!asyncRemotePending && recordRef[0] != null) {
 						removeFromTargetMap(recordRef[0]);
 					}
 				}
 			});
-			recordRef[0] = trackPendingRpc(callerId, target.nodeId(), method.getName(), cancel, promise, true);
+			recordRef[0] = trackPendingRpc(callerId, callerIdentity, callerActorId, target.nodeId(), method.getName(), cancel, promise, true);
 			// COMMITTED_BUT_TIMEOUT 刻意保留远端提交，故不在调用方超时分支取消远端事件
 			return finishReturn(returnsFuture, promise, callerId, target.nodeId(), method, null, null);
 		}
@@ -575,11 +688,13 @@ public final class DeterministicRpcTransport implements RpcSimulationHook {
 		java.util.concurrent.atomic.AtomicBoolean delivered = new java.util.concurrent.atomic.AtomicBoolean(false);
 		PendingRpcCall[] deliverRecordRef = new PendingRpcCall[1];
 		Runnable cancel = scheduler.scheduleAfter(effectiveDelay, "rpc.deliver:" + target.nodeId() + "#" + method.getName(), () -> {
+			boolean asyncRemotePending = false;
 			try {
 				if (!target.isOnline() || target.bootEpoch() != expectedBootEpoch) {
 					if (isCallerAlive(callerNode, expectedCallerEpoch)) {
-						promise.tryFail(new TimeoutException("DST_RPC_TARGET_EPOCH_MISMATCH from=" + callerId
-								+ " to=" + target.nodeId() + " method=" + method.getName()));
+						runInCallerContext(callerIdentity, callerActorId, () ->
+								promise.tryFail(new TimeoutException("DST_RPC_TARGET_EPOCH_MISMATCH from=" + callerId
+										+ " to=" + target.nodeId() + " method=" + method.getName())));
 					}
 					return;
 				}
@@ -587,51 +702,61 @@ public final class DeterministicRpcTransport implements RpcSimulationHook {
 				try {
 					Object result = invokeOnTargetNode(target, serviceImpl, method, isolatedArgs);
 					if (result instanceof Future<?> remoteFuture) {
+						asyncRemotePending = true;
 						remoteFuture.onComplete(ar -> {
-							if (!target.isOnline() || target.bootEpoch() != expectedBootEpoch) {
-								if (isCallerAlive(callerNode, expectedCallerEpoch)) {
-									promise.tryFail(new TimeoutException("DST_RPC_TARGET_EPOCH_MISMATCH from=" + callerId
-											+ " to=" + target.nodeId() + " method=" + method.getName()));
-								}
-								return;
-							}
-							if (ar.succeeded()) {
-								if (!isCallerAlive(callerNode, expectedCallerEpoch)) {
-									trace.record(target.nodeId(), "RPC_RESPONSE_DROPPED_CALLER_CRASHED",
-											"caller=" + callerId + ",method=" + method.getName());
+							try {
+								if (!target.isOnline() || target.bootEpoch() != expectedBootEpoch) {
+									if (isCallerAlive(callerNode, expectedCallerEpoch)) {
+										runInCallerContext(callerIdentity, callerActorId, () ->
+												promise.tryFail(new TimeoutException("DST_RPC_TARGET_EPOCH_MISMATCH from=" + callerId
+														+ " to=" + target.nodeId() + " method=" + method.getName())));
+									}
 									return;
 								}
-								// 校验非对称网络分区回程方向：远端已执行成功，但 target -> caller 回包被单向分区丢弃
-								if (chaosPolicy.isPartitioned(target.nodeId(), callerId)) {
-									droppedOrPartitionedCount++;
-									trace.record(target.nodeId(), "RPC_RESPONSE_PARTITIONED",
-											"caller=" + callerId + ",method=" + method.getName());
-									promise.tryFail(new TimeoutException("DST_RPC_RESPONSE_PARTITIONED from=" + target.nodeId()
-											+ " to=" + callerId + " method=" + method.getName()));
-									return;
-								}
-								try {
-									promise.tryComplete(deepCopyValue(ar.result()));
-								} catch (Throwable copyErr) {
-									ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(copyErr);
+								if (ar.succeeded()) {
+									if (!isCallerAlive(callerNode, expectedCallerEpoch)) {
+										trace.record(target.nodeId(), "RPC_RESPONSE_DROPPED_CALLER_CRASHED",
+												"caller=" + callerId + ",method=" + method.getName());
+										return;
+									}
+									// 校验非对称网络分区回程方向：远端已执行成功，但 target -> caller 回包被单向分区丢弃
+									if (chaosPolicy.isPartitioned(target.nodeId(), callerId)) {
+										droppedOrPartitionedCount++;
+										trace.record(target.nodeId(), "RPC_RESPONSE_PARTITIONED",
+												"caller=" + callerId + ",method=" + method.getName());
+										runInCallerContext(callerIdentity, callerActorId, () ->
+												promise.tryFail(new TimeoutException("DST_RPC_RESPONSE_PARTITIONED from=" + target.nodeId()
+														+ " to=" + callerId + " method=" + method.getName())));
+										return;
+									}
+									try {
+										Object copied = deepCopyValue(ar.result());
+										runInCallerContext(callerIdentity, callerActorId, () -> promise.tryComplete(copied));
+									} catch (Throwable copyErr) {
+										ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(copyErr);
+										if (invariant != null) {
+											log.error("DST RPC 异步响应深拷贝透传架构不变量违背 code={}", invariant.getInvariantCode(), invariant);
+											runInCallerContext(callerIdentity, callerActorId, () -> promise.tryFail(invariant));
+											throw invariant;
+										}
+										log.warn("DST RPC 异步响应深拷贝失败 target={} method={}", target.nodeId(), method.getName(), copyErr);
+										runInCallerContext(callerIdentity, callerActorId, () -> promise.tryFail(copyErr));
+									}
+								} else {
+									Throwable cause = ar.cause();
+									ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(cause);
 									if (invariant != null) {
-										log.error("DST RPC 异步响应深拷贝透传架构不变量违背 code={}", invariant.getInvariantCode(), invariant);
-										promise.tryFail(invariant);
+										log.error("DST RPC 异步响应透传架构不变量违背 code={}", invariant.getInvariantCode(), invariant);
+										runInCallerContext(callerIdentity, callerActorId, () -> promise.tryFail(invariant));
 										throw invariant;
 									}
-									log.warn("DST RPC 异步响应深拷贝失败 target={} method={}", target.nodeId(), method.getName(), copyErr);
-									promise.tryFail(copyErr);
+									if (isCallerAlive(callerNode, expectedCallerEpoch)) {
+										runInCallerContext(callerIdentity, callerActorId, () -> promise.tryFail(cause));
+									}
 								}
-							} else {
-								Throwable cause = ar.cause();
-								ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(cause);
-								if (invariant != null) {
-									log.error("DST RPC 异步响应透传架构不变量违背 code={}", invariant.getInvariantCode(), invariant);
-									promise.tryFail(invariant);
-									throw invariant;
-								}
-								if (isCallerAlive(callerNode, expectedCallerEpoch)) {
-									promise.tryFail(cause);
+							} finally {
+								if (deliverRecordRef[0] != null) {
+									removeFromTargetMap(deliverRecordRef[0]);
 								}
 							}
 						});
@@ -645,42 +770,50 @@ public final class DeterministicRpcTransport implements RpcSimulationHook {
 							droppedOrPartitionedCount++;
 							trace.record(target.nodeId(), "RPC_RESPONSE_PARTITIONED",
 									"caller=" + callerId + ",method=" + method.getName());
-							promise.tryFail(new TimeoutException("DST_RPC_RESPONSE_PARTITIONED from=" + target.nodeId()
-									+ " to=" + callerId + " method=" + method.getName()));
+							runInCallerContext(callerIdentity, callerActorId, () ->
+									promise.tryFail(new TimeoutException("DST_RPC_RESPONSE_PARTITIONED from=" + target.nodeId()
+											+ " to=" + callerId + " method=" + method.getName())));
 							return;
 						}
-						promise.tryComplete(deepCopyValue(result));
+						Object copied = deepCopyValue(result);
+						runInCallerContext(callerIdentity, callerActorId, () -> promise.tryComplete(copied));
 					}
 				} catch (Throwable t) {
 					ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(t);
 					if (invariant != null) {
 						log.error("DST RPC 远端调用透传架构不变量违背 code={}", invariant.getInvariantCode(), invariant);
-						promise.tryFail(invariant);
+						runInCallerContext(callerIdentity, callerActorId, () -> promise.tryFail(invariant));
 						throw invariant;
 					}
 					log.warn("DST RPC 远端调用失败 target={} method={}", target.nodeId(), method.getName(), t);
 					if (isCallerAlive(callerNode, expectedCallerEpoch)) {
-						promise.tryFail(t);
+						runInCallerContext(callerIdentity, callerActorId, () -> promise.tryFail(t));
 					}
 				}
 			} finally {
-				if (deliverRecordRef[0] != null) {
+				if (!asyncRemotePending && deliverRecordRef[0] != null) {
 					removeFromTargetMap(deliverRecordRef[0]);
 				}
 			}
 		});
-		deliverRecordRef[0] = trackPendingRpc(callerId, target.nodeId(), method.getName(), cancel, promise, true);
+		deliverRecordRef[0] = trackPendingRpc(callerId, callerIdentity, callerActorId, target.nodeId(), method.getName(), cancel, promise, true);
+		if (fireAndForgetBroadcast) {
+			return null;
+		}
 		return finishReturn(returnsFuture, promise, callerId, target.nodeId(), method, cancel, delivered);
 	}
 
 	private PendingRpcCall trackPendingRpc(
 			String callerId,
+			SimNodeIdentity callerIdentity,
+			long callerActorId,
 			String targetNodeId,
 			String methodName,
 			Runnable cancelHandle,
 			Promise<Object> promise,
 			boolean hasRemoteDelivery) {
-		PendingRpcCall record = new PendingRpcCall(callerId, targetNodeId, methodName, cancelHandle, promise, hasRemoteDelivery);
+		PendingRpcCall record = new PendingRpcCall(
+				callerId, callerIdentity, callerActorId, targetNodeId, methodName, cancelHandle, promise, hasRemoteDelivery);
 		pendingByTargetNode.computeIfAbsent(targetNodeId, k -> new ArrayList<>()).add(record);
 		if (callerId != null) {
 			pendingByCallerNode.computeIfAbsent(callerId, k -> new ArrayList<>()).add(record);
@@ -716,6 +849,7 @@ public final class DeterministicRpcTransport implements RpcSimulationHook {
 			if (cancelOnSyncTimeout != null) {
 				cancelOnSyncTimeout.run();
 			}
+			promise.tryFail(te);
 			log.warn("DST 同步 RPC 等待超时 method={} delivered={}", method.getName(), delivered != null && delivered.get(), te);
 			throw te;
 		} catch (ExecutionException e) {
@@ -751,10 +885,23 @@ public final class DeterministicRpcTransport implements RpcSimulationHook {
 	 *       拷贝失败同样 Fail-Closed 抛出 {@link IllegalStateException} 杜绝单 JVM 静默共享可变引用。</li>
 	 * </ul>
 	 */
+	private static boolean isImmutableNumber(Object value) {
+		if (value instanceof Byte
+				|| value instanceof Short
+				|| value instanceof Integer
+				|| value instanceof Long
+				|| value instanceof Float
+				|| value instanceof Double) {
+			return true;
+		}
+		Class<?> cls = value.getClass();
+		return cls == java.math.BigInteger.class || cls == java.math.BigDecimal.class;
+	}
+
 	private static Object deepCopyValue(Object value) {
 		if (value == null
 				|| value instanceof String
-				|| value instanceof Number
+				|| isImmutableNumber(value)
 				|| value instanceof Boolean
 				|| value instanceof Character
 				|| value instanceof Enum<?>

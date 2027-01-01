@@ -11,7 +11,11 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.lang.management.ManagementFactory;
+import java.lang.management.ThreadInfo;
+import java.lang.management.ThreadMXBean;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
@@ -459,11 +463,30 @@ public final class ConcurrencyModelCheckHarness {
 			int rounds,
 			int workerCount,
 			Function<Integer, ConcurrentRound> roundFactory) {
+		return runRealMultithreadBarrierCheck(targetName, rounds, workerCount, 10_000L, roundFactory);
+	}
+
+	/**
+	 * 在真实 JVM 平台线程池上以自定义单轮超时执行多轮并发操作，超时时自动调用 {@link ThreadMXBean#findDeadlockedThreads()} 诊断死锁。
+	 */
+	public static CheckReport runRealMultithreadBarrierCheck(
+			String targetName,
+			int rounds,
+			int workerCount,
+			long workerTimeoutMillis,
+			Function<Integer, ConcurrentRound> roundFactory) {
+		Objects.requireNonNull(roundFactory, "roundFactory must not be null");
+		if (rounds <= 0) {
+			throw new IllegalArgumentException("rounds must be > 0, actual=" + rounds);
+		}
 		if (workerCount <= 0) {
 			throw new IllegalArgumentException("workerCount must be > 0, actual=" + workerCount);
 		}
+		if (workerTimeoutMillis <= 0L) {
+			throw new IllegalArgumentException("workerTimeoutMillis must be > 0, actual=" + workerTimeoutMillis);
+		}
 		ExecutorService pool = Executors.newFixedThreadPool(workerCount);
-		return runBarrierCheckInternal(targetName, rounds, workerCount, "platform", pool, roundFactory);
+		return runBarrierCheckInternal(targetName, rounds, workerCount, workerTimeoutMillis, "platform", pool, roundFactory);
 	}
 
 	/**
@@ -479,25 +502,43 @@ public final class ConcurrencyModelCheckHarness {
 			String targetName,
 			int rounds,
 			Function<Integer, ConcurrentRound> roundFactory) {
+		return runVirtualThreadBarrierCheck(targetName, rounds, 10_000L, roundFactory);
+	}
+
+	/**
+	 * 在 JDK 25 虚拟线程上以自定义单轮超时执行多轮并发操作。
+	 */
+	public static CheckReport runVirtualThreadBarrierCheck(
+			String targetName,
+			int rounds,
+			long workerTimeoutMillis,
+			Function<Integer, ConcurrentRound> roundFactory) {
+		Objects.requireNonNull(roundFactory, "roundFactory must not be null");
+		if (rounds <= 0) {
+			throw new IllegalArgumentException("rounds must be > 0, actual=" + rounds);
+		}
+		if (workerTimeoutMillis <= 0L) {
+			throw new IllegalArgumentException("workerTimeoutMillis must be > 0, actual=" + workerTimeoutMillis);
+		}
 		ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor();
-		return runBarrierCheckInternal(targetName, rounds, Integer.MAX_VALUE, "virtual", pool, roundFactory);
+		return runBarrierCheckInternal(targetName, rounds, Integer.MAX_VALUE, workerTimeoutMillis, "virtual", pool, roundFactory);
 	}
 
 	private static CheckReport runBarrierCheckInternal(
 			String targetName,
 			int rounds,
 			int maxWorkers,
+			long workerTimeoutMillis,
 			String threadKind,
 			ExecutorService pool,
 			Function<Integer, ConcurrentRound> roundFactory) {
-		Objects.requireNonNull(roundFactory, "roundFactory must not be null");
-		if (rounds <= 0) {
-			pool.shutdownNow();
-			throw new IllegalArgumentException("rounds must be > 0, actual=" + rounds);
-		}
 		int currentRound = 0;
 		List<Future<String>> activeFutures = Collections.emptyList();
 		try {
+			Objects.requireNonNull(roundFactory, "roundFactory must not be null");
+			if (rounds <= 0) {
+				throw new IllegalArgumentException("rounds must be > 0, actual=" + rounds);
+			}
 			for (int round = 0; round < rounds; round++) {
 				currentRound = round;
 				ConcurrentRound spec = roundFactory.apply(round);
@@ -520,22 +561,81 @@ public final class ConcurrencyModelCheckHarness {
 						return worker.call();
 					}));
 				}
-				if (!ready.await(5, TimeUnit.SECONDS)) {
+				if (!ready.await(Math.min(5_000L, Math.max(500L, workerTimeoutMillis)), TimeUnit.MILLISECONDS)) {
+					String deadlockDiag = detectJvmDeadlockDiagnostic();
 					cancelAll(futures);
+					String msg = deadlockDiag != null
+							? deadlockDiag
+							: ("Workers(" + threadKind + ") failed to reach start barrier");
 					return new CheckReport(targetName, EngineMode.JDK25_DETERMINISTIC_INTERLEAVING,
-							false, round, round + 1,
-							"Workers(" + threadKind + ") failed to reach start barrier", "round=" + round);
+							false, round, round + 1, msg, "round=" + round + " detail=" + msg);
 				}
 				start.countDown();
+
+				// 优先扫描全量 worker，确保任意线程抛出的 ArchitectureInvariantError 享有最高重抛优先级，绝不被普通异常或违背文本掩盖
+				ArchitectureInvariantError highestPriorityInvariant = null;
+				Throwable firstWorkerCause = null;
+				String firstWorkerViolation = null;
+				TimeoutException firstTimeout = null;
+				long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(workerTimeoutMillis);
 				for (Future<String> future : futures) {
-					String workerViolation = future.get(10, TimeUnit.SECONDS);
-					if (workerViolation != null && !workerViolation.isBlank()) {
-						cancelAll(futures);
-						return new CheckReport(targetName, EngineMode.JDK25_DETERMINISTIC_INTERLEAVING,
-								false, round, round + 1, workerViolation,
-								"round=" + round + " threadKind=" + threadKind + " workerViolation=" + workerViolation);
+					long remainingNanos = Math.max(1L, deadlineNanos - System.nanoTime());
+					try {
+						String workerViolation = future.get(remainingNanos, TimeUnit.NANOSECONDS);
+						if (firstWorkerViolation == null && workerViolation != null && !workerViolation.isBlank()) {
+							firstWorkerViolation = workerViolation;
+						}
+					} catch (ExecutionException ee) {
+						Throwable cause = ee.getCause() != null ? ee.getCause() : ee;
+						ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(cause);
+						if (invariant != null && highestPriorityInvariant == null) {
+							highestPriorityInvariant = invariant;
+						} else if (firstWorkerCause == null) {
+							firstWorkerCause = cause;
+						}
+					} catch (TimeoutException te) {
+						if (firstTimeout == null) {
+							firstTimeout = te;
+						}
 					}
 				}
+				if (highestPriorityInvariant != null) {
+					cancelAll(futures);
+					log.error("并发屏障({})透传最高优先级架构不变量违背 target={} round={} code={}",
+							threadKind, targetName, round, highestPriorityInvariant.getInvariantCode(), highestPriorityInvariant);
+					throw highestPriorityInvariant;
+				}
+				if (firstTimeout != null) {
+					String deadlockDiag = detectJvmDeadlockDiagnostic();
+					cancelAll(futures);
+					if (deadlockDiag != null) {
+						log.error("并发屏障({})检测到真实 JVM 死锁 target={} round={} {}", threadKind, targetName, round, deadlockDiag);
+						return new CheckReport(targetName, EngineMode.JDK25_DETERMINISTIC_INTERLEAVING,
+								false, round, round + 1, deadlockDiag,
+								"round=" + round + " threadKind=" + threadKind + " " + deadlockDiag);
+					}
+					log.error("并发屏障({})工作线程等待超时 target={} round={} timeoutMs={}",
+							threadKind, targetName, round, workerTimeoutMillis, firstTimeout);
+					return new CheckReport(targetName, EngineMode.JDK25_DETERMINISTIC_INTERLEAVING,
+							false, round, round + 1,
+							"WorkerTimeout(" + threadKind + ") at round=" + round + " after " + workerTimeoutMillis + "ms",
+							"round=" + round + " cause=" + formatThrowable(firstTimeout));
+				}
+				if (firstWorkerCause != null) {
+					cancelAll(futures);
+					log.error("并发屏障({})工作线程抛出异常 target={} round={}", threadKind, targetName, round, firstWorkerCause);
+					return new CheckReport(targetName, EngineMode.JDK25_DETERMINISTIC_INTERLEAVING,
+							false, round, round + 1,
+							"WorkerExecutionException(" + threadKind + ") at round=" + round + ": " + formatThrowable(firstWorkerCause),
+							"round=" + round + " cause=" + formatThrowable(firstWorkerCause));
+				}
+				if (firstWorkerViolation != null) {
+					cancelAll(futures);
+					return new CheckReport(targetName, EngineMode.JDK25_DETERMINISTIC_INTERLEAVING,
+							false, round, round + 1, firstWorkerViolation,
+							"round=" + round + " threadKind=" + threadKind + " workerViolation=" + firstWorkerViolation);
+				}
+
 				String postViolation = spec.postRoundVerifier().get();
 				if (postViolation != null && !postViolation.isBlank()) {
 					return new CheckReport(targetName, EngineMode.JDK25_DETERMINISTIC_INTERLEAVING,
@@ -548,20 +648,6 @@ public final class ConcurrencyModelCheckHarness {
 			log.info("CONCURRENCY_MT_BARRIER_PASS {}", summary);
 			return new CheckReport(targetName, EngineMode.JDK25_DETERMINISTIC_INTERLEAVING,
 					true, -1L, rounds, summary, "");
-		} catch (ExecutionException e) {
-			cancelAll(activeFutures);
-			Throwable cause = e.getCause() != null ? e.getCause() : e;
-			ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(cause);
-			if (invariant != null) {
-				log.error("并发屏障({})透传架构不变量违背 target={} round={} code={}",
-						threadKind, targetName, currentRound, invariant.getInvariantCode(), invariant);
-				throw invariant;
-			}
-			log.error("并发屏障({})工作线程抛出异常 target={} round={}", threadKind, targetName, currentRound, cause);
-			return new CheckReport(targetName, EngineMode.JDK25_DETERMINISTIC_INTERLEAVING,
-					false, currentRound, currentRound + 1,
-					"WorkerExecutionException(" + threadKind + ") at round=" + currentRound + ": " + formatThrowable(cause),
-					"round=" + currentRound + " cause=" + formatThrowable(cause));
 		} catch (InterruptedException e) {
 			cancelAll(activeFutures);
 			Thread.currentThread().interrupt();
@@ -572,6 +658,12 @@ public final class ConcurrencyModelCheckHarness {
 					"round=" + currentRound + " cause=" + formatThrowable(e));
 		} catch (Exception e) {
 			cancelAll(activeFutures);
+			ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(e);
+			if (invariant != null) {
+				log.error("并发屏障({})透传异常链中的架构不变量违背 target={} round={} code={}",
+						threadKind, targetName, currentRound, invariant.getInvariantCode(), invariant);
+				throw invariant;
+			}
 			log.error("并发屏障({})检查捕获异常 target={} round={}", threadKind, targetName, currentRound, e);
 			return new CheckReport(targetName, EngineMode.JDK25_DETERMINISTIC_INTERLEAVING,
 					false, currentRound, currentRound + 1,
@@ -588,6 +680,41 @@ public final class ConcurrencyModelCheckHarness {
 				log.warn("等待并发屏障({})线程池退出时被中断 target={}", threadKind, targetName, e);
 			}
 		}
+	}
+
+	/**
+	 * 借助 {@link ThreadMXBean#findDeadlockedThreads()}（回退 {@link ThreadMXBean#findMonitorDeadlockedThreads()}）
+	 * 检测真实 JVM 线程死锁（含 synchronized 监视器与 AbstractOwnableSynchronizer 显式锁）。
+	 *
+	 * @return 若存在死锁则返回含 {@code JVM_DEADLOCK_DETECTED} 的诊断详情；否则返回 {@code null}
+	 */
+	private static String detectJvmDeadlockDiagnostic() {
+		ThreadMXBean mxBean = ManagementFactory.getThreadMXBean();
+		long[] deadlockedIds = mxBean.findDeadlockedThreads();
+		if (deadlockedIds == null || deadlockedIds.length == 0) {
+			deadlockedIds = mxBean.findMonitorDeadlockedThreads();
+		}
+		if (deadlockedIds == null || deadlockedIds.length == 0) {
+			return null;
+		}
+		ThreadInfo[] infos = mxBean.getThreadInfo(deadlockedIds, true, true);
+		StringBuilder sb = new StringBuilder("JVM_DEADLOCK_DETECTED(threads=").append(deadlockedIds.length).append("): ");
+		if (infos != null) {
+			for (int i = 0; i < infos.length; i++) {
+				ThreadInfo info = infos[i];
+				if (info == null) {
+					continue;
+				}
+				if (i > 0) {
+					sb.append(" | ");
+				}
+				sb.append(info.getThreadName())
+						.append("[").append(info.getThreadState()).append("]")
+						.append(" waitingOn=").append(info.getLockName())
+						.append(" ownedBy=").append(info.getLockOwnerName());
+			}
+		}
+		return sb.toString();
 	}
 
 	private static String formatThrowable(Throwable t) {

@@ -147,18 +147,21 @@ public final class DeterministicClusterSim implements AutoCloseable {
 					this.clock,
 					this.rootRandom.derive(SALT_LOCK),
 					this.trace,
-					this.rpcTransport::currentCallerServerId);
+					this.rpcTransport::currentCallerServerId,
+					this.rpcTransport::runInNodeContext);
 			this.daoBackend = new SimulatedDaoBackend(
 					this.scheduler,
 					this.db,
 					this.rootRandom.derive(SALT_DAO),
 					this.trace,
-					this.rpcTransport::currentCallerServerId);
+					this.rpcTransport::currentCallerServerId,
+					this.rpcTransport::runInNodeContext);
 			this.saveBridge = new PlayerSaveSimulationBridge(
 					this.scheduler,
 					this.clock,
 					this.db,
-					this.rpcTransport::currentCallerServerId);
+					this.rpcTransport::currentCallerServerId,
+					this.rpcTransport::runInNodeContext);
 
 			installDefaultAwaitClockChaosIfConfigured(chaosPolicy);
 
@@ -347,9 +350,10 @@ public final class DeterministicClusterSim implements AutoCloseable {
 		// 杜绝同步失败回调在触发瞬间观测到崩溃前脏内存、旧代次、旧协调器或未释放旧锁
 		target.wipeMemoryAndAdvanceEpoch();
 		db.discardUncommittedForNode(nodeId);
-		lockManager.releaseAllLocksForNode(nodeId);
+		var preparedLockCrash = lockManager.prepareNodeCrash(nodeId);
 		var pendingSaves = saveBridge.prepareColdBoot(nodeId);
-		// 第二阶段（失败回调派发）：按组件统一派发在途 RPC/DAO/主表保存的失败通知
+		// 第二阶段（失败回调派发）：仅在锁表/协调器/易失内存全部销毁后，按组件统一派发在途锁/RPC/DAO/主表保存失败通知
+		lockManager.drainPreparedNodeCrash(preparedLockCrash);
 		rpcTransport.discardPendingForNode(nodeId);
 		daoBackend.discardPendingForNode(nodeId);
 		saveBridge.drainPreparedColdBoot(nodeId, pendingSaves);
@@ -391,11 +395,19 @@ public final class DeterministicClusterSim implements AutoCloseable {
 			if (hasBusinessChaos && warnedBusiness.compareAndSet(false, true)) {
 				log.warn("SimChaosPolicy 配置了业务态 await*Probability (>0) 但未调用 scheduler().setAwaitChaosInjector(...) 注册业务回调，默认仅自动注入纯时钟跨日事件");
 			}
+			long awaitDeadline = timeoutMs == Long.MAX_VALUE
+					? Long.MAX_VALUE
+					: DeterministicScheduler.saturatedAdd(clock.nowMillis(), timeoutMs);
 			if (policy.awaitMidnightProbability() > 0.0 && awaitRng.chance(policy.awaitMidnightProbability())) {
 				sched.scheduleAfter(1L, "defaultChaos.midnight", () -> {
 					long target = clock.peekNextMidnightMillis();
 					if (!sched.canAdvanceTo(target)) {
 						trace.record("CLOCK", "SKIP_DEFAULT_CHAOS_MIDNIGHT_BUDGET", "targetMs=" + target);
+						return;
+					}
+					if (awaitDeadline != Long.MAX_VALUE && target > awaitDeadline) {
+						trace.record("CLOCK", "SKIP_DEFAULT_CHAOS_MIDNIGHT_DEADLINE",
+								"targetMs=" + target + ",deadlineMs=" + awaitDeadline);
 						return;
 					}
 					advanceAcrossMidnight();
@@ -406,6 +418,11 @@ public final class DeterministicClusterSim implements AutoCloseable {
 					long target = clock.peekNextBusinessDay5Millis();
 					if (!sched.canAdvanceTo(target)) {
 						trace.record("CLOCK", "SKIP_DEFAULT_CHAOS_BUSINESS_DAY5_BUDGET", "targetMs=" + target);
+						return;
+					}
+					if (awaitDeadline != Long.MAX_VALUE && target > awaitDeadline) {
+						trace.record("CLOCK", "SKIP_DEFAULT_CHAOS_BUSINESS_DAY5_DEADLINE",
+								"targetMs=" + target + ",deadlineMs=" + awaitDeadline);
 						return;
 					}
 					advanceAcrossBusinessDay5();
@@ -640,14 +657,14 @@ public final class DeterministicClusterSim implements AutoCloseable {
 
 			@Override
 			public long scheduleAfter(long delayMillis, String label, Runnable task) {
-				DeterministicClusterSim.this.scheduler().scheduleAfter(delayMillis, label, task);
-				return 0L;
+				return DeterministicClusterSim.this.scheduler().scheduleAfterReturningSeq(delayMillis, label, task);
 			}
 
 			@Override
 			public int drainAll() {
+				int before = DeterministicClusterSim.this.scheduler().stepsExecuted();
 				DeterministicClusterSim.this.drainAll();
-				return 0;
+				return DeterministicClusterSim.this.scheduler().stepsExecuted() - before;
 			}
 		};
 	}

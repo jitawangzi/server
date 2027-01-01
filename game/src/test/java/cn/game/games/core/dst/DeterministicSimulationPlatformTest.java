@@ -2126,13 +2126,28 @@ public class DeterministicSimulationPlatformTest {
 			daoThrown = t;
 			throw t;
 		} finally {
-			RequestInvariantAuditor.endRequestAndVerify(auditSession, daoThrown);
+			// SimulatedPowerLossException 模拟节点硬件断电（生产 JVM 瞬间失电不会执行请求尾审计），
+			// 仅安全清退 ThreadLocal 会话避免测试泄漏，不按存活节点业务失败触发 FAILED_REQUEST_PARTIAL_MUTATION
+			Throwable effectiveAuditFailure = containsPowerLossException(daoThrown) ? null : daoThrown;
+			RequestInvariantAuditor.endRequestAndVerify(auditSession, effectiveAuditFailure);
 		}
 		DAO.flushSync(playerId, 5_000L, TimeUnit.MILLISECONDS);
 		DAO.flushAll(5_000L, TimeUnit.MILLISECONDS);
 
 		// 双表落盘完成后、响应发回前检查断电切点
 		sim.db().checkCutPoint("GameServer-1", PowerLossCutPoint.AFTER_COMMIT_BEFORE_RESPONSE);
+	}
+
+	private static boolean containsPowerLossException(Throwable root) {
+		java.util.Set<Throwable> visited = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+		Throwable cur = root;
+		while (cur != null && visited.add(cur)) {
+			if (cur instanceof SimulatedDB.SimulatedPowerLossException) {
+				return true;
+			}
+			cur = cur.getCause();
+		}
+		return false;
 	}
 
 	private void replayIdempotentOrderAfterColdBoot(

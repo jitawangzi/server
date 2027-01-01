@@ -210,17 +210,23 @@ public final class SnapshotCompatCorpusVerifier {
 					"CORPUS_SHA256_MISMATCH: file=" + fileName + ", expected=" + expectedSha256 + ", actual=" + actualSha256);
 		}
 
-		int rawDecodedModuleCount = countRawDecodedModules(fileName, probeId, rawBytes);
+		java.util.Set<String> rawDecodedModuleKeys = extractRawDecodedModuleKeys(fileName, probeId, rawBytes);
 		Player rebuilt = verifyRawSnapshotBytes(fileName, probeId, rawBytes);
-		verifySemanticExpectations(fileName, probeId, rebuilt, rawDecodedModuleCount, spec.getJSONObject("expectedSemantics"));
+		verifySemanticExpectations(fileName, probeId, rebuilt, rawDecodedModuleKeys, spec.getJSONObject("expectedSemantics"));
 		return new VerifiedSnapshotEntry(fileName, schemaVersion != null ? schemaVersion : "unknown", rawBytes.length, actualSha256);
 	}
 
-	private static int countRawDecodedModules(String fileName, long probeId, byte[] rawBytes) {
+	private static java.util.Set<String> extractRawDecodedModuleKeys(String fileName, long probeId, byte[] rawBytes) {
 		try {
 			Object rawObj = CborSnappyUtil.decompress(rawBytes, Object.class);
 			if (rawObj instanceof java.util.Map<?, ?> rawMap) {
-				return rawMap.size();
+				java.util.Set<String> keys = new java.util.LinkedHashSet<>();
+				for (Object key : rawMap.keySet()) {
+					if (key != null) {
+						keys.add(String.valueOf(key));
+					}
+				}
+				return keys;
 			}
 			throw new IllegalStateException("快照根对象不是模块 Map: " + (rawObj != null ? rawObj.getClass().getName() : "null"));
 		} catch (Throwable t) {
@@ -237,16 +243,22 @@ public final class SnapshotCompatCorpusVerifier {
 			"expectedHeishiShopId",
 			"expectedHeishiRefreshTimes",
 			"expectedMinGold",
-			"expectedMinModuleCount");
+			"expectedMinDiamond",
+			"expectedMinModuleCount",
+			"expectedRequiredModules");
 
 	private static void verifySemanticExpectations(
 			String fileName,
 			long probeId,
 			Player rebuilt,
-			int rawDecodedModuleCount,
+			java.util.Set<String> rawDecodedModuleKeys,
 			JSONObject expected) {
+		// Fail-Closed：拒绝缺失或空 expectedSemantics 静默通过（防止空清单逃逸回归校验）
 		if (expected == null || expected.isEmpty()) {
-			return;
+			throw new ArchitectureInvariantError(
+					CODE_SNAPSHOT_BACKWARD_COMPAT_BROKEN,
+					probeId,
+					"CORPUS_EXPECTED_SEMANTICS_MISSING: file=" + fileName + " 缺少必填 expectedSemantics 业务语义断言");
 		}
 		for (String key : expected.keySet()) {
 			if (!SUPPORTED_SEMANTIC_KEYS.contains(key)) {
@@ -257,6 +269,7 @@ public final class SnapshotCompatCorpusVerifier {
 								+ ", supported=" + SUPPORTED_SEMANTIC_KEYS);
 			}
 		}
+		int rawDecodedModuleCount = rawDecodedModuleKeys.size();
 		try {
 			MailboxExecutionScope.callWithEntity(probeId, () -> {
 				ShopModule shopModule = rebuilt.getShopModule();
@@ -293,12 +306,43 @@ public final class SnapshotCompatCorpusVerifier {
 								+ expMinGold + ", actual=" + actualGold);
 					}
 				}
+				if (expected.containsKey("expectedMinDiamond")) {
+					long expMinDiamond = expected.getLongValue("expectedMinDiamond");
+					long actualDiamond = rebuilt.getCurrencyModule().getCount(cn.game.protocol.generated.enume.Asset.diamond.ID);
+					if (actualDiamond < expMinDiamond) {
+						throw new IllegalStateException("CurrencyModule.diamond 语义回退: expectedMin="
+								+ expMinDiamond + ", actual=" + actualDiamond);
+					}
+				}
 				if (expected.containsKey("expectedMinModuleCount")) {
 					int minModules = expected.getIntValue("expectedMinModuleCount");
 					// 统计原始 CBOR 快照中真实反序列化出的模块数（而非 Player 构造器默认 newInstance() 补齐后的总数）
 					if (rawDecodedModuleCount < minModules) {
 						throw new IllegalStateException("原始快照反序列化模块数不足: expectedMin="
 								+ minModules + ", actualRawDecoded=" + rawDecodedModuleCount);
+					}
+				}
+				if (expected.containsKey("expectedRequiredModules")) {
+					JSONArray reqModules = expected.getJSONArray("expectedRequiredModules");
+					if (reqModules == null || reqModules.isEmpty()) {
+						throw new IllegalStateException("expectedRequiredModules 不允许为空数组");
+					}
+					for (int idx = 0; idx < reqModules.size(); idx++) {
+						String req = reqModules.getString(idx);
+						if (req == null || req.isBlank()) {
+							throw new IllegalStateException("expectedRequiredModules 包含空模块名");
+						}
+						boolean found = false;
+						for (String decodedKey : rawDecodedModuleKeys) {
+							if (decodedKey.equals(req) || decodedKey.endsWith("." + req)) {
+								found = true;
+								break;
+							}
+						}
+						if (!found) {
+							throw new IllegalStateException("原始 CBOR 快照缺少必需模块: required=" + req
+									+ ", actualModules=" + rawDecodedModuleKeys);
+						}
 					}
 				}
 				return null;

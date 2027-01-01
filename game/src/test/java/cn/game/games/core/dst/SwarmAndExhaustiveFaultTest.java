@@ -80,7 +80,7 @@ public class SwarmAndExhaustiveFaultTest {
 	private static final long SWARM_SANDBOX_BASE_ID = 900_000_066_000L;
 	private static final long DEFAULT_SEED = 2026122966L;
 	private static final long BASE_CLOCK_MILLIS = LocalDateTime.of(2026, 7, 15, 10, 0, 0)
-			.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli() + 100L;
+			.atZone(DeterministicSimClock.DEFAULT_ZONE_ID).toInstant().toEpochMilli() + 100L;
 
 	private static String suiteOriginalRunModeProp;
 	private static RunMode suiteOriginalRunMode;
@@ -209,9 +209,11 @@ public class SwarmAndExhaustiveFaultTest {
 				"未知 Swarm 覆写键必须立即抛出 IllegalArgumentException");
 		Assertions.assertTrue(unknownKeyErr.getMessage().contains("SWARM_UNKNOWN_OVERRIDE_KEY"));
 
-		// 4. 同线程嵌套（含子层放大 quota 且非 LIFO 关闭）及跨线程并发作用域拒绝（NA-02）
+		// 4. 同线程嵌套（含子层放大 quota 且非 LIFO 关闭）及跨线程并发作用域拒绝（NA-02），严格 try/finally 防止断言失败泄漏全局配表
+		AutoCloseable outer = null;
+		AutoCloseable inner = null;
 		try {
-			AutoCloseable outer = adapter.applyMinimalLimits(seed, Map.of(
+			outer = adapter.applyMinimalLimits(seed, Map.of(
 					HostSwarmConfigAdapter.KEY_BOX_ADVERT_NUM, 1,
 					HostSwarmConfigAdapter.KEY_SHOP_QUOTA, 1));
 			Assertions.assertEquals(1, GlobalConst.BoxAdvertNum);
@@ -229,7 +231,7 @@ public class SwarmAndExhaustiveFaultTest {
 					"其他线程并发申请 Swarm 作用域必须抛 IllegalStateException");
 			Assertions.assertTrue(crossThreadErr.get().getMessage().contains("SWARM_CONCURRENT_SCOPE_FORBIDDEN"));
 
-			AutoCloseable inner = adapter.applyMinimalLimits(seed, Map.of(
+			inner = adapter.applyMinimalLimits(seed, Map.of(
 					HostSwarmConfigAdapter.KEY_BOX_ADVERT_NUM, 2,
 					HostSwarmConfigAdapter.KEY_SHOP_QUOTA, 3));
 			Assertions.assertEquals(2, GlobalConst.BoxAdvertNum);
@@ -243,10 +245,15 @@ public class SwarmAndExhaustiveFaultTest {
 			}
 			Assertions.assertTrue(foundQuotaGt1, "嵌套内层覆写 KEY_SHOP_QUOTA=3 必须基于原始基线而非外层已压缩值计算");
 			outer.close();
+			outer = null;
 			Assertions.assertEquals(2, GlobalConst.BoxAdvertNum, "非 LIFO 先关闭外层句柄时内层配置必须继续生效");
 			inner.close();
+			inner = null;
 		} catch (Exception e) {
 			Assertions.fail("嵌套/非 LIFO 关闭不应抛出异常: " + e.getMessage(), e);
+		} finally {
+			closeQuietly(inner);
+			closeQuietly(outer);
 		}
 		assertConfigRestored(originalQuotas, originalBoxAdvertNum, originalHeishiFreeRefresh);
 		Assertions.assertTrue(adapter.lastAppliedLimits().isEmpty(), "全部 Swarm 作用域退出后 lastAppliedLimits 必须归位为空");
@@ -350,33 +357,52 @@ public class SwarmAndExhaustiveFaultTest {
 					});
 			ExhaustiveFaultCampaign campaign = new ExhaustiveFaultCampaign(faultSpi);
 
-			// 1. COMMITTED_BUT_TIMEOUT 在第 2 切点（远端已加钱但本地以为失败并重试）100% 必现双花违背
-			QualityInvariantError cbtErr = Assertions.assertThrows(
+			// 1a. 本地无幂等保护的脆弱跨服转账在 COMMITTED_BUT_TIMEOUT 第 1/4 切点（DEDUCT_LOCAL_GOLD）必现双重扣款
+			QualityInvariantError cbtCut1Err = Assertions.assertThrows(
 					QualityInvariantError.class,
 					() -> campaign.runExhaustive(
 							seed,
 							playerId,
 							HostPersistenceAndFaultAdapter.FAULT_COMMITTED_BUT_TIMEOUT,
-							pass -> simRef.set(new CrossTransferSim(false)),
+							pass -> simRef.set(new CrossTransferSim(cluster, false, false)),
 							() -> simRef.get().executeTransfer("TX-VULN-1", 100L),
 							() -> simRef.get().retryAfterFault("TX-VULN-1", 100L),
 							() -> simRef.get().assertLedgerConserved()),
-					"脆弱非幂等跨服转账在 COMMITTED_BUT_TIMEOUT 第 k 切点穷举下必须必现检出双花");
+					"本地无防重跨服转账在 COMMITTED_BUT_TIMEOUT 下必须必现检出第 1/4 切点总账撕裂");
 			Assertions.assertEquals(ExhaustiveFaultCampaign.CODE_EXHAUSTIVE_FAULT_RECONCILIATION_FAILED,
-					cbtErr.getInvariantCode());
-			Assertions.assertTrue(cbtErr.getContextSummary().contains("cutPoint=1/4") || cbtErr.getContextSummary().contains("cutPoint=2/4"),
-					"应精准定位第 2/4 切点（RPC_CREDIT_CROSS_SERVER）双花: " + cbtErr.getContextSummary());
-			Assertions.assertTrue(cbtErr.getContextSummary().contains("seed=" + seed),
-					"诊断摘要必须携带单种子重放标识: " + cbtErr.getContextSummary());
+					cbtCut1Err.getInvariantCode());
+			Assertions.assertTrue(cbtCut1Err.getContextSummary().contains("cutPoint=1/4"),
+					"应精准定位第 1/4 切点（DEDUCT_LOCAL_GOLD）双重扣款: " + cbtCut1Err.getContextSummary());
+			Assertions.assertTrue(cbtCut1Err.getContextSummary().contains("seed=" + seed),
+					"诊断摘要必须携带单种子重放标识: " + cbtCut1Err.getContextSummary());
 
-			// 2. POWER_LOSS 拔电源崩溃在缺乏 WAL 恢复的脆弱链路上 100% 必现总账丢失/撕裂
+			// 1b. 本地已防重但跨服 RPC 缺 txId 幂等的脆弱实现：Pass 1 安全通过，精准在第 2/4 切点（RPC_CREDIT_CROSS_SERVER）必现远端双花
+			QualityInvariantError cbtCut2Err = Assertions.assertThrows(
+					QualityInvariantError.class,
+					() -> campaign.runExhaustive(
+							seed,
+							playerId,
+							HostPersistenceAndFaultAdapter.FAULT_COMMITTED_BUT_TIMEOUT,
+							pass -> simRef.set(new CrossTransferSim(cluster, false, true)),
+							() -> simRef.get().executeTransfer("TX-VULN-RPC-2", 100L),
+							() -> simRef.get().retryAfterFault("TX-VULN-RPC-2", 100L),
+							() -> simRef.get().assertLedgerConserved()),
+					"远端无 txId 幂等去重的跨服转账必须精准在第 2/4 切点（RPC_CREDIT_CROSS_SERVER）检出跨服双花");
+			Assertions.assertEquals(ExhaustiveFaultCampaign.CODE_EXHAUSTIVE_FAULT_RECONCILIATION_FAILED,
+					cbtCut2Err.getInvariantCode());
+			Assertions.assertTrue(cbtCut2Err.getContextSummary().contains("cutPoint=2/4"),
+					"必须精准定位第 2/4 切点（RPC_CREDIT_CROSS_SERVER）跨服双花: " + cbtCut2Err.getContextSummary());
+			Assertions.assertTrue(cbtCut2Err.getContextSummary().contains("RPC_CREDIT_CROSS_SERVER"),
+					"诊断摘要必须包含 RPC_CREDIT_CROSS_SERVER 切点标签: " + cbtCut2Err.getContextSummary());
+
+			// 2. POWER_LOSS 拔电源崩溃在缺乏 WAL 恢复的脆弱链路上 100% 必现总账丢失/撕裂（经真实 DST 节点易失内存销毁）
 			QualityInvariantError powerLossErr = Assertions.assertThrows(
 					QualityInvariantError.class,
 					() -> campaign.runExhaustive(
 							seed,
 							playerId,
 							HostPersistenceAndFaultAdapter.FAULT_POWER_LOSS,
-							pass -> simRef.set(new CrossTransferSim(false)),
+							pass -> simRef.set(new CrossTransferSim(cluster, false, false)),
 							() -> simRef.get().executeTransfer("TX-VULN-2", 100L),
 							() -> simRef.get().retryAfterFault("TX-VULN-2", 100L),
 							() -> simRef.get().assertLedgerConserved()),
@@ -418,7 +444,7 @@ public class SwarmAndExhaustiveFaultTest {
 						seed,
 						playerId,
 						faultKind,
-						pass -> simRef.set(new CrossTransferSim(true)),
+						pass -> simRef.set(new CrossTransferSim(cluster, true, true)),
 						() -> simRef.get().executeTransfer(txId, 100L),
 						() -> simRef.get().retryAfterFault(txId, 100L),
 						() -> simRef.get().assertLedgerConserved());
@@ -571,21 +597,31 @@ public class SwarmAndExhaustiveFaultTest {
 		// R2-NA-06：多适配器交错非 LIFO 关闭后各实例 lastAppliedLimits 精确同步且绝不残留过期快照
 		HostSwarmConfigAdapter adapterA = new HostSwarmConfigAdapter();
 		HostSwarmConfigAdapter adapterB = new HostSwarmConfigAdapter();
+		AutoCloseable h1 = null;
+		AutoCloseable h2 = null;
+		AutoCloseable h3 = null;
 		try {
-			AutoCloseable h1 = adapterA.applyMinimalLimits(DEFAULT_SEED + 20L, Map.of(HostSwarmConfigAdapter.KEY_BOX_ADVERT_NUM, 1));
-			AutoCloseable h2 = adapterA.applyMinimalLimits(DEFAULT_SEED + 21L, Map.of(HostSwarmConfigAdapter.KEY_BOX_ADVERT_NUM, 2));
-			AutoCloseable h3 = adapterB.applyMinimalLimits(DEFAULT_SEED + 22L, Map.of(HostSwarmConfigAdapter.KEY_BOX_ADVERT_NUM, 3));
+			h1 = adapterA.applyMinimalLimits(DEFAULT_SEED + 20L, Map.of(HostSwarmConfigAdapter.KEY_BOX_ADVERT_NUM, 1));
+			h2 = adapterA.applyMinimalLimits(DEFAULT_SEED + 21L, Map.of(HostSwarmConfigAdapter.KEY_BOX_ADVERT_NUM, 2));
+			h3 = adapterB.applyMinimalLimits(DEFAULT_SEED + 22L, Map.of(HostSwarmConfigAdapter.KEY_BOX_ADVERT_NUM, 3));
 			h1.close();
+			h1 = null;
 			Assertions.assertEquals(2, adapterA.lastAppliedLimits().get(HostSwarmConfigAdapter.KEY_BOX_ADVERT_NUM),
 					"关闭 adapterA 外层 h1 时，adapterA 仍持有活跃内层 h2");
 			h2.close();
+			h2 = null;
 			Assertions.assertTrue(adapterA.lastAppliedLimits().isEmpty(),
 					"关闭 adapterA 全部句柄后，adapterA.lastAppliedLimits 必须归空而非回退到已关 h1");
 			h3.close();
+			h3 = null;
 			Assertions.assertTrue(adapterA.lastAppliedLimits().isEmpty());
 			Assertions.assertTrue(adapterB.lastAppliedLimits().isEmpty());
 		} catch (Exception e) {
 			Assertions.fail("多适配器交错非 LIFO 关闭不应抛异常: " + e.getMessage(), e);
+		} finally {
+			closeQuietly(h3);
+			closeQuietly(h2);
+			closeQuietly(h1);
 		}
 	}
 
@@ -595,35 +631,30 @@ public class SwarmAndExhaustiveFaultTest {
 	 * 模拟跨服扣费转账 4 个副作用切点（本地扣费 -> 跨服加账 RPC -> 本地主表落盘 -> 独立审计表落盘）。
 	 * {@code hardened == false} 时不记录幂等 txId 且不写 WAL；{@code hardened == true} 时基于持久化 txId 幂等表与 WAL 恢复保证全局总账守恒。
 	 */
+	/** 真实 DST 跨服加账 RPC 接口（运行在 CrossServer-1 节点上下文中） */
+	public interface CrossCreditRpc {
+		long credit(String txId, long amount);
+	}
+
 	private static final class CrossTransferSim {
 		private static final long INITIAL_TOTAL = 1_000L;
+		private static final String MEM_KEY_LOCAL_GOLD = "localGold";
 
+		private final DeterministicClusterSim cluster;
 		private final boolean hardened;
-		private long localMemoryGold = INITIAL_TOTAL;
+		private final boolean localDeductGuarded;
 		private long localDbGold = INITIAL_TOTAL;
 		private long crossDbBalance = 0L;
 		private final Set<String> crossCommittedTxIds = new HashSet<>();
 		private final Set<String> localAuditTxIds = new HashSet<>();
 		private final Map<String, Long> pendingWal = new HashMap<>();
 
-		private CrossTransferSim(boolean hardened) {
+		private CrossTransferSim(DeterministicClusterSim cluster, boolean hardened, boolean localDeductGuarded) {
+			this.cluster = cluster;
 			this.hardened = hardened;
-		}
-
-		void executeTransfer(String txId, long amount) {
-			// 切点 1：本地内存扣费（加固模式同步落盘 WAL 以便断电对账）
-			HostPersistenceAndFaultAdapter.executeAtCutPoint("DEDUCT_LOCAL_GOLD", () -> {
-				if (hardened) {
-					if (pendingWal.containsKey(txId) || localAuditTxIds.contains(txId)) {
-						return;
-					}
-					pendingWal.put(txId, amount);
-				}
-				localMemoryGold -= amount;
-			});
-
-			// 切点 2：跨服 RPC 加账（加固模式按 txId 幂等去重）
-			HostPersistenceAndFaultAdapter.executeAtCutPoint("RPC_CREDIT_CROSS_SERVER", () -> {
+			this.localDeductGuarded = localDeductGuarded;
+			this.cluster.node("GameServer-1").putMemory(MEM_KEY_LOCAL_GOLD, INITIAL_TOTAL);
+			this.cluster.node("CrossServer-1").registerService(CrossCreditRpc.class, (txId, amount) -> {
 				if (hardened) {
 					if (crossCommittedTxIds.add(txId)) {
 						crossDbBalance += amount;
@@ -631,11 +662,47 @@ public class SwarmAndExhaustiveFaultTest {
 				} else {
 					crossDbBalance += amount;
 				}
+				return crossDbBalance;
+			});
+		}
+
+		private long readLocalMemoryGold() {
+			Long val = cluster.node("GameServer-1").getMemory(MEM_KEY_LOCAL_GOLD);
+			return val == null ? localDbGold : val;
+		}
+
+		private void writeLocalMemoryGold(long value) {
+			cluster.node("GameServer-1").putMemory(MEM_KEY_LOCAL_GOLD, value);
+		}
+
+		void executeTransfer(String txId, long amount) {
+			// 切点 1：GameServer-1 易失内存扣费（加固/防重模式同步落盘 WAL 以便断电对账）
+			HostPersistenceAndFaultAdapter.executeAtCutPoint("DEDUCT_LOCAL_GOLD", () -> {
+				if (hardened || localDeductGuarded) {
+					if (pendingWal.containsKey(txId) || localAuditTxIds.contains(txId)) {
+						return;
+					}
+					pendingWal.put(txId, amount);
+				}
+				writeLocalMemoryGold(readLocalMemoryGold() - amount);
+			});
+
+			// 切点 2：通过真实 DeterministicRpcTransport 跨节点调用 CrossServer-1 加账
+			HostPersistenceAndFaultAdapter.executeAtCutPoint("RPC_CREDIT_CROSS_SERVER", () -> {
+				cluster.runAsNode("GameServer-1", () -> {
+					CrossCreditRpc proxy = cluster.rpcTransport().resolveProxy(
+							CrossCreditRpc.class,
+							cn.game.core.net.rpc.CallType.PointToPoint,
+							"CrossServer-1",
+							cn.game.util.ServerType.Cross,
+							0L);
+					proxy.credit(txId, amount);
+				});
 			});
 
 			// 切点 3：主表持久化落盘
 			HostPersistenceAndFaultAdapter.executeAtCutPoint("SAVE_MAIN_SNAPSHOT", () -> {
-				localDbGold = localMemoryGold;
+				localDbGold = readLocalMemoryGold();
 			});
 
 			// 切点 4：独立审计表写入并清理 WAL
@@ -646,14 +713,14 @@ public class SwarmAndExhaustiveFaultTest {
 		}
 
 		void onNodePowerLoss() {
-			// 节点断电销毁易失内存，冷启后仅从持久化主表恢复
-			localMemoryGold = localDbGold;
+			// GameServer-1 易失内存已被 cluster.crashAndColdBoot("GameServer-1") 真实销毁，冷启后仅从持久化主表恢复
+			writeLocalMemoryGold(localDbGold);
 		}
 
 		void retryAfterFault(String txId, long amount) {
 			if (!hardened) {
-				// 脆弱实现盲目重发整条转账链路（无 txId 幂等保护，且断电后不知远端是否已提交）
-				if (localMemoryGold >= amount && !localAuditTxIds.contains(txId)) {
+				// 脆弱实现盲目重发整条转账链路（即使本地有 WAL 防重，但远端无 txId 幂等，重试会在第 2/4 切点触发双花）
+				if ((readLocalMemoryGold() >= amount || pendingWal.containsKey(txId)) && !localAuditTxIds.contains(txId)) {
 					executeTransfer(txId, amount);
 				}
 				return;
@@ -661,20 +728,20 @@ public class SwarmAndExhaustiveFaultTest {
 			// 加固实现：先检查 WAL 与跨服幂等表执行补偿对账，再确保未完成事务幂等收敛到终态
 			if (localAuditTxIds.contains(txId)) {
 				localDbGold = INITIAL_TOTAL - crossDbBalance;
-				localMemoryGold = localDbGold;
+				writeLocalMemoryGold(localDbGold);
 				pendingWal.remove(txId);
 				return;
 			}
 			boolean crossCommitted = crossCommittedTxIds.contains(txId);
 			if (crossCommitted) {
 				// 远端已确认入账：直接收敛本地主表并补齐审计表，绝不重复跨服加账
-				localMemoryGold = INITIAL_TOTAL - crossDbBalance;
-				localDbGold = localMemoryGold;
+				localDbGold = INITIAL_TOTAL - crossDbBalance;
+				writeLocalMemoryGold(localDbGold);
 				localAuditTxIds.add(txId);
 				pendingWal.remove(txId);
 			} else if (pendingWal.containsKey(txId)) {
 				// 远端未入账但本地扣过 WAL：先回滚内存到持久化基线，再完整幂等重试一次
-				localMemoryGold = localDbGold;
+				writeLocalMemoryGold(localDbGold);
 				pendingWal.remove(txId);
 				executeTransfer(txId, amount);
 			} else {
@@ -684,6 +751,7 @@ public class SwarmAndExhaustiveFaultTest {
 		}
 
 		void assertLedgerConserved() {
+			long localMemGold = readLocalMemoryGold();
 			long persistedTotal = localDbGold + crossDbBalance;
 			if (persistedTotal != INITIAL_TOTAL) {
 				throw new AssertionError("全局持久化总账不守恒: localDbGold=" + localDbGold
@@ -691,13 +759,23 @@ public class SwarmAndExhaustiveFaultTest {
 						+ ", persistedTotal=" + persistedTotal
 						+ ", expected=" + INITIAL_TOTAL);
 			}
-			if (localMemoryGold != localDbGold) {
-				throw new AssertionError("本地内存与持久化主表不一致: localMemoryGold=" + localMemoryGold
+			if (localMemGold != localDbGold) {
+				throw new AssertionError("本地内存与持久化主表不一致: localMemoryGold=" + localMemGold
 						+ ", localDbGold=" + localDbGold);
 			}
 			if (localDbGold < 0L || crossDbBalance < 0L) {
 				throw new AssertionError("账户出现非法负余额: localDbGold=" + localDbGold
 						+ ", crossDbBalance=" + crossDbBalance);
+			}
+		}
+	}
+
+	private static void closeQuietly(AutoCloseable handle) {
+		if (handle != null) {
+			try {
+				handle.close();
+			} catch (Exception e) {
+				log.warn("Swarm 测试清理关闭句柄失败", e);
 			}
 		}
 	}

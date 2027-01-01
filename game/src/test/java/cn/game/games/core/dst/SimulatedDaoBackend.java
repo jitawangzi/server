@@ -12,6 +12,7 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.BiConsumer;
 import java.util.function.Supplier;
 
 import org.slf4j.Logger;
@@ -41,10 +42,13 @@ public final class SimulatedDaoBackend implements DaoSimulationHook {
 		private final Runnable action;
 		/** 任务结果对应的 Promise（断电取消时用于失败通知避免永久挂死） */
 		private final Promise<?> promise;
+		/** 发起任务时的逻辑 Actor ID（用于崩溃失败回调恢复上下文） */
+		private final long actorId;
 
-		private PendingLaneEntry(Runnable action, Promise<?> promise) {
+		private PendingLaneEntry(Runnable action, Promise<?> promise, long actorId) {
 			this.action = action;
 			this.promise = promise;
+			this.actorId = actorId;
 		}
 	}
 
@@ -66,11 +70,14 @@ public final class SimulatedDaoBackend implements DaoSimulationHook {
 		private final Promise<?> promise;
 		/** 调度器取消句柄 */
 		private final Runnable cancelHandle;
+		/** 发起任务时的逻辑 Actor ID */
+		private final long actorId;
 
-		private PendingUnkeyedTask(Future<?> future, Promise<?> promise, Runnable cancelHandle) {
+		private PendingUnkeyedTask(Future<?> future, Promise<?> promise, Runnable cancelHandle, long actorId) {
 			this.future = future;
 			this.promise = promise;
 			this.cancelHandle = cancelHandle;
+			this.actorId = actorId;
 		}
 	}
 
@@ -90,6 +97,8 @@ public final class SimulatedDaoBackend implements DaoSimulationHook {
 	private final Map<String, Integer> nodeEpochs = new LinkedHashMap<>();
 	/** 当前节点 ID 解析器（用于归属通道与检查断电切点） */
 	private final Supplier<String> currentNodeIdSupplier;
+	/** 异步回调节点身份恢复执行器（恢复 CURRENT_NODE 上下文） */
+	private final BiConsumer<String, Runnable> nodeContextRunner;
 
 	/**
 	 * 构造确定性独立表仿真后端。
@@ -106,11 +115,36 @@ public final class SimulatedDaoBackend implements DaoSimulationHook {
 			DeterministicRandomStream random,
 			SimTraceRecorder trace,
 			Supplier<String> currentNodeIdSupplier) {
+		this(scheduler, db, random, trace, currentNodeIdSupplier, (nodeId, action) -> action.run());
+	}
+
+	/**
+	 * 构造支持异步回调节点上下文传播的确定性独立表仿真后端。
+	 *
+	 * @param scheduler 确定性调度器
+	 * @param db 仿真数据库
+	 * @param random 确定性随机流
+	 * @param trace 轨迹记录器
+	 * @param currentNodeIdSupplier 当前节点 ID 提供者
+	 * @param nodeContextRunner 异步回调节点身份恢复执行器
+	 */
+	public SimulatedDaoBackend(
+			DeterministicScheduler scheduler,
+			SimulatedDB db,
+			DeterministicRandomStream random,
+			SimTraceRecorder trace,
+			Supplier<String> currentNodeIdSupplier,
+			BiConsumer<String, Runnable> nodeContextRunner) {
 		this.scheduler = Objects.requireNonNull(scheduler, "scheduler must not be null");
 		this.db = Objects.requireNonNull(db, "db must not be null");
 		this.random = Objects.requireNonNull(random, "random must not be null");
 		this.trace = Objects.requireNonNull(trace, "trace must not be null");
 		this.currentNodeIdSupplier = currentNodeIdSupplier == null ? () -> "DEFAULT" : currentNodeIdSupplier;
+		this.nodeContextRunner = nodeContextRunner == null ? (nodeId, action) -> action.run() : nodeContextRunner;
+	}
+
+	private void runInNodeAndActorContext(String nodeId, long actorId, Runnable action) {
+		nodeContextRunner.accept(nodeId, () -> DeterministicScheduler.runAsActor(actorId, action));
 	}
 
 	/**
@@ -139,8 +173,9 @@ public final class SimulatedDaoBackend implements DaoSimulationHook {
 					cancelledEntries++;
 					if (entry.promise != null) {
 						try {
-							entry.promise.tryFail(new SimulatedDB.SimulatedPowerLossException(
-									normalizedNode, PowerLossCutPoint.BEFORE_STANDALONE_DAO));
+							runInNodeAndActorContext(normalizedNode, entry.actorId, () ->
+									entry.promise.tryFail(new SimulatedDB.SimulatedPowerLossException(
+											normalizedNode, PowerLossCutPoint.BEFORE_STANDALONE_DAO)));
 						} catch (Throwable t) {
 							log.warn("崩溃取消独立表通道 Promise 回调异常 node={}", normalizedNode, t);
 						}
@@ -158,8 +193,9 @@ public final class SimulatedDaoBackend implements DaoSimulationHook {
 				}
 				if (task.promise != null) {
 					try {
-						task.promise.tryFail(new SimulatedDB.SimulatedPowerLossException(
-								normalizedNode, PowerLossCutPoint.BEFORE_STANDALONE_DAO));
+						runInNodeAndActorContext(normalizedNode, task.actorId, () ->
+								task.promise.tryFail(new SimulatedDB.SimulatedPowerLossException(
+										normalizedNode, PowerLossCutPoint.BEFORE_STANDALONE_DAO)));
 					} catch (Throwable t) {
 						log.warn("崩溃取消无归属独立表 Promise 回调异常 node={}", normalizedNode, t);
 					}
@@ -176,8 +212,8 @@ public final class SimulatedDaoBackend implements DaoSimulationHook {
 		String capturedNode = currentNodeId();
 		long capturedActorId = DeterministicScheduler.currentActorId();
 		Promise<T> promise = Promise.promise();
-		enqueueTask(capturedNode, ownerId, "dao." + (mapperClass == null ? "null" : mapperClass.getSimpleName()) + "." + method, promise, () ->
-				DeterministicScheduler.runAsActor(capturedActorId, () -> {
+		enqueueTask(capturedNode, ownerId, capturedActorId, "dao." + (mapperClass == null ? "null" : mapperClass.getSimpleName()) + "." + method, promise, () ->
+				runInNodeAndActorContext(capturedNode, capturedActorId, () -> {
 					try {
 						T result = invokeMapperInternal(capturedNode, mapperClass, method, args);
 						promise.tryComplete(result);
@@ -205,8 +241,8 @@ public final class SimulatedDaoBackend implements DaoSimulationHook {
 		String capturedNode = currentNodeId();
 		long capturedActorId = DeterministicScheduler.currentActorId();
 		Promise<T> promise = Promise.promise();
-		enqueueTask(capturedNode, ownerId, "dao.callable", promise, () ->
-				DeterministicScheduler.runAsActor(capturedActorId, () -> {
+		enqueueTask(capturedNode, ownerId, capturedActorId, "dao.callable", promise, () ->
+				runInNodeAndActorContext(capturedNode, capturedActorId, () -> {
 					try {
 						T result = blockingCode == null ? null : blockingCode.call();
 						promise.tryComplete(result);
@@ -250,7 +286,7 @@ public final class SimulatedDaoBackend implements DaoSimulationHook {
 		String capturedNode = currentNodeId();
 		long capturedActorId = DeterministicScheduler.currentActorId();
 		Promise<List<Object>> promise = Promise.promise();
-		enqueueTask(capturedNode, 0L, "dao.taskList", promise, () -> DeterministicScheduler.runAsActor(capturedActorId, () -> {
+		enqueueTask(capturedNode, 0L, capturedActorId, "dao.taskList", promise, () -> runInNodeAndActorContext(capturedNode, capturedActorId, () -> {
 			try {
 				promise.tryComplete(executeDbTaskListSyncForNode(capturedNode, tasks));
 			} catch (Throwable t) {
@@ -346,8 +382,10 @@ public final class SimulatedDaoBackend implements DaoSimulationHook {
 		if (lane == null || (lane.queue.isEmpty() && !lane.scheduled)) {
 			return Future.succeededFuture();
 		}
+		long capturedActorId = DeterministicScheduler.currentActorId();
 		Promise<Void> barrier = Promise.promise();
-		enqueueTask(nodeId, ownerId, "dao.flushBarrier:" + ownerId, barrier, barrier::tryComplete);
+		enqueueTask(nodeId, ownerId, capturedActorId, "dao.flushBarrier:" + ownerId, barrier,
+				() -> runInNodeAndActorContext(nodeId, capturedActorId, barrier::tryComplete));
 		return barrier.future();
 	}
 
@@ -409,7 +447,7 @@ public final class SimulatedDaoBackend implements DaoSimulationHook {
 		}
 	}
 
-	private void enqueueTask(String nodeId, long ownerId, String label, Promise<?> promise, Runnable action) {
+	private void enqueueTask(String nodeId, long ownerId, long actorId, String label, Promise<?> promise, Runnable action) {
 		String normalizedNode = normalizeNode(nodeId);
 		int capturedEpoch = nodeEpochs.getOrDefault(normalizedNode, 1);
 
@@ -422,7 +460,7 @@ public final class SimulatedDaoBackend implements DaoSimulationHook {
 				}
 				action.run();
 			});
-			PendingUnkeyedTask record = new PendingUnkeyedTask(promise.future(), promise, cancel);
+			PendingUnkeyedTask record = new PendingUnkeyedTask(promise.future(), promise, cancel, actorId);
 			list.add(record);
 			promise.future().onComplete(ar -> {
 				List<PendingUnkeyedTask> cur = unkeyedByNode.get(normalizedNode);
@@ -438,7 +476,7 @@ public final class SimulatedDaoBackend implements DaoSimulationHook {
 
 		Map<Long, VirtualOwnerLane> nodeLanes = lanesByNode.computeIfAbsent(normalizedNode, k -> new LinkedHashMap<>());
 		VirtualOwnerLane lane = nodeLanes.computeIfAbsent(ownerId, k -> new VirtualOwnerLane());
-		lane.queue.offerLast(new PendingLaneEntry(action, promise));
+		lane.queue.offerLast(new PendingLaneEntry(action, promise, actorId));
 		if (!lane.scheduled) {
 			lane.scheduled = true;
 			scheduleNextForLane(normalizedNode, capturedEpoch, ownerId, lane, label);

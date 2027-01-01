@@ -54,7 +54,7 @@ public final class SnapshotCorpusGenerator {
 	private static final int SHOP_MODULE_ID = 0x15;
 	private static final long GENERATOR_SANDBOX_BASE_ID = 900_000_079_000L;
 	private static final long FIXED_BASE_CLOCK = LocalDateTime.of(2026, 7, 20, 10, 0, 0)
-			.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli() + 100L;
+			.atZone(DeterministicSimClock.DEFAULT_ZONE_ID).toInstant().toEpochMilli() + 100L;
 
 	private SnapshotCorpusGenerator() {
 	}
@@ -97,13 +97,19 @@ public final class SnapshotCorpusGenerator {
 				Map<Object, Object> subset = new LinkedHashMap<>();
 				for (Map.Entry<?, ?> entry : rawMap.entrySet()) {
 					String keyStr = String.valueOf(entry.getKey());
-					if (keyStr.contains("PlayerModule") || keyStr.contains("CurrencyModule") || keyStr.contains("ShopModule")) {
+					if (keyStr.endsWith(".PlayerModule")
+							|| keyStr.endsWith(".CurrencyModule")
+							|| keyStr.endsWith(".ShopModule")
+							|| keyStr.endsWith(".ItemModule")) {
 						subset.put(entry.getKey(), entry.getValue());
 					}
 				}
-				minimalBytes = subset.isEmpty() ? full : CborSnappyUtil.compress(subset);
+				if (subset.size() < 3) {
+					throw new IllegalStateException("极简旧版语料未能匹配到至少 3 个真实核心 BasePlayerModule 子类: " + subset.keySet());
+				}
+				minimalBytes = CborSnappyUtil.compress(subset);
 			} else {
-				minimalBytes = full;
+				throw new IllegalStateException("快照根对象不是模块 Map");
 			}
 		}
 		writeCorpusSample(
@@ -113,7 +119,10 @@ public final class SnapshotCorpusGenerator {
 				"v1.0-minimal-subset",
 				"仅含核心基础模块的旧版存档子集，验证当前版本能为缺失新模块无损补齐默认值并通过不变量校验",
 				minimalBytes,
-				new JSONObject().fluentPut("expectedMinGold", 1_500L).fluentPut("expectedMinModuleCount", 3));
+				new JSONObject()
+						.fluentPut("expectedMinGold", 1_500L)
+						.fluentPut("expectedMinModuleCount", 3)
+						.fluentPut("expectedRequiredModules", JSONArray.of("PlayerModule", "CurrencyModule", "ShopModule")));
 
 		// 2. v1_shop_active_state.cbor.snappy：经真实协议触发黑市刷新与免费开箱后的商店活跃态快照
 		byte[] shopActiveBytes;
@@ -158,7 +167,10 @@ public final class SnapshotCorpusGenerator {
 		try (PlayerStatefulContext ctx = new PlayerStatefulContext(
 				GENERATOR_SANDBOX_BASE_ID + 3L, SHOP_MODULE_ID, 2026122983L, FIXED_BASE_CLOCK)) {
 			initPlayer(ctx);
-			ctx.runInMailbox(player -> PlayerHelper.addResources(player, Asset.gold.ID, 12_000, OpType.None));
+			ctx.runInMailbox(player -> {
+				PlayerHelper.addResources(player, Asset.gold.ID, 12_000, OpType.None);
+				PlayerHelper.addResources(player, Asset.diamond.ID, 888, OpType.None);
+			});
 			fullBaselineBytes = persistenceSpi.encodeSnapshot(GENERATOR_SANDBOX_BASE_ID + 3L);
 		}
 		writeCorpusSample(
@@ -171,7 +183,9 @@ public final class SnapshotCorpusGenerator {
 				new JSONObject()
 						.fluentPut("expectedFreeOpenBoxCount", 0)
 						.fluentPut("expectedMinGold", 12_000L)
-						.fluentPut("expectedMinModuleCount", 10));
+						.fluentPut("expectedMinDiamond", 888L)
+						.fluentPut("expectedMinModuleCount", 10)
+						.fluentPut("expectedRequiredModules", JSONArray.of("PlayerModule", "CurrencyModule", "ShopModule", "ItemModule")));
 
 		JSONObject manifest = new JSONObject();
 		manifest.put("schemaVersion", "1.0");
