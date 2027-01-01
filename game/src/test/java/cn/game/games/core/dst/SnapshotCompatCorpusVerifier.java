@@ -24,6 +24,7 @@ import cn.game.games.cache.entity.Player;
 import cn.game.games.cache.entity.PlayerData;
 import cn.game.games.core.BasePlayerModule;
 import cn.game.games.core.guard.RequestInvariantAuditor;
+import cn.game.games.core.guard.host.HostPersistenceAndFaultAdapter;
 import io.agentsop.zerobug.spi.PersistenceAndFaultSpi;
 import cn.game.games.net.game.module.shop.ShopModule;
 import cn.game.util.CborSnappyUtil;
@@ -157,9 +158,18 @@ public final class SnapshotCompatCorpusVerifier {
 	 * @return 冷反序列化重建后的独立 {@link Player} 实例（供调用方做额外语义断言）
 	 */
 	public Player verifyRawSnapshotBytes(String sampleName, long probePlayerId, byte[] rawBytes) {
+		return verifyRawSnapshotWithKeys(sampleName, probePlayerId, rawBytes).rebuiltPlayer();
+	}
+
+	private HostPersistenceAndFaultAdapter.DecodedSnapshot verifyRawSnapshotWithKeys(
+			String sampleName, long probePlayerId, byte[] rawBytes) {
 		try {
+			if (persistenceSpi instanceof HostPersistenceAndFaultAdapter hostAdapter) {
+				// 复用 HostPersistenceAndFaultAdapter 单次解压与 Player 装配，消除重复 CBOR 解压与双份重建漂移
+				return hostAdapter.decodeAndRebuildSnapshot(probePlayerId, rawBytes);
+			}
 			persistenceSpi.decodeAndVerifySnapshot(probePlayerId, rawBytes);
-			return rebuildIsolatedPlayer(probePlayerId, rawBytes);
+			return rebuildIsolatedPlayerWithKeys(probePlayerId, rawBytes);
 		} catch (ArchitectureInvariantError aie) {
 			if (CODE_SNAPSHOT_BACKWARD_COMPAT_BROKEN.equals(aie.getInvariantCode())) {
 				throw aie;
@@ -223,32 +233,17 @@ public final class SnapshotCompatCorpusVerifier {
 					probeId,
 					"CORPUS_EXPECTED_SEMANTICS_INVALID_TYPE: file=" + fileName + ", actualType=" + rawSemantics.getClass().getName());
 		}
-		java.util.Set<String> rawDecodedModuleKeys = extractRawDecodedModuleKeys(fileName, probeId, rawBytes);
-		Player rebuilt = verifyRawSnapshotBytes(fileName, probeId, rawBytes);
-		verifySemanticExpectations(fileName, probeId, rebuilt, rawDecodedModuleKeys, (JSONObject) rawSemantics);
-		return new VerifiedSnapshotEntry(fileName, schemaVersion != null ? schemaVersion : "unknown", rawBytes.length, actualSha256);
-	}
-
-	private static java.util.Set<String> extractRawDecodedModuleKeys(String fileName, long probeId, byte[] rawBytes) {
+		HostPersistenceAndFaultAdapter.DecodedSnapshot decoded = verifyRawSnapshotWithKeys(fileName, probeId, rawBytes);
 		try {
-			Object rawObj = CborSnappyUtil.decompress(rawBytes, Object.class);
-			if (rawObj instanceof java.util.Map<?, ?> rawMap) {
-				java.util.Set<String> keys = new java.util.LinkedHashSet<>();
-				for (Object key : rawMap.keySet()) {
-					if (key != null) {
-						keys.add(String.valueOf(key));
-					}
-				}
-				return keys;
+			verifySemanticExpectations(fileName, probeId, decoded.rebuiltPlayer(), decoded.rawDecodedModuleKeys(), (JSONObject) rawSemantics);
+		} finally {
+			try {
+				decoded.rebuiltPlayer().cancelAllTimer();
+			} catch (Throwable ignored) {
+				// 忽略探测实例定时器清理异常
 			}
-			throw new IllegalStateException("快照根对象不是模块 Map: " + (rawObj != null ? rawObj.getClass().getName() : "null"));
-		} catch (Throwable t) {
-			throw new ArchitectureInvariantError(
-					CODE_SNAPSHOT_BACKWARD_COMPAT_BROKEN,
-					probeId,
-					"RAW_DECODE_COUNT_FAILED: file=" + fileName + ", detail=" + t.getMessage(),
-					t);
 		}
+		return new VerifiedSnapshotEntry(fileName, schemaVersion != null ? schemaVersion : "unknown", rawBytes.length, actualSha256);
 	}
 
 	private static final java.util.Set<String> SUPPORTED_SEMANTIC_KEYS = java.util.Set.of(
@@ -389,13 +384,20 @@ public final class SnapshotCompatCorpusVerifier {
 		return num.longValue();
 	}
 
-	private static Player rebuildIsolatedPlayer(long probePlayerId, byte[] rawBytes) throws Exception {
-		// 先确认 CBOR+Snappy 原始压缩流可无损解压
+	private static HostPersistenceAndFaultAdapter.DecodedSnapshot rebuildIsolatedPlayerWithKeys(
+			long probePlayerId, byte[] rawBytes) throws Exception {
+		// 单次 CBOR+Snappy 解压并提取原始模块键，避免重复解压
 		Object rawObj = CborSnappyUtil.decompress(rawBytes, Object.class);
-		if (rawObj == null) {
-			throw new IllegalStateException("CBOR 解压结果为 null");
+		if (!(rawObj instanceof java.util.Map<?, ?> rawMap)) {
+			throw new IllegalStateException("快照根对象不是模块 Map: " + (rawObj != null ? rawObj.getClass().getName() : "null"));
 		}
-		return MailboxExecutionScope.callWithEntity(probePlayerId, () -> {
+		java.util.Set<String> keys = new java.util.LinkedHashSet<>(rawMap.size());
+		for (Object key : rawMap.keySet()) {
+			if (key != null) {
+				keys.add(String.valueOf(key));
+			}
+		}
+		Player rebuiltPlayer = MailboxExecutionScope.callWithEntity(probePlayerId, () -> {
 			PlayerData data = new PlayerData();
 			ObjUtil.setDefaultValue(data);
 			data.setPlayerId(probePlayerId);
@@ -406,20 +408,34 @@ public final class SnapshotCompatCorpusVerifier {
 
 			Player rebuilt = MailboxExecutionScope.callWithExemption(
 					ExemptionReason.INIT_AND_LOAD, () -> new Player(data));
-			MailboxExecutionScope.runWithExemption(ExemptionReason.INIT_AND_LOAD, () -> {
-				List<BasePlayerModule> modules = rebuilt.getModuleSorted();
-				if (modules != null) {
-					for (BasePlayerModule m : modules) {
-						if (m != null && !m.getClass().getName().contains("Test$")) {
-							m.initFromDbAfter();
+			boolean succeeded = false;
+			try {
+				MailboxExecutionScope.runWithExemption(ExemptionReason.INIT_AND_LOAD, () -> {
+					List<BasePlayerModule> modules = rebuilt.getModuleSorted();
+					if (modules != null) {
+						for (BasePlayerModule m : modules) {
+							if (m != null && !m.getClass().getName().contains("Test$")) {
+								m.initFromDbAfter();
+							}
 						}
 					}
+				});
+				RequestInvariantAuditor.verifyModuleInvariants(
+						rebuilt, GuardEnforcementMode.FAIL_FAST, "CORPUS_REBUILD_CHECK", 0);
+				succeeded = true;
+				return rebuilt;
+			} finally {
+				if (!succeeded) {
+					try {
+						rebuilt.cancelAllTimer();
+					} catch (Throwable ignored) {
+						// 忽略失败路径探测实例定时器清理异常
+					}
 				}
-			});
-			RequestInvariantAuditor.verifyModuleInvariants(
-					rebuilt, GuardEnforcementMode.FAIL_FAST, "CORPUS_REBUILD_CHECK", 0);
-			return rebuilt;
+			}
 		});
+		return new HostPersistenceAndFaultAdapter.DecodedSnapshot(
+				rebuiltPlayer, java.util.Collections.unmodifiableSet(keys));
 	}
 
 	/**

@@ -764,12 +764,18 @@ class Wave5RuntimeSelfHealingTest {
 			ServerContext.getInstance().setRunMode();
 			PlayerFlightRecorder.clearAllForPlayer(pid);
 
-			// 核验生产态 RBAC：guard.status 与 guard.flightexport 对 READONLY 角色开放，写控制动作仅限 REPAIR/ADMIN
+			// 核验生产态 RBAC：guard.status 与 guard.flightexport 对 READONLY 开放；unfreeze/fusethreshold 归 REPAIR；全局总开关与 forceevict 收敛至 ADMIN
 			Assertions.assertTrue(GmSecurityPolicy.isRoleAllowedForAction(GmRole.READONLY, GmSecurityTier.OPS_SAFE, "guard.status"));
 			Assertions.assertTrue(GmSecurityPolicy.isRoleAllowedForAction(GmRole.READONLY, GmSecurityTier.OPS_SAFE, "guard.flightexport"));
 			Assertions.assertFalse(GmSecurityPolicy.isRoleAllowedForAction(GmRole.OPERATOR, GmSecurityTier.OPS_REPAIR, "guard.unfreeze"));
 			Assertions.assertTrue(GmSecurityPolicy.isRoleAllowedForAction(GmRole.REPAIR, GmSecurityTier.OPS_REPAIR, "guard.unfreeze"));
-			Assertions.assertTrue(GmSecurityPolicy.isRoleAllowedForAction(GmRole.REPAIR, GmSecurityTier.OPS_REPAIR, "guard.forceevict"));
+			Assertions.assertTrue(GmSecurityPolicy.isRoleAllowedForAction(GmRole.REPAIR, GmSecurityTier.OPS_REPAIR, "guard.fusethreshold"));
+			Assertions.assertFalse(GmSecurityPolicy.isRoleAllowedForAction(GmRole.REPAIR, GmSecurityTier.OPS_REPAIR, "guard.fusemode"));
+			Assertions.assertFalse(GmSecurityPolicy.isRoleAllowedForAction(GmRole.REPAIR, GmSecurityTier.OPS_REPAIR, "guard.evictmode"));
+			Assertions.assertFalse(GmSecurityPolicy.isRoleAllowedForAction(GmRole.REPAIR, GmSecurityTier.OPS_REPAIR, "guard.forceevict"));
+			Assertions.assertTrue(GmSecurityPolicy.isRoleAllowedForAction(GmRole.ADMIN, GmSecurityTier.OPS_REPAIR, "guard.fusemode"));
+			Assertions.assertTrue(GmSecurityPolicy.isRoleAllowedForAction(GmRole.ADMIN, GmSecurityTier.OPS_REPAIR, "guard.evictmode"));
+			Assertions.assertTrue(GmSecurityPolicy.isRoleAllowedForAction(GmRole.ADMIN, GmSecurityTier.OPS_REPAIR, "guard.forceevict"));
 
 			GmDispatcher gmDispatcher = new GmDispatcher(null);
 			gmDispatcher.registerBean(new GuardOpsGm());

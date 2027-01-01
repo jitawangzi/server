@@ -27,8 +27,10 @@ import cn.game.games.net.game.gm.GmAction;
 import cn.game.games.net.game.gm.GmGroup;
 import cn.game.games.net.game.gm.GmParam;
 import cn.game.games.net.game.gm.GmResult;
+import cn.game.games.net.game.gm.GmRole;
 import cn.game.games.net.game.gm.GmScope;
 import cn.game.games.net.game.gm.GmSecurityTier;
+import cn.game.games.net.game.gm.repair.OpsRepairService;
 import cn.game.games.net.game.helper.PlayerHelper;
 import cn.game.games.net.game.helper.PlayerHelper.DirtyExceptionSelfHealMode;
 import cn.game.games.net.game.helper.PlayerSaveCoordinator;
@@ -98,7 +100,7 @@ public class GuardOpsGm extends AbstractGm {
 
 	@GmAction(
 			name = "flightexport",
-			description = "导出指定玩家最近32包飞行记录重放JSON包(支持已下线或已被驱逐玩家的固化案发现场)",
+			description = "导出指定玩家最近32包飞行记录重放JSON包(支持已下线或已被驱逐玩家的固化案发现场；includeModules=true需REPAIR/ADMIN权限)",
 			security = GmSecurityTier.OPS_SAFE,
 			scope = GmScope.GLOBAL,
 			idempotent = true,
@@ -106,10 +108,18 @@ public class GuardOpsGm extends AbstractGm {
 			example = "guard.flightexport targetPlayerId=10001 includeModules=false reason=OPS_DIAGNOSE")
 	public GmResult flightexport(
 			@GmParam(description = "目标玩家ID") long targetPlayerId,
-			@GmParam(description = "是否一并抓取在线驻留玩家的CBOR模块快照(默认false)", required = false, defaultValue = "false") boolean includeModules,
+			@GmParam(description = "是否一并抓取在线驻留玩家的CBOR模块快照(默认false，传true需REPAIR/ADMIN权限)", required = false, defaultValue = "false") boolean includeModules,
 			@GmParam(description = "导出原因标识", required = false, defaultValue = "OPS_GM_EXPORT") String reason) {
 		if (targetPlayerId <= 0L) {
 			return GmResult.fail(ErrorMsgEnum.gm_cmd_param, "targetPlayerId 必须大于 0");
+		}
+		if (includeModules) {
+			GmRole callerRole = OpsRepairService.getAuthenticatedRole();
+			if (callerRole != null && !callerRole.atLeast(GmRole.REPAIR)) {
+				return GmResult.fail(ErrorMsgEnum.gm_not,
+						"guard.flightexport 传 includeModules=true 抓取玩家完整模块快照要求 REPAIR 或 ADMIN 角色权限，当前角色="
+								+ callerRole.name());
+			}
 		}
 		byte[] baseCbor = null;
 		if (includeModules) {
@@ -157,7 +167,7 @@ public class GuardOpsGm extends AbstractGm {
 
 	@GmAction(
 			name = "fusemode",
-			description = "在线切换生产纳米资产熔断器模式(FREEZE_AND_ALERT / ALERT_ONLY / OFF)",
+			description = "在线切换生产纳米资产熔断器模式(FREEZE_AND_ALERT / ALERT_ONLY / OFF；仅限ADMIN角色)",
 			security = GmSecurityTier.OPS_REPAIR,
 			scope = GmScope.GLOBAL,
 			idempotent = true,
@@ -165,6 +175,11 @@ public class GuardOpsGm extends AbstractGm {
 			example = "guard.fusemode mode=ALERT_ONLY")
 	public GmResult fusemode(
 			@GmParam(description = "目标熔断模式: FREEZE_AND_ALERT / ALERT_ONLY / OFF") String mode) {
+		GmRole callerRole = OpsRepairService.getAuthenticatedRole();
+		if (callerRole != null && callerRole != GmRole.ADMIN) {
+			return GmResult.fail(ErrorMsgEnum.gm_not,
+					"guard.fusemode 为全局熔断总开关，仅限 ADMIN 角色执行，当前角色=" + callerRole.name());
+		}
 		if (mode == null || mode.isBlank()) {
 			return GmResult.fail(ErrorMsgEnum.gm_cmd_param, "mode 不能为空");
 		}
@@ -228,7 +243,7 @@ public class GuardOpsGm extends AbstractGm {
 
 	@GmAction(
 			name = "evictmode",
-			description = "在线切换未知运行时异常触发脏内存自愈模式(ENFORCE / ALERT_ONLY / OFF)",
+			description = "在线切换未知运行时异常触发脏内存自愈模式(ENFORCE / ALERT_ONLY / OFF；仅限ADMIN角色)",
 			security = GmSecurityTier.OPS_REPAIR,
 			scope = GmScope.GLOBAL,
 			idempotent = true,
@@ -236,6 +251,11 @@ public class GuardOpsGm extends AbstractGm {
 			example = "guard.evictmode mode=ALERT_ONLY")
 	public GmResult evictmode(
 			@GmParam(description = "目标自愈模式: ENFORCE / ALERT_ONLY / OFF") String mode) {
+		GmRole callerRole = OpsRepairService.getAuthenticatedRole();
+		if (callerRole != null && callerRole != GmRole.ADMIN) {
+			return GmResult.fail(ErrorMsgEnum.gm_not,
+					"guard.evictmode 为全局自愈总开关，仅限 ADMIN 角色执行，当前角色=" + callerRole.name());
+		}
 		if (mode == null || mode.isBlank()) {
 			return GmResult.fail(ErrorMsgEnum.gm_cmd_param, "mode 不能为空");
 		}
@@ -280,20 +300,28 @@ public class GuardOpsGm extends AbstractGm {
 			}
 			boolean wasLogouting = resident != null && resident.isIslogouting();
 			if (wasLogouting) {
-				// 冻结期间玩家曾触发登出/超时，先复位 isIslogouting 防止解冻后驻留僵尸实例永久阻塞 PlayerHelper.modifyPlayer
+				// 保留 R2-A 兜底：若存在历史遗留的 isIslogouting=true，先复位防止解冻后阻塞 PlayerHelper.modifyPlayer
 				resident.setIslogouting(false);
 			}
-			log.warn("[OPS_GUARD_CONTROL] 运维解除玩家 ANOMALY_FROZEN 写保护冻结 playerId={} saveImmediately={} wasLogouting={} reason={}",
-					targetPlayerId, saveImmediately, wasLogouting, reason);
+			boolean disconnectedResident = resident != null
+					&& !resident.isOnline()
+					&& cn.game.games.net.game.manager.GameClientManager.getInstance().getGameClientByPlayer(targetPlayerId) == null;
+			log.warn("[OPS_GUARD_CONTROL] 运维解除玩家 ANOMALY_FROZEN 写保护冻结 playerId={} saveImmediately={} wasLogouting={} disconnectedResident={} reason={}",
+					targetPlayerId, saveImmediately, wasLogouting, disconnectedResident, reason);
 
 			boolean saveSucceeded = false;
 			boolean offlineResidentFinalized = false;
 			String saveError = null;
 			if (saveImmediately && resident != null && resident.isActive() && !PlayerSaveCoordinator.isSandboxPlayerId(targetPlayerId)) {
 				try {
+					if (disconnectedResident) {
+						// 冻结期间登出/超时未改写 offlineTime/gameTime，解冻确认合法且无活跃连接时再补齐下线元数据并安全落盘
+						PlayerHelper.accumulateDisconnectedLogoutMeta(resident);
+					}
 					AsyncUtils.await(Future.all(PlayerHelper.saveClientCache(targetPlayerId), DAO.flushAsync(targetPlayerId)));
 					saveSucceeded = true;
-					if (wasLogouting && !resident.isOnline()
+					if ((wasLogouting || disconnectedResident)
+							&& !resident.isOnline()
 							&& cn.game.games.net.game.manager.GameClientManager.getInstance().getGameClientByPlayer(targetPlayerId) == null) {
 						offlineResidentFinalized = PlayerHelper.finalizeDisconnectedResidentAfterUnfreezeSave(resident);
 					}
@@ -323,7 +351,7 @@ public class GuardOpsGm extends AbstractGm {
 
 	@GmAction(
 			name = "forceevict",
-			description = "经运维确认内存已污染不可落库时，强制安全驱逐ANOMALY_FROZEN玩家内存实例以使重连从数据库冷读干净存档",
+			description = "经运维确认内存已污染不可落库时，强制安全驱逐ANOMALY_FROZEN玩家内存实例以使重连从数据库冷读干净存档(仅限ADMIN角色)",
 			security = GmSecurityTier.OPS_REPAIR,
 			scope = GmScope.GLOBAL,
 			sideEffects = "丢弃目标玩家当前未落盘内存脏改、断开旧连接并释放本服在线路由锁(在途DB写入或支付冻结态硬拒绝)",
@@ -331,6 +359,11 @@ public class GuardOpsGm extends AbstractGm {
 	public GmResult forceevict(
 			@GmParam(description = "目标玩家ID") long targetPlayerId,
 			@GmParam(description = "运维审批原因") String reason) {
+		GmRole callerRole = OpsRepairService.getAuthenticatedRole();
+		if (callerRole != null && callerRole != GmRole.ADMIN) {
+			return GmResult.fail(ErrorMsgEnum.gm_not,
+					"guard.forceevict 为高危强制驱逐回滚操作，仅限 ADMIN 角色执行，当前角色=" + callerRole.name());
+		}
 		if (targetPlayerId <= 0L) {
 			return GmResult.fail(ErrorMsgEnum.gm_cmd_param, "targetPlayerId 必须大于 0");
 		}

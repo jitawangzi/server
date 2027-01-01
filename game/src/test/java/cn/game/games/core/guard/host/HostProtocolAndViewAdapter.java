@@ -203,6 +203,72 @@ public final class HostProtocolAndViewAdapter<TView> implements ProtocolAndViewS
 			throw new IllegalArgumentException(
 					"concurrency 必须位于 [1, " + MAX_CONCURRENCY + "]，实际值=" + concurrency);
 		}
+		List<Long> entityIds = new ArrayList<>(concurrency);
+		for (int i = 0; i < concurrency; i++) {
+			entityIds.add(entityId);
+		}
+		return dispatchConcurrentBatch(entityIds, msgId, ignored -> request);
+	}
+
+	/**
+	 * EXP-05 跨玩家共享实体真并发探测入口：传入多个不同 {@code entityId} 在同一虚拟线程起跑门闩后并行齐发同一请求。
+	 * <p>
+	 * 单玩家仍由 {@code entityDispatchLocks} 按实体串行保护（模拟单玩家邮箱语义，单玩家异步重入窗口由 DST 覆盖）；
+	 * 不同玩家持有各自独立实体锁，可在公会、排行榜、跨服活动等共享实体上真实暴露跨玩家 TOCTOU 竞态漏洞。
+	 * </p>
+	 *
+	 * @param entityIds 参与并发齐射的玩家实体 ID 列表（1..64 个；不同 ID 并行执行，重复 ID 自动串行）
+	 * @param msgId Protobuf 请求协议号
+	 * @param request 共享的不可变 Protobuf 请求体
+	 * @return 与 {@code entityIds} 顺序一一对应的协议分发结果列表
+	 */
+	public List<ProtocolDispatchResult> sendProtocolConcurrentAcrossEntities(
+			List<Long> entityIds,
+			int msgId,
+			Message request) {
+		Objects.requireNonNull(request, "request 不允许为 null");
+		return sendProtocolConcurrentAcrossEntities(entityIds, msgId, ignored -> request);
+	}
+
+	/**
+	 * EXP-05 跨玩家共享实体真并发探测入口（支持按玩家定制请求载荷）：
+	 * 不同 {@code entityId} 在起跑门闩放行后并行进入各自实体作用域，真实探测共享状态 TOCTOU。
+	 *
+	 * @param entityIds 参与并发齐射的玩家实体 ID 列表（1..64 个）
+	 * @param msgId Protobuf 请求协议号
+	 * @param requestFactory 为每个玩家生成对应 Protobuf 请求体的工厂函数
+	 * @return 与 {@code entityIds} 顺序一一对应的协议分发结果列表
+	 */
+	public List<ProtocolDispatchResult> sendProtocolConcurrentAcrossEntities(
+			List<Long> entityIds,
+			int msgId,
+			Function<Long, Message> requestFactory) {
+		HostGuardPreconditions.requireNonProdNonPressure("HostProtocolAndViewAdapter#sendProtocolConcurrentAcrossEntities");
+		Objects.requireNonNull(entityIds, "entityIds 不允许为 null");
+		Objects.requireNonNull(requestFactory, "requestFactory 不允许为 null");
+		if (entityIds.isEmpty() || entityIds.size() > MAX_CONCURRENCY) {
+			throw new IllegalArgumentException(
+					"entityIds 数量必须位于 [1, " + MAX_CONCURRENCY + "]，实际值=" + entityIds.size());
+		}
+		for (Long eid : entityIds) {
+			if (eid == null || eid <= 0L) {
+				throw new IllegalArgumentException("entityIds 含非法 entityId=" + eid);
+			}
+		}
+		return dispatchConcurrentBatch(entityIds, msgId, requestFactory);
+	}
+
+	private List<ProtocolDispatchResult> dispatchConcurrentBatch(
+			List<Long> entityIds,
+			int msgId,
+			Function<Long, Message> requestFactory) {
+		int concurrency = entityIds.size();
+		Message[] preparedRequests = new Message[concurrency];
+		for (int i = 0; i < concurrency; i++) {
+			preparedRequests[i] = Objects.requireNonNull(
+					requestFactory.apply(entityIds.get(i)),
+					"requestFactory 返回值不允许为 null (index=" + i + ")");
+		}
 
 		// 在并发起跑门闩前统一对齐一次时钟，禁止各工作线程并发改写全局 DateUtil 偏移量
 		alignClockOnceIfOffsetMode();
@@ -216,26 +282,28 @@ public final class HostProtocolAndViewAdapter<TView> implements ProtocolAndViewS
 
 		for (int i = 0; i < concurrency; i++) {
 			final int index = i;
+			final long targetEntityId = entityIds.get(i);
+			final Message req = preparedRequests[i];
 			final int seq = seqGenerator.getAndIncrement();
 			Thread.startVirtualThread(() -> {
 				readyLatch.countDown();
 				try {
 					startLatch.await();
-					results[index] = dispatchSingleWithoutClockSync(entityId, msgId, request, seq);
+					results[index] = dispatchSingleWithoutClockSync(targetEntityId, msgId, req, seq);
 				} catch (InterruptedException ie) {
 					Thread.currentThread().interrupt();
 					log.warn("并发协议分发工作线程被中断 entityId={} msgId={} idx={}",
-							entityId, HexUtil.toHexString(msgId), index, ie);
+							targetEntityId, HexUtil.toHexString(msgId), index, ie);
 					recordFailure(firstFailure, ie);
 				} catch (Throwable t) {
 					ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(t);
 					if (invariant != null) {
 						log.error("并发协议分发工作线程捕获架构不变量违背 entityId={} msgId={} idx={} code={}",
-								entityId, HexUtil.toHexString(msgId), index, invariant.getInvariantCode(), invariant);
+								targetEntityId, HexUtil.toHexString(msgId), index, invariant.getInvariantCode(), invariant);
 						recordInvariant(firstInvariantError, invariant);
 					} else {
 						log.warn("并发协议分发工作线程异常 entityId={} msgId={} idx={}",
-								entityId, HexUtil.toHexString(msgId), index, t);
+								targetEntityId, HexUtil.toHexString(msgId), index, t);
 						recordFailure(firstFailure, t);
 					}
 				} finally {
@@ -248,25 +316,25 @@ public final class HostProtocolAndViewAdapter<TView> implements ProtocolAndViewS
 			boolean allReady = readyLatch.await(CONCURRENT_READY_TIMEOUT_SECONDS, TimeUnit.SECONDS);
 			if (!allReady) {
 				startLatch.countDown();
-				log.error("并发协议分发等待工作线程就绪超时 entityId={} msgId={} remaining={}",
-						entityId, HexUtil.toHexString(msgId), readyLatch.getCount());
+				log.error("并发协议分发等待工作线程就绪超时 entityIds={} msgId={} remaining={}",
+						entityIds, HexUtil.toHexString(msgId), readyLatch.getCount());
 				throw new IllegalStateException("CONCURRENT_DISPATCH_TIMEOUT: readyLatch 超时 remaining="
 						+ readyLatch.getCount());
 			}
 			startLatch.countDown();
 			boolean allDone = doneLatch.await(CONCURRENT_DONE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
 			if (!allDone) {
-				log.error("并发协议分发等待全部工作线程完成超时 entityId={} msgId={} remaining={}",
-						entityId, HexUtil.toHexString(msgId), doneLatch.getCount());
+				log.error("并发协议分发等待全部工作线程完成超时 entityIds={} msgId={} remaining={}",
+						entityIds, HexUtil.toHexString(msgId), doneLatch.getCount());
 				throw new IllegalStateException("CONCURRENT_DISPATCH_TIMEOUT: doneLatch 超时 remaining="
 						+ doneLatch.getCount());
 			}
 		} catch (InterruptedException ie) {
 			Thread.currentThread().interrupt();
 			startLatch.countDown();
-			log.warn("等待并发协议分发完成时主线程被中断 entityId={} msgId={}",
-					entityId, HexUtil.toHexString(msgId), ie);
-			throw new IllegalStateException("CONCURRENT_DISPATCH_INTERRUPTED: entityId=" + entityId, ie);
+			log.warn("等待并发协议分发完成时主线程被中断 entityIds={} msgId={}",
+					entityIds, HexUtil.toHexString(msgId), ie);
+			throw new IllegalStateException("CONCURRENT_DISPATCH_INTERRUPTED: entityIds=" + entityIds, ie);
 		}
 
 		ArchitectureInvariantError invariant = firstInvariantError.get();
@@ -281,7 +349,7 @@ public final class HostProtocolAndViewAdapter<TView> implements ProtocolAndViewS
 			if (failure instanceof Error err) {
 				throw err;
 			}
-			throw new IllegalStateException("并发协议分发失败 entityId=" + entityId, failure);
+			throw new IllegalStateException("并发协议分发失败 entityIds=" + entityIds, failure);
 		}
 		return List.of(results);
 	}

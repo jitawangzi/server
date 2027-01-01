@@ -438,6 +438,9 @@ public class PlayerHelper {
 	 * @param notify   增加后，是否通知客户端
 	 * @return
 	 */
+	/** 记录当前线程嵌套调用 PlayerHelper.addResources 的深度，防止 ItemModule 自动开箱/转币递归加资源时重复计账与重复推送 */
+	private static final ThreadLocal<Integer> ADD_RESOURCES_DEPTH = ThreadLocal.withInitial(() -> 0);
+
 	@AiExport
 	public static List<RewardInfo> addResources(Player player, int id, int value, OpType opType, boolean notify) {
 		cn.game.games.core.guard.ModuleFieldAccessGuard.verifyExplicitMutationOwnership(player, "PlayerHelper#addResources");
@@ -446,19 +449,31 @@ public class PlayerHelper {
 		}
 		cn.game.games.core.guard.ProductionAssetFuse.checkBeforeAdd(player, id, value, opType);
 		List<RewardInfo> rewards = null;
+		int depth = ADD_RESOURCES_DEPTH.get();
+		ADD_RESOURCES_DEPTH.set(depth + 1);
 		try {
 			GoodsModule goodsModule = player.getGoodsModule(id);
 			rewards = goodsModule.addReward(id, value, opType);
-			cn.game.games.core.guard.RequestInvariantAuditor.recordCreditedRewards(player.getPlayerId(), rewards, opType, notify);
+			if (depth == 0) {
+				cn.game.games.core.guard.RequestInvariantAuditor.recordCreditedRewards(player.getPlayerId(), rewards, opType, notify);
+			}
 			log.info("player[{}] addReward  id[{}]count[{}]opType[{}]", player.getPlayerId(), id, value, opType);
 			player.fireAndHandleEvent(EventTypeEnum.GetItem, id, value);
 			BIHelper.resourceUpdate(player, id, value, opType, true);
 			RequestTraceService.recordResourceEvent(player.getPlayerId(), id, value, true, opType != null ? opType.name() : "None");
-			if (notify && !rewards.isEmpty()) {
+			if (depth == 0 && notify && !rewards.isEmpty()) {
 				player.getGameClient().sendProtocol(PbBuilder.buildRewardPush(rewards));
 			}
+		} catch (cn.game.core.guard.ArchitectureInvariantError | cn.game.core.exception.LogicException e) {
+			throw e;
 		} catch (Exception e) {
 			throw new IllegalArgumentException("添加物品出现异常,id： " + id, e);
+		} finally {
+			if (depth == 0) {
+				ADD_RESOURCES_DEPTH.remove();
+			} else {
+				ADD_RESOURCES_DEPTH.set(depth);
+			}
 		}
 		return rewards;
 	}
@@ -1947,9 +1962,31 @@ public class PlayerHelper {
 		}
 	}
 
+	/**
+	 * 供运维 {@code guard.unfreeze} 在确认无异常且玩家已无活跃连接时，补齐冻结期间延后统计的 {@code offlineTime} 与 {@code gameTime}。
+	 *
+	 * @param resident 已解冻且当前无活跃连接的驻留玩家实例
+	 */
+	public static void accumulateDisconnectedLogoutMeta(Player resident) {
+		if (resident == null || resident.getData() == null) {
+			return;
+		}
+		accumulateLogoutGameTime(resident, resident.getData());
+	}
+
 	private static void logoutSyncInternal(long playerId, long saveTimeout, TimeUnit timeoutUnit) {
 		Player player = PlayerManager.getInstance().getPlayer(playerId);
 		if (player == null) {
+			return;
+		}
+		if (PlayerSaveCoordinator.shared().isAnomalyOrPaymentFrozen(playerId)) {
+			log.warn("Frozen player logoutSyncInternal deferred: disconnect only without mutating offlineTime/gameTime or persisting playerId={}",
+					playerId);
+			player.setOnline(false);
+			GameClient boundClient = GameClientManager.getInstance().getGameClientByPlayer(playerId);
+			if (boundClient != null) {
+				GameClientManager.getInstance().removeGameClient(boundClient, LogoutType.Unknown);
+			}
 			return;
 		}
 		player.setOnline(false);
@@ -2055,6 +2092,16 @@ public class PlayerHelper {
 			log.info(String.format(
 					"logout timing | playerId=%d | getPlayer=%dms | total=%dms | note=player not found",
 					playerId, ms(t0, tGetPlayerEnd), ms(t0, done)));
+			return Future.succeededFuture();
+		}
+		if (PlayerSaveCoordinator.shared().isAnomalyOrPaymentFrozen(playerId)) {
+			log.warn("Frozen player logoutDebug deferred: disconnect only without mutating offlineTime/gameTime or persisting playerId={}",
+					playerId);
+			player.setOnline(false);
+			GameClient boundClient = GameClientManager.getInstance().getGameClientByPlayer(playerId);
+			if (boundClient != null) {
+				GameClientManager.getInstance().removeGameClient(boundClient, LogoutType.Unknown);
+			}
 			return Future.succeededFuture();
 		}
 

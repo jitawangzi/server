@@ -151,6 +151,10 @@ public final class GmSecurityPolicy {
 			"gm.inspect", "gm.schema", "gm.help", "gm.audit.list",
 			"time.status", "player.time.status", "activity.status",
 			"guard.status", "guard.flightexport");
+	private static final Set<String> ADMIN_ONLY_ACTIONS = Set.of(
+			"guard.fusemode",
+			"guard.evictmode",
+			"guard.forceevict");
 	public static final int DEFAULT_HTTP_PORT = 18080;
 	public static final int RESERVED_IDENTITY_PORT = 17011;
 
@@ -389,6 +393,19 @@ public final class GmSecurityPolicy {
 	}
 
 	/**
+	 * 判断动作是否属于仅限 ADMIN 角色的高危全局控制/驱逐指令。
+	 *
+	 * @param actionId 动作规范 ID
+	 * @return true 表示仅限 ADMIN 角色
+	 */
+	public static boolean isAdminOnlyAction(String actionId) {
+		if (actionId == null || actionId.isBlank()) {
+			return false;
+		}
+		return ADMIN_ONLY_ACTIONS.contains(actionId.trim().toLowerCase(Locale.ROOT));
+	}
+
+	/**
 	 * 判断指定 RBAC 角色是否有权执行目标安全等级、动作 ID 及显式只读标记的 GM 指令
 	 *
 	 * @param role 角色
@@ -404,6 +421,10 @@ public final class GmSecurityPolicy {
 		if (role == GmRole.ADMIN) {
 			return true;
 		}
+		String norm = actionId != null ? actionId.trim().toLowerCase(Locale.ROOT) : "";
+		if (ADMIN_ONLY_ACTIONS.contains(norm)) {
+			return false;
+		}
 		if (role == GmRole.REPAIR) {
 			return tier == GmSecurityTier.OPS_SAFE || tier == GmSecurityTier.OPS_REPAIR;
 		}
@@ -417,7 +438,6 @@ public final class GmSecurityPolicy {
 		if (readOnly) {
 			return true;
 		}
-		String norm = actionId != null ? actionId.trim().toLowerCase(Locale.ROOT) : "";
 		if (READONLY_WHITELIST_ACTIONS.contains(norm)) {
 			return true;
 		}

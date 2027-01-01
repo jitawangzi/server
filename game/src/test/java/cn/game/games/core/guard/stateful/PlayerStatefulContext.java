@@ -503,7 +503,9 @@ public final class PlayerStatefulContext implements AutoCloseable {
      */
     public void runInMailbox(Consumer<Player> action) {
         Objects.requireNonNull(action, "action");
-        syncVirtualClockToDateUtil();
+        if (!DateUtil.isFixedClockActive()) {
+            syncVirtualClockToDateUtil();
+        }
         Long currentEntityId = MailboxExecutionScope.currentEntityId();
         if (currentEntityId != null && currentEntityId.longValue() == playerId
                 && MailboxExecutionScope.currentExemption() == null) {
@@ -522,7 +524,9 @@ public final class PlayerStatefulContext implements AutoCloseable {
      */
     public <T> T callInMailbox(Function<Player, T> action) {
         Objects.requireNonNull(action, "action");
-        syncVirtualClockToDateUtil();
+        if (!DateUtil.isFixedClockActive()) {
+            syncVirtualClockToDateUtil();
+        }
         Long currentEntityId = MailboxExecutionScope.currentEntityId();
         if (currentEntityId != null && currentEntityId.longValue() == playerId
                 && MailboxExecutionScope.currentExemption() == null) {

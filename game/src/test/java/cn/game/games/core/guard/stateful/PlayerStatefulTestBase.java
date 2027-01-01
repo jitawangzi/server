@@ -302,6 +302,56 @@ public abstract class PlayerStatefulTestBase<M extends ShadowModel> {
     }
 
     /**
+     * 扩展 {@link StatefulAction} 的本服可选重放适配接口：
+     * 当业务动作依赖自定义 {@link ActionOutcome#getPayload()} 或复合返回结构时，可实现本接口并覆写
+     * {@link #replayOnSut(PlayerStatefulContext, PlayerStatefulContext.LastProtocolCall)}，
+     * 避免内置 {@code EvilReplayLastProtocol} 仅回放裸协议导致自定义 payload 缺失。
+     *
+     * @param <M> 影子参考模型类型
+     */
+    public interface PlayerStatefulAction<M extends ShadowModel> extends StatefulAction<PlayerStatefulContext, M> {
+        /**
+         * 执行重放该业务动作时对 SUT 的自定义适配逻辑；默认直接原样重发捕获到的单包协议快照，无快照时回退 {@link #applyToSut(PlayerStatefulContext)}。
+         *
+         * @param sut 当前玩家沙盒上下文
+         * @param lastCall 最近一次单协议调用快照（复合动作时可能为 {@code null}）
+         * @return 供 {@link #applyToModelAndVerifyOutcome(ShadowModel, ActionOutcome)} 消费的结构化执行结果
+         * @throws Exception 执行异常
+         */
+        default ActionOutcome replayOnSut(
+                PlayerStatefulContext sut,
+                PlayerStatefulContext.LastProtocolCall lastCall) throws Exception {
+            if (lastCall != null) {
+                return sut.replayProtocolCall(lastCall);
+            }
+            return applyToSut(sut);
+        }
+    }
+
+    /**
+     * 套件级业务协议重放钩子：内置 {@code EvilReplayLastProtocol} 统一经由本方法执行重放。
+     * 优先委托实现了 {@link PlayerStatefulAction} 的动作覆写 {@code replayOnSut}，否则沿用默认单包协议原样重放。
+     *
+     * @param sut 当前玩家沙盒上下文
+     * @param action 目标业务动作
+     * @param lastCall 捕获到的最近单协议快照（可能为 {@code null}）
+     * @return 重放执行结果
+     * @throws Exception 执行异常
+     */
+    protected ActionOutcome replayBusinessActionOnSut(
+            PlayerStatefulContext sut,
+            StatefulAction<PlayerStatefulContext, M> action,
+            PlayerStatefulContext.LastProtocolCall lastCall) throws Exception {
+        if (action instanceof PlayerStatefulAction<M> customReplayable) {
+            return customReplayable.replayOnSut(sut, lastCall);
+        }
+        if (lastCall != null) {
+            return sut.replayProtocolCall(lastCall);
+        }
+        return action.applyToSut(sut);
+    }
+
+    /**
      * 按配置自动装配六类游戏服标准“环境恶魔动作”。
      */
     private void registerBuiltInEvilActions(StatefulActionFactory.ActionRegistry<PlayerStatefulContext, M> registry,
@@ -358,7 +408,7 @@ public abstract class PlayerStatefulTestBase<M extends ShadowModel> {
                 if (last == null) {
                     return null;
                 }
-                return new ReplayLastBusinessAction<>(last.action, last.capturedProtoCall, lastBusinessActionRef);
+                return new ReplayLastBusinessAction<>(this, last.action, last.capturedProtoCall, lastBusinessActionRef);
             });
         }
 
@@ -595,13 +645,16 @@ public abstract class PlayerStatefulTestBase<M extends ShadowModel> {
 
     private static final class ReplayLastBusinessAction<M extends ShadowModel>
             implements StatefulAction<PlayerStatefulContext, M> {
+        private final PlayerStatefulTestBase<M> ownerSuite;
         private final StatefulAction<PlayerStatefulContext, M> target;
         private final PlayerStatefulContext.LastProtocolCall capturedProtoCall;
         private final AtomicReference<LastBusinessRecord<M>> lastBusinessActionRef;
 
-        ReplayLastBusinessAction(StatefulAction<PlayerStatefulContext, M> target,
+        ReplayLastBusinessAction(PlayerStatefulTestBase<M> ownerSuite,
+                                 StatefulAction<PlayerStatefulContext, M> target,
                                  PlayerStatefulContext.LastProtocolCall capturedProtoCall,
                                  AtomicReference<LastBusinessRecord<M>> lastBusinessActionRef) {
+            this.ownerSuite = ownerSuite;
             this.target = target;
             this.capturedProtoCall = capturedProtoCall;
             this.lastBusinessActionRef = lastBusinessActionRef;
@@ -643,10 +696,7 @@ public abstract class PlayerStatefulTestBase<M extends ShadowModel> {
             this.lastExecutedTarget = currentLast.action;
             PlayerStatefulContext.LastProtocolCall effectiveProto =
                     currentLast.capturedProtoCall != null ? currentLast.capturedProtoCall : capturedProtoCall;
-            if (effectiveProto != null) {
-                return sut.replayProtocolCall(effectiveProto);
-            }
-            return currentLast.action.applyToSut(sut);
+            return ownerSuite.replayBusinessActionOnSut(sut, currentLast.action, effectiveProto);
         }
 
         @Override

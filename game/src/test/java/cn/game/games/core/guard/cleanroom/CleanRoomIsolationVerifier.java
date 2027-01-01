@@ -872,12 +872,18 @@ public final class CleanRoomIsolationVerifier {
 			}
 		}
 
-		// 封堵方法引用绕过（如 Class::forName、Class::getModule、Field::setAccessible、MethodHandles::lookup、Runtime::getRuntime）
+		Set<String> reflectionHandleVars = collectReflectionHandleVars(cu);
+		Set<String> protobufDescriptorVars = collectProtobufDescriptorVars(cu);
+
+		// 封堵方法引用绕过（如 Class::forName、Class::getModule、Field::setAccessible、MethodHandles::lookup、Runtime::getRuntime），
+		// 同时对 CONTEXTUAL_REFLECTION_METHODS 复用上下文豁免避免误杀合法 cache::lookup / DocumentBuilderFactory::newInstance
 		for (MethodReferenceExpr mre : cu.findAll(MethodReferenceExpr.class)) {
 			String id = mre.getIdentifier();
 			String scopeText = mre.getScope().toString();
+			boolean contextualReflection = CONTEXTUAL_REFLECTION_METHODS.contains(id)
+					&& isContextualReflectionMethodRef(mre, id, scopeText, reflectionHandleVars);
 			if (FORBIDDEN_REFLECTION_METHODS.contains(id)
-					|| CONTEXTUAL_REFLECTION_METHODS.contains(id)
+					|| contextualReflection
 					|| "getModule".equals(id)
 					|| isUnsafeOrReflectionUtilityType(scopeText)) {
 				violations.add(new CleanRoomViolation(
@@ -889,9 +895,6 @@ public final class CleanRoomIsolationVerifier {
 						"双盲净室测试禁止通过方法引用 (" + mre + ") 绕过反射/MethodHandles/Unsafe 禁令"));
 			}
 		}
-
-		Set<String> reflectionHandleVars = collectReflectionHandleVars(cu);
-		Set<String> protobufDescriptorVars = collectProtobufDescriptorVars(cu);
 
 		for (MethodCallExpr call : cu.findAll(MethodCallExpr.class)) {
 			String methodName = call.getNameAsString();
@@ -1117,6 +1120,45 @@ public final class CleanRoomIsolationVerifier {
 		}
 		if ("newInstance".equals(methodName)) {
 			return !SAFE_JDK_FACTORY_SIMPLE_NAMES.contains(extractSimpleName(scopeText));
+		}
+		return true;
+	}
+
+	/**
+	 * 针对 {@code MethodReferenceExpr} 复用 {@link #CONTEXTUAL_REFLECTION_METHODS} 上下文豁免语义：
+	 * 拦截 {@code MethodHandles::lookup}/{@code Class::newInstance}/反射句柄变量等危险引用，
+	 * 同时豁免合法的 {@code cache::lookup} 与白名单 JDK 工厂 {@code DocumentBuilderFactory::newInstance}。
+	 */
+	private static boolean isContextualReflectionMethodRef(
+			MethodReferenceExpr mre,
+			String methodName,
+			String scopeText,
+			Set<String> reflectionHandleVars) {
+		Expression unwrappedScope = unwrapEnclosed(mre.getScope());
+		String normalizedScope = normalizeScopeText(unwrappedScope);
+		String simpleScope = extractSimpleName(scopeText);
+		if (scopeText.endsWith(".class")
+				|| scopeText.endsWith("getClass()")
+				|| scopeText.endsWith("getSuperclass()")
+				|| scopeText.endsWith("getComponentType()")
+				|| reflectionHandleVars.contains(normalizedScope)
+				|| "Class".equals(simpleScope)
+				|| "MethodHandles".equals(simpleScope)
+				|| "Constructor".equals(simpleScope)
+				|| "Field".equals(simpleScope)
+				|| "Method".equals(simpleScope)
+				|| isUnsafeOrReflectionUtilityType(scopeText)) {
+			return true;
+		}
+		if (unwrappedScope instanceof CastExpr ce && isReflectionHandleType(ce.getType().asString())) {
+			return true;
+		}
+		if ("newInstance".equals(methodName)) {
+			return !SAFE_JDK_FACTORY_SIMPLE_NAMES.contains(simpleScope);
+		}
+		if ("lookup".equals(methodName)) {
+			// MethodHandles::lookup 及反射句柄变量已在上文拦截；普通业务实例/类型（如 cache::lookup）允许放行
+			return false;
 		}
 		return true;
 	}
@@ -2276,6 +2318,27 @@ public final class CleanRoomIsolationVerifier {
 						ss, constSelector, localMethodsByKey, assertionImports, visitedHelpers, depth + 1);
 			}
 		}
+		if (node instanceof TryStmt tryStmt) {
+			if (containsEffectiveAssertion(
+					tryStmt.getTryBlock(), localMethodsByKey, assertionImports, visitedHelpers, false, depth + 1)) {
+				return true;
+			}
+			if (tryStmt.getFinallyBlock().isPresent()
+					&& containsEffectiveAssertion(
+							tryStmt.getFinallyBlock().get(), localMethodsByKey, assertionImports, visitedHelpers, false, depth + 1)) {
+				return true;
+			}
+			// try {} catch { Assertions.fail(); } 或 try 块内仅含无调用占位语句时，catch 不可达，禁止充当有效断言绕过
+			if (tryBlockContainsRealExecutableCall(tryStmt)) {
+				for (CatchClause cc : tryStmt.getCatchClauses()) {
+					if (containsEffectiveAssertion(
+							cc.getBody(), localMethodsByKey, assertionImports, visitedHelpers, false, depth + 1)) {
+						return true;
+					}
+				}
+			}
+			return false;
+		}
 		if (node instanceof IfStmt ifStmt) {
 			Boolean constCond = resolveConstantBoolean(ifStmt.getCondition(), 0);
 			if (constCond != null) {
@@ -2317,6 +2380,71 @@ public final class CleanRoomIsolationVerifier {
 		}
 		for (Node child : node.getChildNodes()) {
 			if (containsEffectiveAssertion(child, localMethodsByKey, assertionImports, visitedHelpers, false, depth + 1)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * 检查 {@code try} 块（或其 try-with-resources 资源初始化表达式）是否非空且包含至少一处可达的真实方法/构造器调用或显式抛出，
+	 * 防止 {@code try {} catch (Exception e) { Assertions.fail(); }} 或仅含无调用占位语句的空壳绕过断言覆盖门禁。
+	 */
+	private static boolean tryBlockContainsRealExecutableCall(TryStmt tryStmt) {
+		for (Expression resource : tryStmt.getResources()) {
+			if (nodeContainsReachableExecutableCall(resource, 0)) {
+				return true;
+			}
+		}
+		BlockStmt tryBlock = tryStmt.getTryBlock();
+		if (tryBlock.getStatements().isEmpty()) {
+			return false;
+		}
+		return nodeContainsReachableExecutableCall(tryBlock, 0);
+	}
+
+	private static boolean nodeContainsReachableExecutableCall(Node node, int depth) {
+		if (depth > MAX_AST_DEPTH) {
+			return false;
+		}
+		if (node instanceof LambdaExpr || node instanceof TypeDeclaration<?>) {
+			return false;
+		}
+		if (node instanceof ObjectCreationExpr oce) {
+			return true;
+		}
+		if (node instanceof MethodCallExpr || node instanceof ThrowStmt) {
+			return true;
+		}
+		if (node instanceof BlockStmt block) {
+			for (Statement stmt : block.getStatements()) {
+				if (nodeContainsReachableExecutableCall(stmt, depth + 1)) {
+					return true;
+				}
+				if (stmt instanceof ReturnStmt || stmt instanceof ThrowStmt || isUnconditionalAssumptionAbort(stmt)) {
+					break;
+				}
+			}
+			return false;
+		}
+		if (node instanceof IfStmt ifStmt) {
+			Boolean constCond = resolveConstantBoolean(ifStmt.getCondition(), 0);
+			if (constCond != null) {
+				if (!constCond) {
+					return ifStmt.getElseStmt().isPresent()
+							&& nodeContainsReachableExecutableCall(ifStmt.getElseStmt().get(), depth + 1);
+				}
+				return nodeContainsReachableExecutableCall(ifStmt.getThenStmt(), depth + 1);
+			}
+		}
+		if (node instanceof WhileStmt ws && Boolean.FALSE.equals(resolveConstantBoolean(ws.getCondition(), 0))) {
+			return false;
+		}
+		if (node instanceof ForStmt fs && isDeadForLoop(fs)) {
+			return false;
+		}
+		for (Node child : node.getChildNodes()) {
+			if (nodeContainsReachableExecutableCall(child, depth + 1)) {
 				return true;
 			}
 		}

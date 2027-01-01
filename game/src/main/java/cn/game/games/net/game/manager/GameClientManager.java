@@ -137,6 +137,15 @@ public class GameClientManager {
 			detachGameClient(gameClient, LogoutType.ClientRequest);
 			return Future.succeededFuture();
 		}
+		if (cn.game.games.net.game.helper.PlayerSaveCoordinator.shared().isAnomalyOrPaymentFrozen(playerId)) {
+			log.warn("Frozen player client-requested logout deferred: disconnect only without setting isIslogouting or persisting playerId={}",
+					playerId);
+			if (player != null) {
+				player.setOnline(false);
+			}
+			detachGameClient(gameClient, LogoutType.ClientRequest);
+			return Future.succeededFuture();
+		}
 		if (player != null) {
 			player.setIslogouting(true);
 		}
@@ -166,6 +175,15 @@ public class GameClientManager {
 			gameClient.close();
 			return Future.succeededFuture();
 		}
+		if (cn.game.games.net.game.helper.PlayerSaveCoordinator.shared().isAnomalyOrPaymentFrozen(playerId)) {
+			log.warn("Frozen player logout (type={}) deferred: disconnect only without setting isIslogouting or persisting playerId={}",
+					logoutType, playerId);
+			if (player != null) {
+				player.setOnline(false);
+			}
+			removeGameClient(gameClient, logoutType);
+			return Future.succeededFuture();
+		}
 		if (player != null) {
 			player.setIslogouting(true);
 		}
@@ -190,6 +208,12 @@ public class GameClientManager {
 		}
 		Player resident = PlayerManager.getInstance().getPlayer(playerId);
 		if (resident != null) {
+			if (cn.game.games.net.game.helper.PlayerSaveCoordinator.shared().isAnomalyOrPaymentFrozen(playerId)) {
+				log.warn("Frozen resident logout (type={}) deferred: keep resident without setting isIslogouting or persisting playerId={}",
+						logoutType, playerId);
+				resident.setOnline(false);
+				return Future.succeededFuture();
+			}
 			resident.setIslogouting(true);
 			broadcastOnlineToOtherServer(playerId, false, null);
 			return PlayerHelper.logout(playerId, saveTimeout, timeoutUnit);

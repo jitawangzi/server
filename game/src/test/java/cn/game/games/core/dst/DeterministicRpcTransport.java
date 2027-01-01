@@ -568,6 +568,11 @@ public final class DeterministicRpcTransport implements RpcSimulationHook {
 			Method method,
 			Object[] args) throws Throwable {
 		Class<?> returnType = method.getReturnType();
+		if (java.util.concurrent.CompletionStage.class.isAssignableFrom(returnType)) {
+			throw new UnsupportedOperationException(
+					"DST_RPC_UNSUPPORTED_COMPLETION_STAGE: DeterministicRpcTransport 暂不支持 JDK CompletionStage/CompletableFuture 返回类型，method="
+							+ serviceType.getName() + "#" + method.getName());
+		}
 		boolean returnsFuture = Future.class.isAssignableFrom(returnType);
 		boolean isVoid = returnType == void.class || returnType == Void.class;
 		if (!returnsFuture && !isVoid) {
@@ -604,6 +609,11 @@ public final class DeterministicRpcTransport implements RpcSimulationHook {
 			Method method,
 			Object[] args,
 			boolean fireAndForgetBroadcast) throws Throwable {
+		if (java.util.concurrent.CompletionStage.class.isAssignableFrom(method.getReturnType())) {
+			throw new UnsupportedOperationException(
+					"DST_RPC_UNSUPPORTED_COMPLETION_STAGE: DeterministicRpcTransport 暂不支持 JDK CompletionStage/CompletableFuture 返回类型，method="
+							+ serviceType.getName() + "#" + method.getName());
+		}
 		String callerId = currentCallerServerId();
 		Object serviceImpl = target.getService(serviceType);
 		if (serviceImpl == null) {
@@ -702,6 +712,13 @@ public final class DeterministicRpcTransport implements RpcSimulationHook {
 						}
 						return;
 					}
+					if (remoteResult instanceof java.util.concurrent.CompletionStage<?>) {
+						UnsupportedOperationException unsupported = new UnsupportedOperationException(
+								"DST_RPC_UNSUPPORTED_COMPLETION_STAGE: DeterministicRpcTransport 暂不支持 JDK CompletionStage/CompletableFuture 返回对象，method="
+										+ serviceType.getName() + "#" + method.getName());
+						runInCallerContext(callerIdentity, callerActorId, () -> promise.tryFail(unsupported));
+						return;
+					}
 					if (remoteResult instanceof Future<?> remoteFuture) {
 						asyncRemotePending = true;
 						// 必须等待远端异步提交完成，并在期间保留 pendingByTargetNode 索引以便目标节点崩溃时精准取消失败化
@@ -782,6 +799,13 @@ public final class DeterministicRpcTransport implements RpcSimulationHook {
 				delivered.set(true);
 				try {
 					Object result = invokeOnTargetNode(target, serviceImpl, method, isolatedArgs);
+					if (result instanceof java.util.concurrent.CompletionStage<?>) {
+						UnsupportedOperationException unsupported = new UnsupportedOperationException(
+								"DST_RPC_UNSUPPORTED_COMPLETION_STAGE: DeterministicRpcTransport 暂不支持 JDK CompletionStage/CompletableFuture 返回对象，method="
+										+ serviceType.getName() + "#" + method.getName());
+						runInCallerContext(callerIdentity, callerActorId, () -> promise.tryFail(unsupported));
+						return;
+					}
 					if (result instanceof Future<?> remoteFuture) {
 						asyncRemotePending = true;
 						remoteFuture.onComplete(ar -> {

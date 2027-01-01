@@ -696,6 +696,7 @@ public final class ArchitectureBytecodeScanner {
 				} else if (elem instanceof InvokeInstruction ii) {
 					checkForbiddenInvokeTarget(ownerClass, memberSig,
 							ii.owner().asInternalName(), ii.name().stringValue(), ii.type().stringValue(),
+							ii.opcode() == Opcode.INVOKESPECIAL,
 							isDateUtil, isHotUpdateAgent, isRnd, isThreadInfra, isPlayerBusiness, index, violations);
 				} else if (elem instanceof InvokeDynamicInstruction idi) {
 					for (Object bsmArg : idi.bootstrapArgs()) {
@@ -705,6 +706,7 @@ public final class ArchitectureBytecodeScanner {
 								String targetOwner = ownerDesc.substring(1, ownerDesc.length() - 1);
 								checkForbiddenInvokeTarget(ownerClass, memberSig,
 										targetOwner, handle.methodName(), handle.lookupDescriptor(),
+										false,
 										isDateUtil, isHotUpdateAgent, isRnd, isThreadInfra, isPlayerBusiness, index, violations);
 							}
 						}
@@ -716,6 +718,7 @@ public final class ArchitectureBytecodeScanner {
 						String targetOwner = ownerDesc.substring(1, ownerDesc.length() - 1);
 						checkForbiddenInvokeTarget(ownerClass, memberSig,
 								targetOwner, handle.methodName(), handle.lookupDescriptor(),
+								false,
 								isDateUtil, isHotUpdateAgent, isRnd, isThreadInfra, isPlayerBusiness, index, violations);
 					}
 				}
@@ -729,6 +732,7 @@ public final class ArchitectureBytecodeScanner {
 			String targetOwner,
 			String name,
 			String desc,
+			boolean isSuperCall,
 			boolean isDateUtil,
 			boolean isHotUpdateAgent,
 			boolean isRnd,
@@ -851,7 +855,40 @@ public final class ArchitectureBytecodeScanner {
 			violations.add(new ArchViolation(
 					GuardRuleId.ARCH_FORBIDDEN_API, ownerClass, memberSig, target,
 					"玩家业务层禁止直接编排 CompletableFuture/CompletionStage 异步回调链，请使用 AsyncUtils.await(...)"));
+		} else if (isDirectGoodsOrCurrencyAddBypass(ownerClass, targetOwner, name, isSuperCall, index)) {
+			violations.add(new ArchViolation(
+					GuardRuleId.ARCH_FORBIDDEN_API, ownerClass, memberSig, target,
+					"禁止绕过 PlayerHelper.addResources 直接调用 CurrencyModule/GoodsModule.add/addReward，以防旁路 ProductionAssetFuse 资产熔断与奖励账本审计"));
 		}
+	}
+
+	private static boolean isDirectGoodsOrCurrencyAddBypass(
+			String ownerClass,
+			String targetOwner,
+			String methodName,
+			boolean isSuperCall,
+			Map<String, ClassModel> index) {
+		if (!"add".equals(methodName) && !"addReward".equals(methodName)) {
+			return false;
+		}
+		if ("cn.game.games.net.game.helper.PlayerHelper".equals(ownerClass)
+				|| "cn.game.games.core.GoodsModule".equals(ownerClass)) {
+			return false;
+		}
+		boolean targetIsGoodsAdd = "cn/game/games/net/game/module/currency/CurrencyModule".equals(targetOwner)
+				|| "cn/game/games/core/GoodsModule".equals(targetOwner)
+				|| isSubclassOf(targetOwner, "cn/game/games/core/GoodsModule", index);
+		if (!targetIsGoodsAdd) {
+			return false;
+		}
+		String ownerInternal = ownerClass.replace('.', '/');
+		// 允许 GoodsModule 子类内部调用自身的 super.add(...) 或 this.add(...) 重载，但禁止跨模块直调 CurrencyModule.add / 其他 GoodsModule.add
+		if (isSubclassOf(ownerInternal, "cn/game/games/core/GoodsModule", index)) {
+			if (isSuperCall || ownerInternal.equals(targetOwner)) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	private static boolean isStreamParallelTarget(String targetOwner, String desc) {

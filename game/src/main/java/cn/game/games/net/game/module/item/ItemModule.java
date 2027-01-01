@@ -55,27 +55,23 @@ public class ItemModule extends AbstractItemModule<Item> {
 		}
 		ItemConfig itemConfig = ItemManager.instance().get(itemId);
 		if (itemConfig.ItemType == 6) {
-			// 给挂机金币（使用 long 乘法防 int32 溢出变负吞奖励）
+			// 给挂机金币（使用 long 乘法防 int32 溢出变负吞奖励；统一经 PlayerHelper.addResources 受 ProductionAssetFuse 监管）
 			itemId = Asset.gold.ID;
 			int gold = BattleHelper.calcPatrolGoldAdd(player, itemConfig.Para[0] * 60, false);
 			int totalGold = safeClampPositiveIntMultiply(count, gold);
-			player.fireAndHandleEvent(EventTypeEnum.GetItem, itemId, totalGold);
-			return player.getCurrencyModule().add(itemId, totalGold, opType);
+			return PlayerHelper.addResources(player, itemId, totalGold, opType, false);
 		} else if (itemConfig.ItemType == 5) {
-			// 给经验（使用 long 乘法防 int32 溢出变负吞奖励）
+			// 给经验（使用 long 乘法防 int32 溢出变负吞奖励；统一经 PlayerHelper.addResources 受 ProductionAssetFuse 监管）
 			int exp = BattleHelper.calcPatrolExpAdd(player, itemConfig.Para[0] * 60, false);
 			itemId = Asset.playerExp.ID;
 			int totalExp = safeClampPositiveIntMultiply(count, exp);
-			return player.getCurrencyModule().add(itemId, totalExp, opType);
+			return PlayerHelper.addResources(player, itemId, totalExp, opType, false);
 		} else if (itemConfig.ItemType == 7) {
-			// 7类型先自动开
+			// 7类型先自动开（统一走 PlayerHelper.addResources，避免绕过资产熔断与统计事件）
 			List<Object> ret = new ArrayList<>();
 			for (int i = 0; i < count; i++) {
 				int item = Rnd.randomInt(itemConfig.Para);
-				GoodsModule<? extends Item> goodsModule = player.getGoodsModule(item);
-				Object object = goodsModule.add(item, 1, opType);
-				player.fireAndHandleEvent(EventTypeEnum.GetItem, item, 1);
-				ret.add(object);
+				ret.addAll(PlayerHelper.addResources(player, item, 1, opType, false));
 			}
 			return ret;
 		} else if (itemConfig.ItemType == 8) {
@@ -84,10 +80,7 @@ public class ItemModule extends AbstractItemModule<Item> {
 				for (int randomId : itemConfig.Para) {
 					List<Goods> randomReward = PlayerHelper.randomReward(randomId);
 					for (Goods goods : randomReward) {
-						GoodsModule<? extends Item> goodsModule = player.getGoodsModule(goods.getId());
-						Object object = goodsModule.add(goods.getId(), goods.getCount(), opType);
-						ret.add(object);
-						player.fireAndHandleEvent(EventTypeEnum.GetItem, goods.getId(), goods.getCount());
+						ret.addAll(PlayerHelper.addResources(player, goods.getId(), goods.getCount(), opType, false));
 					}
 				}
 			}

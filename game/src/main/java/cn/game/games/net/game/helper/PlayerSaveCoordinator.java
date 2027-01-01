@@ -673,6 +673,33 @@ public final class PlayerSaveCoordinator {
         });
         return value.get();
     }
+    /** @param id 玩家 @return 是否处于 ANOMALY_FROZEN 写保护冻结状态 */
+    public boolean isAnomalyFrozen(long id) {
+        java.util.concurrent.atomic.AtomicBoolean frozen = new java.util.concurrent.atomic.AtomicBoolean(false);
+        lanes.computeIfPresent(id, (key, lane) -> {
+            frozen.set(lane.anomalyFrozen);
+            return lane;
+        });
+        return frozen.get();
+    }
+    /** @param id 玩家 @return 是否处于 PAYMENT_FROZEN 支付冻结状态 */
+    public boolean isPaymentFrozen(long id) {
+        java.util.concurrent.atomic.AtomicBoolean frozen = new java.util.concurrent.atomic.AtomicBoolean(false);
+        lanes.computeIfPresent(id, (key, lane) -> {
+            frozen.set(lane.paymentFrozen);
+            return lane;
+        });
+        return frozen.get();
+    }
+    /** @param id 玩家 @return 是否处于异常冻结或支付冻结写保护状态（冻结态登出仅断连，不得落盘或改写下线元数据） */
+    public boolean isAnomalyOrPaymentFrozen(long id) {
+        java.util.concurrent.atomic.AtomicBoolean frozen = new java.util.concurrent.atomic.AtomicBoolean(false);
+        lanes.computeIfPresent(id, (key, lane) -> {
+            frozen.set(lane.anomalyFrozen || lane.paymentFrozen);
+            return lane;
+        });
+        return frozen.get();
+    }
     /** @param disconnectedResident 判断仍驻留但连接已断开的玩家 @return 含脏、在途或 UNKNOWN 的诊断快照 */
     public List<Status> disconnectedDirtyPlayers(LongPredicate disconnectedResident) {
         List<Status> result = new ArrayList<>();

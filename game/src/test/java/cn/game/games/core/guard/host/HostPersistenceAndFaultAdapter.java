@@ -162,8 +162,23 @@ public final class HostPersistenceAndFaultAdapter implements PersistenceAndFault
 		}
 	}
 
-	@Override
-	public void decodeAndVerifySnapshot(long entityId, byte[] rawBytes) {
+	/**
+	 * 单次 CBOR+Snappy 冷解压并装配独立 {@link Player} 后的结构化结果，供快照兼容性语料库复用，避免重复解压与重复装配。
+	 *
+	 * @param rebuiltPlayer 已完成模块加载、{@code initFromDbAfter} 与内生不变量校验的独立玩家实例（调用方须负责在 finally 中 {@code cancelAllTimer()}）
+	 * @param rawDecodedModuleKeys 原始 CBOR 快照根 Map 中真实反序列化出的全部模块全限定类名集合
+	 */
+	public record DecodedSnapshot(Player rebuiltPlayer, java.util.Set<String> rawDecodedModuleKeys) {
+	}
+
+	/**
+	 * 执行单次 CBOR+Snappy 冷解压、根 Map 契约校验、独立 {@link Player} 重建与模块内生不变量检验，并返回重建实例与原始模块键集合。
+	 *
+	 * @param entityId 探针玩家 ID
+	 * @param rawBytes 原始 CBOR+Snappy 二进制快照字节
+	 * @return 重建后的独立玩家实例与原始解码模块键集合
+	 */
+	public DecodedSnapshot decodeAndRebuildSnapshot(long entityId, byte[] rawBytes) {
 		HostGuardPreconditions.requireNonProdNonPressure("HostPersistenceAndFaultAdapter#decodeAndVerifySnapshot");
 		if (entityId <= 0L) {
 			throw new IllegalArgumentException("entityId 必须大于 0，实际值=" + entityId);
@@ -188,6 +203,7 @@ public final class HostPersistenceAndFaultAdapter implements PersistenceAndFault
 							+ decoded.getClass().getName() + ", entityId=" + entityId);
 		}
 		java.util.List<Class<? extends BasePlayerModule>> decodedModuleClasses = new ArrayList<>(rawMap.size());
+		java.util.Set<String> rawDecodedModuleKeys = new java.util.LinkedHashSet<>(rawMap.size());
 		for (java.util.Map.Entry<?, ?> entry : rawMap.entrySet()) {
 			Object key = entry.getKey();
 			Object val = entry.getValue();
@@ -207,11 +223,12 @@ public final class HostPersistenceAndFaultAdapter implements PersistenceAndFault
 								+ "' 不匹配（Player 仅按 clazz.getName() 读取），entityId=" + entityId);
 			}
 			decodedModuleClasses.add(mod.getClass());
+			rawDecodedModuleKeys.add(keyStr);
 		}
 
 		// 重新装配为独立 Player 实例（Player(PlayerData) 构造器内部完成 initPlayerModule 与 CBOR 反序列化）并执行内生不变量校验
 		try {
-			MailboxExecutionScope.callWithEntity(entityId, () -> {
+			Player rebuiltPlayer = MailboxExecutionScope.callWithEntity(entityId, () -> {
 				PlayerData probeData = new PlayerData();
 				ObjUtil.setDefaultValue(probeData);
 				probeData.setPlayerId(entityId);
@@ -231,6 +248,7 @@ public final class HostPersistenceAndFaultAdapter implements PersistenceAndFault
 				Player rebuilt = MailboxExecutionScope.callWithExemption(
 						ExemptionReason.INIT_AND_LOAD,
 						() -> new Player(probeData));
+				boolean succeeded = false;
 				try {
 					for (Class<? extends BasePlayerModule> modClass : decodedModuleClasses) {
 						if (rebuilt.getModule(modClass) == null) {
@@ -252,15 +270,19 @@ public final class HostPersistenceAndFaultAdapter implements PersistenceAndFault
 					});
 					RequestInvariantAuditor.verifyModuleInvariants(
 							rebuilt, GuardEnforcementMode.FAIL_FAST, "SNAPSHOT_COMPAT_VERIFY", 0);
+					succeeded = true;
+					return rebuilt;
 				} finally {
-					try {
-						rebuilt.cancelAllTimer();
-					} catch (Throwable ignored) {
-						// 忽略探测实例定时器清理异常
+					if (!succeeded) {
+						try {
+							rebuilt.cancelAllTimer();
+						} catch (Throwable ignored) {
+							// 忽略失败路径探测实例定时器清理异常
+						}
 					}
 				}
-				return null;
 			});
+			return new DecodedSnapshot(rebuiltPlayer, java.util.Collections.unmodifiableSet(rawDecodedModuleKeys));
 		} catch (ArchitectureInvariantError aie) {
 			log.error("快照冷反序列化后触发模块内生不变量违背 entityId={} code={}",
 					entityId, aie.getInvariantCode(), aie);
@@ -271,6 +293,16 @@ public final class HostPersistenceAndFaultAdapter implements PersistenceAndFault
 			log.warn("快照冷反序列化装配 Player 失败 entityId={}", entityId, t);
 			throw new IllegalStateException(
 					"SNAPSHOT_INIT_FROM_DB_FAILED: entityId=" + entityId + ", cause=" + t.getMessage(), t);
+		}
+	}
+
+	@Override
+	public void decodeAndVerifySnapshot(long entityId, byte[] rawBytes) {
+		DecodedSnapshot decoded = decodeAndRebuildSnapshot(entityId, rawBytes);
+		try {
+			decoded.rebuiltPlayer().cancelAllTimer();
+		} catch (Throwable ignored) {
+			// 忽略探测实例定时器清理异常
 		}
 	}
 

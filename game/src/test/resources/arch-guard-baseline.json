@@ -2759,6 +2759,34 @@
     "maxAllowedCount" : 2,
     "reason" : "历史存量冻结，禁止扩容"
   }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.helper.TestHelper",
+    "memberSignature" : "setMaxCurrency(Lcn/game/games/cache/entity/Player;Lcn/game/protocol/manual/OpType;)V",
+    "targetSymbol" : "cn/game/games/net/game/module/item/ItemModule.add:(IILcn/game/protocol/manual/OpType;)Ljava/lang/Object;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.develop.hero.HeroModule",
+    "memberSignature" : "add(IILcn/game/protocol/manual/OpType;)Ljava/lang/Object;",
+    "targetSymbol" : "cn/game/games/net/game/module/item/ItemModule.add:(IILcn/game/protocol/manual/OpType;)Ljava/lang/Object;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.develop.pet.PetHandler",
+    "memberSignature" : "composite(Lcn/game/core/net/client/NetClient;Ljava/lang/Object;)V",
+    "targetSymbol" : "cn/game/games/net/game/module/develop/pet/PetModule.add:(ILcn/game/protocol/manual/OpType;)Ljava/lang/Object;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
+    "ruleId" : "ARCH_FORBIDDEN_API",
+    "ownerClass" : "cn.game.games.net.game.module.develop.secretscript.SecretscriptHandler",
+    "memberSignature" : "breakUp(Lcn/game/core/net/client/NetClient;Ljava/lang/Object;)V",
+    "targetSymbol" : "cn/game/games/net/game/module/develop/secretscript/SecretscriptModule.add:(ILcn/game/protocol/manual/OpType;)Ljava/lang/Object;",
+    "maxAllowedCount" : 1,
+    "reason" : "历史存量冻结，禁止扩容"
+  }, {
     "ruleId" : "ARCH_PERSISTENCE_WIRING",
     "ownerClass" : "cn.game.games.cache.entity.Chapter",
     "memberSignature" : "getMapperClass()Ljava/lang/Class;",

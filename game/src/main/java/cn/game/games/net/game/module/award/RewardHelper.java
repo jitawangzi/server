@@ -91,7 +91,9 @@ public class RewardHelper {
 	    if (object == null) {
 	        return;
 	    }
-	    if (object instanceof Item) {
+	    if (object instanceof RewardInfo) {
+	        list.add((RewardInfo) object);
+	    } else if (object instanceof Item) {
 			list.add(toRewardInfo((Item) object));
 	    } else if (object instanceof Collection<?>) {
 	        for (Object elem : (Collection<?>) object) {

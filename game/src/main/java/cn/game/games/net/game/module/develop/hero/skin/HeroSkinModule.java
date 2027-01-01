@@ -91,9 +91,8 @@ public class HeroSkinModule extends AbstractItemIdModule<HeroSkin> {
 	public Item addRepeated(int itemId) {
 		HeroSkinConfig heroSkinConfig = HeroSkinManager.instance().get(itemId);
 		int count = GlobalConst.SkinBreakdown.get(heroSkinConfig.Quality);
-		CurrencyModule currencyModule = player.getCurrencyModule(); 
-		Currency currency = currencyModule.add(Asset.diamond.ID, count, OpType.HeroSkinBreakdown);
-		return currency;
+		cn.game.games.net.game.helper.PlayerHelper.addResources(player, Asset.diamond.ID, count, OpType.HeroSkinBreakdown, false);
+		return new Currency(Asset.diamond.ID, Math.max(0, count));
 	}
 
 }

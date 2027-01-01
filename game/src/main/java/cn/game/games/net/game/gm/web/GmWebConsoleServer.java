@@ -346,6 +346,20 @@ public class GmWebConsoleServer {
 				}
 			}
 
+			// guard.flightexport 默认 includeModules=false 对 OPS_SAFE 开放；显式抓取玩家完整 CBOR 模块快照须 REPAIR 或 ADMIN 角色
+			if (actionSchema != null
+					&& "guard.flightexport".equalsIgnoreCase(actionSchema.getId())
+					&& isFlightExportIncludeModulesRequested(action, cmd, args)
+					&& !principal.getRole().atLeast(GmRole.REPAIR)) {
+				String denyMsg = "guard.flightexport 传 includeModules=true 抓取玩家完整模块快照要求 REPAIR 或 ADMIN 角色权限，当前角色="
+						+ principal.getRole().name();
+				GmAuditLogService.getInstance().record(principal, "/gm-console/api/execute", auditActionName,
+						playerId, dryRun, auditArgs, false, ErrorMsgEnum.gm_not.getId(), denyMsg, 0, 0L);
+				ctx.response().setStatusCode(403);
+				sendJson(ctx, GmResult.fail(ErrorMsgEnum.gm_not, denyMsg));
+				return;
+			}
+
 			executeBlockingWithLogContext(effectiveVertx, ctx, () -> {
 				OpsRepairService.setAuthenticatedOperator(principal.getOperator());
 				OpsRepairService.setAuthenticatedRole(principal.getRole());
@@ -3011,6 +3025,54 @@ public class GmWebConsoleServer {
 			return firstPositional;
 		}
 		return null;
+	}
+
+	public static boolean isFlightExportIncludeModulesRequested(String action, String cmd, Map<String, Object> args) {
+		if (action != null && !action.isBlank() && args != null) {
+			for (Map.Entry<String, Object> entry : args.entrySet()) {
+				if (entry.getKey() != null && "includeModules".equalsIgnoreCase(entry.getKey().trim())
+						&& entry.getValue() != null) {
+					Object val = entry.getValue();
+					if (val instanceof Boolean b) {
+						return b;
+					}
+					return "true".equalsIgnoreCase(String.valueOf(val).trim());
+				}
+			}
+			return false;
+		}
+		if (cmd != null && !cmd.isBlank()) {
+			List<String> tokens;
+			try {
+				tokens = GmCommandTokenizer.tokenize(cmd);
+			} catch (IllegalArgumentException e) {
+				return cmd.toLowerCase(Locale.ROOT).contains("includemodules");
+			}
+			if (tokens.size() < 2) {
+				return false;
+			}
+			int startIdx = 1;
+			if (tokens.size() >= 2 && GmDispatcher.getInstance().hasCommand(tokens.get(0) + "." + tokens.get(1))) {
+				startIdx = 2;
+			}
+			int positionalIdx = 0;
+			for (int i = startIdx; i < tokens.size(); i++) {
+				String token = tokens.get(i);
+				int eq = token.indexOf('=');
+				if (eq > 0) {
+					String k = token.substring(0, eq).trim();
+					if ("includeModules".equalsIgnoreCase(k)) {
+						return "true".equalsIgnoreCase(token.substring(eq + 1).trim());
+					}
+				} else if (!token.isBlank()) {
+					if (positionalIdx == 1) {
+						return "true".equalsIgnoreCase(token.trim());
+					}
+					positionalIdx++;
+				}
+			}
+		}
+		return false;
 	}
 
 	private void sendJson(RoutingContext ctx, Object obj) {
