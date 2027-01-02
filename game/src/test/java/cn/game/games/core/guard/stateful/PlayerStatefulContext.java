@@ -362,14 +362,22 @@ public final class PlayerStatefulContext implements AutoCloseable {
         return DateUtil.getDayCustom();
     }
 
-    private volatile boolean ownedFixedClockActive;
+    private volatile java.util.function.LongConsumer ownedFixedClockUpdater;
 
     /**
-     * 供绑定的 {@code HostClockAndRngAdapter} 标记当前活跃的 {@link DateUtil} 固定时钟由本上下文协同持有，
-     * 避免 {@link #flushAndColdReload()} / {@link #simulateDisconnectAndRelogin()} 等内部时钟对齐被误判为外部固定时钟冲突。
+     * 供绑定的 {@code HostClockAndRngAdapter} 注入协同固定时钟更新回调（传入 {@code null} 表示解绑），
+     * 确保 {@link #syncVirtualClockToDateUtil()} 既不误报外部固定时钟冲突，也能将虚拟时钟推进同步写入固定时钟锚点。
      */
+    public void setOwnedFixedClockUpdater(java.util.function.LongConsumer updater) {
+        this.ownedFixedClockUpdater = updater;
+    }
+
+    /**
+     * @deprecated 请改用 {@link #setOwnedFixedClockUpdater(java.util.function.LongConsumer)}
+     */
+    @Deprecated
     public void setOwnedFixedClockActive(boolean active) {
-        this.ownedFixedClockActive = active;
+        this.ownedFixedClockUpdater = active ? (ignored -> {}) : null;
     }
 
     /**
@@ -377,7 +385,9 @@ public final class PlayerStatefulContext implements AutoCloseable {
      */
     public void syncVirtualClockToDateUtil() {
         if (DateUtil.isFixedClockActive()) {
-            if (ownedFixedClockActive) {
+            java.util.function.LongConsumer updater = this.ownedFixedClockUpdater;
+            if (updater != null) {
+                updater.accept(this.virtualClockMillis);
                 return;
             }
             throw new IllegalStateException(

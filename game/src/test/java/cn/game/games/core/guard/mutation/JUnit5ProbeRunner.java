@@ -318,6 +318,8 @@ public final class JUnit5ProbeRunner {
 							if (!isTestAbortedException(unwrapped)) {
 								if (testFailure == null) {
 									testFailure = unwrapped;
+									MutationExecutionWatchdog.disarmBeforeTeardownIfNotTimedOut();
+									MutationExecutionWatchdog.pauseTimerKeepTimedOutLatch();
 								} else {
 									testFailure.addSuppressed(unwrapped);
 								}
@@ -355,6 +357,8 @@ public final class JUnit5ProbeRunner {
 							if (primaryFailure == null) {
 								primaryFailure = unwrapped;
 								primaryFailLabel = testClass.getSimpleName() + "#@AfterAll";
+								MutationExecutionWatchdog.disarmBeforeTeardownIfNotTimedOut();
+								MutationExecutionWatchdog.pauseTimerKeepTimedOutLatch();
 							} else {
 								primaryFailure.addSuppressed(unwrapped);
 							}

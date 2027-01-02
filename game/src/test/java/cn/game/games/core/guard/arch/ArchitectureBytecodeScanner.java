@@ -169,7 +169,11 @@ public final class ArchitectureBytecodeScanner {
 			"Lcom/google/common/collect/TreeRangeSet;",
 			"Lcom/google/common/collect/MinMaxPriorityQueue;",
 			"Lcom/google/common/collect/MutableClassToInstanceMap;",
-			"Lcom/google/common/collect/EvictingQueue;");
+			"Lcom/google/common/collect/EvictingQueue;",
+			"Lcn/game/util/MapWrapper;",
+			"Lcn/game/util/IntMapWrapper;",
+			"Lcn/game/util/FloatMapWrapper;",
+			"Lcn/game/util/StringMapWrapper;");
 
 	/** 常见容器接口描述符集合（需结合构造/静态初始化块判断实际赋予的实现类是否线程不安全） */
 	private static final Set<String> INTERFACE_CONTAINER_TYPES = Set.of(
@@ -870,7 +874,8 @@ public final class ArchitectureBytecodeScanner {
 			Map<String, ClassModel> index) {
 		boolean isAddMethod = "add".equals(methodName) || "addReward".equals(methodName);
 		boolean isCurrencyStateBypassMethod = "cn/game/games/net/game/module/currency/CurrencyModule".equals(targetOwner)
-				&& ("setCount".equals(methodName) || "addExp".equals(methodName) || "getCurrencyMap".equals(methodName));
+				&& ("setCount".equals(methodName) || "addExp".equals(methodName)
+						|| "getCurrencyMap".equals(methodName) || "setCurrencyMap".equals(methodName));
 		if (!isAddMethod && !isCurrencyStateBypassMethod) {
 			return false;
 		}

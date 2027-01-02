@@ -348,7 +348,8 @@ public final class CleanRoomIsolationVerifier {
 			"assertDoesNotThrow",
 			"assertAll",
 			"assertTimeout",
-			"assertTimeoutPreemptively");
+			"assertTimeoutPreemptively",
+			"fail");
 
 	/** AssertJ 必须链式衔接终结断言方法的构建器入口（裸调 assertThat(x); 不构成有效断言，T1-03） */
 	private static final Set<String> ASSERTJ_BUILDER_ENTRY_METHODS = Set.of(
@@ -402,6 +403,21 @@ public final class CleanRoomIsolationVerifier {
 			"org.assertj.core.api.Assertions.",
 			"org.hamcrest.MatcherAssert.",
 			ACCEPTANCE_KIT_FQCN + ".");
+
+	/** 规范可信断言框架标准方法名白名单（防止 wildcard 静态导入下误将非标准 assertFoo 放行） */
+	private static final Set<String> CANONICAL_TRUSTED_ASSERTION_METHOD_NAMES = Set.of(
+			"assertTrue", "assertFalse", "assertNull", "assertNotNull",
+			"assertEquals", "assertNotEquals", "assertSame", "assertNotSame",
+			"assertArrayEquals", "assertIterableEquals", "assertLinesMatch",
+			"assertAll", "assertThrows", "assertThrowsExactly", "assertDoesNotThrow",
+			"assertTimeout", "assertTimeoutPreemptively", "assertInstanceOf",
+			"assertThat", "assertThatThrownBy", "assertThatCode", "assertThatObject",
+			"assertThatExceptionOfType", "assertThatIllegalArgumentException",
+			"assertThatIllegalStateException", "assertThatNullPointerException",
+			"assertThatIOException", "assertThatRuntimeException", "assertThatNoException",
+			"fail",
+			"assertProtocolSuccess", "assertErrorCode", "assertResourceDelta",
+			"assertHasRewardEvent", "assertModuleFieldEquals");
 
 	/** 直接执行传入 Lambda 参数的已知框架方法名（用于区分真实执行的断言 Lambda 与未调用的空壳赋值 Lambda） */
 	private static final Set<String> EXECUTING_LAMBDA_HOST_METHODS = Set.of(
@@ -636,6 +652,7 @@ public final class CleanRoomIsolationVerifier {
 	private static TrustedAssertionImports buildTrustedAssertionImports(CompilationUnit cu) {
 		String currentPkg = cu.getPackageDeclaration().map(pd -> pd.getNameAsString()).orElse("");
 		boolean wildcardTrustedStatic = false;
+		boolean junit4StaticAssert = false;
 		Set<String> importedStaticAssertionMethods = new HashSet<>();
 		Map<String, String> explicitTypeImportsBySimple = new HashMap<>();
 		Set<String> wildcardTypeImportPackages = new HashSet<>();
@@ -646,11 +663,17 @@ public final class CleanRoomIsolationVerifier {
 				if (imp.isAsterisk()) {
 					if (TRUSTED_ASSERTION_FQCNS.contains(name)) {
 						wildcardTrustedStatic = true;
+						if ("org.junit.Assert".equals(name)) {
+							junit4StaticAssert = true;
+						}
 					}
 				} else {
 					for (String prefix : TRUSTED_STATIC_ASSERTION_PREFIXES) {
 						if (name.startsWith(prefix)) {
 							importedStaticAssertionMethods.add(extractSimpleName(name));
+							if ("org.junit.Assert.".equals(prefix)) {
+								junit4StaticAssert = true;
+							}
 							break;
 						}
 					}
@@ -666,6 +689,7 @@ public final class CleanRoomIsolationVerifier {
 		return new TrustedAssertionImports(
 				currentPkg,
 				wildcardTrustedStatic,
+				junit4StaticAssert,
 				importedStaticAssertionMethods,
 				explicitTypeImportsBySimple,
 				wildcardTypeImportPackages);
@@ -959,25 +983,63 @@ public final class CleanRoomIsolationVerifier {
 		}
 	}
 
+	private static final Set<String> ALWAYS_FORBIDDEN_ASSERTJ_REFLECTIVE_METHODS = Set.of(
+			"usingRecursiveComparison",
+			"isEqualToComparingFieldByField",
+			"isEqualToComparingFieldByFieldRecursively",
+			"isEqualToIgnoringGivenFields",
+			"isEqualToIgnoringNullFields",
+			"usingFieldByFieldElementComparator",
+			"usingFieldByFieldElementComparatorOnFields",
+			"usingRecursiveFieldByFieldElementComparator",
+			"usingRecursiveFieldByFieldElementComparatorIgnoringFields",
+			"usingRecursiveFieldByFieldElementComparatorOnFields",
+			"usingElementComparatorIgnoringFields",
+			"usingElementComparatorOnFields",
+			"hasFieldOrProperty",
+			"hasFieldOrPropertyWithValue",
+			"hasNoNullFieldsOrProperties",
+			"hasNoNullFieldsOrPropertiesExcept",
+			"hasAllNullFieldsOrProperties",
+			"hasAllNullFieldsOrPropertiesExcept",
+			"hasOnlyFields",
+			"filteredOnNull");
+
 	/**
-	 * 识别 AssertJ 底层通过反射读取私有字段的字段名提取与递归对比 API，同时放行方法引用与 Lambda 形式的 {@code extracting(Obj::getX)}。
+	 * 识别 AssertJ 底层通过反射读取私有字段的字段名提取与递归对比 API（Fail-Closed：除明确传入 Lambda 或方法引用外一律拦截，
+	 * 封堵字符串变量、拼接表达式与 {@code filteredOn("secret", ...)} / {@code isEqualToIgnoringGivenFields} 等旁路）。
 	 */
 	private static boolean isAssertjReflectiveFieldAccessCall(MethodCallExpr call, String methodName) {
-		if ("usingRecursiveComparison".equals(methodName)
-				|| "isEqualToComparingFieldByField".equals(methodName)
-				|| "isEqualToComparingFieldByFieldRecursively".equals(methodName)
-				|| "hasFieldOrProperty".equals(methodName)
-				|| "hasFieldOrPropertyWithValue".equals(methodName)) {
+		if (ALWAYS_FORBIDDEN_ASSERTJ_REFLECTIVE_METHODS.contains(methodName)) {
 			return true;
+		}
+		if ("filteredOn".equals(methodName)) {
+			if (call.getArguments().isEmpty()) {
+				return false;
+			}
+			Expression first = unwrapEnclosed(call.getArgument(0));
+			return !(first instanceof LambdaExpr) && !(first instanceof MethodReferenceExpr);
 		}
 		if ("extracting".equals(methodName)
 				|| "flatExtracting".equals(methodName)
 				|| "extractingObject".equals(methodName)
 				|| "extractingFromEntries".equals(methodName)) {
-			for (Expression arg : call.getArguments()) {
-				if (arg.isStringLiteralExpr() || arg.isTextBlockLiteralExpr()) {
-					return true;
+			List<Expression> args = call.getArguments();
+			if (args.isEmpty()) {
+				return false;
+			}
+			for (int i = 0; i < args.size(); i++) {
+				Expression u = unwrapEnclosed(args.get(i));
+				if (u instanceof LambdaExpr || u instanceof MethodReferenceExpr) {
+					continue;
 				}
+				// extracting(Obj::getX, InstanceOfAssertFactories.STRING) 第二参为类型工厂时放行
+				if (i == 1 && args.size() == 2
+						&& ("extracting".equals(methodName) || "extractingObject".equals(methodName))
+						&& u.toString().contains("InstanceOfAssertFactories")) {
+					continue;
+				}
+				return true;
 			}
 		}
 		return false;
@@ -3042,13 +3104,29 @@ public final class CleanRoomIsolationVerifier {
 		if (!assertionNamed) {
 			return false;
 		}
-		boolean trustedReceiver = call.getScope().isPresent()
-				? assertionImports.isTrustedAssertionReceiver(call.getScope().get().toString())
-				: (assertionImports.wildcardTrustedStatic || assertionImports.importedStaticMethods.contains(name));
+		boolean trustedReceiver;
+		if (call.getScope().isPresent()) {
+			trustedReceiver = assertionImports.isTrustedAssertionReceiver(call.getScope().get().toString());
+		} else {
+			// 局部类/嵌套类自身声明的同名同参方法（如 private static void assertFake() {}）绝不可借由通配静态导入获得可信断言信用
+			String localKey = localMethodKey(enclosingTypeKey(call), name, call.getArguments().size());
+			if (localMethodsByKey != null && localMethodsByKey.containsKey(localKey)) {
+				return false;
+			}
+			boolean explicitlyImported = assertionImports.importedStaticMethods.contains(name);
+			boolean wildcardCanonical = assertionImports.wildcardTrustedStatic
+					&& CANONICAL_TRUSTED_ASSERTION_METHOD_NAMES.contains(name);
+			trustedReceiver = explicitlyImported || wildcardCanonical;
+		}
 		if (!trustedReceiver) {
 			return false;
 		}
 		if (ASSERTJ_BUILDER_ENTRY_METHODS.contains(name)) {
+			// Hamcrest 2/3 参 MatcherAssert.assertThat(actual, matcher) / assertThat(reason, actual, matcher) 属于独立终结断言，不走 AssertJ 链式构建器校验
+			if ("assertThat".equals(name)
+					&& (call.getArguments().size() >= 2 || assertionImports.isMatcherAssertCall(call))) {
+				return call.getArguments().size() >= 2;
+			}
 			return hasEffectiveAssertJTerminalCall(call);
 		}
 		return !isTautologicalOrEmptyAssertion(call, name, localMethodsByKey, assertionImports);
@@ -3186,46 +3264,61 @@ public final class CleanRoomIsolationVerifier {
 	 * {@code assertNotNull(this)}、{@code assertNotNull(new int[0])}、{@code assertDoesNotThrow(() -> {})}、
 	 * {@code assertAll(() -> Assertions.assertTrue(true))}），封堵空壳假绿测试（P1-2 / T1-04 / P2-6）。
 	 */
+	private static boolean isStringLiteralOrTextBlock(Expression expr) {
+		return expr instanceof StringLiteralExpr || expr instanceof TextBlockLiteralExpr;
+	}
+
 	private static boolean isTautologicalOrEmptyAssertion(
 			MethodCallExpr call,
 			String name,
 			Map<String, List<MethodDeclaration>> localMethodsByKey,
 			TrustedAssertionImports assertionImports) {
 		List<Expression> args = call.getArguments();
+		boolean junit4LeadingMsg = assertionImports != null
+				&& assertionImports.isJUnit4AssertCall(call)
+				&& !args.isEmpty()
+				&& isStringLiteralOrTextBlock(unwrapEnclosed(args.get(0)));
 		if ("assertTrue".equals(name) && !args.isEmpty()) {
-			return Boolean.TRUE.equals(resolveConstantBoolean(args.get(0), 0));
+			int idx = (junit4LeadingMsg && args.size() >= 2) ? 1 : 0;
+			return Boolean.TRUE.equals(resolveConstantBoolean(args.get(idx), 0));
 		}
 		if ("assertFalse".equals(name) && !args.isEmpty()) {
-			return Boolean.FALSE.equals(resolveConstantBoolean(args.get(0), 0));
+			int idx = (junit4LeadingMsg && args.size() >= 2) ? 1 : 0;
+			return Boolean.FALSE.equals(resolveConstantBoolean(args.get(idx), 0));
 		}
 		if (("assertEquals".equals(name)
 				|| "assertSame".equals(name)
 				|| "assertArrayEquals".equals(name)
 				|| "assertIterableEquals".equals(name))
 				&& args.size() >= 2) {
-			if (areIdenticalPureExpressions(args.get(0), args.get(1))) {
+			int offset = (junit4LeadingMsg && args.size() >= 3) ? 1 : 0;
+			if (areIdenticalPureExpressions(args.get(offset), args.get(offset + 1))) {
 				return true;
 			}
-			Object a = extractLiteralConstantValue(args.get(0));
-			Object b = extractLiteralConstantValue(args.get(1));
+			Object a = extractLiteralConstantValue(args.get(offset));
+			Object b = extractLiteralConstantValue(args.get(offset + 1));
 			return a != null && a.equals(b);
 		}
 		if ("assertNotEquals".equals(name) && args.size() >= 2) {
-			Object a = extractLiteralConstantValue(args.get(0));
-			Object b = extractLiteralConstantValue(args.get(1));
+			int offset = (junit4LeadingMsg && args.size() >= 3) ? 1 : 0;
+			Object a = extractLiteralConstantValue(args.get(offset));
+			Object b = extractLiteralConstantValue(args.get(offset + 1));
 			return a != null && b != null && !a.equals(b);
 		}
 		if ("assertNotSame".equals(name) && args.size() >= 2) {
-			Expression a = unwrapEnclosed(args.get(0));
-			Expression b = unwrapEnclosed(args.get(1));
+			int offset = (junit4LeadingMsg && args.size() >= 3) ? 1 : 0;
+			Expression a = unwrapEnclosed(args.get(offset));
+			Expression b = unwrapEnclosed(args.get(offset + 1));
 			return a instanceof ObjectCreationExpr || a instanceof ArrayCreationExpr
 					|| b instanceof ObjectCreationExpr || b instanceof ArrayCreationExpr;
 		}
 		if ("assertNotNull".equals(name) && !args.isEmpty()) {
-			return isGuaranteedNonNullExpr(args.get(0));
+			int idx = (junit4LeadingMsg && args.size() >= 2) ? 1 : 0;
+			return isGuaranteedNonNullExpr(args.get(idx));
 		}
 		if ("assertNull".equals(name) && !args.isEmpty()) {
-			return unwrapCastAndEnclosed(args.get(0)) instanceof NullLiteralExpr;
+			int idx = (junit4LeadingMsg && args.size() >= 2) ? 1 : 0;
+			return unwrapCastAndEnclosed(args.get(idx)) instanceof NullLiteralExpr;
 		}
 		if ("assertDoesNotThrow".equals(name) && !args.isEmpty()) {
 			return isEmptyOrConstantLambda(args.get(0));
@@ -3568,9 +3661,32 @@ public final class CleanRoomIsolationVerifier {
 	private record TrustedAssertionImports(
 			String currentPackage,
 			boolean wildcardTrustedStatic,
+			boolean junit4StaticAssert,
 			Set<String> importedStaticMethods,
 			Map<String, String> explicitTypeImportsBySimple,
 			Set<String> wildcardTypeImportPackages) {
+
+		boolean isJUnit4AssertCall(MethodCallExpr call) {
+			if (call.getScope().isPresent()) {
+				String recv = call.getScope().get().toString();
+				if ("org.junit.Assert".equals(recv)) {
+					return true;
+				}
+				return "Assert".equals(recv) && isCanonicalSimpleReceiver("Assert");
+			}
+			return junit4StaticAssert;
+		}
+
+		boolean isMatcherAssertCall(MethodCallExpr call) {
+			if (call.getScope().isPresent()) {
+				String recv = call.getScope().get().toString();
+				if ("org.hamcrest.MatcherAssert".equals(recv)) {
+					return true;
+				}
+				return "MatcherAssert".equals(recv) && isCanonicalSimpleReceiver("MatcherAssert");
+			}
+			return false;
+		}
 
 		/**
 		 * 严格核验断言接收者必须解析至规范框架 FQCN（封堵外包同名 {@code import com.evil.Assertions} 或同包伪造类欺骗）。

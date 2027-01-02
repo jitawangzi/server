@@ -5,7 +5,6 @@ import java.lang.reflect.Method;
 import java.lang.reflect.RecordComponent;
 import java.util.Collection;
 import java.util.Collections;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -24,7 +23,7 @@ import io.agentsop.zerobug.view.ClientViewEquivalenceOracle;
  * 三态等价预言机（{@code View A == View B == View C}）天然擅长捕获增量漏推与冷读漏存，
  * 但当业务实现同时在增量响应与登录全量包中漏填某字段（双端恒为默认值 {@code 0} 或空集合）时，
  * 等价关系仍会恒等成立。本追踪器在完整协议序列或有状态属性测试期间观测视图样本，
- * 强制每个非豁免视图字段至少出现一次有效非空赋值或发生一次状态值跃迁，彻底封堵“同源死字段假绿”。
+ * 强制每个非豁免视图字段至少出现一次有效非空/非默认赋值，彻底封堵“同源死字段假绿”。
  * </p>
  *
  * @param <TView> 客户端视图类型（支持 Java {@link Record} 或 Protobuf {@link Message}）
@@ -43,7 +42,6 @@ public final class ViewFieldLivenessTracker<TView> {
 	private final Set<String> trackedFieldNames;
 	private final Set<String> exemptFieldNames;
 	private final Set<String> liveFields = new LinkedHashSet<>();
-	private final Map<String, Object> firstObservedValues = new LinkedHashMap<>();
 	private int observedSnapshotCount;
 
 	/**
@@ -254,10 +252,6 @@ public final class ViewFieldLivenessTracker<TView> {
 	private void recordFieldObservation(String fieldName, Object value, boolean populated) {
 		if (populated) {
 			liveFields.add(fieldName);
-			return;
-		}
-		if (!firstObservedValues.containsKey(fieldName)) {
-			firstObservedValues.put(fieldName, value);
 		}
 	}
 

@@ -508,6 +508,7 @@ public final class ConfigEconomicArbitrageScanner {
 		List<ArbitrageViolation> violations = new ArrayList<>();
 		List<ConversionEdge> repeatableEdges = new ArrayList<>();
 		Map<Integer, List<ConversionEdge>> outgoingItemEdges = new HashMap<>();
+		Map<Integer, List<ConversionEdge>> repeatableOutgoingItemEdges = new HashMap<>();
 
 		for (ConversionEdge edge : itemConversionEdges) {
 			if (edge == null) {
@@ -524,6 +525,7 @@ public final class ConfigEconomicArbitrageScanner {
 			}
 			outgoingItemEdges.computeIfAbsent(edge.fromResourceId(), k -> new ArrayList<>()).add(edge);
 			if (edge.unlimitedRepeatable()) {
+				repeatableOutgoingItemEdges.computeIfAbsent(edge.fromResourceId(), k -> new ArrayList<>()).add(edge);
 				repeatableEdges.add(edge);
 			}
 		}
@@ -626,7 +628,7 @@ public final class ConfigEconomicArbitrageScanner {
 				// 多产出礼包/单件确定性分裂礼盒跨店组合套利超边：聚合各产出项经确定性分解/开箱可共同兑换出的任意目标资源，防单件多输出或多件分摊掩盖跨店正收益环
 				// 当商店仅单产出项时，仅在存在真正多路分裂汇合（combinedYield 严格大于任意单链路径乘积收率）时才添加超边，避免为单链路径构造冗余捷径改变原环跳数
 				if (!aggregatedRewards.isEmpty()) {
-					Set<Integer> reachableTargets = collectReachableTargets(aggregatedRewards.keySet(), outgoingItemEdges, 6);
+					Set<Integer> reachableTargets = collectReachableTargets(aggregatedRewards.keySet(), repeatableOutgoingItemEdges, 6);
 					for (Integer targetId : reachableTargets) {
 						if (targetId == null || targetId == currencyId) {
 							continue;
@@ -640,10 +642,10 @@ public final class ConfigEconomicArbitrageScanner {
 								combinedYield += rQty;
 								singlePathMaxYield = Math.max(singlePathMaxYield, rQty);
 							} else {
-								combinedYield += rQty * bestDeterministicYieldToTarget(rId, targetId, outgoingItemEdges, 6);
+								combinedYield += rQty * bestDeterministicYieldToTarget(rId, targetId, repeatableOutgoingItemEdges, 6);
 								if (aggregatedRewards.size() == 1) {
 									singlePathMaxYield = Math.max(singlePathMaxYield,
-											rQty * bestSinglePathYieldToTarget(rId, targetId, outgoingItemEdges, 6));
+											rQty * bestSinglePathYieldToTarget(rId, targetId, repeatableOutgoingItemEdges, 6));
 								}
 							}
 						}

@@ -190,6 +190,9 @@ public final class HostPersistenceAndFaultAdapter implements PersistenceAndFault
 		try {
 			decoded = CborSnappyUtil.decompress(rawBytes, Object.class);
 		} catch (Throwable t) {
+			if (t instanceof VirtualMachineError vme) {
+				throw vme;
+			}
 			log.warn("CBOR+Snappy 冷反序列化历史快照失败 entityId={} len={}", entityId, rawBytes.length, t);
 			throw new IllegalStateException("SNAPSHOT_DECOMPRESS_FAILED: entityId=" + entityId, t);
 		}

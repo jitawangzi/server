@@ -48,10 +48,17 @@ public class InProcessAcceptanceKit {
     }
 
     /**
-     * 确保测试环境下的分布式 ID 服务与雪花算法已初始化
+     * 确保测试环境下的分布式 ID 服务与雪花算法已初始化（严禁在 PRODUCTION / PRESSURE 或真实集群运行时覆写生产号段服务）
      */
     public static void ensureIdUtilInitialized() {
         try {
+            cn.game.core.base.RunMode runMode = ServerContext.getInstance().getRunMode();
+            if (runMode != null && (runMode.isProduction() || runMode.isPressure())) {
+                return;
+            }
+            if (ModuleAcceptanceEngine.getInstance().isLiveServerRuntime()) {
+                return;
+            }
             Field sfField = IdUtil.class.getDeclaredField("snowflakeService");
             sfField.setAccessible(true);
             if (sfField.get(null) == null) {
@@ -64,12 +71,26 @@ public class InProcessAcceptanceKit {
             Field segField = IdUtil.class.getDeclaredField("segmentService");
             segField.setAccessible(true);
             Object segVal = segField.get(null);
-            if (segVal == null || segVal.getClass() == SegmentIdService.class) {
+            boolean needFallbackSegment = (segVal == null);
+            if (!needFallbackSegment && segVal.getClass() == SegmentIdService.class) {
+                Field genField = SegmentIdService.class.getDeclaredField("generators");
+                genField.setAccessible(true);
+                Object genMap = genField.get(segVal);
+                if (genMap == null || (genMap instanceof Map<?, ?> m && m.isEmpty())) {
+                    needFallbackSegment = true;
+                }
+            }
+            if (needFallbackSegment) {
                 segField.set(null, new SegmentIdService() {
-                    private final java.util.concurrent.atomic.AtomicLong seq = new java.util.concurrent.atomic.AtomicLong(1000);
+                    private final java.util.concurrent.ConcurrentHashMap<IdUtil.IdType, java.util.concurrent.atomic.AtomicLong> seqByType =
+                            new java.util.concurrent.ConcurrentHashMap<>();
+
                     @Override
                     public long nextId(cn.game.core.id.IdUtil.IdType type) {
-                        return seq.incrementAndGet();
+                        IdUtil.IdType effectiveType = type != null ? type : IdUtil.IdType.ITEM;
+                        return seqByType.computeIfAbsent(effectiveType, t ->
+                                new java.util.concurrent.atomic.AtomicLong(Math.max(1000L, t.getInitialId())))
+                                .incrementAndGet();
                     }
                 });
             }

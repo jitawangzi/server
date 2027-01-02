@@ -413,7 +413,9 @@ public abstract class PlayerStatefulTestBase<M extends ShadowModel> {
         }
 
         // 跨期/跨赛季重开携带旧期残留数据 + CBOR 冷重载（专杀旧期已领位污染新赛季、旧积分跨期不归零或反序列化残留）
-        if (isSeasonReopenEvilEnabled() && 0.30 * scale > 0.0) {
+        if (isSeasonReopenEvilEnabled()
+                && (config.isEnableEvilBoundaryMillis() || config.isEnableEvilColdReload())
+                && 0.30 * scale > 0.0) {
             registry.register("EvilSeasonReopenWithOldData", ActionKind.EVIL_ADVANCE_TIME_BOUNDARY, 0.30 * scale,
                     (rng, model) -> new SeasonReopenWithOldDataAction<>(this, seasonStepCounter, seasonStepCounter.get() + 1));
         }
@@ -672,9 +674,7 @@ public abstract class PlayerStatefulTestBase<M extends ShadowModel> {
 
         @Override
         public String describe() {
-            StatefulAction<PlayerStatefulContext, M> effective =
-                    this.lastExecutedTarget != null ? this.lastExecutedTarget : target;
-            return "EvilReplayLastProtocol[" + effective.describe() + "]";
+            return "EvilReplayLastProtocol[" + target.describe() + "]";
         }
 
         @Override
@@ -745,8 +745,7 @@ public abstract class PlayerStatefulTestBase<M extends ShadowModel> {
 
         @Override
         public String describe() {
-            return "EvilSeasonReopenWithOldData(targetSeason=" + plannedNextSeason
-                    + ", requestColdReload=" + (lastRequestColdReload != null ? lastRequestColdReload : "?") + ")";
+            return "EvilSeasonReopenWithOldData(targetSeason=" + plannedNextSeason + ")";
         }
 
         @Override

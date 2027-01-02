@@ -176,6 +176,9 @@ public final class HostStandaloneTableSimStore implements DaoSimulationHook, Aut
 		List<Object> results = new ArrayList<>();
 		if (tasks != null) {
 			for (DbTask task : tasks) {
+				if (task == null) {
+					continue;
+				}
 				results.add(applyOperation(extractOwnerId(task.getMethod(), task.getArg()), task.getMapper(), task.getMethod(), true, task.getArg()));
 			}
 		}
@@ -184,7 +187,7 @@ public final class HostStandaloneTableSimStore implements DaoSimulationHook, Aut
 
 	@Override
 	public Future<Object> insertBatch(Class<?> mapper, List<? extends DbEntity> list) {
-		return Future.succeededFuture(insertBatchAtomic(mapper, list, false));
+		return Future.succeededFuture(insertBatchAtomic(mapper, list, false, 0L));
 	}
 
 	@Override
@@ -231,7 +234,16 @@ public final class HostStandaloneTableSimStore implements DaoSimulationHook, Aut
 			return null;
 		}
 		if (MapperConstant.insertBatch.equals(method)) {
-			return insertBatchAtomic(mapperClass, extractDbEntityList(args), callBeforeSave);
+			return insertBatchAtomic(mapperClass, extractDbEntityList(args), callBeforeSave, ownerId);
+		}
+		if (MapperConstant.updateBatch.equals(method)) {
+			int updated = 0;
+			for (DbEntity entity : extractDbEntityList(args)) {
+				if (entity != null && updateExistingEntity(mapperClass, resolveEffectiveOwnerId(entity, ownerId), entity, callBeforeSave)) {
+					updated++;
+				}
+			}
+			return updated;
 		}
 		if (MapperConstant.deleteBatch.equals(method)) {
 			int deleted = 0;
@@ -265,10 +277,14 @@ public final class HostStandaloneTableSimStore implements DaoSimulationHook, Aut
 			}
 			return 0;
 		}
-		if ("deleteByPlayerId".equals(method) && args != null && args.length == 1 && args[0] instanceof Long pid) {
-			int before = rowCount(mapperClass, pid);
-			clearPlayerRows(mapperClass, pid);
-			return before;
+		if (MapperConstant.deleteByPlayerId.equals(method) || MapperConstant.deletePlayerData.equals(method)) {
+			long targetPid = (args != null && args.length >= 1 && args[0] instanceof Long pid) ? pid : ownerId;
+			if (targetPid > 0L) {
+				int before = rowCount(mapperClass, targetPid);
+				clearPlayerRows(mapperClass, targetPid);
+				return before;
+			}
+			return 0;
 		}
 		if (MapperConstant.deleteByPrimaryKey.equals(method) || method.startsWith("delete")) {
 			DbEntity entity = findFirstDbEntity(args);
@@ -294,7 +310,7 @@ public final class HostStandaloneTableSimStore implements DaoSimulationHook, Aut
 		return null;
 	}
 
-	private int insertBatchAtomic(Class<?> mapperClass, List<? extends DbEntity> list, boolean callBeforeSave) {
+	private int insertBatchAtomic(Class<?> mapperClass, List<? extends DbEntity> list, boolean callBeforeSave, long fallbackOwnerId) {
 		if (list == null || list.isEmpty()) {
 			return 0;
 		}
@@ -313,7 +329,7 @@ public final class HostStandaloneTableSimStore implements DaoSimulationHook, Aut
 			java.util.Set<String> seenInBatch = new java.util.HashSet<>();
 			List<Object[]> staged = new ArrayList<>(nonNull.size());
 			for (DbEntity entity : nonNull) {
-				long oid = resolveEffectiveOwnerId(entity, 0L);
+				long oid = resolveEffectiveOwnerId(entity, fallbackOwnerId);
 				Object pk = normalizePrimaryKey(entity.primaryKey());
 				String batchKey = oid + "#" + pk;
 				if (!seenInBatch.add(batchKey)) {

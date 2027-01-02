@@ -350,6 +350,9 @@ public final class FlightRecordReplayHarness {
 						});
 						actualErrCode = extractFirstNonZeroErrorCode(capture);
 					} catch (Throwable t) {
+						if (t instanceof VirtualMachineError vme) {
+							throw vme;
+						}
 						stepThrown = t;
 						LogicException le = ExceptionHelper.findCause(t, LogicException.class);
 						if (le != null) {
@@ -365,6 +368,9 @@ public final class FlightRecordReplayHarness {
 						Rnd.resetControlledRandom();
 					}
 					if (stepThrown == null && observedInsideHandler != null) {
+						if (observedInsideHandler instanceof VirtualMachineError vme) {
+							throw vme;
+						}
 						stepThrown = observedInsideHandler;
 						LogicException le = ExceptionHelper.findCause(observedInsideHandler, LogicException.class);
 						if (le != null) {
@@ -372,6 +378,9 @@ public final class FlightRecordReplayHarness {
 								actualErrCode = le.getErrorCode();
 							}
 						} else {
+							if (actualErrCode == 0) {
+								actualErrCode = -1;
+							}
 							log.warn("飞行记录重放捕获处理器内未预期 RED 异常 sandboxPlayerId={}, frameOrder={}, msgId=0x{}",
 									sandboxPlayerId, frame.frameOrder(), Integer.toHexString(frame.msgId()), observedInsideHandler);
 						}

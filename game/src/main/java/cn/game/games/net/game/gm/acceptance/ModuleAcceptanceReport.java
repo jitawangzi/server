@@ -177,6 +177,24 @@ public class ModuleAcceptanceReport {
             if (hitCount instanceof Number num && num.intValue() <= 0) {
                 return true;
             }
+            Object total = item.get("total");
+            if (total instanceof Number num && num.intValue() <= 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 判断本轮配表矩阵扫描是否未执行任何矩阵行（{@code MATRIX_EMPTY}）。
+     *
+     * @return true表示矩阵扫描为空
+     */
+    public boolean isMatrixEmpty() {
+        for (String warning : warnings) {
+            if (warning != null && warning.contains("MATRIX_EMPTY")) {
+                return true;
+            }
         }
         return false;
     }
@@ -196,17 +214,22 @@ public class ModuleAcceptanceReport {
     }
 
     /**
-     * 严格 CI 验收裁决：在 {@link #isSuccess()} 基础上，强制要求零未覆盖分支，且在未显式放行预算截断时拦截 {@code MATRIX_TRUNCATED}。
+     * 严格 CI 验收裁决：在 {@link #isSuccess()} 基础上，对含矩阵扫描的模式（{@code ALL} / {@code MATRIX_SCAN}）
+     * 强制要求零未覆盖分支、零空矩阵（{@code MATRIX_EMPTY}），且在未显式放行预算截断时拦截 {@code MATRIX_TRUNCATED}；
+     * 纯 {@code CONTRACT} 模式不因未跑矩阵扫描而误判严格失败。
      *
      * @param allowMatrixTruncation 是否显式允许已声明预算上限的矩阵截断告警
      * @return true表示严格验收通过
      */
     public boolean isStrictSuccess(boolean allowMatrixTruncation) {
-        return isSuccess() && !hasUncoveredBranches() && (allowMatrixTruncation || !isMatrixTruncated());
+        if (mode == AcceptanceRunMode.CONTRACT) {
+            return isSuccess();
+        }
+        return isSuccess() && !hasUncoveredBranches() && !isMatrixEmpty() && (allowMatrixTruncation || !isMatrixTruncated());
     }
 
     /**
-     * 严格 CI 验收裁决（同时拒绝 {@code UNCOVERED_BRANCH} 与 {@code MATRIX_TRUNCATED}）。
+     * 严格 CI 验收裁决（同时拒绝 {@code UNCOVERED_BRANCH}、{@code MATRIX_EMPTY} 与 {@code MATRIX_TRUNCATED}）。
      *
      * @return true表示严格验收通过
      */
@@ -224,6 +247,7 @@ public class ModuleAcceptanceReport {
         map.put("success", isSuccess());
         map.put("strictSuccess", isStrictSuccess());
         map.put("hasUncoveredBranches", hasUncoveredBranches());
+        map.put("matrixEmpty", isMatrixEmpty());
         map.put("matrixTruncated", isMatrixTruncated());
         map.put("moduleId", moduleId);
         map.put("moduleKey", moduleKey);

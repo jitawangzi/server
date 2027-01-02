@@ -92,7 +92,7 @@ public final class HostClockAndRngAdapter implements ClockAndRngSpi {
 				// 本实例已持有固定时钟句柄时仅原地更新锚点，避免重复 CAS 触发 SESSION_ALREADY_ACTIVE
 				fixedEpochMillis.set(epochMillis);
 				if (statefulContext != null) {
-					statefulContext.setOwnedFixedClockActive(true);
+					statefulContext.setOwnedFixedClockUpdater(fixedEpochMillis::set);
 					statefulContext.syncVirtualClockAnchor(epochMillis);
 				}
 				return;
@@ -102,7 +102,7 @@ public final class HostClockAndRngAdapter implements ClockAndRngSpi {
 			DateUtil.setFixedClock(supplier);
 			activeFixedClock = supplier;
 			if (statefulContext != null) {
-				statefulContext.setOwnedFixedClockActive(true);
+				statefulContext.setOwnedFixedClockUpdater(fixedEpochMillis::set);
 				statefulContext.syncVirtualClockAnchor(epochMillis);
 			}
 		}
@@ -122,7 +122,7 @@ public final class HostClockAndRngAdapter implements ClockAndRngSpi {
 				activeFixedClock = null;
 				clearedOwnedClock = true;
 				if (statefulContext != null) {
-					statefulContext.setOwnedFixedClockActive(false);
+					statefulContext.setOwnedFixedClockUpdater(null);
 					long lastAnchor = fixedEpochMillis.get();
 					statefulContext.syncVirtualClockAnchor(lastAnchor);
 					cn.game.core.base.RunMode mode = cn.game.core.base.ServerContext.getInstance().getRunMode();
@@ -139,7 +139,7 @@ public final class HostClockAndRngAdapter implements ClockAndRngSpi {
 		synchronized (clockLifecycleLock) {
 			// 若已绑定 PlayerStatefulContext 且当前无本实例固定时钟，保持幂等 no-op，严禁瞬移至系统墙钟
 			if (statefulContext != null) {
-				statefulContext.setOwnedFixedClockActive(false);
+				statefulContext.setOwnedFixedClockUpdater(null);
 				return;
 			}
 			// 独立无上下文适配器未安装固定时钟时仅重置偏移量
