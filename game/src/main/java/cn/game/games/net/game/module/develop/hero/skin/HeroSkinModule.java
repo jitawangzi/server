@@ -90,9 +90,14 @@ public class HeroSkinModule extends AbstractItemIdModule<HeroSkin> {
 	@Override
 	public Item addRepeated(int itemId) {
 		HeroSkinConfig heroSkinConfig = HeroSkinManager.instance().get(itemId);
-		int count = GlobalConst.SkinBreakdown.get(heroSkinConfig.Quality);
-		cn.game.games.net.game.helper.PlayerHelper.addResources(player, Asset.diamond.ID, count, OpType.HeroSkinBreakdown, false);
-		return new Currency(Asset.diamond.ID, Math.max(0, count));
+		Integer raw = heroSkinConfig != null && GlobalConst.SkinBreakdown != null
+				? GlobalConst.SkinBreakdown.get(heroSkinConfig.Quality)
+				: null;
+		int count = raw != null && raw > 0 ? raw : 0;
+		if (count > 0) {
+			cn.game.games.net.game.helper.PlayerHelper.addDerivedResources(player, Asset.diamond.ID, count, OpType.HeroSkinBreakdown);
+		}
+		return new Currency(Asset.diamond.ID, count);
 	}
 
 }

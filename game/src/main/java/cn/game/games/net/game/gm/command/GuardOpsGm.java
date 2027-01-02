@@ -317,6 +317,12 @@ public class GuardOpsGm extends AbstractGm {
 			@GmParam(description = "目标玩家ID") long targetPlayerId,
 			@GmParam(description = "解冻后是否立即触发一次在线存档持久化(默认true)", required = false, defaultValue = "true") boolean saveImmediately,
 			@GmParam(description = "运维核验说明", required = false, defaultValue = "OPS_VERIFIED_UNFREEZE") String reason) {
+		GmRole callerRole = OpsRepairService.getAuthenticatedRole();
+		if (isRoleDenied(callerRole, GmRole.REPAIR)) {
+			return GmResult.fail(ErrorMsgEnum.gm_not,
+					"guard.unfreeze 要求 REPAIR 或 ADMIN 角色权限，当前角色="
+							+ (callerRole != null ? callerRole.name() : "UNAUTHENTICATED"));
+		}
 		if (targetPlayerId <= 0L) {
 			return GmResult.fail(ErrorMsgEnum.gm_cmd_param, "targetPlayerId 必须大于 0");
 		}

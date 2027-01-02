@@ -50,9 +50,14 @@ public class HeadPortraitModule extends AbstractItemIdModule<HeadPortrait>
 	@Override
 	public Item addRepeated(int itemId) {
 		HeadPortraitConfig config = HeadPortraitManager.instance().get(itemId);
-		int count = GlobalConst.AvatarDecomposition.get(config.Quality);
-		cn.game.games.net.game.helper.PlayerHelper.addResources(player, Asset.diamond.ID, count, OpType.HeadPortraitRepeat, false);
-		return new Currency(Asset.diamond.ID, Math.max(0, count));
+		Integer raw = config != null && GlobalConst.AvatarDecomposition != null
+				? GlobalConst.AvatarDecomposition.get(config.Quality)
+				: null;
+		int count = raw != null && raw > 0 ? raw : 0;
+		if (count > 0) {
+			cn.game.games.net.game.helper.PlayerHelper.addDerivedResources(player, Asset.diamond.ID, count, OpType.HeadPortraitRepeat);
+		}
+		return new Currency(Asset.diamond.ID, count);
 	}
 
 	@Override

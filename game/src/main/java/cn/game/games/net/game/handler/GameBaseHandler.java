@@ -141,7 +141,8 @@ public abstract class GameBaseHandler extends BaseHandler {
                         RequestTraceService.recordException(caught.exception());
                     }
                 }
-                if (outermost && activeFailure == null) {
+                if (outermost && (activeFailure == null
+                        || !cn.game.games.net.game.helper.PlayerHelper.isUnexpectedRuntimeAnomaly(activeFailure))) {
                     CaughtDispatchFailure bubbled = GLOBAL_BUBBLED_FAILURE.get();
                     if (bubbled != null) {
                         GLOBAL_BUBBLED_FAILURE.remove();
@@ -164,12 +165,22 @@ public abstract class GameBaseHandler extends BaseHandler {
                 } else {
                     errCode = cn.game.protocol.manual.ErrorMsgEnum.unknown.ID;
                 }
+                if (outermost && !cn.game.games.net.game.helper.PlayerHelper.isUnexpectedRuntimeAnomaly(activeFailure)) {
+                    CaughtDispatchFailure bubbled = GLOBAL_BUBBLED_FAILURE.get();
+                    if (bubbled != null && cn.game.games.net.game.helper.PlayerHelper.isUnexpectedRuntimeAnomaly(bubbled.exception())) {
+                        GLOBAL_BUBBLED_FAILURE.remove();
+                        activeFailure = bubbled.exception();
+                    }
+                }
                 throw t;
             } finally {
                 try {
                     try {
                         // 在 PlayerWriteGuard.Scope 关闭前及 LogContext/Trace 作用域内完成审计，对齐穿透异常与 BaseHandler 已捕获异常
-                        Throwable observedFailure = thrown != null ? thrown : activeFailure;
+                        Throwable observedFailure = (thrown != null
+                                && cn.game.games.net.game.helper.PlayerHelper.isUnexpectedRuntimeAnomaly(thrown))
+                                ? thrown
+                                : (activeFailure != null ? activeFailure : thrown);
                         cn.game.games.core.guard.RequestInvariantAuditor.endRequestAndVerify(auditSession, observedFailure);
                     } catch (Throwable verifyError) {
                         if (thrown == null && activeFailure != null && activeFailure != verifyError) {

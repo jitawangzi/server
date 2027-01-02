@@ -148,7 +148,7 @@ public class HeroModule extends AbstractItemNoStackModule<Hero> {
 		}
 		int[] randomSubArray = Rnd.randomSubArray(dayCard.Hero, 3); 
 		for (int i : randomSubArray) {
-			List<Hero> list = (List<Hero>) add(i, OpType.FreeHeroDayRent);
+			List<Hero> list = (List<Hero>) super.add(i, 1, OpType.FreeHeroDayRent);
 			Hero hero = list.get(0);
 			hero.setLevel(dayCard.Lv);
 			hero.setQuality(dayCard.InitialQuality[0]);

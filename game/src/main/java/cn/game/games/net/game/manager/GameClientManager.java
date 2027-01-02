@@ -192,7 +192,7 @@ public class GameClientManager {
 		}
 		removeGameClient(gameClient, logoutType);
 		broadcastOnlineToOtherServer(playerId, false, null);
-		return PlayerHelper.logout(playerId, saveTimeout, timeoutUnit);
+		return PlayerHelper.logout(playerId, saveTimeout, timeoutUnit, isStrictEvictionLogout(logoutType));
 	}
 
 	/**
@@ -222,7 +222,7 @@ public class GameClientManager {
 			}
 			resident.setIslogouting(true);
 			broadcastOnlineToOtherServer(playerId, false, null);
-			return PlayerHelper.logout(playerId, saveTimeout, timeoutUnit);
+			return PlayerHelper.logout(playerId, saveTimeout, timeoutUnit, isStrictEvictionLogout(logoutType));
 		}
 		return Future.succeededFuture();
 	}

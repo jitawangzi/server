@@ -1679,6 +1679,9 @@ public class OpsRepairService {
 					patchId, patchSha256, jarFileName);
 			return remoteResult;
 		} catch (Throwable t) {
+			if (t instanceof VirtualMachineError vme) {
+				throw vme;
+			}
 			cn.game.core.guard.ArchitectureInvariantError invariant =
 					cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
 			if (invariant != null) {
@@ -1731,6 +1734,14 @@ public class OpsRepairService {
 			try {
 				tempPlayer = loadOfflinePlayer(playerId);
 			} catch (Throwable t) {
+				if (t instanceof VirtualMachineError vme) {
+					throw vme;
+				}
+				cn.game.core.guard.ArchitectureInvariantError invariant =
+						cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
+				if (invariant != null) {
+					throw invariant;
+				}
 				log.warn("离线加载玩家失败 playerId={}", playerId, t);
 				OfflinePlayerInitializationFailure initFailure = findOfflineInitFailure(t);
 				if (initFailure != null && initFailure.player() != null) {
@@ -1765,6 +1776,16 @@ public class OpsRepairService {
 							saveAttempted, saveSucceeded, patchBundle);
 				}
 			} catch (Throwable t) {
+				if (t instanceof VirtualMachineError vme) {
+					throw vme;
+				}
+				cn.game.core.guard.ArchitectureInvariantError invariant =
+						cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
+				if (invariant != null) {
+					log.error("离线修数邮箱执行触发架构不变量违背 playerId={}, repairId={}, code={}",
+							playerId, op.repairId, invariant.getInvariantCode(), invariant);
+					throw invariant;
+				}
 				log.error("离线修数邮箱执行异常 playerId={}, repairId={}", playerId, op.repairId, t);
 				return GmResult.fail(ErrorMsgEnum.unknown, "离线修数执行异常: " + t.getMessage())
 						.withTraceId(traceId).withDryRun(dryRun);
@@ -1787,7 +1808,7 @@ public class OpsRepairService {
 			}
 			boolean cleared = clearOfflinePlayer(tempPlayer);
 			if (cleared) {
-				deletePlayerServerIdRoute(playerId);
+				deletePlayerServerIdRouteIfOwnedBySelf(playerId);
 			} else {
 				log.error("离线修数清理临时玩家实例返回 false（存在未决保存或对象身份变化），保留内存对象与 PLAYER_SERVER_ID 路由键 playerId={}", playerId);
 			}
@@ -1859,6 +1880,9 @@ public class OpsRepairService {
 					patchId, patchSha256, jarFileName);
 			return GmResult.fail(code, errorName, "修数算子执行失败: " + msg).withTraceId(traceId).withDryRun(dryRun);
 		} catch (Throwable t) {
+			if (t instanceof VirtualMachineError vme) {
+				throw vme;
+			}
 			cn.game.core.guard.ArchitectureInvariantError invariant =
 					cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
 			if (invariant != null) {
@@ -2420,7 +2444,7 @@ public class OpsRepairService {
 	}
 
 	protected void persistPlayerCache(long playerId) {
-		AsyncUtils.await(PlayerHelper.saveClientCache(playerId));
+		AsyncUtils.await(io.vertx.core.Future.all(PlayerHelper.saveClientCache(playerId), cn.game.games.util.DAO.flushAsync(playerId)));
 	}
 
 	protected void persistSimplePlayer(Player player) {
@@ -2432,7 +2456,7 @@ public class OpsRepairService {
 		if (client != null) {
 			AsyncUtils.await(GameClientManager.getInstance().logout(client, LogoutType.GMKick));
 		} else if (PlayerManager.getInstance().getPlayer(playerId) != null) {
-			AsyncUtils.await(PlayerHelper.logout(playerId));
+			AsyncUtils.await(GameClientManager.getInstance().logout(playerId, LogoutType.GMKick));
 		}
 	}
 

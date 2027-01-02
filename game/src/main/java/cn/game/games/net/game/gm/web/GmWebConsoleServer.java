@@ -3000,15 +3000,47 @@ public class GmWebConsoleServer {
 		return "true".equalsIgnoreCase(s) || "1".equals(s);
 	}
 
-	private String extractTargetRepairId(String action, String cmd, Map<String, Object> args) {
-		if (action != null && !action.isBlank() && args != null) {
-			String matched = null;
-			for (Map.Entry<String, Object> entry : args.entrySet()) {
-				if (entry.getKey() != null && "repairId".equalsIgnoreCase(entry.getKey().trim()) && entry.getValue() != null) {
-					matched = String.valueOf(entry.getValue()).trim();
+	private static java.util.Set<String> resolveDeclaredParamNames(String commandKey, java.util.Set<String> fallback) {
+		try {
+			GmActionSchema schema = GmDispatcher.getInstance().getActionSchema(commandKey);
+			if (schema != null && schema.getParams() != null && !schema.getParams().isEmpty()) {
+				java.util.Set<String> names = new java.util.LinkedHashSet<>();
+				for (cn.game.games.net.game.gm.GmParamSchema param : schema.getParams()) {
+					if (param != null && param.getName() != null && !param.getName().isBlank()) {
+						names.add(param.getName().trim().toLowerCase(Locale.ROOT));
+					}
+				}
+				if (!names.isEmpty()) {
+					return names;
 				}
 			}
-			return matched;
+		} catch (Throwable ignored) {
+			// 单测隔离环境可能未初始化完整 GmDispatcher
+		}
+		return fallback;
+	}
+
+	private static Object lookupNamedArg(Map<String, Object> args, String exactName) {
+		if (args == null) {
+			return null;
+		}
+		if (args.containsKey(exactName)) {
+			return args.get(exactName);
+		}
+		String normalized = exactName.toLowerCase(Locale.ROOT);
+		Object matched = null;
+		for (Map.Entry<String, Object> entry : args.entrySet()) {
+			if (entry.getKey() != null && normalized.equals(entry.getKey().trim().toLowerCase(Locale.ROOT))) {
+				matched = entry.getValue();
+			}
+		}
+		return matched;
+	}
+
+	private String extractTargetRepairId(String action, String cmd, Map<String, Object> args) {
+		if (action != null && !action.isBlank() && args != null) {
+			Object raw = lookupNamedArg(args, "repairId");
+			return raw != null ? String.valueOf(raw).trim() : null;
 		}
 		if (cmd != null && !cmd.isBlank()) {
 			List<String> tokens;
@@ -3021,20 +3053,28 @@ public class GmWebConsoleServer {
 				return null;
 			}
 			int startIdx = 1;
+			String cmdKey = tokens.get(0);
 			if (tokens.size() >= 2 && GmDispatcher.getInstance().hasCommand(tokens.get(0) + "." + tokens.get(1))) {
+				cmdKey = tokens.get(0) + "." + tokens.get(1);
 				startIdx = 2;
 			}
+			java.util.Set<String> declaredNames = resolveDeclaredParamNames(cmdKey,
+					java.util.Set.of("repairid", "targetplayerid", "paramsjson", "reason", "kickafterrepair"));
 			String lastNamedRepairId = null;
 			String firstPositional = null;
 			for (int i = startIdx; i < tokens.size(); i++) {
 				String token = tokens.get(i);
 				int eq = token.indexOf('=');
 				if (eq > 0) {
-					String k = token.substring(0, eq).trim();
-					if ("repairId".equalsIgnoreCase(k)) {
-						lastNamedRepairId = token.substring(eq + 1).trim();
+					String k = token.substring(0, eq).trim().toLowerCase(Locale.ROOT);
+					if (declaredNames.contains(k)) {
+						if ("repairid".equals(k)) {
+							lastNamedRepairId = token.substring(eq + 1).trim();
+						}
+						continue;
 					}
-				} else if (firstPositional == null && !token.isBlank()) {
+				}
+				if (firstPositional == null && !token.isBlank()) {
 					firstPositional = token.trim();
 				}
 			}
@@ -3045,14 +3085,8 @@ public class GmWebConsoleServer {
 
 	public static boolean isFlightExportIncludeModulesRequested(String action, String cmd, Map<String, Object> args) {
 		if (action != null && !action.isBlank() && args != null) {
-			Boolean matched = null;
-			for (Map.Entry<String, Object> entry : args.entrySet()) {
-				if (entry.getKey() != null && "includeModules".equalsIgnoreCase(entry.getKey().trim())
-						&& entry.getValue() != null) {
-					matched = parseGmBooleanArg(entry.getValue());
-				}
-			}
-			return Boolean.TRUE.equals(matched);
+			Object raw = lookupNamedArg(args, "includeModules");
+			return raw != null && parseGmBooleanArg(raw);
 		}
 		if (cmd != null && !cmd.isBlank()) {
 			List<String> tokens;
@@ -3065,9 +3099,13 @@ public class GmWebConsoleServer {
 				return false;
 			}
 			int startIdx = 1;
+			String cmdKey = tokens.get(0);
 			if (tokens.size() >= 2 && GmDispatcher.getInstance().hasCommand(tokens.get(0) + "." + tokens.get(1))) {
+				cmdKey = tokens.get(0) + "." + tokens.get(1);
 				startIdx = 2;
 			}
+			java.util.Set<String> declaredNames = resolveDeclaredParamNames(cmdKey,
+					java.util.Set.of("targetplayerid", "includemodules", "reason"));
 			Boolean lastNamedIncludeModules = null;
 			boolean targetPlayerIdBoundByName = false;
 			List<String> positionalTokens = new ArrayList<>();
@@ -3075,13 +3113,17 @@ public class GmWebConsoleServer {
 				String token = tokens.get(i);
 				int eq = token.indexOf('=');
 				if (eq > 0) {
-					String k = token.substring(0, eq).trim();
-					if ("includeModules".equalsIgnoreCase(k)) {
-						lastNamedIncludeModules = parseGmBooleanArg(token.substring(eq + 1).trim());
-					} else if ("targetPlayerId".equalsIgnoreCase(k)) {
-						targetPlayerIdBoundByName = true;
+					String k = token.substring(0, eq).trim().toLowerCase(Locale.ROOT);
+					if (declaredNames.contains(k)) {
+						if ("includemodules".equals(k)) {
+							lastNamedIncludeModules = parseGmBooleanArg(token.substring(eq + 1).trim());
+						} else if ("targetplayerid".equals(k)) {
+							targetPlayerIdBoundByName = true;
+						}
+						continue;
 					}
-				} else if (!token.isBlank()) {
+				}
+				if (!token.isBlank()) {
 					positionalTokens.add(token.trim());
 				}
 			}

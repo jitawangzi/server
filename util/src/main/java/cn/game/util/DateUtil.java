@@ -518,11 +518,19 @@ public final class DateUtil {
 	 * @return
 	 */
 	public static int diffDays(LocalDate date1, LocalDate date2, ChronoUnit unit) {
-		return Math.abs((int) unit.between(date1, date2));
+		return clampAbsLongToInt(unit.between(date1, date2));
 	}
 
 	public static int diff(LocalDateTime time1, LocalDateTime time2, ChronoUnit unit) {
-	    return Math.abs((int) unit.between(time1, time2));
+	    return clampAbsLongToInt(unit.between(time1, time2));
+	}
+
+	private static int clampAbsLongToInt(long value) {
+		if (value == Long.MIN_VALUE) {
+			return Integer.MAX_VALUE;
+		}
+		long abs = Math.abs(value);
+		return abs >= Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) abs;
 	}
 
 	/** 
@@ -667,7 +675,7 @@ public final class DateUtil {
 		if (date == null) {
 			return null;
 		}
-		date = new Date(date.getTime() + period * periodPass * 1000L);
+		date = new Date(date.getTime() + (long) period * periodPass * 1000L);
 		return date;
 	}
 

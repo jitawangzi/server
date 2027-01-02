@@ -437,7 +437,7 @@ public class PlayerHelper {
 			return 0;
 		}
 		long maxAllowed = Integer.MAX_VALUE / (long) multiple;
-		if (count >= maxAllowed) {
+		if (count > maxAllowed) {
 			return Integer.MAX_VALUE;
 		}
 		return (int) (count * (long) multiple);
@@ -784,7 +784,12 @@ public class PlayerHelper {
 		List<Goods> randomReward = randomReward(randomRewardId);
 		if (additionValue > 0) {
 			for (Goods goods : randomReward) {
-				goods.setCount((goods.getCount() + (int) (goods.getCount() * additionValue / 10000f)));
+				long baseCount = goods.getCount();
+				if (baseCount > 0L) {
+					long bonus = (long) Math.floor(((double) baseCount) * ((double) additionValue) / 10000.0d);
+					long total = baseCount + Math.max(0L, bonus);
+					goods.setCount(total >= Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) total);
+				}
 			}
 		}
 		List<RewardInfo> resources = addGoods(player, randomReward, opType);
@@ -1956,12 +1961,29 @@ public class PlayerHelper {
 		}
 	}
 
+	private static final ThreadLocal<Boolean> LOGOUT_FAIL_IF_FROZEN = new ThreadLocal<>();
+
+	public static Future<Object> logout(long playerId, long saveTimeout, TimeUnit timeoutUnit, boolean failIfFrozen) {
+		Boolean previous = LOGOUT_FAIL_IF_FROZEN.get();
+		LOGOUT_FAIL_IF_FROZEN.set(failIfFrozen);
+		try {
+			return logout(playerId, saveTimeout, timeoutUnit);
+		} finally {
+			if (previous == null) {
+				LOGOUT_FAIL_IF_FROZEN.remove();
+			} else {
+				LOGOUT_FAIL_IF_FROZEN.set(previous);
+			}
+		}
+	}
+
 	public static Future<Object> logout(long playerId, long saveTimeout, TimeUnit timeoutUnit) {
+		final boolean failIfFrozen = Boolean.TRUE.equals(LOGOUT_FAIL_IF_FROZEN.get());
 		cn.game.core.net.process.Processor processor = tryGetProcessorIfSpringReady();
 		if (processor != null && (AsyncUtils.isEventLoopThread() || !PlayerWriteGuard.isInPlayerMailbox(playerId))) {
 			return submitRecovery(processor, playerId, () -> {
 				try {
-					logoutSyncInternal(playerId, saveTimeout, timeoutUnit);
+					logoutSyncInternal(playerId, saveTimeout, timeoutUnit, failIfFrozen);
 					return Future.succeededFuture();
 				} catch (Throwable t) {
 					return Future.failedFuture(t);
@@ -1973,7 +1995,7 @@ public class PlayerHelper {
 			final cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
 			Thread.ofVirtual().name("player-logout-" + playerId).start(() -> {
 				try (cn.game.util.log.LogContext.Scope ignored = logSnap != null ? logSnap.attachForEntity(playerId) : null) {
-					logoutSyncInternal(playerId, saveTimeout, timeoutUnit);
+					logoutSyncInternal(playerId, saveTimeout, timeoutUnit, failIfFrozen);
 					promise.tryComplete();
 				} catch (Throwable t) {
 					promise.tryFail(t);
@@ -1982,7 +2004,7 @@ public class PlayerHelper {
 			return promise.future();
 		}
 		try {
-			logoutSyncInternal(playerId, saveTimeout, timeoutUnit);
+			logoutSyncInternal(playerId, saveTimeout, timeoutUnit, failIfFrozen);
 			return Future.succeededFuture();
 		} catch (Throwable e) {
 			return Future.failedFuture(e);
@@ -2020,18 +2042,24 @@ public class PlayerHelper {
 		accumulateLogoutGameTime(resident, resident.getData());
 	}
 
-	private static void logoutSyncInternal(long playerId, long saveTimeout, TimeUnit timeoutUnit) {
+	private static void logoutSyncInternal(long playerId, long saveTimeout, TimeUnit timeoutUnit, boolean failIfFrozen) {
 		Player player = PlayerManager.getInstance().getPlayer(playerId);
 		if (player == null) {
 			return;
 		}
 		if (PlayerSaveCoordinator.shared().isAnomalyOrPaymentFrozen(playerId)) {
-			log.warn("Frozen player logoutSyncInternal deferred: disconnect only without mutating offlineTime/gameTime or persisting playerId={}",
-					playerId);
+			log.warn("Frozen player logoutSyncInternal deferred: disconnect only without mutating offlineTime/gameTime or persisting playerId={} failIfFrozen={}",
+					playerId, failIfFrozen);
+			if (player.isIslogouting()) {
+				player.setIslogouting(false);
+			}
 			player.setOnline(false);
 			GameClient boundClient = GameClientManager.getInstance().getGameClientByPlayer(playerId);
 			if (boundClient != null) {
 				GameClientManager.getInstance().removeGameClient(boundClient, LogoutType.Unknown);
+			}
+			if (failIfFrozen) {
+				throw PlayerSaveCoordinator.shared().createFrozenLogoutFailure(playerId);
 			}
 			return;
 		}
@@ -2147,6 +2175,9 @@ public class PlayerHelper {
 		if (PlayerSaveCoordinator.shared().isAnomalyOrPaymentFrozen(playerId)) {
 			log.warn("Frozen player logoutDebug deferred: disconnect only without mutating offlineTime/gameTime or persisting playerId={}",
 					playerId);
+			if (player.isIslogouting()) {
+				player.setIslogouting(false);
+			}
 			player.setOnline(false);
 			GameClient boundClient = GameClientManager.getInstance().getGameClientByPlayer(playerId);
 			if (boundClient != null) {
