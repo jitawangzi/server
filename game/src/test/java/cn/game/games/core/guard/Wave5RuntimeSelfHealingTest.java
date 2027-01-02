@@ -308,6 +308,7 @@ class Wave5RuntimeSelfHealingTest {
 			Assertions.assertEquals(27_900L, offender.getCurrencyModule().getCount(Asset.diamond.ID));
 			Assertions.assertFalse(PlayerSaveCoordinator.shared().status(offenderPid).writeProtected());
 		} finally {
+			cn.game.games.net.game.gm.repair.OpsRepairService.clearAuthenticatedRole();
 			if (prevMode != null) {
 				System.setProperty(ServerContext.SERVER_RUN_MODE, prevMode.name());
 				ServerContext.getInstance().setRunMode();
@@ -569,6 +570,7 @@ class Wave5RuntimeSelfHealingTest {
 			Assertions.assertEquals(ErrorMsgEnum.resource_not_enough.ID, nestedFrames.getFirst().responseErrorCode(),
 					"内层结束后外层继续下发的业务错误码不得因作用域被提前清空而丢失");
 		} finally {
+			cn.game.games.net.game.gm.repair.OpsRepairService.clearAuthenticatedRole();
 			if (prevMode != null) {
 				System.setProperty(ServerContext.SERVER_RUN_MODE, prevMode.name());
 				ServerContext.getInstance().setRunMode();
@@ -737,6 +739,7 @@ class Wave5RuntimeSelfHealingTest {
 			Assertions.assertEquals(trips0 + 2L, ProductionAssetFuse.getTotalTripCount(),
 					"ALERT_ONLY 下首笔触发 SINGLE_ADD_EXCEEDED 后必须计入窗口，使第二笔 1000 触发 MINUTE_WINDOW_EXCEEDED");
 		} finally {
+			cn.game.games.net.game.gm.repair.OpsRepairService.clearAuthenticatedRole();
 			if (prevMode != null) {
 				System.setProperty(ServerContext.SERVER_RUN_MODE, prevMode.name());
 				ServerContext.getInstance().setRunMode();
@@ -779,6 +782,7 @@ class Wave5RuntimeSelfHealingTest {
 
 			GmDispatcher gmDispatcher = new GmDispatcher(null);
 			gmDispatcher.registerBean(new GuardOpsGm());
+			cn.game.games.net.game.gm.repair.OpsRepairService.setAuthenticatedRole(GmRole.ADMIN);
 
 			player = registerNonSandboxOnlinePlayer(pid, 1_000L);
 			final Player target = player;
@@ -876,6 +880,7 @@ class Wave5RuntimeSelfHealingTest {
 					ProductionAssetFuse.DEFAULT_PREMIUM_CURRENCY_RULE.maxSingleAdd(),
 					ProductionAssetFuse.resolveThreshold(Asset.diamond.ID).maxSingleAdd());
 		} finally {
+			cn.game.games.net.game.gm.repair.OpsRepairService.clearAuthenticatedRole();
 			if (prevMode != null) {
 				System.setProperty(ServerContext.SERVER_RUN_MODE, prevMode.name());
 				ServerContext.getInstance().setRunMode();
@@ -1012,6 +1017,7 @@ class Wave5RuntimeSelfHealingTest {
 			Assertions.assertNull(PlayerManager.getInstance().getPlayer(pid),
 					"预置 LogContext 下请求前干净实例遭遇未知异常仍须执行原子驱逐回滚");
 		} finally {
+			cn.game.games.net.game.gm.repair.OpsRepairService.clearAuthenticatedRole();
 			if (prevMode != null) {
 				System.setProperty(ServerContext.SERVER_RUN_MODE, prevMode.name());
 				ServerContext.getInstance().setRunMode();
@@ -1089,6 +1095,7 @@ class Wave5RuntimeSelfHealingTest {
 					"请求期间主表已发生中途落盘提交时必须降级为写保护冻结，严禁盲目驱逐");
 			Assertions.assertSame(target2, PlayerManager.getInstance().getPlayer(pid));
 		} finally {
+			cn.game.games.net.game.gm.repair.OpsRepairService.clearAuthenticatedRole();
 			if (prevMode != null) {
 				System.setProperty(ServerContext.SERVER_RUN_MODE, prevMode.name());
 				ServerContext.getInstance().setRunMode();
@@ -1267,6 +1274,7 @@ class Wave5RuntimeSelfHealingTest {
 					PersistenceAuditSnapshotter.toDeterministicSnapshot(pojoKeyMap2, 0, new java.util.IdentityHashMap<>()),
 					"POJO Map Key 内部字段 Long(1) 与 String(\"1\") 必须通过类型前缀隔离杜绝键碰撞");
 		} finally {
+			cn.game.games.net.game.gm.repair.OpsRepairService.clearAuthenticatedRole();
 			if (prevMode != null) {
 				System.setProperty(ServerContext.SERVER_RUN_MODE, prevMode.name());
 				ServerContext.getInstance().setRunMode();

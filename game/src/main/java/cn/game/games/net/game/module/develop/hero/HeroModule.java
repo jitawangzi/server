@@ -187,10 +187,11 @@ public class HeroModule extends AbstractItemNoStackModule<Hero> {
 //		}
 		Collection<Hero> sameHeros = getByConfigId(itemId);
 		if (!sameHeros.isEmpty()) {
-			// 同英雄转碎片；部分低初始品质英雄未在 HeroSynthesisDisassemble 配置时兜底按 1 片换算，避免拆箱 NPE 吞抽卡消耗
+			// 同英雄转碎片；部分低初始品质英雄未在 HeroSynthesisDisassemble 配置时兜底按 1 片换算，避免拆箱 NPE 吞抽卡消耗；
+			// 统一走 PlayerHelper.addDerivedResources，避免绕过 ProductionAssetFuse、GetItem 事件与 BI 统计
 			Integer fragmentPerHero = GlobalConst.HeroSynthesisDisassemble.get(heroConfig.InitialQuality);
 			int perHero = (fragmentPerHero != null && fragmentPerHero > 0) ? fragmentPerHero : 1;
-			return player.getItemModule().add(heroConfig.Fragment, Math.multiplyExact(perHero, count), opType);
+			return cn.game.games.net.game.helper.PlayerHelper.addDerivedResources(player, heroConfig.Fragment, Math.multiplyExact(perHero, count), opType);
 		}
 
 		Object list = super.add(itemId, count, opType);

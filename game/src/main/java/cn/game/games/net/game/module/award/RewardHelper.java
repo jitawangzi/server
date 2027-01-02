@@ -109,18 +109,33 @@ public class RewardHelper {
 	 * @param rewards
 	 */
 	public static void mergeRewards(List<RewardInfo> rewards) {
-		// 用Map归并id到数量
-		Map<Integer, Integer> itemMap = new HashMap<>();
+		// 用Map归并id到数量（使用 long 饱和累加防 int32 溢出回绕变负）
+		Map<Integer, Long> itemMap = new HashMap<>();
 		Map<Integer, Long> assetMap = new HashMap<>();
 		List<RewardInfo> others = new ArrayList<>(); // 其他类型的奖励
 
 		for (RewardInfo rewardInfo : rewards) {
 			if (rewardInfo.hasItem()) {
 				ItemInfo item = rewardInfo.getItem();
-				itemMap.put(item.getId(), itemMap.getOrDefault(item.getId(), 0) + item.getCount());
+				long prev = itemMap.getOrDefault(item.getId(), 0L);
+				long merged = prev + (long) item.getCount();
+				if (item.getCount() > 0 && merged > Integer.MAX_VALUE) {
+					merged = Integer.MAX_VALUE;
+				}
+				itemMap.put(item.getId(), merged);
 			} else if (rewardInfo.hasAsset()) {
 				AssetInfo asset = rewardInfo.getAsset();
-				assetMap.put(asset.getId(), assetMap.getOrDefault(asset.getId(), 0L) + asset.getCount());
+				long prev = assetMap.getOrDefault(asset.getId(), 0L);
+				long delta = asset.getCount();
+				long merged;
+				if (delta > 0L && prev > Long.MAX_VALUE - delta) {
+					merged = Long.MAX_VALUE;
+				} else if (delta < 0L && prev < Long.MIN_VALUE - delta) {
+					merged = Long.MIN_VALUE;
+				} else {
+					merged = prev + delta;
+				}
+				assetMap.put(asset.getId(), merged);
 			} else {
 				// 其它类型奖励，直接保留
 				others.add(rewardInfo);
@@ -131,8 +146,12 @@ public class RewardHelper {
 		rewards.clear();
 
 		// 添加合并后的 ItemInfo
-		for (Map.Entry<Integer, Integer> entry : itemMap.entrySet()) {
-			ItemInfo item = ItemInfo.newBuilder().setId(entry.getKey()).setCount(entry.getValue()).build();
+		for (Map.Entry<Integer, Long> entry : itemMap.entrySet()) {
+			long rawCount = entry.getValue();
+			int clampedCount = rawCount >= Integer.MAX_VALUE
+					? Integer.MAX_VALUE
+					: (rawCount <= Integer.MIN_VALUE ? Integer.MIN_VALUE : (int) rawCount);
+			ItemInfo item = ItemInfo.newBuilder().setId(entry.getKey()).setCount(clampedCount).build();
 			rewards.add(RewardInfo.newBuilder().setItem(item).build());
 		}
 

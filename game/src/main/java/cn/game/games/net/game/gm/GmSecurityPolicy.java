@@ -245,11 +245,7 @@ public final class GmSecurityPolicy {
 	 * @return true表示需要Token鉴权
 	 */
 	public static boolean isRequireAuth() {
-		String explicit = readConfigValue(PROP_REQUIRE_AUTH, ENV_REQUIRE_AUTH);
-		if (explicit != null && !explicit.isBlank()) {
-			return Boolean.parseBoolean(explicit.trim());
-		}
-		return currentRunMode().isProduction();
+		return isRequireAuth(currentRunMode());
 	}
 
 	/**

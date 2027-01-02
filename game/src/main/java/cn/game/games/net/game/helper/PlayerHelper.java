@@ -399,22 +399,25 @@ public class PlayerHelper {
 	 * @return
 	 */
 	public static List<RewardInfo> multipleRewards(Player player, List<RewardInfo> rewards, int multiple) {
+		if (rewards == null || rewards.isEmpty() || multiple <= 0) {
+			return Collections.emptyList();
+		}
 		List<RewardInfo> ret = new ArrayList<>();
 		Iterator<RewardInfo> iterator = rewards.iterator();
 		while (iterator.hasNext()) {
 			RewardInfo rewardInfo = (RewardInfo) iterator.next();
 			if (rewardInfo.hasItem()) {
 				ItemInfo item = rewardInfo.getItem();
-				ret.addAll(addResources(player, item.getId(), item.getCount() * multiple, OpType.BattleEndMultipleReward));
+				ret.addAll(addResources(player, item.getId(), clampPositiveLongMultiply(item.getCount(), multiple), OpType.BattleEndMultipleReward));
 			} else if (rewardInfo.hasAsset()) {
 				AssetInfo asset = rewardInfo.getAsset();
-				ret.addAll(addResources(player, asset.getId(), (int) asset.getCount() * multiple, OpType.BattleEndMultipleReward));
+				ret.addAll(addResources(player, asset.getId(), clampPositiveLongMultiply(asset.getCount(), multiple), OpType.BattleEndMultipleReward));
 			} else if (rewardInfo.hasGem()) {
 				GemInfo asset = rewardInfo.getGem();
-				ret.addAll(addResources(player, asset.getConfigId(), (int) 1 * multiple, OpType.BattleEndMultipleReward));
+				ret.addAll(addResources(player, asset.getConfigId(), multiple, OpType.BattleEndMultipleReward));
 			}else if (rewardInfo.hasEquip()) {
 				EquipInfo asset = rewardInfo.getEquip();
-				ret.addAll(addResources(player, asset.getConfigId(), 1 * multiple, OpType.BattleEndMultipleReward));
+				ret.addAll(addResources(player, asset.getConfigId(), multiple, OpType.BattleEndMultipleReward));
 			}  else if (rewardInfo.hasRole()) {
 				HeroInfo info = rewardInfo.getRole();
 				ret.addAll(addResources(player, info.getConfigId(), multiple, OpType.BattleEndMultipleReward));
@@ -429,6 +432,17 @@ public class PlayerHelper {
 		return ret;
 	}
 
+	private static int clampPositiveLongMultiply(long count, int multiple) {
+		if (count <= 0L || multiple <= 0) {
+			return 0;
+		}
+		long maxAllowed = Integer.MAX_VALUE / (long) multiple;
+		if (count >= maxAllowed) {
+			return Integer.MAX_VALUE;
+		}
+		return (int) (count * (long) multiple);
+	}
+
 	/** 
 	 * 给某玩家增加物品
 	 * @param player
@@ -438,42 +452,52 @@ public class PlayerHelper {
 	 * @param notify   增加后，是否通知客户端
 	 * @return
 	 */
-	/** 记录当前线程嵌套调用 PlayerHelper.addResources 的深度，防止 ItemModule 自动开箱/转币递归加资源时重复计账与重复推送 */
-	private static final ThreadLocal<Integer> ADD_RESOURCES_DEPTH = ThreadLocal.withInitial(() -> 0);
-
 	@AiExport
 	public static List<RewardInfo> addResources(Player player, int id, int value, OpType opType, boolean notify) {
+		return addResourcesInternal(player, id, value, opType, notify, false);
+	}
+
+	/**
+	 * 供 {@code ItemModule} 自动开箱/转币或 {@code HeroModule} 同英雄转碎片等“返回值直接并入外层 {@link #addResources} 列表”的派生加资源入口调用。
+	 * 始终经过 {@link cn.game.games.core.guard.ProductionAssetFuse} 与所有权守卫，仅避免外层合并返回列表时重复计账；
+	 * 不压制事件监听器（如 {@code LevelUp} / {@code GetItem}）内独立发起的 {@link #addResources} 计账与推送。
+	 */
+	public static List<RewardInfo> addDerivedResources(Player player, int id, int value, OpType opType) {
+		return addResourcesInternal(player, id, value, opType, false, true);
+	}
+
+	private static List<RewardInfo> addResourcesInternal(
+			Player player,
+			int id,
+			int value,
+			OpType opType,
+			boolean notify,
+			boolean derivedIntoOuterReturn) {
 		cn.game.games.core.guard.ModuleFieldAccessGuard.verifyExplicitMutationOwnership(player, "PlayerHelper#addResources");
 		if (value < 0) {
 			return Collections.EMPTY_LIST;
 		}
 		cn.game.games.core.guard.ProductionAssetFuse.checkBeforeAdd(player, id, value, opType);
 		List<RewardInfo> rewards = null;
-		int depth = ADD_RESOURCES_DEPTH.get();
-		ADD_RESOURCES_DEPTH.set(depth + 1);
 		try {
 			GoodsModule goodsModule = player.getGoodsModule(id);
 			rewards = goodsModule.addReward(id, value, opType);
-			if (depth == 0) {
+			if (!derivedIntoOuterReturn) {
 				cn.game.games.core.guard.RequestInvariantAuditor.recordCreditedRewards(player.getPlayerId(), rewards, opType, notify);
 			}
 			log.info("player[{}] addReward  id[{}]count[{}]opType[{}]", player.getPlayerId(), id, value, opType);
 			player.fireAndHandleEvent(EventTypeEnum.GetItem, id, value);
 			BIHelper.resourceUpdate(player, id, value, opType, true);
 			RequestTraceService.recordResourceEvent(player.getPlayerId(), id, value, true, opType != null ? opType.name() : "None");
-			if (depth == 0 && notify && !rewards.isEmpty()) {
+			if (!derivedIntoOuterReturn && notify && !rewards.isEmpty()) {
 				player.getGameClient().sendProtocol(PbBuilder.buildRewardPush(rewards));
 			}
-		} catch (cn.game.core.guard.ArchitectureInvariantError | cn.game.core.exception.LogicException e) {
+		} catch (cn.game.core.guard.ArchitectureInvariantError
+				| cn.game.core.exception.LogicException
+				| cn.game.games.core.guard.ProductionAssetFuse.AssetFuseTrippedException e) {
 			throw e;
 		} catch (Exception e) {
 			throw new IllegalArgumentException("添加物品出现异常,id： " + id, e);
-		} finally {
-			if (depth == 0) {
-				ADD_RESOURCES_DEPTH.remove();
-			} else {
-				ADD_RESOURCES_DEPTH.set(depth);
-			}
 		}
 		return rewards;
 	}
@@ -1921,7 +1945,29 @@ public class PlayerHelper {
 	 * @param timeoutUnit 时间单位
 	 * @return 落库清理终态凭证
 	 */
+	private static cn.game.core.net.process.Processor tryGetProcessorIfSpringReady() {
+		if (cn.game.util.SpringContextLoader.getContext() == null) {
+			return null;
+		}
+		try {
+			return ServerContext.getInstance().getProcessor();
+		} catch (Throwable ignored) {
+			return null;
+		}
+	}
+
 	public static Future<Object> logout(long playerId, long saveTimeout, TimeUnit timeoutUnit) {
+		cn.game.core.net.process.Processor processor = tryGetProcessorIfSpringReady();
+		if (processor != null && (AsyncUtils.isEventLoopThread() || !PlayerWriteGuard.isInPlayerMailbox(playerId))) {
+			return submitRecovery(processor, playerId, () -> {
+				try {
+					logoutSyncInternal(playerId, saveTimeout, timeoutUnit);
+					return Future.succeededFuture();
+				} catch (Throwable t) {
+					return Future.failedFuture(t);
+				}
+			});
+		}
 		if (AsyncUtils.isEventLoopThread()) {
 			Promise<Object> promise = Promise.promise();
 			final cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
@@ -2060,6 +2106,10 @@ public class PlayerHelper {
 	 * @return 落库清理终态凭证
 	 */
 	public static Future<Object> logoutDebug(long playerId) {
+		cn.game.core.net.process.Processor processor = tryGetProcessorIfSpringReady();
+		if (processor != null && (AsyncUtils.isEventLoopThread() || !PlayerWriteGuard.isInPlayerMailbox(playerId))) {
+			return submitRecovery(processor, playerId, () -> logoutDebug(playerId));
+		}
 		if (AsyncUtils.isEventLoopThread()) {
 			Promise<Object> promise = Promise.promise();
 			final cn.game.util.log.LogContext.Snapshot logSnap = cn.game.util.log.LogContext.capture();
@@ -2399,6 +2449,13 @@ public class PlayerHelper {
 		}
 		if (!clearPlayer(resident)) {
 			return false;
+		}
+		if (StringUtils.isNotEmpty(ServerContext.getInstance().getServerId())) {
+			try {
+				GameClientManager.getInstance().broadcastOnlineToOtherServer(playerId, false, null);
+			} catch (Throwable t) {
+				log.warn("解冻补救清理后广播跨服下线通知异常 playerId={}", playerId, t);
+			}
 		}
 		completePostClearLogoutSideEffectsAndReleaseRouteLock(resident);
 		return true;

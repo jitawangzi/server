@@ -98,6 +98,13 @@ public class GuardOpsGm extends AbstractGm {
 		return GmResult.success("运行期安全守卫状态查询成功", data);
 	}
 
+	private static boolean isRoleDenied(GmRole callerRole, GmRole required) {
+		if (cn.game.games.net.game.gm.GmSecurityPolicy.currentRunMode().isProduction()) {
+			return callerRole == null || !callerRole.atLeast(required);
+		}
+		return callerRole != null && !callerRole.atLeast(required);
+	}
+
 	@GmAction(
 			name = "flightexport",
 			description = "导出指定玩家最近32包飞行记录重放JSON包(支持已下线或已被驱逐玩家的固化案发现场；includeModules=true需REPAIR/ADMIN权限)",
@@ -115,10 +122,10 @@ public class GuardOpsGm extends AbstractGm {
 		}
 		if (includeModules) {
 			GmRole callerRole = OpsRepairService.getAuthenticatedRole();
-			if (callerRole != null && !callerRole.atLeast(GmRole.REPAIR)) {
+			if (isRoleDenied(callerRole, GmRole.REPAIR)) {
 				return GmResult.fail(ErrorMsgEnum.gm_not,
 						"guard.flightexport 传 includeModules=true 抓取玩家完整模块快照要求 REPAIR 或 ADMIN 角色权限，当前角色="
-								+ callerRole.name());
+								+ (callerRole != null ? callerRole.name() : "UNAUTHENTICATED"));
 			}
 		}
 		byte[] baseCbor = null;
@@ -176,9 +183,10 @@ public class GuardOpsGm extends AbstractGm {
 	public GmResult fusemode(
 			@GmParam(description = "目标熔断模式: FREEZE_AND_ALERT / ALERT_ONLY / OFF") String mode) {
 		GmRole callerRole = OpsRepairService.getAuthenticatedRole();
-		if (callerRole != null && callerRole != GmRole.ADMIN) {
+		if (isRoleDenied(callerRole, GmRole.ADMIN)) {
 			return GmResult.fail(ErrorMsgEnum.gm_not,
-					"guard.fusemode 为全局熔断总开关，仅限 ADMIN 角色执行，当前角色=" + callerRole.name());
+					"guard.fusemode 为全局熔断总开关，仅限 ADMIN 角色执行，当前角色="
+							+ (callerRole != null ? callerRole.name() : "UNAUTHENTICATED"));
 		}
 		if (mode == null || mode.isBlank()) {
 			return GmResult.fail(ErrorMsgEnum.gm_cmd_param, "mode 不能为空");
@@ -252,9 +260,10 @@ public class GuardOpsGm extends AbstractGm {
 	public GmResult evictmode(
 			@GmParam(description = "目标自愈模式: ENFORCE / ALERT_ONLY / OFF") String mode) {
 		GmRole callerRole = OpsRepairService.getAuthenticatedRole();
-		if (callerRole != null && callerRole != GmRole.ADMIN) {
+		if (isRoleDenied(callerRole, GmRole.ADMIN)) {
 			return GmResult.fail(ErrorMsgEnum.gm_not,
-					"guard.evictmode 为全局自愈总开关，仅限 ADMIN 角色执行，当前角色=" + callerRole.name());
+					"guard.evictmode 为全局自愈总开关，仅限 ADMIN 角色执行，当前角色="
+							+ (callerRole != null ? callerRole.name() : "UNAUTHENTICATED"));
 		}
 		if (mode == null || mode.isBlank()) {
 			return GmResult.fail(ErrorMsgEnum.gm_cmd_param, "mode 不能为空");
@@ -331,6 +340,14 @@ public class GuardOpsGm extends AbstractGm {
 				}
 			}
 
+			boolean disconnectedRetained = disconnectedResident
+					&& !offlineResidentFinalized
+					&& PlayerManager.getInstance().getPlayer(targetPlayerId) == resident;
+			if (disconnectedRetained) {
+				log.warn("[OPS_GUARD_CONTROL] 离线驻留玩家解冻后暂未完成下线清理（saveImmediately={}, saveError={}），请在确认DB健康后执行 player.logout 避免僵尸驻留 playerId={}",
+						saveImmediately, saveError, targetPlayerId);
+			}
+
 			Map<String, Object> data = new LinkedHashMap<>();
 			data.put("targetPlayerId", targetPlayerId);
 			data.put("unfrozen", true);
@@ -338,6 +355,10 @@ public class GuardOpsGm extends AbstractGm {
 			data.put("saveImmediatelyRequested", saveImmediately);
 			data.put("saveSucceeded", saveSucceeded);
 			data.put("offlineResidentFinalized", offlineResidentFinalized);
+			data.put("disconnectedResidentStillRetained", disconnectedRetained);
+			if (disconnectedRetained) {
+				data.put("recoveryHint", "已解除冻结但离线驻留实例尚未摘除，请在DB健康后执行下线保存(player.logout)以释放驻留内存与Redis路由锁");
+			}
 			if (saveError != null) {
 				data.put("saveError", saveError);
 			}
@@ -360,9 +381,10 @@ public class GuardOpsGm extends AbstractGm {
 			@GmParam(description = "目标玩家ID") long targetPlayerId,
 			@GmParam(description = "运维审批原因") String reason) {
 		GmRole callerRole = OpsRepairService.getAuthenticatedRole();
-		if (callerRole != null && callerRole != GmRole.ADMIN) {
+		if (isRoleDenied(callerRole, GmRole.ADMIN)) {
 			return GmResult.fail(ErrorMsgEnum.gm_not,
-					"guard.forceevict 为高危强制驱逐回滚操作，仅限 ADMIN 角色执行，当前角色=" + callerRole.name());
+					"guard.forceevict 为高危强制驱逐回滚操作，仅限 ADMIN 角色执行，当前角色="
+							+ (callerRole != null ? callerRole.name() : "UNAUTHENTICATED"));
 		}
 		if (targetPlayerId <= 0L) {
 			return GmResult.fail(ErrorMsgEnum.gm_cmd_param, "targetPlayerId 必须大于 0");

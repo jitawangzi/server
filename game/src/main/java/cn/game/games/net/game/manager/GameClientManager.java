@@ -182,6 +182,9 @@ public class GameClientManager {
 				player.setOnline(false);
 			}
 			removeGameClient(gameClient, logoutType);
+			if (isStrictEvictionLogout(logoutType)) {
+				return Future.failedFuture(buildFrozenLogoutFailure(playerId));
+			}
 			return Future.succeededFuture();
 		}
 		if (player != null) {
@@ -212,6 +215,9 @@ public class GameClientManager {
 				log.warn("Frozen resident logout (type={}) deferred: keep resident without setting isIslogouting or persisting playerId={}",
 						logoutType, playerId);
 				resident.setOnline(false);
+				if (isStrictEvictionLogout(logoutType)) {
+					return Future.failedFuture(buildFrozenLogoutFailure(playerId));
+				}
 				return Future.succeededFuture();
 			}
 			resident.setIslogouting(true);
@@ -416,9 +422,35 @@ public class GameClientManager {
 	 */
 	public void logoutAll(LogoutType logoutType) {
 		log.info("All GameClient[{}] start logout, type={}", clients.size(), logoutType);
-		for (GameClient gameClient : clients.values()) {
-			logout(gameClient, logoutType);
+		cn.game.core.net.process.Processor processor = null;
+		if (cn.game.util.SpringContextLoader.getContext() != null) {
+			try {
+				processor = ServerContext.getInstance().getProcessor();
+			} catch (Throwable ignored) {
+				processor = null;
+			}
 		}
+		for (GameClient gameClient : clients.values()) {
+			if (gameClient == null) {
+				continue;
+			}
+			long pid = gameClient.getPlayerId();
+			if (processor != null && pid > 0L) {
+				PlayerHelper.submitRecovery(pid, () -> logout(gameClient, logoutType));
+			} else {
+				logout(gameClient, logoutType);
+			}
+		}
+	}
+
+	private static boolean isStrictEvictionLogout(LogoutType logoutType) {
+		return logoutType == LogoutType.LoginOtherServer
+				|| logoutType == LogoutType.GMKick
+				|| logoutType == LogoutType.ServerClose;
+	}
+
+	private static cn.game.games.net.game.helper.PlayerSaveCoordinator.SaveFailure buildFrozenLogoutFailure(long playerId) {
+		return cn.game.games.net.game.helper.PlayerSaveCoordinator.shared().createFrozenLogoutFailure(playerId);
 	}
 
 	/**

@@ -2986,14 +2986,29 @@ public class GmWebConsoleServer {
 		return null;
 	}
 
+	private static boolean parseGmBooleanArg(Object val) {
+		if (val == null) {
+			return false;
+		}
+		if (val instanceof Boolean b) {
+			return b;
+		}
+		if (val instanceof Number n) {
+			return n.longValue() != 0L;
+		}
+		String s = String.valueOf(val).trim();
+		return "true".equalsIgnoreCase(s) || "1".equals(s);
+	}
+
 	private String extractTargetRepairId(String action, String cmd, Map<String, Object> args) {
 		if (action != null && !action.isBlank() && args != null) {
+			String matched = null;
 			for (Map.Entry<String, Object> entry : args.entrySet()) {
 				if (entry.getKey() != null && "repairId".equalsIgnoreCase(entry.getKey().trim()) && entry.getValue() != null) {
-					return String.valueOf(entry.getValue()).trim();
+					matched = String.valueOf(entry.getValue()).trim();
 				}
 			}
-			return null;
+			return matched;
 		}
 		if (cmd != null && !cmd.isBlank()) {
 			List<String> tokens;
@@ -3009,6 +3024,7 @@ public class GmWebConsoleServer {
 			if (tokens.size() >= 2 && GmDispatcher.getInstance().hasCommand(tokens.get(0) + "." + tokens.get(1))) {
 				startIdx = 2;
 			}
+			String lastNamedRepairId = null;
 			String firstPositional = null;
 			for (int i = startIdx; i < tokens.size(); i++) {
 				String token = tokens.get(i);
@@ -3016,30 +3032,27 @@ public class GmWebConsoleServer {
 				if (eq > 0) {
 					String k = token.substring(0, eq).trim();
 					if ("repairId".equalsIgnoreCase(k)) {
-						return token.substring(eq + 1).trim();
+						lastNamedRepairId = token.substring(eq + 1).trim();
 					}
 				} else if (firstPositional == null && !token.isBlank()) {
 					firstPositional = token.trim();
 				}
 			}
-			return firstPositional;
+			return lastNamedRepairId != null ? lastNamedRepairId : firstPositional;
 		}
 		return null;
 	}
 
 	public static boolean isFlightExportIncludeModulesRequested(String action, String cmd, Map<String, Object> args) {
 		if (action != null && !action.isBlank() && args != null) {
+			Boolean matched = null;
 			for (Map.Entry<String, Object> entry : args.entrySet()) {
 				if (entry.getKey() != null && "includeModules".equalsIgnoreCase(entry.getKey().trim())
 						&& entry.getValue() != null) {
-					Object val = entry.getValue();
-					if (val instanceof Boolean b) {
-						return b;
-					}
-					return "true".equalsIgnoreCase(String.valueOf(val).trim());
+					matched = parseGmBooleanArg(entry.getValue());
 				}
 			}
-			return false;
+			return Boolean.TRUE.equals(matched);
 		}
 		if (cmd != null && !cmd.isBlank()) {
 			List<String> tokens;
@@ -3055,21 +3068,30 @@ public class GmWebConsoleServer {
 			if (tokens.size() >= 2 && GmDispatcher.getInstance().hasCommand(tokens.get(0) + "." + tokens.get(1))) {
 				startIdx = 2;
 			}
-			int positionalIdx = 0;
+			Boolean lastNamedIncludeModules = null;
+			boolean targetPlayerIdBoundByName = false;
+			List<String> positionalTokens = new ArrayList<>();
 			for (int i = startIdx; i < tokens.size(); i++) {
 				String token = tokens.get(i);
 				int eq = token.indexOf('=');
 				if (eq > 0) {
 					String k = token.substring(0, eq).trim();
 					if ("includeModules".equalsIgnoreCase(k)) {
-						return "true".equalsIgnoreCase(token.substring(eq + 1).trim());
+						lastNamedIncludeModules = parseGmBooleanArg(token.substring(eq + 1).trim());
+					} else if ("targetPlayerId".equalsIgnoreCase(k)) {
+						targetPlayerIdBoundByName = true;
 					}
 				} else if (!token.isBlank()) {
-					if (positionalIdx == 1) {
-						return "true".equalsIgnoreCase(token.trim());
-					}
-					positionalIdx++;
+					positionalTokens.add(token.trim());
 				}
+			}
+			if (lastNamedIncludeModules != null) {
+				return lastNamedIncludeModules;
+			}
+			// 与 GmDispatcher.bindMethodArguments 对齐：当 targetPlayerId 已按名绑定时，第 0 个剩余位置参数即绑定到 includeModules
+			int includePosIdx = targetPlayerIdBoundByName ? 0 : 1;
+			if (positionalTokens.size() > includePosIdx) {
+				return parseGmBooleanArg(positionalTokens.get(includePosIdx));
 			}
 		}
 		return false;

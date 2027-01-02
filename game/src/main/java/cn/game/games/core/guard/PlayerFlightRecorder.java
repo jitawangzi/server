@@ -428,7 +428,7 @@ public final class PlayerFlightRecorder {
 				}
 			}
 		}
-		if (evicted >= EVICT_BATCH_TARGET && ACTIVE_BUFFERS.size() < MAX_ACTIVE_PLAYER_BUFFERS) {
+		if (ACTIVE_BUFFERS.size() < MAX_ACTIVE_PLAYER_BUFFERS) {
 			return;
 		}
 		int limit = Math.min(EVICT_BATCH_TARGET, Math.max(1, ACTIVE_BUFFERS.size()));

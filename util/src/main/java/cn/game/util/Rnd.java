@@ -642,7 +642,7 @@ public final class Rnd {
 		}
 		if (doubleValues != null) {
 			for (Double d : doubleValues) {
-				if (d == null || d < 0.0 || d >= 1.0) {
+				if (d == null || Double.isNaN(d) || d < 0.0 || d >= 1.0) {
 					throw new IllegalArgumentException("double value must be in [0.0, 1.0): " + d);
 				}
 			}
@@ -974,7 +974,7 @@ public final class Rnd {
 		}
 
 		float rand = Rnd.nextFloat(total);
-		int current = 0;
+		float current = 0f;
 		for (int i = 0; i < weight.length; i++) {
 			current += weight[i];
 			if (current > rand) {

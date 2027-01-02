@@ -1213,6 +1213,11 @@ public final class PlayerSaveCoordinator {
         if (reserved.get()) {
             try {
                 beforeRemoveCleanup.run();
+            } catch (Throwable cleanupEx) {
+                if (cleanupEx instanceof VirtualMachineError vme) {
+                    throw vme;
+                }
+                log.warn("运维强制驱逐前清理回调异常（仍将继续完成内存实例摘除并返回驱逐结果以确保路由锁释放） playerId={}", id, cleanupEx);
             } finally {
                 lanes.compute(id, (key, lane) -> {
                     if (lane == null || (owner != null && lane.owner != owner)) {
@@ -1325,6 +1330,11 @@ public final class PlayerSaveCoordinator {
         if (reservedForEvict.get()) {
             try {
                 beforeRemoveCleanup.run();
+            } catch (Throwable cleanupEx) {
+                if (cleanupEx instanceof VirtualMachineError vme) {
+                    throw vme;
+                }
+                log.warn("未知异常驱逐前清理回调异常（仍将继续完成内存实例摘除并返回驱逐结果以确保路由锁释放） playerId={}", id, cleanupEx);
             } finally {
                 lanes.compute(id, (key, lane) -> {
                     if (lane == null || lane.owner != owner) {
@@ -1343,5 +1353,12 @@ public final class PlayerSaveCoordinator {
             }
         }
         return disposition.get();
+    }
+
+    /** 构造冻结态严格登出失败凭证（区分 PAYMENT_FROZEN 与 ANOMALY_FROZEN），避免跨服踢人/关服误判成功 */
+    public SaveFailure createFrozenLogoutFailure(long id) {
+        Lane lane = lanes.get(id);
+        String code = (lane != null && lane.paymentFrozen) ? "PAYMENT_FROZEN" : "ANOMALY_FROZEN";
+        return new SaveFailure(code, id, 0L, null);
     }
 }

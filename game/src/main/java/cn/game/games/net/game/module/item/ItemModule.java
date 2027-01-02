@@ -55,23 +55,23 @@ public class ItemModule extends AbstractItemModule<Item> {
 		}
 		ItemConfig itemConfig = ItemManager.instance().get(itemId);
 		if (itemConfig.ItemType == 6) {
-			// 给挂机金币（使用 long 乘法防 int32 溢出变负吞奖励；统一经 PlayerHelper.addResources 受 ProductionAssetFuse 监管）
+			// 给挂机金币（使用 long 乘法防 int32 溢出变负吞奖励；统一经 PlayerHelper.addDerivedResources 受 ProductionAssetFuse 监管且避免压制事件监听奖励）
 			itemId = Asset.gold.ID;
 			int gold = BattleHelper.calcPatrolGoldAdd(player, itemConfig.Para[0] * 60, false);
 			int totalGold = safeClampPositiveIntMultiply(count, gold);
-			return PlayerHelper.addResources(player, itemId, totalGold, opType, false);
+			return PlayerHelper.addDerivedResources(player, itemId, totalGold, opType);
 		} else if (itemConfig.ItemType == 5) {
-			// 给经验（使用 long 乘法防 int32 溢出变负吞奖励；统一经 PlayerHelper.addResources 受 ProductionAssetFuse 监管）
+			// 给经验（使用 long 乘法防 int32 溢出变负吞奖励；统一经 PlayerHelper.addDerivedResources 受 ProductionAssetFuse 监管）
 			int exp = BattleHelper.calcPatrolExpAdd(player, itemConfig.Para[0] * 60, false);
 			itemId = Asset.playerExp.ID;
 			int totalExp = safeClampPositiveIntMultiply(count, exp);
-			return PlayerHelper.addResources(player, itemId, totalExp, opType, false);
+			return PlayerHelper.addDerivedResources(player, itemId, totalExp, opType);
 		} else if (itemConfig.ItemType == 7) {
-			// 7类型先自动开（统一走 PlayerHelper.addResources，避免绕过资产熔断与统计事件）
+			// 7类型先自动开（统一走 PlayerHelper.addDerivedResources，避免绕过资产熔断与统计事件）
 			List<Object> ret = new ArrayList<>();
 			for (int i = 0; i < count; i++) {
 				int item = Rnd.randomInt(itemConfig.Para);
-				ret.addAll(PlayerHelper.addResources(player, item, 1, opType, false));
+				ret.addAll(PlayerHelper.addDerivedResources(player, item, 1, opType));
 			}
 			return ret;
 		} else if (itemConfig.ItemType == 8) {
@@ -80,7 +80,7 @@ public class ItemModule extends AbstractItemModule<Item> {
 				for (int randomId : itemConfig.Para) {
 					List<Goods> randomReward = PlayerHelper.randomReward(randomId);
 					for (Goods goods : randomReward) {
-						ret.addAll(PlayerHelper.addResources(player, goods.getId(), goods.getCount(), opType, false));
+						ret.addAll(PlayerHelper.addDerivedResources(player, goods.getId(), goods.getCount(), opType));
 					}
 				}
 			}
