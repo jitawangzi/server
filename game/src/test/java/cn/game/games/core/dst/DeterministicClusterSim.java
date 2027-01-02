@@ -357,7 +357,8 @@ public final class DeterministicClusterSim implements AutoCloseable {
 		var pendingSaves = saveBridge.prepareColdBoot(nodeId);
 
 		// 第二阶段（全组件失败回调派发）+ 第三阶段（finally 保底冷启上线）：
-		// 即使早先回调抛出 ArchitectureInvariantError 或普通异常，仍完整排空其余组件并恢复节点在线，随后按最高优先级重抛
+		// 即使早先回调抛出 VirtualMachineError / ArchitectureInvariantError 或普通异常，仍完整排空其余组件并恢复节点在线，随后按 VME > Invariant > 普通异常 优先级重抛
+		VirtualMachineError fatalVme = null;
 		cn.game.core.guard.ArchitectureInvariantError highestInvariant = null;
 		Throwable firstError = null;
 		try {
@@ -371,17 +372,35 @@ public final class DeterministicClusterSim implements AutoCloseable {
 				try {
 					step.run();
 				} catch (Throwable t) {
-					cn.game.core.guard.ArchitectureInvariantError inv = cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
-					if (inv != null && highestInvariant == null) {
-						highestInvariant = inv;
-					} else if (firstError == null) {
-						firstError = t;
+					if (t instanceof VirtualMachineError vme) {
+						if (fatalVme == null) {
+							fatalVme = vme;
+						} else if (fatalVme != vme) {
+							fatalVme.addSuppressed(vme);
+						}
+					} else {
+						cn.game.core.guard.ArchitectureInvariantError inv = cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
+						if (inv != null) {
+							if (highestInvariant == null) {
+								highestInvariant = inv;
+							} else if (highestInvariant != inv) {
+								highestInvariant.addSuppressed(inv);
+							}
+						} else if (firstError == null) {
+							firstError = t;
+						}
 					}
 				}
 			}
 		} finally {
 			target.setOnline(true);
 			trace.record(nodeId, "NODE_CRASH_AND_COLD_BOOT", "bootEpoch=" + target.bootEpoch());
+		}
+		if (fatalVme != null) {
+			if (highestInvariant != null) {
+				fatalVme.addSuppressed(highestInvariant);
+			}
+			throw fatalVme;
 		}
 		if (highestInvariant != null) {
 			throw highestInvariant;

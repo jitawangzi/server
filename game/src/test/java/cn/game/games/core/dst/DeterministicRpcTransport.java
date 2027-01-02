@@ -264,6 +264,7 @@ public final class DeterministicRpcTransport implements RpcSimulationHook {
 		if (prepared == null || prepared.nodeId == null || prepared.nodeId.isBlank()) {
 			return 0;
 		}
+		VirtualMachineError fatalVme = null;
 		ArchitectureInvariantError highestInvariant = null;
 		int targetCancelled = 0;
 		for (PendingRpcCall call : prepared.targetCalls) {
@@ -273,11 +274,23 @@ public final class DeterministicRpcTransport implements RpcSimulationHook {
 						"DST_RPC_TARGET_CRASHED from=" + call.callerId + " to=" + call.targetNodeId
 								+ " method=" + call.methodName)));
 			} catch (Throwable t) {
-				ArchitectureInvariantError inv = ArchitectureInvariantError.findInChain(t);
-				if (inv != null && highestInvariant == null) {
-					highestInvariant = inv;
+				if (t instanceof VirtualMachineError vme) {
+					if (fatalVme == null) {
+						fatalVme = vme;
+					} else if (fatalVme != vme) {
+						fatalVme.addSuppressed(vme);
+					}
 				} else {
-					log.warn("崩溃派发目标侧 RPC 失败回调异常 node={} method={}", prepared.nodeId, call.methodName, t);
+					ArchitectureInvariantError inv = ArchitectureInvariantError.findInChain(t);
+					if (inv != null) {
+						if (highestInvariant == null) {
+							highestInvariant = inv;
+						} else if (highestInvariant != inv) {
+							highestInvariant.addSuppressed(inv);
+						}
+					} else {
+						log.warn("崩溃派发目标侧 RPC 失败回调异常 node={} method={}", prepared.nodeId, call.methodName, t);
+					}
 				}
 			}
 		}
@@ -290,11 +303,23 @@ public final class DeterministicRpcTransport implements RpcSimulationHook {
 						"DST_RPC_CALLER_CRASHED from=" + call.callerId + " to=" + call.targetNodeId
 								+ " method=" + call.methodName)));
 			} catch (Throwable t) {
-				ArchitectureInvariantError inv = ArchitectureInvariantError.findInChain(t);
-				if (inv != null && highestInvariant == null) {
-					highestInvariant = inv;
+				if (t instanceof VirtualMachineError vme) {
+					if (fatalVme == null) {
+						fatalVme = vme;
+					} else if (fatalVme != vme) {
+						fatalVme.addSuppressed(vme);
+					}
 				} else {
-					log.warn("崩溃派发调用方侧 RPC 失败回调异常 node={} method={}", prepared.nodeId, call.methodName, t);
+					ArchitectureInvariantError inv = ArchitectureInvariantError.findInChain(t);
+					if (inv != null) {
+						if (highestInvariant == null) {
+							highestInvariant = inv;
+						} else if (highestInvariant != inv) {
+							highestInvariant.addSuppressed(inv);
+						}
+					} else {
+						log.warn("崩溃派发调用方侧 RPC 失败回调异常 node={} method={}", prepared.nodeId, call.methodName, t);
+					}
 				}
 			}
 		}
@@ -303,6 +328,12 @@ public final class DeterministicRpcTransport implements RpcSimulationHook {
 		if (total > 0) {
 			trace.record(prepared.nodeId, "RPC_DISCARD_PENDING",
 					"targetCancelled=" + targetCancelled + ",callerCancelled=" + callerCancelled);
+		}
+		if (fatalVme != null) {
+			if (highestInvariant != null) {
+				fatalVme.addSuppressed(highestInvariant);
+			}
+			throw fatalVme;
 		}
 		if (highestInvariant != null) {
 			throw highestInvariant;
@@ -924,7 +955,9 @@ public final class DeterministicRpcTransport implements RpcSimulationHook {
 			boolean hasRemoteDelivery) {
 		PendingRpcCall record = new PendingRpcCall(
 				callerId, callerIdentity, callerActorId, targetNodeId, methodName, cancelHandle, promise, hasRemoteDelivery);
-		pendingByTargetNode.computeIfAbsent(targetNodeId, k -> new ArrayList<>()).add(record);
+		if (hasRemoteDelivery) {
+			pendingByTargetNode.computeIfAbsent(targetNodeId, k -> new ArrayList<>()).add(record);
+		}
 		if (callerId != null) {
 			pendingByCallerNode.computeIfAbsent(callerId, k -> new ArrayList<>()).add(record);
 		}

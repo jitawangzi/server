@@ -223,6 +223,7 @@ public final class SimulatedDaoBackend implements DaoSimulationHook {
 		if (prepared == null) {
 			return;
 		}
+		VirtualMachineError fatalVme = null;
 		ArchitectureInvariantError highestInvariant = null;
 		for (PendingLaneEntry entry : prepared.cancelledEntries) {
 			if (entry.promise != null) {
@@ -231,11 +232,23 @@ public final class SimulatedDaoBackend implements DaoSimulationHook {
 							entry.promise.tryFail(new SimulatedDB.SimulatedPowerLossException(
 									prepared.normalizedNode, PowerLossCutPoint.BEFORE_STANDALONE_DAO)));
 				} catch (Throwable t) {
-					ArchitectureInvariantError inv = ArchitectureInvariantError.findInChain(t);
-					if (inv != null && highestInvariant == null) {
-						highestInvariant = inv;
+					if (t instanceof VirtualMachineError vme) {
+						if (fatalVme == null) {
+							fatalVme = vme;
+						} else if (fatalVme != vme) {
+							fatalVme.addSuppressed(vme);
+						}
 					} else {
-						log.warn("崩溃取消独立表通道 Promise 回调异常 node={}", prepared.normalizedNode, t);
+						ArchitectureInvariantError inv = ArchitectureInvariantError.findInChain(t);
+						if (inv != null) {
+							if (highestInvariant == null) {
+								highestInvariant = inv;
+							} else if (highestInvariant != inv) {
+								highestInvariant.addSuppressed(inv);
+							}
+						} else {
+							log.warn("崩溃取消独立表通道 Promise 回调异常 node={}", prepared.normalizedNode, t);
+						}
 					}
 				}
 			}
@@ -247,11 +260,23 @@ public final class SimulatedDaoBackend implements DaoSimulationHook {
 							task.promise.tryFail(new SimulatedDB.SimulatedPowerLossException(
 									prepared.normalizedNode, PowerLossCutPoint.BEFORE_STANDALONE_DAO)));
 				} catch (Throwable t) {
-					ArchitectureInvariantError inv = ArchitectureInvariantError.findInChain(t);
-					if (inv != null && highestInvariant == null) {
-						highestInvariant = inv;
+					if (t instanceof VirtualMachineError vme) {
+						if (fatalVme == null) {
+							fatalVme = vme;
+						} else if (fatalVme != vme) {
+							fatalVme.addSuppressed(vme);
+						}
 					} else {
-						log.warn("崩溃取消无归属独立表 Promise 回调异常 node={}", prepared.normalizedNode, t);
+						ArchitectureInvariantError inv = ArchitectureInvariantError.findInChain(t);
+						if (inv != null) {
+							if (highestInvariant == null) {
+								highestInvariant = inv;
+							} else if (highestInvariant != inv) {
+								highestInvariant.addSuppressed(inv);
+							}
+						} else {
+							log.warn("崩溃取消无归属独立表 Promise 回调异常 node={}", prepared.normalizedNode, t);
+						}
 					}
 				}
 			}
@@ -260,6 +285,12 @@ public final class SimulatedDaoBackend implements DaoSimulationHook {
 				"epoch=" + prepared.nextEpoch + ",lanes=" + prepared.cancelledLanes
 						+ ",entries=" + prepared.cancelledEntries.size()
 						+ ",unkeyed=" + prepared.cancelledUnkeyed.size());
+		if (fatalVme != null) {
+			if (highestInvariant != null) {
+				fatalVme.addSuppressed(highestInvariant);
+			}
+			throw fatalVme;
+		}
 		if (highestInvariant != null) {
 			throw highestInvariant;
 		}

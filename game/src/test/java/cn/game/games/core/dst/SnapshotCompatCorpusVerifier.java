@@ -146,8 +146,13 @@ public final class SnapshotCompatCorpusVerifier {
 						"CORPUS_ENTRY_INVALID_OBJECT: index=" + i + ", value=" + rawEntry);
 			}
 			VerifiedSnapshotEntry entry = verifySingleEntry(corpusDir, spec, probeId);
+			if (!declaredFiles.add(entry.fileName())) {
+				throw new ArchitectureInvariantError(
+						CODE_SNAPSHOT_BACKWARD_COMPAT_BROKEN,
+						probeId,
+						"CORPUS_DUPLICATE_ENTRY: 语料清单存在重复样本声明 file=" + entry.fileName());
+			}
 			verified.add(entry);
-			declaredFiles.add(entry.fileName());
 		}
 		verifyNoOrphanSnapshotFiles(corpusDir, declaredFiles, probeBasePlayerId);
 		return List.copyOf(verified);
@@ -227,7 +232,16 @@ public final class SnapshotCompatCorpusVerifier {
 			throw new ArchitectureInvariantError(
 					CODE_SNAPSHOT_BACKWARD_COMPAT_BROKEN, probeId, "CORPUS_ENTRY_MISSING_FILE_NAME");
 		}
-		Path filePath = corpusDir.resolve(fileName);
+		if (fileName.contains("/") || fileName.contains("\\") || fileName.contains("..")) {
+			throw new ArchitectureInvariantError(
+					CODE_SNAPSHOT_BACKWARD_COMPAT_BROKEN, probeId, "CORPUS_INVALID_FILE_PATH: " + fileName);
+		}
+		Path normalizedDir = corpusDir.toAbsolutePath().normalize();
+		Path filePath = normalizedDir.resolve(fileName).normalize();
+		if (!normalizedDir.equals(filePath.getParent())) {
+			throw new ArchitectureInvariantError(
+					CODE_SNAPSHOT_BACKWARD_COMPAT_BROKEN, probeId, "CORPUS_INVALID_FILE_PATH: " + fileName);
+		}
 		if (!Files.isRegularFile(filePath)) {
 			throw new ArchitectureInvariantError(
 					CODE_SNAPSHOT_BACKWARD_COMPAT_BROKEN, probeId, "CORPUS_SNAPSHOT_FILE_MISSING: " + filePath);
@@ -240,6 +254,21 @@ public final class SnapshotCompatCorpusVerifier {
 			log.error("读取历史快照样本失败 path={}", filePath, t);
 			throw new ArchitectureInvariantError(
 					CODE_SNAPSHOT_BACKWARD_COMPAT_BROKEN, probeId, "CORPUS_READ_FAILED: " + fileName, t);
+		}
+		if (spec.containsKey("byteLength")) {
+			long declaredLength;
+			try {
+				declaredLength = requireLongSemantic(spec, "byteLength");
+			} catch (Throwable t) {
+				throw new ArchitectureInvariantError(
+						CODE_SNAPSHOT_BACKWARD_COMPAT_BROKEN, probeId,
+						"CORPUS_BYTE_LENGTH_INVALID: file=" + fileName + ", detail=" + t.getMessage(), t);
+			}
+			if (declaredLength != rawBytes.length) {
+				throw new ArchitectureInvariantError(
+						CODE_SNAPSHOT_BACKWARD_COMPAT_BROKEN, probeId,
+						"CORPUS_BYTE_LENGTH_MISMATCH: file=" + fileName + ", expected=" + declaredLength + ", actual=" + rawBytes.length);
+			}
 		}
 		String actualSha256 = sha256Hex(rawBytes);
 		if (expectedSha256 == null || expectedSha256.isBlank()) {
@@ -398,19 +427,42 @@ public final class SnapshotCompatCorpusVerifier {
 	}
 
 	private static int requireIntSemantic(JSONObject expected, String key) {
-		Object raw = expected.get(key);
-		if (!(raw instanceof Number num)) {
-			throw new IllegalStateException("INVALID_NUMERIC_SEMANTIC: key=" + key + ", expected integer Number, actual=" + raw);
+		java.math.BigDecimal bd = requireExactIntegralDecimal(expected, key, "int");
+		try {
+			return bd.intValueExact();
+		} catch (ArithmeticException e) {
+			throw new IllegalStateException("INVALID_NUMERIC_SEMANTIC: key=" + key + ", value=" + bd + " 超出 int 精确范围", e);
 		}
-		return num.intValue();
 	}
 
 	private static long requireLongSemantic(JSONObject expected, String key) {
+		java.math.BigDecimal bd = requireExactIntegralDecimal(expected, key, "long");
+		try {
+			return bd.longValueExact();
+		} catch (ArithmeticException e) {
+			throw new IllegalStateException("INVALID_NUMERIC_SEMANTIC: key=" + key + ", value=" + bd + " 超出 long 精确范围", e);
+		}
+	}
+
+	private static java.math.BigDecimal requireExactIntegralDecimal(JSONObject expected, String key, String targetType) {
 		Object raw = expected.get(key);
 		if (!(raw instanceof Number num)) {
-			throw new IllegalStateException("INVALID_NUMERIC_SEMANTIC: key=" + key + ", expected long Number, actual=" + raw);
+			throw new IllegalStateException("INVALID_NUMERIC_SEMANTIC: key=" + key + ", expected " + targetType + " Number, actual=" + raw);
 		}
-		return num.longValue();
+		if (num instanceof java.math.BigDecimal bd) {
+			return bd;
+		}
+		if (num instanceof java.math.BigInteger bi) {
+			return new java.math.BigDecimal(bi);
+		}
+		if (num instanceof Byte || num instanceof Short || num instanceof Integer || num instanceof Long) {
+			return java.math.BigDecimal.valueOf(num.longValue());
+		}
+		double d = num.doubleValue();
+		if (!Double.isFinite(d)) {
+			throw new IllegalStateException("INVALID_NUMERIC_SEMANTIC: key=" + key + ", non-finite value=" + raw);
+		}
+		return java.math.BigDecimal.valueOf(d);
 	}
 
 	private static HostPersistenceAndFaultAdapter.DecodedSnapshot rebuildIsolatedPlayerWithKeys(

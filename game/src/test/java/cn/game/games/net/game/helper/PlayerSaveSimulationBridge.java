@@ -211,11 +211,24 @@ public final class PlayerSaveSimulationBridge {
 			}
 		}
 		List<PendingSaveTask> cancelled = pendingByNode.remove(normalizedNode);
-		return cancelled == null ? List.of() : cancelled;
+		if (cancelled == null) {
+			return List.of();
+		}
+		// 阶段一即刻取消全部在途主表保存排期句柄（纯取消标志位，不触发用户回调），彻底封堵两阶段之间幽灵定时任务落盘窗口
+		for (PendingSaveTask task : cancelled) {
+			if (task.cancelHandle != null) {
+				try {
+					task.cancelHandle.run();
+				} catch (Throwable ignored) {
+					// 取消排期句柄仅置位 cancelled 标志
+				}
+			}
+		}
+		return cancelled;
 	}
 
 	/**
-	 * 派发由 {@link #prepareColdBoot(String)} 取出的崩溃节点在途主表保存失败通知（取消排期句柄并以 {@code NOT_WRITTEN} 完结）。
+	 * 派发由 {@link #prepareColdBoot(String)} 取出的崩溃节点在途主表保存失败通知（以 {@code NOT_WRITTEN} 完结）。
 	 *
 	 * @param nodeId 发生断电崩溃的节点 ID
 	 * @param cancelled 待排空的在途主表保存任务列表
@@ -225,15 +238,25 @@ public final class PlayerSaveSimulationBridge {
 			return;
 		}
 		String normalizedNode = normalizeNode(nodeId);
+		VirtualMachineError fatalVme = null;
 		ArchitectureInvariantError highestInvariant = null;
 		for (PendingSaveTask task : cancelled) {
-			if (task.cancelHandle != null) {
-				try {
-					task.cancelHandle.run();
-				} catch (Throwable t) {
+			try {
+				runInNodeAndActorContext(normalizedNode, task.actorId, () ->
+						task.promise.tryComplete(new PlayerSaveCoordinator.WriteResult(
+								PlayerSaveCoordinator.Outcome.NOT_WRITTEN,
+								new SimulatedDB.SimulatedPowerLossException(normalizedNode, PowerLossCutPoint.BEFORE_MAIN_SAVE))));
+			} catch (Throwable t) {
+				if (t instanceof VirtualMachineError vme) {
+					if (fatalVme == null) {
+						fatalVme = vme;
+					} else if (fatalVme != vme) {
+						fatalVme.addSuppressed(vme);
+					}
+				} else {
 					ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(t);
 					if (invariant != null) {
-						log.error("取消崩溃节点主表保存调度句柄透传架构不变量违背 node={} playerId={} code={}",
+						log.error("排空崩溃节点在途主表保存通知透传架构不变量违背 node={} playerId={} code={}",
 								normalizedNode, task.playerId, invariant.getInvariantCode(), invariant);
 						if (highestInvariant == null) {
 							highestInvariant = invariant;
@@ -241,29 +264,16 @@ public final class PlayerSaveSimulationBridge {
 							highestInvariant.addSuppressed(invariant);
 						}
 					} else {
-						log.warn("取消崩溃节点主表保存调度句柄异常 node={} playerId={}", normalizedNode, task.playerId, t);
+						log.warn("排空崩溃节点在途主表保存通知异常 node={} playerId={}", normalizedNode, task.playerId, t);
 					}
 				}
 			}
-			try {
-				runInNodeAndActorContext(normalizedNode, task.actorId, () ->
-						task.promise.tryComplete(new PlayerSaveCoordinator.WriteResult(
-								PlayerSaveCoordinator.Outcome.NOT_WRITTEN,
-								new SimulatedDB.SimulatedPowerLossException(normalizedNode, PowerLossCutPoint.BEFORE_MAIN_SAVE))));
-			} catch (Throwable t) {
-				ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(t);
-				if (invariant != null) {
-					log.error("排空崩溃节点在途主表保存通知透传架构不变量违背 node={} playerId={} code={}",
-							normalizedNode, task.playerId, invariant.getInvariantCode(), invariant);
-					if (highestInvariant == null) {
-						highestInvariant = invariant;
-					} else if (highestInvariant != invariant) {
-						highestInvariant.addSuppressed(invariant);
-					}
-				} else {
-					log.warn("排空崩溃节点在途主表保存通知异常 node={} playerId={}", normalizedNode, task.playerId, t);
-				}
+		}
+		if (fatalVme != null) {
+			if (highestInvariant != null) {
+				fatalVme.addSuppressed(highestInvariant);
 			}
+			throw fatalVme;
 		}
 		if (highestInvariant != null) {
 			throw highestInvariant;
