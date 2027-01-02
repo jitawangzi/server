@@ -223,7 +223,19 @@ public final class ViewFieldLivenessTracker<TView> {
 			}
 			boolean populated;
 			Object val;
-			if (fd.isRepeated()) {
+			if (fd.isMapField()) {
+				val = msg.getField(fd);
+				Descriptors.FieldDescriptor valueFd = fd.getMessageType().findFieldByName("value");
+				populated = false;
+				if (val instanceof Collection<?> entries && valueFd != null) {
+					for (Object entryObj : entries) {
+						if (entryObj instanceof Message entryMsg && isValuePopulated(entryMsg.getField(valueFd))) {
+							populated = true;
+							break;
+						}
+					}
+				}
+			} else if (fd.isRepeated()) {
 				val = msg.getField(fd);
 				populated = msg.getRepeatedFieldCount(fd) > 0 && isValuePopulated(val);
 			} else if (presentFields.containsKey(fd)) {
@@ -301,7 +313,16 @@ public final class ViewFieldLivenessTracker<TView> {
 			return false;
 		}
 		if (val instanceof Message protoMsg) {
-			return !protoMsg.getAllFields().isEmpty();
+			if (protoMsg.getDescriptorForType().getOptions().getMapEntry()) {
+				Descriptors.FieldDescriptor valueFd = protoMsg.getDescriptorForType().findFieldByName("value");
+				return valueFd != null && isValuePopulated(protoMsg.getField(valueFd));
+			}
+			for (Map.Entry<Descriptors.FieldDescriptor, Object> entry : protoMsg.getAllFields().entrySet()) {
+				if (isValuePopulated(entry.getValue())) {
+					return true;
+				}
+			}
+			return false;
 		}
 		if (val.getClass().isRecord()) {
 			for (RecordComponent nested : val.getClass().getRecordComponents()) {

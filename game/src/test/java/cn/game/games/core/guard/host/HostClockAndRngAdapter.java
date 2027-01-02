@@ -92,6 +92,7 @@ public final class HostClockAndRngAdapter implements ClockAndRngSpi {
 				// 本实例已持有固定时钟句柄时仅原地更新锚点，避免重复 CAS 触发 SESSION_ALREADY_ACTIVE
 				fixedEpochMillis.set(epochMillis);
 				if (statefulContext != null) {
+					statefulContext.setOwnedFixedClockActive(true);
 					statefulContext.syncVirtualClockAnchor(epochMillis);
 				}
 				return;
@@ -101,6 +102,7 @@ public final class HostClockAndRngAdapter implements ClockAndRngSpi {
 			DateUtil.setFixedClock(supplier);
 			activeFixedClock = supplier;
 			if (statefulContext != null) {
+				statefulContext.setOwnedFixedClockActive(true);
 				statefulContext.syncVirtualClockAnchor(epochMillis);
 			}
 		}
@@ -118,17 +120,20 @@ public final class HostClockAndRngAdapter implements ClockAndRngSpi {
 				}
 				activeFixedClock = null;
 				if (statefulContext != null) {
+					statefulContext.setOwnedFixedClockActive(false);
 					long lastAnchor = fixedEpochMillis.get();
 					statefulContext.syncVirtualClockAnchor(lastAnchor);
 					statefulContext.syncVirtualClockToDateUtil();
 				}
 				return;
 			}
-		}
-		// 未由本实例安装固定时钟时仅重置偏移量，避免误清外部组件持有的固定时钟
-		DateUtil.resetTimeOffset();
-		if (statefulContext != null) {
-			statefulContext.syncVirtualClockAnchor(DateUtil.currentTimeMillis());
+			// 若已绑定 PlayerStatefulContext 且当前无本实例固定时钟，保持幂等 no-op，严禁瞬移至系统墙钟
+			if (statefulContext != null) {
+				statefulContext.setOwnedFixedClockActive(false);
+				return;
+			}
+			// 独立无上下文适配器未安装固定时钟时仅重置偏移量
+			DateUtil.resetTimeOffset();
 		}
 	}
 

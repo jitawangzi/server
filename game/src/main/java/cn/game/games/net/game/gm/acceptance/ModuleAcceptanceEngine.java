@@ -292,6 +292,7 @@ public class ModuleAcceptanceEngine {
                         suite.runContractCases(ctx);
                     }
                 } catch (Throwable t) {
+                    AcceptanceContext.rethrowIfFatalOrMutationTimeout(t);
                     cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
                     if (invariant != null) {
                         log.error("执行功能契约套件触发架构不变量违背，原样重抛: moduleId=0x{}, code={}",
@@ -299,7 +300,7 @@ public class ModuleAcceptanceEngine {
                         throw invariant;
                     }
                     log.warn("执行功能契约套件异常: moduleId=0x{}", Integer.toHexString(moduleId), t);
-                    ctx.addWarning("契约用例套件抛出异常: " + t.getMessage());
+                    ctx.recordSuiteError(AcceptanceRunMode.CONTRACT, "SUITE_CONTRACT_ERROR", "契约用例套件抛出异常", t);
                 }
             }
 
@@ -317,6 +318,7 @@ public class ModuleAcceptanceEngine {
                         suite.runMatrixScan(ctx);
                     }
                 } catch (Throwable t) {
+                    AcceptanceContext.rethrowIfFatalOrMutationTimeout(t);
                     cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(t);
                     if (invariant != null) {
                         log.error("执行配表矩阵扫描套件触发架构不变量违背，原样重抛: moduleId=0x{}, code={}",
@@ -324,7 +326,7 @@ public class ModuleAcceptanceEngine {
                         throw invariant;
                     }
                     log.warn("执行配表矩阵扫描套件异常: moduleId=0x{}", Integer.toHexString(moduleId), t);
-                    ctx.addWarning("配表扫描套件抛出异常: " + t.getMessage());
+                    ctx.recordSuiteError(AcceptanceRunMode.MATRIX_SCAN, "SUITE_MATRIX_ERROR", "配表扫描套件抛出异常", t);
                 }
                 if ((caseId == null || caseId.isBlank()) && suite.getRelatedTables() != null
                         && !suite.getRelatedTables().isEmpty() && ctx.getProcessedMatrixRows() == 0) {

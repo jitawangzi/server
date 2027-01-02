@@ -362,11 +362,24 @@ public final class PlayerStatefulContext implements AutoCloseable {
         return DateUtil.getDayCustom();
     }
 
+    private volatile boolean ownedFixedClockActive;
+
+    /**
+     * 供绑定的 {@code HostClockAndRngAdapter} 标记当前活跃的 {@link DateUtil} 固定时钟由本上下文协同持有，
+     * 避免 {@link #flushAndColdReload()} / {@link #simulateDisconnectAndRelogin()} 等内部时钟对齐被误判为外部固定时钟冲突。
+     */
+    public void setOwnedFixedClockActive(boolean active) {
+        this.ownedFixedClockActive = active;
+    }
+
     /**
      * 将 {@link DateUtil} 偏移量重新对齐到当前虚拟时钟锚点，消除单测执行期间数毫秒墙钟漂移对边界毫秒校验的干扰。
      */
     public void syncVirtualClockToDateUtil() {
         if (DateUtil.isFixedClockActive()) {
+            if (ownedFixedClockActive) {
+                return;
+            }
             throw new IllegalStateException(
                     "EXTERNAL_FIXED_CLOCK_ACTIVE: 检测到外部固定时钟激活，PlayerStatefulContext 偏移时钟同步已被阻断");
         }

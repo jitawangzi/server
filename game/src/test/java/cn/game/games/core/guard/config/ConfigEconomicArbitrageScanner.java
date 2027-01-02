@@ -623,8 +623,8 @@ public final class ConfigEconomicArbitrageScanner {
 							entry.getValue(),
 							true));
 				}
-				// 多产出礼包跨店组合套利超边：聚合各产出项经确定性分解/开箱可共同兑换出的任意目标资源，防多件分摊掩盖跨店正收益环
-				if (aggregatedRewards.size() > 1) {
+				// 多产出礼包/单件确定性分裂礼盒跨店组合套利超边：聚合各产出项经确定性分解/开箱可共同兑换出的任意目标资源，防单件多输出或多件分摊掩盖跨店正收益环
+				if (!aggregatedRewards.isEmpty()) {
 					Set<Integer> reachableTargets = collectReachableTargets(aggregatedRewards.keySet(), outgoingItemEdges, 6);
 					for (Integer targetId : reachableTargets) {
 						if (targetId == null || targetId == currencyId) {
@@ -973,6 +973,29 @@ public final class ConfigEconomicArbitrageScanner {
 						}
 					}
 				}
+				if (gb.BargainReward != null && gb.BargainReward.length > 0) {
+					if ((gb.BargainReward.length & 1) != 0) {
+						directViolations.add(new ArbitrageViolation(
+								ViolationCode.NON_POSITIVE_REWARD_QUANTITY,
+								"GuildBargain#" + gb.ID, List.of(), 0.0,
+								"GuildBargain.BargainReward 出现奇数残缺列长度=" + gb.BargainReward.length));
+					} else {
+						for (int j = 0; j < gb.BargainReward.length; j += 2) {
+							if (gb.BargainReward[j + 1] <= 0) {
+								directViolations.add(new ArbitrageViolation(
+										ViolationCode.NON_POSITIVE_REWARD_QUANTITY,
+										"GuildBargain#" + gb.ID, List.of(), 0.0,
+										"GuildBargain.BargainReward 奖励数量 <= 0: id=" + gb.BargainReward[j] + ", count=" + gb.BargainReward[j + 1]));
+							}
+						}
+					}
+				}
+				if ((gb.PriceLow != null && gb.PriceLow.length == 1) || (gb.Price != null && gb.Price.length == 1)) {
+					directViolations.add(new ArbitrageViolation(
+							ViolationCode.NON_POSITIVE_CURRENCY_PRICE,
+							"GuildBargain#" + gb.ID, List.of(), 0.0,
+							"GuildBargain 价格数组残缺(length=1)"));
+				}
 				int[] low = gb.PriceLow != null && gb.PriceLow.length >= 2 ? gb.PriceLow : gb.Price;
 				if (low != null && low.length >= 2) {
 					shopInputs.add(new ShopRuleInput(
@@ -985,6 +1008,11 @@ public final class ConfigEconomicArbitrageScanner {
 							1,
 							false,
 							rewards));
+				} else if (!rewards.isEmpty()) {
+					directViolations.add(new ArbitrageViolation(
+							ViolationCode.NON_POSITIVE_CURRENCY_PRICE,
+							"GuildBargain#" + gb.ID, List.of(), 0.0,
+							"GuildBargain 存在产出奖励但缺失有效 PriceLow/Price 配置"));
 				}
 			}
 		}

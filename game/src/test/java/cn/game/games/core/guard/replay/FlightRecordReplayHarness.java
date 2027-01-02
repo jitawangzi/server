@@ -302,6 +302,9 @@ public final class FlightRecordReplayHarness {
 				}
 
 				for (FlightFrame frame : frames) {
+					if (frame == null) {
+						continue;
+					}
 					if (!frame.invokerEntered() && (frame.exceptionType() == null || frame.exceptionType().isBlank())) {
 						log.info("跳过未进入业务 Invoker 的去重或前置拦截帧 sandboxPlayerId={}, frameOrder={}, msgId=0x{}",
 								sandboxPlayerId, frame.frameOrder(), Integer.toHexString(frame.msgId()));
@@ -311,13 +314,15 @@ public final class FlightRecordReplayHarness {
 						throw new IllegalArgumentException("无法精确重放载荷已被截断的飞行帧 frameOrder=" + frame.frameOrder()
 								+ ", msgId=0x" + Integer.toHexString(frame.msgId()));
 					}
-					// 使用确定性固定时钟（无墙钟漂移）对齐该帧入口时间戳
-					if (fixedClockSupplier != null) {
-						replayFixedClockMs.set(frame.serverTimestampMs());
-					} else {
-						DateUtil.resetTimeOffset();
-						long baseNow = DateUtil.currentTimeMillis();
-						DateUtil.setTimeOffsetMillis(frame.serverTimestampMs() - baseNow);
+					// 使用确定性固定时钟（无墙钟漂移）对齐该帧入口时间戳（仅正时间戳更新锚点）
+					if (frame.serverTimestampMs() > 0L) {
+						if (fixedClockSupplier != null) {
+							replayFixedClockMs.set(frame.serverTimestampMs());
+						} else {
+							DateUtil.resetTimeOffset();
+							long baseNow = DateUtil.currentTimeMillis();
+							DateUtil.setTimeOffsetMillis(frame.serverTimestampMs() - baseNow);
+						}
 					}
 					if (frame.rngTruncated()) {
 						log.warn("飞行记录帧随机采样超过 {} 次上限发生截断，超出部分将回退至帧时间戳种子 frameOrder={}, msgId=0x{}",
@@ -334,6 +339,7 @@ public final class FlightRecordReplayHarness {
 					int actualErrCode = 0;
 					ProtocolCaptureSession prevCapture = GameClient.pushThreadLocalCapture(capture);
 					PlayerFlightRecorder.beginReplayFrameObservation();
+					Throwable observedInsideHandler = null;
 					try {
 						MailboxExecutionScope.runWithEntity(sandboxPlayerId, () -> {
 							if (customDispatcher != null) {
@@ -343,16 +349,7 @@ public final class FlightRecordReplayHarness {
 							}
 						});
 						actualErrCode = extractFirstNonZeroErrorCode(capture);
-						Throwable observedInsideHandler = PlayerFlightRecorder.endReplayFrameObservation();
-						if (observedInsideHandler != null) {
-							stepThrown = observedInsideHandler;
-							if (ExceptionHelper.findCause(observedInsideHandler, LogicException.class) == null) {
-								log.warn("飞行记录重放捕获处理器内未预期 RED 异常 sandboxPlayerId={}, frameOrder={}, msgId=0x{}",
-										sandboxPlayerId, frame.frameOrder(), Integer.toHexString(frame.msgId()), observedInsideHandler);
-							}
-						}
 					} catch (Throwable t) {
-						PlayerFlightRecorder.endReplayFrameObservation();
 						stepThrown = t;
 						LogicException le = ExceptionHelper.findCause(t, LogicException.class);
 						if (le != null) {
@@ -363,8 +360,21 @@ public final class FlightRecordReplayHarness {
 									sandboxPlayerId, frame.frameOrder(), Integer.toHexString(frame.msgId()), t);
 						}
 					} finally {
+						observedInsideHandler = PlayerFlightRecorder.endReplayFrameObservation();
 						GameClient.popThreadLocalCapture(prevCapture);
 						Rnd.resetControlledRandom();
+					}
+					if (stepThrown == null && observedInsideHandler != null) {
+						stepThrown = observedInsideHandler;
+						LogicException le = ExceptionHelper.findCause(observedInsideHandler, LogicException.class);
+						if (le != null) {
+							if (actualErrCode == 0) {
+								actualErrCode = le.getErrorCode();
+							}
+						} else {
+							log.warn("飞行记录重放捕获处理器内未预期 RED 异常 sandboxPlayerId={}, frameOrder={}, msgId=0x{}",
+									sandboxPlayerId, frame.frameOrder(), Integer.toHexString(frame.msgId()), observedInsideHandler);
+						}
 					}
 
 					ReplayedFrameOutcome outcome = new ReplayedFrameOutcome(
@@ -386,37 +396,53 @@ public final class FlightRecordReplayHarness {
 				}
 				return new ReplayReport(sandboxPlayerId, Collections.unmodifiableList(outcomes), firstRed);
 			} finally {
-				PlayerFlightRecorder.setEnabled(prevFlightEnabled);
-				if (prevRndStatus != null && "SEED".equals(prevRndStatus.get("mode")) && prevRndStatus.get("seed") instanceof Number num) {
-					Rnd.setControlledRandomSeed(num.longValue());
-				} else {
-					Rnd.resetControlledRandom();
-				}
-				if (fixedClockSupplier != null) {
-					DateUtil.clearFixedClock(fixedClockSupplier);
-				}
-				DateUtil.setTimeOffsetMillis(prevOffset);
+				// 按安全逆序清理：先无条件卸除固定时钟与恢复 RunMode，再恢复 Rnd 与释放沙盒玩家，避免异常短路引发全局状态泄漏
 				try {
-					if (player != null) {
-						SandboxExecutionGuard.releaseSandboxPlayer(player);
+					if (fixedClockSupplier != null) {
+						DateUtil.clearFixedClock(fixedClockSupplier);
 					}
 				} finally {
-					PlayerFlightRecorder.clearAllForPlayer(sandboxPlayerId);
-					cn.game.games.core.guard.ProductionAssetFuse.removePlayerWindow(sandboxPlayerId);
-					SandboxExecutionGuard.setSandboxThreadMuted(prevMuted);
-					if (prevGlobalProp == null) {
-						System.clearProperty(GuardEnforcementMode.PROP_GLOBAL_ENFORCEMENT);
-					} else {
-						System.setProperty(GuardEnforcementMode.PROP_GLOBAL_ENFORCEMENT, prevGlobalProp);
-					}
-					if (prevMode != null) {
-						System.setProperty(ServerContext.SERVER_RUN_MODE, prevMode.name());
-						ServerContext.getInstance().setRunMode();
-					}
-					if (prevRunModeProp == null) {
-						System.clearProperty(ServerContext.SERVER_RUN_MODE);
-					} else {
-						System.setProperty(ServerContext.SERVER_RUN_MODE, prevRunModeProp);
+					try {
+						DateUtil.setTimeOffsetMillis(prevOffset);
+					} finally {
+						try {
+							if (prevMode != null) {
+								System.setProperty(ServerContext.SERVER_RUN_MODE, prevMode.name());
+								ServerContext.getInstance().setRunMode();
+							}
+							if (prevRunModeProp == null) {
+								System.clearProperty(ServerContext.SERVER_RUN_MODE);
+							} else {
+								System.setProperty(ServerContext.SERVER_RUN_MODE, prevRunModeProp);
+							}
+						} finally {
+							try {
+								if (prevRndStatus != null && "SEED".equals(prevRndStatus.get("mode")) && prevRndStatus.get("seed") instanceof Number num) {
+									Rnd.setControlledRandomSeed(num.longValue());
+								} else {
+									Rnd.resetControlledRandom();
+								}
+							} catch (Throwable rndErr) {
+								log.warn("飞行记录重放恢复 Rnd 状态失败 sandboxPlayerId={}", sandboxPlayerId, rndErr);
+								Rnd.resetControlledRandom();
+							} finally {
+								PlayerFlightRecorder.setEnabled(prevFlightEnabled);
+								try {
+									if (player != null) {
+										SandboxExecutionGuard.releaseSandboxPlayer(player);
+									}
+								} finally {
+									PlayerFlightRecorder.clearAllForPlayer(sandboxPlayerId);
+									cn.game.games.core.guard.ProductionAssetFuse.removePlayerWindow(sandboxPlayerId);
+									SandboxExecutionGuard.setSandboxThreadMuted(prevMuted);
+									if (prevGlobalProp == null) {
+										System.clearProperty(GuardEnforcementMode.PROP_GLOBAL_ENFORCEMENT);
+									} else {
+										System.setProperty(GuardEnforcementMode.PROP_GLOBAL_ENFORCEMENT, prevGlobalProp);
+									}
+								}
+							}
+						}
 					}
 				}
 			}

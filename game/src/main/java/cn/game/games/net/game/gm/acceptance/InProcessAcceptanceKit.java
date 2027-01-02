@@ -236,44 +236,66 @@ public class InProcessAcceptanceKit {
         return GmDispatcher.getInstance().dispatchHttpText(playerId, command, null, false);
     }
 
+    private static final Object MISSING_FIELD_SENTINEL = new Object();
+
+    private static Field findFieldInHierarchy(Class<?> clazz, String fieldName) {
+        Class<?> c = clazz;
+        while (c != null && c != Object.class) {
+            try {
+                return c.getDeclaredField(fieldName);
+            } catch (NoSuchFieldException ignored) {
+                c = c.getSuperclass();
+            }
+        }
+        return null;
+    }
+
+    private static Object resolveModuleFieldStrict(Player player, String moduleName, String dotPath) {
+        if (player == null || moduleName == null || moduleName.isBlank() || dotPath == null || dotPath.isEmpty()) {
+            return MISSING_FIELD_SENTINEL;
+        }
+        Map<String, Object> snapshot = PlayerInspectService.getInstance().captureModulesSnapshot(player, Collections.singletonList(moduleName));
+        if (snapshot == null || !snapshot.containsKey(moduleName)) {
+            return MISSING_FIELD_SENTINEL;
+        }
+        Object curr = snapshot.get(moduleName);
+        String[] parts = dotPath.split("\\.");
+        for (String part : parts) {
+            if (curr instanceof Map<?, ?> map) {
+                if (!map.containsKey(part)) {
+                    return MISSING_FIELD_SENTINEL;
+                }
+                curr = map.get(part);
+            } else if (curr != null) {
+                Field f = findFieldInHierarchy(curr.getClass(), part);
+                if (f == null) {
+                    return MISSING_FIELD_SENTINEL;
+                }
+                try {
+                    f.setAccessible(true);
+                    curr = f.get(curr);
+                } catch (Exception e) {
+                    log.warn("探查模块字段反射异常: dotPath={}, part={}", dotPath, part, e);
+                    return MISSING_FIELD_SENTINEL;
+                }
+            } else {
+                return MISSING_FIELD_SENTINEL;
+            }
+        }
+        return curr;
+    }
+
     /**
      * 探查指定模块的内部状态字段
      *
      * @param player 目标玩家
      * @param moduleName 模块名
      * @param dotPath 字段点分路径
-     * @return 探查到的字段值
+     * @return 探查到的字段值（路径不存在时返回 {@code null}）
      */
     public static Object inspectModuleField(Player player, String moduleName, String dotPath) {
-        if (player == null || dotPath == null || dotPath.isEmpty()) {
-            return null;
-        }
-        Map<String, Object> snapshot = PlayerInspectService.getInstance().captureModulesSnapshot(player, Collections.singletonList(moduleName));
-        if (snapshot == null) {
-            return null;
-        }
-        Object curr = snapshot.get(moduleName);
-        if (curr == null) {
-            curr = snapshot;
-        }
-        String[] parts = dotPath.split("\\.");
-        for (String part : parts) {
-            if (curr instanceof Map) {
-                curr = ((Map<?, ?>) curr).get(part);
-            } else if (curr != null) {
-                try {
-                    Field f = curr.getClass().getDeclaredField(part);
-                    f.setAccessible(true);
-                    curr = f.get(curr);
-                } catch (Exception e) {
-                    log.warn("探查模块字段反射异常: dotPath={}, part={}", dotPath, part, e);
-                    return null;
-                }
-            } else {
-                return null;
-            }
-        }
-        return curr;
+        Object resolved = resolveModuleFieldStrict(player, moduleName, dotPath);
+        return resolved == MISSING_FIELD_SENTINEL ? null : resolved;
     }
 
     /**
@@ -316,14 +338,17 @@ public class InProcessAcceptanceKit {
         Object errObj = invokeResult.get("errorCode");
         int actualCode = (errObj instanceof Number) ? ((Number) errObj).intValue() : -1;
         if (actualCode != expectedErrorCode) {
-            Object pushesObj = invokeResult.get("pushes");
-            if (pushesObj instanceof List) {
-                for (Object p : (List<?>) pushesObj) {
-                    if (p instanceof Map) {
-                        Map<?, ?> pMap = (Map<?, ?>) p;
-                        Object pErr = pMap.get("errorCode");
-                        if (pErr instanceof Number && ((Number) pErr).intValue() == expectedErrorCode) {
-                            return;
+            // 仅在期望非零业务错误码时允许从推送包兜底匹配；期望成功(0)时严禁被普通推送 errorCode=0 洗绿主协议失败
+            if (expectedErrorCode != 0) {
+                Object pushesObj = invokeResult.get("pushes");
+                if (pushesObj instanceof List) {
+                    for (Object p : (List<?>) pushesObj) {
+                        if (p instanceof Map) {
+                            Map<?, ?> pMap = (Map<?, ?>) p;
+                            Object pErr = pMap.get("errorCode");
+                            if (pErr instanceof Number && ((Number) pErr).intValue() == expectedErrorCode) {
+                                return;
+                            }
                         }
                     }
                 }
@@ -447,17 +472,18 @@ public class InProcessAcceptanceKit {
      * @param expected 期望值
      */
     public static void assertModuleFieldEquals(Player player, String moduleName, String dotPath, Object expected) {
-        Object actual = inspectModuleField(player, moduleName, dotPath);
+        Object actual = resolveModuleFieldStrict(player, moduleName, dotPath);
+        if (actual == MISSING_FIELD_SENTINEL) {
+            throw new AssertionError("模块或字段路径不存在，禁止视作 null 假绿: " + moduleName + "." + dotPath);
+        }
         if (expected == null) {
             if (actual != null) {
                 throw new AssertionError("字段 " + moduleName + "." + dotPath + " 期望为 null，实际为: " + actual);
             }
             return;
         }
-        if (expected instanceof Number && actual instanceof Number) {
-            long eLong = ((Number) expected).longValue();
-            long aLong = ((Number) actual).longValue();
-            if (eLong != aLong) {
+        if (expected instanceof Number eNum && actual instanceof Number aNum) {
+            if (!numbersEqual(eNum, aNum)) {
                 throw new AssertionError("数值字段 " + moduleName + "." + dotPath + " 期望: " + expected + "，实际: " + actual);
             }
             return;
@@ -465,5 +491,36 @@ public class InProcessAcceptanceKit {
         if (!expected.equals(actual)) {
             throw new AssertionError("字段 " + moduleName + "." + dotPath + " 期望: " + expected + "，实际: " + actual);
         }
+    }
+
+    private static boolean numbersEqual(Number expected, Number actual) {
+        boolean expIntegral = expected instanceof Byte || expected instanceof Short || expected instanceof Integer || expected instanceof Long;
+        boolean actIntegral = actual instanceof Byte || actual instanceof Short || actual instanceof Integer || actual instanceof Long;
+        if (expIntegral && actIntegral) {
+            return expected.longValue() == actual.longValue();
+        }
+        if (expected instanceof java.math.BigDecimal eBd && actual instanceof java.math.BigDecimal aBd) {
+            return eBd.compareTo(aBd) == 0;
+        }
+        if (expected instanceof java.math.BigInteger eBi && actual instanceof java.math.BigInteger aBi) {
+            return eBi.equals(aBi);
+        }
+        if (expected instanceof java.math.BigInteger eBi && actIntegral) {
+            return eBi.equals(java.math.BigInteger.valueOf(actual.longValue()));
+        }
+        if (actual instanceof java.math.BigInteger aBi && expIntegral) {
+            return aBi.equals(java.math.BigInteger.valueOf(expected.longValue()));
+        }
+        if (expected instanceof java.math.BigDecimal || actual instanceof java.math.BigDecimal) {
+            double ed = expected.doubleValue();
+            double ad = actual.doubleValue();
+            if (!Double.isFinite(ed) || !Double.isFinite(ad)) {
+                return Double.compare(ed, ad) == 0;
+            }
+            java.math.BigDecimal eBd = expected instanceof java.math.BigDecimal bd ? bd : new java.math.BigDecimal(expected.toString());
+            java.math.BigDecimal aBd = actual instanceof java.math.BigDecimal bd ? bd : new java.math.BigDecimal(actual.toString());
+            return eBd.compareTo(aBd) == 0;
+        }
+        return Double.compare(expected.doubleValue(), actual.doubleValue()) == 0;
     }
 }

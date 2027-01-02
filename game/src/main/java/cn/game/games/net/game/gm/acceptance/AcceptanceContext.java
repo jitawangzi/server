@@ -183,7 +183,7 @@ public class AcceptanceContext {
         results.add(result);
     }
 
-    private static void rethrowIfFatalOrMutationTimeout(Throwable t) {
+    static void rethrowIfFatalOrMutationTimeout(Throwable t) {
         if (t == null) {
             return;
         }
@@ -194,6 +194,28 @@ public class AcceptanceContext {
         if ((t instanceof VirtualMachineError && !(t instanceof StackOverflowError)) || t instanceof LinkageError) {
             throw (Error) t;
         }
+    }
+
+    void recordSuiteError(AcceptanceRunMode runMode, String caseId, String title, Throwable t) {
+        String msg = (t != null && t.getMessage() != null && !t.getMessage().isBlank())
+                ? t.getMessage()
+                : (t != null ? t.getClass().getSimpleName() : "unknown suite error");
+        warnings.add(title + ": " + msg);
+        results.add(new AcceptanceCaseResult(
+                caseId,
+                title,
+                runMode != null ? runMode : AcceptanceRunMode.CONTRACT,
+                AcceptanceCaseStatus.SUT_FAILURE,
+                "[CODE_DEFECT]",
+                "",
+                0,
+                "",
+                -1,
+                "suite_exception",
+                msg,
+                extractStackExcerpt(t),
+                0L,
+                t));
     }
 
     private static Error findMutationTimeoutError(Throwable root) {
@@ -259,7 +281,8 @@ public class AcceptanceContext {
         String stackExcerpt = "";
         Throwable failureThrowable = null;
 
-        // 阶段 ARRANGE 与 PRE_CHECK
+        // 阶段 ARRANGE 与 PRE_CHECK / SUT_ACT / SUT_VERIFY 统一包入 try-finally，确保即便 rethrowIfFatalOrMutationTimeout 也能彻底清理沙盒状态与受控 RNG
+        try {
         boolean arrangeSuccess = false;
         try {
             if (sandboxPlayer != null && isOutsidePlayerMailbox(sandboxPlayer)) {
@@ -313,13 +336,20 @@ public class AcceptanceContext {
                 invokeResult = isMailboxThread
                         ? sutAct.get()
                         : cn.game.core.guard.MailboxExecutionScope.supplyUnbound(sutAct);
-                if (invokeResult != null) {
-                    Object errObj = invokeResult.get("errorCode");
-                    errorCode = (errObj instanceof Number) ? ((Number) errObj).intValue() : 0;
+                if (invokeResult == null || !(invokeResult.get("errorCode") instanceof Number)) {
+                    errorCode = -1;
+                    errorName = "missing_error_code";
+                    status = AcceptanceCaseStatus.SUT_FAILURE;
+                    defectCategory = "[CODE_DEFECT]";
+                    message = invokeResult == null
+                            ? "SUT_ACT 返回 null，禁止默认 errorCode=0 假绿"
+                            : "SUT_ACT 返回缺少数值型 errorCode: " + invokeResult;
+                } else {
+                    errorCode = ((Number) invokeResult.get("errorCode")).intValue();
                     Object errNameObj = invokeResult.get("errorName");
                     errorName = errNameObj != null ? String.valueOf(errNameObj) : "ok";
                 }
-                if (errorCode != 0 || hasTraceErrors(invokeResult)) {
+                if (status == AcceptanceCaseStatus.PASSED && (errorCode != 0 || hasTraceErrors(invokeResult))) {
                     status = AcceptanceCaseStatus.SUT_FAILURE;
                     String extractedMsg = extractErrorMessage(invokeResult);
                     defectCategory = detectDefectCategory(errorCode, extractedMsg);
@@ -356,6 +386,7 @@ public class AcceptanceContext {
                         sutVerify.accept(finalInvokeResult);
                     }
                 } catch (AssertionError ae) {
+                    rethrowIfFatalOrMutationTimeout(ae);
                     cn.game.core.guard.ArchitectureInvariantError invariant = cn.game.core.guard.ArchitectureInvariantError.findInChain(ae);
                     status = AcceptanceCaseStatus.ASSERTION_FAILED;
                     if (invariant != null) {
@@ -396,23 +427,24 @@ public class AcceptanceContext {
         if (!"[ARCHITECTURE_INVARIANT_VIOLATION]".equals(defectCategory)) {
             consecutiveInvariantFailures = 0;
         }
-
-        // 阶段 TEARDOWN
-        try {
-            if (sandboxPlayer != null) {
-                Runnable cleanup = () -> {
-                    SandboxExecutionGuard.enableConditionBypass(sandboxPlayer.getPlayerId(), false);
-                    ConditionSatisfier.clearVirtualGuildContextIfSet(sandboxPlayer);
-                };
-                if (isOutsidePlayerMailbox(sandboxPlayer)) {
-                    cn.game.core.guard.MailboxExecutionScope.runWithEntity(sandboxPlayer.getPlayerId(), cleanup);
-                } else {
-                    cleanup.run();
+        } finally {
+            // 阶段 TEARDOWN
+            try {
+                if (sandboxPlayer != null) {
+                    Runnable cleanup = () -> {
+                        SandboxExecutionGuard.enableConditionBypass(sandboxPlayer.getPlayerId(), false);
+                        ConditionSatisfier.clearVirtualGuildContextIfSet(sandboxPlayer);
+                    };
+                    if (isOutsidePlayerMailbox(sandboxPlayer)) {
+                        cn.game.core.guard.MailboxExecutionScope.runWithEntity(sandboxPlayer.getPlayerId(), cleanup);
+                    } else {
+                        cleanup.run();
+                    }
                 }
+                Rnd.resetControlledRandom();
+            } catch (Exception e) {
+                log.warn("矩阵扫描后置清理异常: caseId={}", caseId, e);
             }
-            Rnd.resetControlledRandom();
-        } catch (Exception e) {
-            log.warn("矩阵扫描后置清理异常: caseId={}", caseId, e);
         }
 
         long elapsedMs = Math.max(0L, (System.nanoTime() - startNs) / 1_000_000L);

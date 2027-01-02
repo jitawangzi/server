@@ -278,10 +278,16 @@ public final class CleanRoomIsolationVerifier {
 			"Throwable",
 			"Error",
 			"AssertionError",
+			"AssertionFailedError",
+			"MultipleFailuresError",
+			"ComparisonFailure",
 			"ArchitectureInvariantError",
 			"java.lang.Throwable",
 			"java.lang.Error",
 			"java.lang.AssertionError",
+			"org.opentest4j.AssertionFailedError",
+			"org.opentest4j.MultipleFailuresError",
+			"org.junit.ComparisonFailure",
 			"cn.game.core.guard.ArchitectureInvariantError");
 
 	/** 唯一允许传入 XxxHandler::new 的处理器注册工具类全限定名 */
@@ -595,10 +601,11 @@ public final class CleanRoomIsolationVerifier {
 				continue;
 			}
 			if (imp.isAsterisk()) {
-				if (isInForbiddenPackage(impName, policy.forbiddenPackagePrefixes())) {
+				if (isInForbiddenPackage(impName, policy.forbiddenPackagePrefixes())
+						|| matchesForbiddenFqcnOrInner(impName, forbiddenFqcn)) {
 					wildcardForbiddenImport = true;
 				}
-			} else if (forbiddenFqcn.contains(impName)
+			} else if (matchesForbiddenFqcnOrInner(impName, forbiddenFqcn)
 					|| isClassInForbiddenPackage(impName, policy.forbiddenPackagePrefixes())) {
 				forbiddenFqcn.add(impName);
 				String simple = extractSimpleName(impName);
@@ -673,10 +680,41 @@ public final class CleanRoomIsolationVerifier {
 			String sourceName,
 			List<CleanRoomViolation> violations) {
 		for (ImportDeclaration imp : cu.getImports()) {
-			if (imp.isStatic() || imp.isAsterisk()) {
+			String fqcn = imp.getNameAsString();
+			if (imp.isStatic()) {
+				if (imp.isAsterisk()) {
+					continue;
+				}
+				String ownerFqcn = stripLastSegment(fqcn);
+				String memberName = extractSimpleName(fqcn);
+				boolean fromTrustedOwner = TRUSTED_ASSERTION_FQCNS.contains(ownerFqcn);
+				if (!fromTrustedOwner) {
+					if (SHADOW_FORBIDDEN_METHOD_NAMES.contains(memberName)) {
+						CleanRoomViolationKind kind = "ensureHandlerRegistered".equals(memberName)
+								? CleanRoomViolationKind.FORBIDDEN_IMPL_COUPLING
+								: CleanRoomViolationKind.VACUOUS_TEST_NO_ASSERTION;
+						violations.add(new CleanRoomViolation(
+								kind,
+								sourceName,
+								"<imports>",
+								lineOf(imp),
+								"import static " + fqcn,
+								"禁止从非规范类静态导入与豁免/双轨执行同名的方法 (" + fqcn + ") 遮蔽通配可信导入"));
+					} else if (memberName.startsWith("assert") || "fail".equals(memberName)) {
+						violations.add(new CleanRoomViolation(
+								CleanRoomViolationKind.VACUOUS_TEST_NO_ASSERTION,
+								sourceName,
+								"<imports>",
+								lineOf(imp),
+								"import static " + fqcn,
+								"禁止从非规范断言类静态导入 assert*/fail 方法 (" + fqcn + ") 遮蔽可信断言通配导入"));
+					}
+				}
 				continue;
 			}
-			String fqcn = imp.getNameAsString();
+			if (imp.isAsterisk()) {
+				continue;
+			}
 			String simple = extractSimpleName(fqcn);
 			Set<String> canonicals = CANONICAL_FQCNS_BY_SIMPLE.get(simple);
 			if (canonicals != null && !canonicals.contains(fqcn)) {
@@ -767,20 +805,22 @@ public final class CleanRoomIsolationVerifier {
 		for (ImportDeclaration imp : cu.getImports()) {
 			String impName = imp.getNameAsString();
 			int line = lineOf(imp);
-			if (imp.isAsterisk() && !imp.isStatic() && isInForbiddenPackage(impName, policy.forbiddenPackagePrefixes())) {
+			if (imp.isAsterisk() && !imp.isStatic()
+					&& (isInForbiddenPackage(impName, policy.forbiddenPackagePrefixes())
+							|| matchesForbiddenFqcnOrInner(impName, index.forbiddenFqcn))) {
 				violations.add(new CleanRoomViolation(
 						CleanRoomViolationKind.FORBIDDEN_IMPL_COUPLING,
 						sourceName,
 						"<imports>",
 						line,
 						impName + ".*",
-						"严禁对被隔离业务实现包使用通配导入"));
+						"严禁对被隔离业务实现包或实现类内部类使用通配导入"));
 				continue;
 			}
 			if (imp.isStatic()) {
 				String ownerCandidate = imp.isAsterisk() ? impName : stripLastSegment(impName);
-				if (index.forbiddenFqcn.contains(impName)
-						|| index.forbiddenFqcn.contains(ownerCandidate)
+				if (matchesForbiddenFqcnOrInner(impName, index.forbiddenFqcn)
+						|| matchesForbiddenFqcnOrInner(ownerCandidate, index.forbiddenFqcn)
 						|| isClassInForbiddenPackage(impName, policy.forbiddenPackagePrefixes())
 						|| isClassInForbiddenPackage(ownerCandidate, policy.forbiddenPackagePrefixes())) {
 					violations.add(new CleanRoomViolation(
@@ -794,7 +834,7 @@ public final class CleanRoomIsolationVerifier {
 				continue;
 			}
 			if (!imp.isAsterisk()
-					&& (index.forbiddenFqcn.contains(impName)
+					&& (matchesForbiddenFqcnOrInner(impName, index.forbiddenFqcn)
 							|| isClassInForbiddenPackage(impName, policy.forbiddenPackagePrefixes()))) {
 				String simple = extractSimpleName(impName);
 				if (!simple.endsWith("Handler") || !isOnlyUsedInEnsureHandlerRegistered(cu, simple, impName, index)) {
@@ -2314,8 +2354,35 @@ public final class CleanRoomIsolationVerifier {
 		if (node instanceof SwitchStmt ss) {
 			Object constSelector = extractLiteralConstantValue(ss.getSelector());
 			if (constSelector != null) {
-				return switchContainsEffectiveAssertionForConstant(
-						ss, constSelector, localMethodsByKey, assertionImports, visitedHelpers, depth + 1);
+				return switchEntriesContainEffectiveAssertionForConstant(
+						ss.getEntries(), constSelector, localMethodsByKey, assertionImports, visitedHelpers, depth + 1);
+			}
+		}
+		if (node instanceof com.github.javaparser.ast.expr.SwitchExpr se) {
+			Object constSelector = extractLiteralConstantValue(se.getSelector());
+			if (constSelector != null) {
+				return switchEntriesContainEffectiveAssertionForConstant(
+						se.getEntries(), constSelector, localMethodsByKey, assertionImports, visitedHelpers, depth + 1);
+			}
+		}
+		if (node instanceof com.github.javaparser.ast.expr.ConditionalExpr ce) {
+			Boolean constCond = resolveConstantBoolean(ce.getCondition(), 0);
+			if (constCond != null) {
+				return containsEffectiveAssertion(
+						constCond ? ce.getThenExpr() : ce.getElseExpr(),
+						localMethodsByKey, assertionImports, visitedHelpers, false, depth + 1);
+			}
+		}
+		if (node instanceof BinaryExpr be) {
+			if (be.getOperator() == BinaryExpr.Operator.AND
+					&& Boolean.FALSE.equals(resolveConstantBoolean(be.getLeft(), 0))) {
+				return containsEffectiveAssertion(
+						be.getLeft(), localMethodsByKey, assertionImports, visitedHelpers, false, depth + 1);
+			}
+			if (be.getOperator() == BinaryExpr.Operator.OR
+					&& Boolean.TRUE.equals(resolveConstantBoolean(be.getLeft(), 0))) {
+				return containsEffectiveAssertion(
+						be.getLeft(), localMethodsByKey, assertionImports, visitedHelpers, false, depth + 1);
 			}
 		}
 		if (node instanceof TryStmt tryStmt) {
@@ -2367,13 +2434,24 @@ public final class CleanRoomIsolationVerifier {
 			if (isLocalReceiver(call)) {
 				String key = localMethodKey(enclosingTypeKey(call), name, call.getArguments().size());
 				List<MethodDeclaration> candidates = localMethodsByKey.get(key);
-				if (candidates != null) {
+				if (candidates != null && !candidates.isEmpty()) {
+					// Fail-Closed：无类型解析时对同名同参重载须全部包含有效断言方授予信用，防止空壳重载绕过
+					boolean allMatch = true;
 					for (MethodDeclaration helper : candidates) {
-						if (visitedHelpers.add(helper)
-								&& containsEffectiveAssertion(
-										helper, localMethodsByKey, assertionImports, visitedHelpers, true, depth + 1)) {
-							return true;
+						if (visitedHelpers.contains(helper)) {
+							allMatch = false;
+							break;
 						}
+						Set<MethodDeclaration> branchVisited = new HashSet<>(visitedHelpers);
+						branchVisited.add(helper);
+						if (!containsEffectiveAssertion(
+								helper, localMethodsByKey, assertionImports, branchVisited, true, depth + 1)) {
+							allMatch = false;
+							break;
+						}
+					}
+					if (allMatch) {
+						return true;
 					}
 				}
 			}
@@ -2762,14 +2840,13 @@ public final class CleanRoomIsolationVerifier {
 	/**
 	 * 针对常量选择器 {@code switch (0) { case 1 -> ... }} 仅检查真实命中的分支或 {@code default} 分支（含无 break 穿透，P2-6）。
 	 */
-	private static boolean switchContainsEffectiveAssertionForConstant(
-			SwitchStmt ss,
+	private static boolean switchEntriesContainEffectiveAssertionForConstant(
+			List<SwitchEntry> entries,
 			Object constSelector,
 			Map<String, List<MethodDeclaration>> localMethodsByKey,
 			TrustedAssertionImports assertionImports,
 			Set<MethodDeclaration> visitedHelpers,
 			int depth) {
-		List<SwitchEntry> entries = ss.getEntries();
 		int matchedIdx = -1;
 		int defaultIdx = -1;
 		for (int i = 0; i < entries.size(); i++) {
@@ -2806,7 +2883,8 @@ public final class CleanRoomIsolationVerifier {
 					break;
 				}
 			}
-			if (terminated || entry.getType() == SwitchEntry.Type.EXPRESSION || entry.getType() == SwitchEntry.Type.THROWS_STATEMENT) {
+			if (terminated || entry.getType() == SwitchEntry.Type.EXPRESSION || entry.getType() == SwitchEntry.Type.THROWS_STATEMENT
+					|| entry.getType() == SwitchEntry.Type.BLOCK) {
 				break;
 			}
 		}
@@ -2897,6 +2975,23 @@ public final class CleanRoomIsolationVerifier {
 				return true;
 			} else if (parent instanceof ForStmt fs && cur == fs.getBody() && isDeadForLoop(fs)) {
 				return true;
+			} else if (parent instanceof com.github.javaparser.ast.expr.ConditionalExpr ce) {
+				Boolean cond = resolveConstantBoolean(ce.getCondition(), 0);
+				if (Boolean.FALSE.equals(cond) && cur == ce.getThenExpr()) {
+					return true;
+				}
+				if (Boolean.TRUE.equals(cond) && cur == ce.getElseExpr()) {
+					return true;
+				}
+			} else if (parent instanceof BinaryExpr be && cur == be.getRight()) {
+				if (be.getOperator() == BinaryExpr.Operator.AND
+						&& Boolean.FALSE.equals(resolveConstantBoolean(be.getLeft(), 0))) {
+					return true;
+				}
+				if (be.getOperator() == BinaryExpr.Operator.OR
+						&& Boolean.TRUE.equals(resolveConstantBoolean(be.getLeft(), 0))) {
+					return true;
+				}
 			} else if (parent instanceof BlockStmt block && cur instanceof Statement curStmt) {
 				for (Statement s : block.getStatements()) {
 					if (s == curStmt) {
@@ -3502,6 +3597,21 @@ public final class CleanRoomIsolationVerifier {
 		}
 	}
 
+	private static boolean matchesForbiddenFqcnOrInner(String candidate, Set<String> forbiddenFqcn) {
+		if (candidate == null || candidate.isBlank() || forbiddenFqcn == null || forbiddenFqcn.isEmpty()) {
+			return false;
+		}
+		if (forbiddenFqcn.contains(candidate)) {
+			return true;
+		}
+		for (String fqcn : forbiddenFqcn) {
+			if (candidate.startsWith(fqcn + ".")) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	private record ForbiddenSymbolIndex(
 			String currentPackage,
 			boolean implicitForbiddenPackageVisibility,
@@ -3520,8 +3630,16 @@ public final class CleanRoomIsolationVerifier {
 				return false;
 			}
 			String clean = stripGenerics(rawType);
-			if (forbiddenFqcn.contains(clean) || isClassInForbiddenPackage(clean, forbiddenPackagePrefixes)) {
+			if (matchesForbiddenFqcnOrInner(clean, forbiddenFqcn) || isClassInForbiddenPackage(clean, forbiddenPackagePrefixes)) {
 				return true;
+			}
+			int firstDot = clean.indexOf('.');
+			if (firstDot > 0) {
+				String leading = clean.substring(0, firstDot);
+				if (!explicitlyImportedSafeSimpleNames.contains(leading)
+						&& forbiddenSimpleNames.contains(leading)) {
+					return true;
+				}
 			}
 			if (!clean.contains(".")
 					&& !explicitlyImportedSafeSimpleNames.contains(clean)

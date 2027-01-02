@@ -276,6 +276,8 @@ public final class HostProtocolAndViewAdapter<TView> implements ProtocolAndViewS
 		CountDownLatch readyLatch = new CountDownLatch(concurrency);
 		CountDownLatch startLatch = new CountDownLatch(1);
 		CountDownLatch doneLatch = new CountDownLatch(concurrency);
+		java.util.concurrent.atomic.AtomicBoolean aborted = new java.util.concurrent.atomic.AtomicBoolean(false);
+		Thread[] workerThreads = new Thread[concurrency];
 		ProtocolDispatchResult[] results = new ProtocolDispatchResult[concurrency];
 		AtomicReference<ArchitectureInvariantError> firstInvariantError = new AtomicReference<>();
 		AtomicReference<Throwable> firstFailure = new AtomicReference<>();
@@ -285,10 +287,13 @@ public final class HostProtocolAndViewAdapter<TView> implements ProtocolAndViewS
 			final long targetEntityId = entityIds.get(i);
 			final Message req = preparedRequests[i];
 			final int seq = seqGenerator.getAndIncrement();
-			Thread.startVirtualThread(() -> {
+			workerThreads[i] = Thread.startVirtualThread(() -> {
 				readyLatch.countDown();
 				try {
 					startLatch.await();
+					if (aborted.get()) {
+						return;
+					}
 					results[index] = dispatchSingleWithoutClockSync(targetEntityId, msgId, req, seq);
 				} catch (InterruptedException ie) {
 					Thread.currentThread().interrupt();
@@ -296,6 +301,11 @@ public final class HostProtocolAndViewAdapter<TView> implements ProtocolAndViewS
 							targetEntityId, HexUtil.toHexString(msgId), index, ie);
 					recordFailure(firstFailure, ie);
 				} catch (Throwable t) {
+					VirtualMachineError vme = io.agentsop.zerobug.core.QualityInvariantError.findVirtualMachineErrorInChain(t);
+					if (vme != null) {
+						recordFailure(firstFailure, vme);
+						return;
+					}
 					ArchitectureInvariantError invariant = ArchitectureInvariantError.findInChain(t);
 					if (invariant != null) {
 						log.error("并发协议分发工作线程捕获架构不变量违背 entityId={} msgId={} idx={} code={}",
@@ -315,7 +325,9 @@ public final class HostProtocolAndViewAdapter<TView> implements ProtocolAndViewS
 		try {
 			boolean allReady = readyLatch.await(CONCURRENT_READY_TIMEOUT_SECONDS, TimeUnit.SECONDS);
 			if (!allReady) {
+				aborted.set(true);
 				startLatch.countDown();
+				interruptWorkers(workerThreads);
 				log.error("并发协议分发等待工作线程就绪超时 entityIds={} msgId={} remaining={}",
 						entityIds, HexUtil.toHexString(msgId), readyLatch.getCount());
 				throw new IllegalStateException("CONCURRENT_DISPATCH_TIMEOUT: readyLatch 超时 remaining="
@@ -324,6 +336,8 @@ public final class HostProtocolAndViewAdapter<TView> implements ProtocolAndViewS
 			startLatch.countDown();
 			boolean allDone = doneLatch.await(CONCURRENT_DONE_TIMEOUT_SECONDS, TimeUnit.SECONDS);
 			if (!allDone) {
+				aborted.set(true);
+				interruptWorkers(workerThreads);
 				log.error("并发协议分发等待全部工作线程完成超时 entityIds={} msgId={} remaining={}",
 						entityIds, HexUtil.toHexString(msgId), doneLatch.getCount());
 				throw new IllegalStateException("CONCURRENT_DISPATCH_TIMEOUT: doneLatch 超时 remaining="
@@ -331,17 +345,28 @@ public final class HostProtocolAndViewAdapter<TView> implements ProtocolAndViewS
 			}
 		} catch (InterruptedException ie) {
 			Thread.currentThread().interrupt();
+			aborted.set(true);
 			startLatch.countDown();
+			interruptWorkers(workerThreads);
 			log.warn("等待并发协议分发完成时主线程被中断 entityIds={} msgId={}",
 					entityIds, HexUtil.toHexString(msgId), ie);
 			throw new IllegalStateException("CONCURRENT_DISPATCH_INTERRUPTED: entityIds=" + entityIds, ie);
 		}
 
+		Throwable failure = firstFailure.get();
+		if (failure != null) {
+			VirtualMachineError vme = io.agentsop.zerobug.core.QualityInvariantError.findVirtualMachineErrorInChain(failure);
+			if (vme != null) {
+				throw vme;
+			}
+		}
 		ArchitectureInvariantError invariant = firstInvariantError.get();
 		if (invariant != null) {
+			if (failure != null && failure != invariant) {
+				invariant.addSuppressed(failure);
+			}
 			throw invariant;
 		}
-		Throwable failure = firstFailure.get();
 		if (failure != null) {
 			if (failure instanceof RuntimeException re) {
 				throw re;
@@ -352,6 +377,17 @@ public final class HostProtocolAndViewAdapter<TView> implements ProtocolAndViewS
 			throw new IllegalStateException("并发协议分发失败 entityIds=" + entityIds, failure);
 		}
 		return List.of(results);
+	}
+
+	private static void interruptWorkers(Thread[] workers) {
+		if (workers == null) {
+			return;
+		}
+		for (Thread t : workers) {
+			if (t != null) {
+				t.interrupt();
+			}
+		}
 	}
 
 	@Override

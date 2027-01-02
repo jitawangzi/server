@@ -3328,7 +3328,9 @@ public final class ArchitectureBytecodeScanner {
 				? collectDefaultDbMappersWithSuper(internalName, index, dbEntityToMapper)
 				: Collections.emptySet();
 		// Fail-Safe：当 defaultDbMapperClass() 通过静态常量数组、.clone() 或辅助方法间接返回导致无法提取真实 Mapper 类时，回退全量 DbEntity 匹配
-		boolean matchAllEntities = defaultMapperMethod == null || targetMappers.isEmpty();
+		boolean matchAllEntities = defaultMapperMethod == null
+				|| targetMappers.isEmpty()
+				|| targetMappers.contains(WILDCARD_MAPPER);
 
 		Set<String> visitedClasses = new HashSet<>();
 		String cursor = internalName;
@@ -3484,6 +3486,9 @@ public final class ArchitectureBytecodeScanner {
 				continue;
 			}
 			// 仅保留已知 Mapper 或 *Mapper 类型，防止 .clone()（[Ljava/lang/Class;）或辅助方法 Owner 污染导致 Fail-Safe 回退失效
+			if (containsUnresolvedDynamicMapperArraySource(found, cursor)) {
+				return Set.of(WILDCARD_MAPPER);
+			}
 			for (String ref : extractReferencedClasses(found)) {
 				if (knownMappers.contains(ref) || ref.endsWith("Mapper")) {
 					merged.add(ref);
@@ -3496,6 +3501,37 @@ public final class ArchitectureBytecodeScanner {
 			cursor = superTarget;
 		}
 		return merged;
+	}
+
+	/**
+	 * 检测 {@code defaultDbMapperClass()} 是否通过静态/实例 {@code Class<?>[]} 字段或非 {@code super.defaultDbMapperClass()}
+	 * 辅助方法动态装配返回数组；若是，说明即使同时出现部分字面量 {@code XxxMapper.class} 也无法静态枚举全集，须触发 {@link #WILDCARD_MAPPER} Fail-Safe。
+	 */
+	private static boolean containsUnresolvedDynamicMapperArraySource(MethodModel method, String ownerInternal) {
+		CodeModel code = method.code().orElse(null);
+		if (code == null) {
+			return false;
+		}
+		for (CodeElement el : code) {
+			if (el instanceof FieldInstruction fi) {
+				if ((fi.opcode() == Opcode.GETSTATIC || fi.opcode() == Opcode.GETFIELD)
+						&& "[Ljava/lang/Class;".equals(fi.type().stringValue())) {
+					return true;
+				}
+			} else if (el instanceof InvokeInstruction ii) {
+				String desc = ii.type().stringValue();
+				if (desc.endsWith(")[Ljava/lang/Class;")) {
+					boolean isSuperDefault = ii.opcode() == Opcode.INVOKESPECIAL
+							&& "defaultDbMapperClass".equals(ii.name().stringValue())
+							&& "()[Ljava/lang/Class;".equals(desc)
+							&& !ownerInternal.equals(ii.owner().asInternalName());
+					if (!isSuperDefault) {
+						return true;
+					}
+				}
+			}
+		}
+		return false;
 	}
 
 	private static String findSuperDefaultDbMapperCall(MethodModel method, String currentInternal) {

@@ -672,30 +672,43 @@ public abstract class PlayerStatefulTestBase<M extends ShadowModel> {
 
         @Override
         public String describe() {
-            return "EvilReplayLastProtocol[" + target.describe() + "]";
+            StatefulAction<PlayerStatefulContext, M> effective =
+                    this.lastExecutedTarget != null ? this.lastExecutedTarget : target;
+            return "EvilReplayLastProtocol[" + effective.describe() + "]";
         }
 
         @Override
         public boolean canApply(M model) {
+            LastBusinessRecord<M> currentLast = lastBusinessActionRef.get();
+            if (currentLast != null && matchesReplayTarget(currentLast.action)) {
+                return currentLast.action.canApply(model);
+            }
             return target.canApply(model);
         }
 
         private StatefulAction<PlayerStatefulContext, M> lastExecutedTarget;
 
+        private boolean matchesReplayTarget(StatefulAction<PlayerStatefulContext, M> candidate) {
+            return candidate == target || (candidate != null && target.name().equals(candidate.name()));
+        }
+
         @Override
         public ActionOutcome applyToSut(PlayerStatefulContext sut) throws Exception {
+            this.lastExecutedTarget = null;
             LastBusinessRecord<M> currentLast = lastBusinessActionRef.get();
-            if (currentLast == null) {
+            if (currentLast == null || !matchesReplayTarget(currentLast.action)) {
                 return ActionOutcome.skipped("目标业务动作不在当前执行链末尾（可能已被坍缩删除），跳过协议重放");
             }
-            boolean sameAction = currentLast.action == target
-                    || (currentLast.action != null && target.name().equals(currentLast.action.name()));
-            if (!sameAction) {
-                return ActionOutcome.skipped("目标业务动作不在当前执行链末尾（可能已被坍缩删除），跳过协议重放");
+            // 当末尾动作并非原始 target 实例（如 Stage 2/3 删除原动作后落到同名复合动作，或 Stage 4 坍缩替换参数）时，
+            // 仅可使用当前末尾动作自身捕获的协议快照，严禁错拿原 target 的 capturedProtoCall 跨动作错配导致 SUT/模型失步
+            PlayerStatefulContext.LastProtocolCall effectiveProto =
+                    currentLast.action == target
+                            ? (currentLast.capturedProtoCall != null ? currentLast.capturedProtoCall : capturedProtoCall)
+                            : currentLast.capturedProtoCall;
+            if (currentLast.action != target && effectiveProto == null && capturedProtoCall != null) {
+                return ActionOutcome.skipped("当前末尾同名动作未捕获单包协议快照，跳过防跨动作协议错配");
             }
             this.lastExecutedTarget = currentLast.action;
-            PlayerStatefulContext.LastProtocolCall effectiveProto =
-                    currentLast.capturedProtoCall != null ? currentLast.capturedProtoCall : capturedProtoCall;
             return ownerSuite.replayBusinessActionOnSut(sut, currentLast.action, effectiveProto);
         }
 
@@ -744,7 +757,7 @@ public abstract class PlayerStatefulTestBase<M extends ShadowModel> {
                 return ActionOutcome.skipped("当前状态不支持跨期重开");
             }
             this.lastRequestColdReload = res.requestColdReload();
-            seasonStepCounter.set(res.nextSeasonId());
+            seasonStepCounter.set(nextSeason);
             if (res.requestColdReload()) {
                 sut.flushAndColdReload();
             }
