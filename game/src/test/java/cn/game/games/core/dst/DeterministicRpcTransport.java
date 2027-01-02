@@ -441,7 +441,12 @@ public final class DeterministicRpcTransport implements RpcSimulationHook {
 			ScopedValue.where(CURRENT_NODE, new SimNodeIdentity(node.nodeId(), node.serverType())).run(action);
 			return;
 		}
-		// 未注册节点显式解绑 CURRENT_NODE，严禁静默继承外层栈帧的其他节点身份
+		if (nodeId != null && !nodeId.isBlank()) {
+			// 未注册的显式非空节点 ID 绑定其自身逻辑身份，既不继承外层其他节点身份，也不静默回退伪装为 defaultCallerNodeId
+			ScopedValue.where(CURRENT_NODE, new SimNodeIdentity(nodeId, null)).run(action);
+			return;
+		}
+		// 空节点显式解绑 CURRENT_NODE，严禁静默继承外层栈帧的其他节点身份
 		ScopedValue.where(CURRENT_NODE, DETACHED_NODE).run(action);
 	}
 

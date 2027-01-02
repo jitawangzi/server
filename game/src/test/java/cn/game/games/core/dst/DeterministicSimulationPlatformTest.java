@@ -73,6 +73,10 @@ public class DeterministicSimulationPlatformTest {
 
 	/** 一键单种子重放系统属性键 */
 	private static final String REPLAY_SEED_PROP = "dst.replay.seed";
+	/** 批量探索基准种子系统属性键（供夜间 Fuzzing 滚动探索） */
+	private static final String BASE_SEED_PROP = "dst.baseSeed";
+	/** 批量探索种子数量系统属性键（供夜间 Fuzzing 调整每轮样本数） */
+	private static final String DEFAULT_SEEDS_PROP = "dst.defaultSeeds";
 	/** 基线保存协调器单例（用于 @AfterEach 校验零覆写残留） */
 	private static volatile PlayerSaveCoordinator baselineSaveCoordinator;
 	/** 复用常量无害检查器（避免多次测试向只增不删的 DstNonProdGuard 重复追加新实例） */
@@ -107,6 +111,26 @@ public class DeterministicSimulationPlatformTest {
 			return null;
 		}
 		return Long.parseLong(raw.trim());
+	}
+
+	private static long parseBaseSeed(long defaultBaseSeed) {
+		String raw = System.getProperty(BASE_SEED_PROP);
+		if (raw == null || raw.isBlank()) {
+			return defaultBaseSeed;
+		}
+		return Long.parseLong(raw.trim());
+	}
+
+	private static int parseSeedCount(int defaultCount) {
+		String raw = System.getProperty(DEFAULT_SEEDS_PROP);
+		if (raw == null || raw.isBlank()) {
+			return defaultCount;
+		}
+		int parsed = Integer.parseInt(raw.trim());
+		if (parsed <= 0) {
+			throw new IllegalArgumentException(DEFAULT_SEEDS_PROP + " must be > 0, actual=" + parsed);
+		}
+		return parsed;
 	}
 
 	/** 跨服资产转移仿真 RPC 契约接口 */
@@ -1213,18 +1237,21 @@ public class DeterministicSimulationPlatformTest {
 			Assertions.assertNull(report, () -> "指定重放种子违背不变量:\n" + report);
 		} else {
 			int[] chaosHits = new int[5];
-			int totalSeeds = 500;
+			long baseSeed = parseBaseSeed(50_000L);
+			int totalSeeds = parseSeedCount(500);
 			for (int i = 0; i < totalSeeds; i++) {
-				long seed = 50_000L + i;
+				long seed = baseSeed + i;
 				boolean useLockSuspend = (i % 2) == 1;
 				String report = runShopSuspensionScenario(seed, false, useLockSuspend, chaosHits);
 				Assertions.assertNull(report, () -> "修复样本在 seed=" + seed + " 违背 INV-02:\n" + report);
 			}
-			Assertions.assertTrue(chaosHits[0] > 0, "P2-9: TC-DST-02 必须真实触发并发重入混沌注入");
-			Assertions.assertTrue(chaosHits[1] > 0, "P2-9: TC-DST-02 必须真实触发跨 00:00 自然日混沌注入");
-			Assertions.assertTrue(chaosHits[2] > 0, "P2-9: TC-DST-02 必须真实触发跨 05:00 业务日混沌注入");
-			Assertions.assertTrue(chaosHits[3] > 0, "P2-9: TC-DST-02 必须真实触发后台保存混沌注入");
-			Assertions.assertTrue(chaosHits[4] > 0, "P2-9: TC-DST-02 必须真实触发断线重登混沌注入");
+			if (totalSeeds >= 50) {
+				Assertions.assertTrue(chaosHits[0] > 0, "P2-9: TC-DST-02 必须真实触发并发重入混沌注入");
+				Assertions.assertTrue(chaosHits[1] > 0, "P2-9: TC-DST-02 必须真实触发跨 00:00 自然日混沌注入");
+				Assertions.assertTrue(chaosHits[2] > 0, "P2-9: TC-DST-02 必须真实触发跨 05:00 业务日混沌注入");
+				Assertions.assertTrue(chaosHits[3] > 0, "P2-9: TC-DST-02 必须真实触发后台保存混沌注入");
+				Assertions.assertTrue(chaosHits[4] > 0, "P2-9: TC-DST-02 必须真实触发断线重登混沌注入");
+			}
 		}
 	}
 
@@ -1478,15 +1505,18 @@ public class DeterministicSimulationPlatformTest {
 			String report = runCrossTransferScenario(replaySeed, true, false, totalCommittedButTimeouts, totalDrops, totalReorders);
 			Assertions.assertNull(report, () -> "指定重放种子违背跨服守恒:\n" + report);
 		} else {
-			int totalSeeds = 300;
+			long baseSeed = parseBaseSeed(30_000L);
+			int totalSeeds = parseSeedCount(300);
 			for (int i = 0; i < totalSeeds; i++) {
-				long seed = 30_000L + i;
+				long seed = baseSeed + i;
 				String report = runCrossTransferScenario(seed, true, false, totalCommittedButTimeouts, totalDrops, totalReorders);
 				Assertions.assertNull(report, () -> "幂等跨服实现在 seed=" + seed + " 违背 INV-03:\n" + report);
 			}
-			Assertions.assertTrue(totalCommittedButTimeouts.get() > 0, "300 种子扫描必须真实注入 COMMITTED_BUT_TIMEOUT 故障");
-			Assertions.assertTrue(totalDrops.get() > 0, "P2-9: 300 种子扫描必须真实注入 RPC_DROP_PARTITION 故障");
-			Assertions.assertTrue(totalReorders.get() > 0, "P2-9: 300 种子扫描必须真实注入 RPC_REORDER 故障");
+			if (totalSeeds >= 50) {
+				Assertions.assertTrue(totalCommittedButTimeouts.get() > 0, "300 种子扫描必须真实注入 COMMITTED_BUT_TIMEOUT 故障");
+				Assertions.assertTrue(totalDrops.get() > 0, "P2-9: 300 种子扫描必须真实注入 RPC_DROP_PARTITION 故障");
+				Assertions.assertTrue(totalReorders.get() > 0, "P2-9: 300 种子扫描必须真实注入 RPC_REORDER 故障");
+			}
 		}
 
 		// 补充 F-01 崩溃在途僵尸 RPC 防护、F-04/P1-7 持久化 cancelledCrossTxIds 墓碑跨崩溃拦截与 F-08 硬分区不吞定点故障回归

@@ -73,6 +73,8 @@ public final class PlayerSaveSimulationBridge {
 	private final Map<String, Integer> nodeEpochs = new ConcurrentHashMap<>();
 	/** 按节点追踪尚未落盘完成的在途主表保存任务句柄（线程安全） */
 	private final Map<String, java.util.concurrent.CopyOnWriteArrayList<PendingSaveTask>> pendingByNode = new ConcurrentHashMap<>();
+	/** 按节点追踪该节点协调器注册的全部确定性定时/通知取消句柄，断电冷启时一并取消防幽灵时钟与跨代次执行 */
+	private final Map<String, java.util.concurrent.CopyOnWriteArrayList<Runnable>> nodeScheduledHandles = new ConcurrentHashMap<>();
 	/** 下一次同步写入口注入的一次性异常（用于测试同步架构不变量透传） */
 	private final AtomicReference<Throwable> nextSyncThrow = new AtomicReference<>();
 	/** 下一次异步写结果注入的一次性失败原因（用于测试异步架构不变量透传） */
@@ -111,6 +113,20 @@ public final class PlayerSaveSimulationBridge {
 		nodeContextRunner.accept(nodeId, () -> DeterministicScheduler.runAsActor(actorId, action));
 	}
 
+	private void trackNodeScheduledHandle(String nodeId, Runnable cancelHandle) {
+		nodeScheduledHandles.computeIfAbsent(nodeId, k -> new java.util.concurrent.CopyOnWriteArrayList<>()).add(cancelHandle);
+	}
+
+	private void untrackNodeScheduledHandle(String nodeId, Runnable cancelHandle) {
+		java.util.concurrent.CopyOnWriteArrayList<Runnable> current = nodeScheduledHandles.get(nodeId);
+		if (current != null) {
+			current.remove(cancelHandle);
+			if (current.isEmpty()) {
+				nodeScheduledHandles.remove(nodeId, current);
+			}
+		}
+	}
+
 	private PlayerSaveCoordinator coordinatorForCurrentNode() {
 		String nodeId = normalizeNode(currentNodeIdSupplier.get());
 		return coordinatorsByNode.computeIfAbsent(nodeId, this::createCoordinatorForNode);
@@ -124,8 +140,24 @@ public final class PlayerSaveSimulationBridge {
 				(data, insert) -> writeToSimulatedDb(boundNodeId, boundEpoch, data, insert),
 				(action, delayMillis) -> {
 					long capturedActorId = DeterministicScheduler.currentActorId();
-					return scheduler.scheduleAfter(delayMillis, "save.timeout:" + boundNodeId,
-							() -> runInNodeAndActorContext(boundNodeId, capturedActorId, action));
+					Runnable[] cancelRef = new Runnable[1];
+					Runnable trackedCancel = () -> {
+						if (cancelRef[0] != null) {
+							cancelRef[0].run();
+						}
+					};
+					cancelRef[0] = scheduler.scheduleAfter(delayMillis, "save.timeout:" + boundNodeId, () -> {
+						untrackNodeScheduledHandle(boundNodeId, trackedCancel);
+						if (nodeEpochs.getOrDefault(boundNodeId, 1) != boundEpoch) {
+							return;
+						}
+						runInNodeAndActorContext(boundNodeId, capturedActorId, action);
+					});
+					trackNodeScheduledHandle(boundNodeId, trackedCancel);
+					return () -> {
+						untrackNodeScheduledHandle(boundNodeId, trackedCancel);
+						trackedCancel.run();
+					};
 				},
 				clock::nowMillis,
 				PlayerSaveCoordinator.RiskPolicy.defaults(),
@@ -134,14 +166,29 @@ public final class PlayerSaveSimulationBridge {
 				},
 				action -> {
 					long capturedActorId = DeterministicScheduler.currentActorId();
-					scheduler.enqueueImmediate("save.notify:" + boundNodeId,
-							() -> runInNodeAndActorContext(boundNodeId, capturedActorId, action));
+					// 按入队当下代次绑定：冷启前排队的旧代次 save.notify 会在 prepareColdBoot 时被取消并受代次拦截，
+					// 而 drainPreparedColdBoot 阶段以 NOT_WRITTEN 排空在途保存时发出的失败通知仍可正常送达调用方 Future
+					int notifyEpoch = nodeEpochs.getOrDefault(boundNodeId, 1);
+					Runnable[] cancelRef = new Runnable[1];
+					Runnable trackedCancel = () -> {
+						if (cancelRef[0] != null) {
+							cancelRef[0].run();
+						}
+					};
+					cancelRef[0] = scheduler.scheduleAfter(0L, "save.notify:" + boundNodeId, () -> {
+						untrackNodeScheduledHandle(boundNodeId, trackedCancel);
+						if (nodeEpochs.getOrDefault(boundNodeId, 1) != notifyEpoch) {
+							return;
+						}
+						runInNodeAndActorContext(boundNodeId, capturedActorId, action);
+					});
+					trackNodeScheduledHandle(boundNodeId, trackedCancel);
 				});
 	}
 
 	/**
 	 * 模拟指定节点断电冷启动（纯状态销毁阶段，不触发同步失败回调）：
-	 * 递增目标节点代次、立即移除旧节点专属 {@link PlayerSaveCoordinator} 实例，并取出待排空的在途主表保存句柄。
+	 * 递增目标节点代次、立即移除旧节点专属 {@link PlayerSaveCoordinator} 实例、取消该节点全部残留定时/通知句柄，并取出待排空的在途主表保存句柄。
 	 *
 	 * @param nodeId 发生断电崩溃的节点 ID
 	 * @return 待在回调阶段统一以 {@code NOT_WRITTEN} 排空的在途保存任务列表
@@ -152,6 +199,17 @@ public final class PlayerSaveSimulationBridge {
 		nodeEpochs.put(normalizedNode, nextEpoch);
 		// 立即移除崩溃节点旧协调器，冷启后首次访问将重建全新零残留协调器
 		coordinatorsByNode.remove(normalizedNode);
+		// 立即取消旧协调器尚未触发的 save.timeout / save.notify 排期（仅置位 cancelled，不触发业务回调），杜绝冷启后幽灵时钟跳转与过时代次回调
+		List<Runnable> scheduledCancels = nodeScheduledHandles.remove(normalizedNode);
+		if (scheduledCancels != null) {
+			for (Runnable cancel : scheduledCancels) {
+				try {
+					cancel.run();
+				} catch (Throwable ignored) {
+					// 取消排期句柄仅置位 cancelled 标志
+				}
+			}
+		}
 		List<PendingSaveTask> cancelled = pendingByNode.remove(normalizedNode);
 		return cancelled == null ? List.of() : cancelled;
 	}
@@ -167,6 +225,7 @@ public final class PlayerSaveSimulationBridge {
 			return;
 		}
 		String normalizedNode = normalizeNode(nodeId);
+		ArchitectureInvariantError highestInvariant = null;
 		for (PendingSaveTask task : cancelled) {
 			if (task.cancelHandle != null) {
 				try {
@@ -176,9 +235,14 @@ public final class PlayerSaveSimulationBridge {
 					if (invariant != null) {
 						log.error("取消崩溃节点主表保存调度句柄透传架构不变量违背 node={} playerId={} code={}",
 								normalizedNode, task.playerId, invariant.getInvariantCode(), invariant);
-						throw invariant;
+						if (highestInvariant == null) {
+							highestInvariant = invariant;
+						} else if (highestInvariant != invariant) {
+							highestInvariant.addSuppressed(invariant);
+						}
+					} else {
+						log.warn("取消崩溃节点主表保存调度句柄异常 node={} playerId={}", normalizedNode, task.playerId, t);
 					}
-					log.warn("取消崩溃节点主表保存调度句柄异常 node={} playerId={}", normalizedNode, task.playerId, t);
 				}
 			}
 			try {
@@ -191,10 +255,18 @@ public final class PlayerSaveSimulationBridge {
 				if (invariant != null) {
 					log.error("排空崩溃节点在途主表保存通知透传架构不变量违背 node={} playerId={} code={}",
 							normalizedNode, task.playerId, invariant.getInvariantCode(), invariant);
-					throw invariant;
+					if (highestInvariant == null) {
+						highestInvariant = invariant;
+					} else if (highestInvariant != invariant) {
+						highestInvariant.addSuppressed(invariant);
+					}
+				} else {
+					log.warn("排空崩溃节点在途主表保存通知异常 node={} playerId={}", normalizedNode, task.playerId, t);
 				}
-				log.warn("排空崩溃节点在途主表保存通知异常 node={} playerId={}", normalizedNode, task.playerId, t);
 			}
+		}
+		if (highestInvariant != null) {
+			throw highestInvariant;
 		}
 	}
 

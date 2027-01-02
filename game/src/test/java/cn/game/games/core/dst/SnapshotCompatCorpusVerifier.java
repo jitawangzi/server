@@ -386,16 +386,29 @@ public final class SnapshotCompatCorpusVerifier {
 
 	private static HostPersistenceAndFaultAdapter.DecodedSnapshot rebuildIsolatedPlayerWithKeys(
 			long probePlayerId, byte[] rawBytes) throws Exception {
-		// 单次 CBOR+Snappy 解压并提取原始模块键，避免重复解压
+		// 单次 CBOR+Snappy 解压并严格校验根 Map 契约（与 HostPersistenceAndFaultAdapter#decodeAndRebuildSnapshot 口径完全一致）
 		Object rawObj = CborSnappyUtil.decompress(rawBytes, Object.class);
-		if (!(rawObj instanceof java.util.Map<?, ?> rawMap)) {
-			throw new IllegalStateException("快照根对象不是模块 Map: " + (rawObj != null ? rawObj.getClass().getName() : "null"));
+		if (!(rawObj instanceof java.util.Map<?, ?> rawMap) || rawMap.isEmpty()) {
+			throw new IllegalStateException("快照根对象必须为非空模块 Map: " + (rawObj != null ? rawObj.getClass().getName() : "null"));
 		}
+		List<Class<? extends BasePlayerModule>> decodedModuleClasses = new ArrayList<>(rawMap.size());
 		java.util.Set<String> keys = new java.util.LinkedHashSet<>(rawMap.size());
-		for (Object key : rawMap.keySet()) {
-			if (key != null) {
-				keys.add(String.valueOf(key));
+		for (java.util.Map.Entry<?, ?> entry : rawMap.entrySet()) {
+			Object key = entry.getKey();
+			Object val = entry.getValue();
+			if (!(key instanceof String keyStr) || keyStr.isBlank()) {
+				throw new IllegalStateException("SNAPSHOT_INVALID_MODULE_KEY: 快照模块键必须为非空字符串，actual=" + key);
 			}
+			if (!(val instanceof BasePlayerModule mod)) {
+				throw new IllegalStateException("SNAPSHOT_INVALID_MODULE_VALUE: 模块键 '" + keyStr + "' 的值不是 BasePlayerModule，actual="
+						+ (val != null ? val.getClass().getName() : "null"));
+			}
+			String fullName = mod.getClass().getName();
+			if (!keyStr.equals(fullName)) {
+				throw new IllegalStateException("SNAPSHOT_MODULE_KEY_MISMATCH: 模块键 '" + keyStr + "' 与实际全限定类名 '" + fullName + "' 不匹配");
+			}
+			decodedModuleClasses.add(mod.getClass());
+			keys.add(keyStr);
 		}
 		Player rebuiltPlayer = MailboxExecutionScope.callWithEntity(probePlayerId, () -> {
 			PlayerData data = new PlayerData();
@@ -404,12 +417,26 @@ public final class SnapshotCompatCorpusVerifier {
 			data.setUid(probePlayerId);
 			data.setAccountId("compat_probe_" + probePlayerId);
 			data.setName("CompatProbe_" + probePlayerId);
+			String srvId = cn.game.core.base.ServerContext.getInstance().getServerId();
+			data.setServerId(srvId != null && !srvId.isBlank() ? srvId : "1");
+			String nowStr = cn.game.util.DateUtil.getStringDate();
+			data.setCreateDate(nowStr);
+			data.setLoginDate(nowStr);
+			data.setRefreshDay(cn.game.util.DateUtil.getDay());
+			data.setRefreshWeek(cn.game.util.DateUtil.getWeek());
+			data.setRefreshMonth(cn.game.util.DateUtil.getMonth());
 			data.setModules(rawBytes.clone());
 
 			Player rebuilt = MailboxExecutionScope.callWithExemption(
 					ExemptionReason.INIT_AND_LOAD, () -> new Player(data));
 			boolean succeeded = false;
 			try {
+				for (Class<? extends BasePlayerModule> modClass : decodedModuleClasses) {
+					if (rebuilt.getModule(modClass) == null) {
+						throw new IllegalStateException(
+								"SNAPSHOT_UNREGISTERED_MODULE_CLASS: 历史快照模块未注册到当前 Player 运行时: " + modClass.getName());
+					}
+				}
 				MailboxExecutionScope.runWithExemption(ExemptionReason.INIT_AND_LOAD, () -> {
 					List<BasePlayerModule> modules = rebuilt.getModuleSorted();
 					if (modules != null) {

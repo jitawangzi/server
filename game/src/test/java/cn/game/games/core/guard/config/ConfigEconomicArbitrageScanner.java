@@ -624,6 +624,7 @@ public final class ConfigEconomicArbitrageScanner {
 							true));
 				}
 				// 多产出礼包/单件确定性分裂礼盒跨店组合套利超边：聚合各产出项经确定性分解/开箱可共同兑换出的任意目标资源，防单件多输出或多件分摊掩盖跨店正收益环
+				// 当商店仅单产出项时，仅在存在真正多路分裂汇合（combinedYield 严格大于任意单链路径乘积收率）时才添加超边，避免为单链路径构造冗余捷径改变原环跳数
 				if (!aggregatedRewards.isEmpty()) {
 					Set<Integer> reachableTargets = collectReachableTargets(aggregatedRewards.keySet(), outgoingItemEdges, 6);
 					for (Integer targetId : reachableTargets) {
@@ -631,16 +632,24 @@ public final class ConfigEconomicArbitrageScanner {
 							continue;
 						}
 						double combinedYield = 0.0;
+						double singlePathMaxYield = 0.0;
 						for (Map.Entry<Integer, Long> entry : aggregatedRewards.entrySet()) {
 							int rId = entry.getKey();
 							long rQty = entry.getValue();
 							if (rId == targetId) {
 								combinedYield += rQty;
+								singlePathMaxYield = Math.max(singlePathMaxYield, rQty);
 							} else {
 								combinedYield += rQty * bestDeterministicYieldToTarget(rId, targetId, outgoingItemEdges, 6);
+								if (aggregatedRewards.size() == 1) {
+									singlePathMaxYield = Math.max(singlePathMaxYield,
+											rQty * bestSinglePathYieldToTarget(rId, targetId, outgoingItemEdges, 6));
+								}
 							}
 						}
-						if (combinedYield > PROFIT_EPSILON) {
+						boolean addsStrictSplitValue = (aggregatedRewards.size() > 1)
+								|| (combinedYield > singlePathMaxYield + PROFIT_EPSILON);
+						if (addsStrictSplitValue && combinedYield > PROFIT_EPSILON) {
 							double exactRate = combinedYield / (double) price;
 							repeatableEdges.add(new ConversionEdge(
 									shop.sourceId() + "#bundle->" + targetId,
@@ -709,6 +718,36 @@ public final class ConfigEconomicArbitrageScanner {
 			}
 		}
 		return Math.max(Math.max(decomposeSum, mustDropSum), Math.max(bestSelectChoice, bestOther));
+	}
+
+	/**
+	 * 计算沿单一路径（不做多输出分支求和）从 {@code currentId} 到 {@code targetCurrencyId} 的最大乘积收率，
+	 * 用于判定单产出商店是否存在真正的多路分裂汇合。
+	 */
+	private static double bestSinglePathYieldToTarget(
+			int currentId,
+			int targetCurrencyId,
+			Map<Integer, List<ConversionEdge>> outgoingItemEdges,
+			int remainingDepth) {
+		if (currentId == targetCurrencyId) {
+			return 1.0;
+		}
+		if (remainingDepth <= 0) {
+			return 0.0;
+		}
+		List<ConversionEdge> edges = outgoingItemEdges.get(currentId);
+		if (edges == null || edges.isEmpty()) {
+			return 0.0;
+		}
+		double best = 0.0;
+		for (ConversionEdge edge : edges) {
+			double cand = edge.unitRate()
+					* bestSinglePathYieldToTarget(edge.toResourceId(), targetCurrencyId, outgoingItemEdges, remainingDepth - 1);
+			if (cand > best) {
+				best = cand;
+			}
+		}
+		return best;
 	}
 
 	/**

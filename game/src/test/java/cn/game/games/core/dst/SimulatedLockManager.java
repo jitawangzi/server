@@ -670,6 +670,7 @@ public final class SimulatedLockManager implements LockSimulationHook {
 			return;
 		}
 		int cancelledCount = 0;
+		ArchitectureInvariantError highestInvariant = null;
 		for (Runnable cancel : prepared.cancelledOps) {
 			cancelledCount++;
 			try {
@@ -679,9 +680,14 @@ public final class SimulatedLockManager implements LockSimulationHook {
 				if (invariant != null) {
 					log.error("取消崩溃节点在途锁任务透传架构不变量违背 node={} code={}",
 							prepared.normalizedNode, invariant.getInvariantCode(), invariant);
-					throw invariant;
+					if (highestInvariant == null) {
+						highestInvariant = invariant;
+					} else if (highestInvariant != invariant) {
+						highestInvariant.addSuppressed(invariant);
+					}
+				} else {
+					log.warn("取消崩溃节点在途锁任务异常 node={}", prepared.normalizedNode, t);
 				}
-				log.warn("取消崩溃节点在途锁任务异常 node={}", prepared.normalizedNode, t);
 			}
 		}
 		for (Runnable wakeup : prepared.orderedWakeups) {
@@ -695,6 +701,9 @@ public final class SimulatedLockManager implements LockSimulationHook {
 					"epoch=" + prepared.nextEpoch + ",cancelledOps=" + cancelledCount
 							+ ",locks=" + prepared.releasedLocks + ",buckets=" + prepared.releasedBuckets
 							+ ",watchdogDowngraded=" + prepared.downgradedWatchdogs);
+		}
+		if (highestInvariant != null) {
+			throw highestInvariant;
 		}
 	}
 
@@ -1513,6 +1522,11 @@ public final class SimulatedLockManager implements LockSimulationHook {
 						state.addOnComplete(bridgeListener);
 						try {
 							return scheduler.awaitWithException(bridge.future(), timeout, unit);
+						} catch (ExecutionException ee) {
+							if (ee.getCause() instanceof CancellationException ce) {
+								throw ce;
+							}
+							throw ee;
 						} finally {
 							state.removeOnComplete(bridgeListener);
 						}
