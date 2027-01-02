@@ -942,9 +942,11 @@ public final class CleanRoomIsolationVerifier {
 			boolean zeroArgClassGetModule = "getModule".equals(methodName) && call.getArguments().isEmpty();
 			boolean contextualReflection = CONTEXTUAL_REFLECTION_METHODS.contains(methodName)
 					&& isContextualReflectionCall(call, methodName, scopeText, reflectionHandleVars, protobufDescriptorVars);
+			boolean assertjReflectiveFieldAccess = isAssertjReflectiveFieldAccessCall(call, methodName);
 			if (FORBIDDEN_REFLECTION_METHODS.contains(methodName)
 					|| zeroArgClassGetModule
 					|| contextualReflection
+					|| assertjReflectiveFieldAccess
 					|| isUnsafeOrReflectionUtilityType(scopeText)) {
 				violations.add(new CleanRoomViolation(
 						CleanRoomViolationKind.REFLECTION_BACKDOOR,
@@ -952,9 +954,33 @@ public final class CleanRoomIsolationVerifier {
 						enclosingMemberName(call),
 						lineOf(call),
 						call.toString(),
-						"双盲净室测试禁止通过反射/MethodHandles/Unsafe/脚本/进程 API (" + methodName + ") 窥探或篡改私有实现，请改用正式协议与 InProcessAcceptanceKit.inspectModuleField"));
+						"双盲净室测试禁止通过反射/MethodHandles/Unsafe/AssertJ字符串字段反射/脚本/进程 API (" + methodName + ") 窥探或篡改私有实现，请改用正式协议与 InProcessAcceptanceKit.inspectModuleField"));
 			}
 		}
+	}
+
+	/**
+	 * 识别 AssertJ 底层通过反射读取私有字段的字段名提取与递归对比 API，同时放行方法引用与 Lambda 形式的 {@code extracting(Obj::getX)}。
+	 */
+	private static boolean isAssertjReflectiveFieldAccessCall(MethodCallExpr call, String methodName) {
+		if ("usingRecursiveComparison".equals(methodName)
+				|| "isEqualToComparingFieldByField".equals(methodName)
+				|| "isEqualToComparingFieldByFieldRecursively".equals(methodName)
+				|| "hasFieldOrProperty".equals(methodName)
+				|| "hasFieldOrPropertyWithValue".equals(methodName)) {
+			return true;
+		}
+		if ("extracting".equals(methodName)
+				|| "flatExtracting".equals(methodName)
+				|| "extractingObject".equals(methodName)
+				|| "extractingFromEntries".equals(methodName)) {
+			for (Expression arg : call.getArguments()) {
+				if (arg.isStringLiteralExpr() || arg.isTextBlockLiteralExpr()) {
+					return true;
+				}
+			}
+		}
+		return false;
 	}
 
 	/**

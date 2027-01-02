@@ -559,7 +559,7 @@ public final class DeterministicRpcTransport implements RpcSimulationHook {
 		if (callType == CallType.Broadcast) {
 			return dispatchBroadcastRpc(serviceType, serverType, objectId, method, args);
 		}
-		SimNode target = resolveTargetNode(callType, explicitServerId, serverType);
+		SimNode target = resolveTargetNode(callType, explicitServerId, serverType, serviceType);
 		if (target == null) {
 			throw new IllegalStateException("No online SimNode for callType=" + callType + ", serverId=" + explicitServerId + ", serverType=" + serverType);
 		}
@@ -1121,20 +1121,25 @@ public final class DeterministicRpcTransport implements RpcSimulationHook {
 				}));
 	}
 
-	private SimNode resolveTargetNode(CallType callType, String explicitServerId, ServerType serverType) {
+	private SimNode resolveTargetNode(CallType callType, String explicitServerId, ServerType serverType, Class<?> serviceType) {
 		if (callType == CallType.PointToPoint && explicitServerId != null && !explicitServerId.isBlank()) {
 			return nodes.get(explicitServerId.trim());
 		}
-		List<SimNode> candidates = new ArrayList<>();
+		List<SimNode> registeredCandidates = new ArrayList<>();
+		List<SimNode> onlineFallback = new ArrayList<>();
 		for (SimNode node : nodes.values()) {
 			if (node.serverType() == serverType && node.isOnline()) {
-				candidates.add(node);
+				onlineFallback.add(node);
+				if (serviceType == null || node.getService(serviceType) != null) {
+					registeredCandidates.add(node);
+				}
 			}
 		}
-		if (candidates.isEmpty()) {
+		List<SimNode> effective = !registeredCandidates.isEmpty() ? registeredCandidates : onlineFallback;
+		if (effective.isEmpty()) {
 			return null;
 		}
-		return random.pick(candidates);
+		return random.pick(effective);
 	}
 
 	/** ByteBuddy 具体类代理静态委托拦截器（支持缓存代理类并向 handler 传递真实代理实例 {@code self}） */

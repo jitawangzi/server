@@ -62,6 +62,10 @@ public final class ProductionAssetFuse {
 	public static final ThresholdRule DEFAULT_GENERAL_ASSET_RULE = new ThresholdRule(500_000_000L, 2_000_000_000L);
 	/** 实体道具/装备/神将（200000 及以上号段）默认阈值：单笔 10 万、每分钟 50 万 */
 	public static final ThresholdRule DEFAULT_ITEM_RULE = new ThresholdRule(100_000L, 500_000L);
+	/** 在线 GM 自定义熔断单笔硬上限（1000 亿），防止即使 ADMIN 也误配 Long.MAX_VALUE 变相静默关闭熔断 */
+	public static final long MAX_CUSTOM_SINGLE_ADD = 100_000_000_000L;
+	/** 在线 GM 自定义熔断分钟窗口硬上限（1 万亿），需关闭熔断请显式走 guard.fusemode mode=OFF */
+	public static final long MAX_CUSTOM_PER_MINUTE = 1_000_000_000_000L;
 
 	private static final AtomicReference<FuseMode> CURRENT_MODE =
 			new AtomicReference<>(parseInitialMode(System.getProperty(PROP_FUSE_MODE)));
@@ -401,11 +405,7 @@ public final class ProductionAssetFuse {
 		return PLAYER_WINDOWS.size();
 	}
 
-	public static ThresholdRule resolveThreshold(int resourceId) {
-		ThresholdRule custom = CUSTOM_THRESHOLDS.get(resourceId);
-		if (custom != null) {
-			return custom;
-		}
+	public static ThresholdRule resolveDefaultThreshold(int resourceId) {
 		if (resourceId == Asset.diamond.ID || resourceId == Asset.Vouchers.ID) {
 			return DEFAULT_PREMIUM_CURRENCY_RULE;
 		}
@@ -413,6 +413,14 @@ public final class ProductionAssetFuse {
 			return DEFAULT_GENERAL_ASSET_RULE;
 		}
 		return DEFAULT_ITEM_RULE;
+	}
+
+	public static ThresholdRule resolveThreshold(int resourceId) {
+		ThresholdRule custom = CUSTOM_THRESHOLDS.get(resourceId);
+		if (custom != null) {
+			return custom;
+		}
+		return resolveDefaultThreshold(resourceId);
 	}
 
 	/**

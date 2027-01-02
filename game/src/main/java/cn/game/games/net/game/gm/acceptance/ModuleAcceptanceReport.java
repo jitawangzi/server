@@ -146,12 +146,72 @@ public class ModuleAcceptanceReport {
     }
 
     /**
-     * 判断本轮验收是否完全成功（用例数大于0且无失败用例）
+     * 判断本轮验收是否完全成功（用例数大于0且无失败用例，保持既有宽容口径向后兼容）。
      *
      * @return true表示全部通过
      */
     public boolean isSuccess() {
         return totalCases > 0 && failedCases == 0;
+    }
+
+    /**
+     * 判断本轮验收报告中是否存在未覆盖的多态分支（{@code UNCOVERED_BRANCH} 告警或 {@code branchCoverage} 中存在未命中分支）。
+     *
+     * @return true表示存在未覆盖分支
+     */
+    public boolean hasUncoveredBranches() {
+        for (String warning : warnings) {
+            if (warning != null && warning.contains("UNCOVERED_BRANCH")) {
+                return true;
+            }
+        }
+        for (Map<String, Object> item : branchCoverage) {
+            if (item == null) {
+                continue;
+            }
+            Object covered = item.get("covered");
+            if (Boolean.FALSE.equals(covered)) {
+                return true;
+            }
+            Object hitCount = item.get("hitCount");
+            if (hitCount instanceof Number num && num.intValue() <= 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 判断本轮全量配表矩阵扫描是否因预算上限触发了截断（{@code MATRIX_TRUNCATED}）。
+     *
+     * @return true表示矩阵扫描发生过截断
+     */
+    public boolean isMatrixTruncated() {
+        for (String warning : warnings) {
+            if (warning != null && warning.contains("MATRIX_TRUNCATED")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 严格 CI 验收裁决：在 {@link #isSuccess()} 基础上，强制要求零未覆盖分支，且在未显式放行预算截断时拦截 {@code MATRIX_TRUNCATED}。
+     *
+     * @param allowMatrixTruncation 是否显式允许已声明预算上限的矩阵截断告警
+     * @return true表示严格验收通过
+     */
+    public boolean isStrictSuccess(boolean allowMatrixTruncation) {
+        return isSuccess() && !hasUncoveredBranches() && (allowMatrixTruncation || !isMatrixTruncated());
+    }
+
+    /**
+     * 严格 CI 验收裁决（同时拒绝 {@code UNCOVERED_BRANCH} 与 {@code MATRIX_TRUNCATED}）。
+     *
+     * @return true表示严格验收通过
+     */
+    public boolean isStrictSuccess() {
+        return isStrictSuccess(false);
     }
 
     /**
@@ -162,6 +222,9 @@ public class ModuleAcceptanceReport {
     public Map<String, Object> toMap() {
         Map<String, Object> map = new LinkedHashMap<>();
         map.put("success", isSuccess());
+        map.put("strictSuccess", isStrictSuccess());
+        map.put("hasUncoveredBranches", hasUncoveredBranches());
+        map.put("matrixTruncated", isMatrixTruncated());
         map.put("moduleId", moduleId);
         map.put("moduleKey", moduleKey);
         map.put("title", title);

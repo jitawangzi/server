@@ -858,7 +858,7 @@ public final class ArchitectureBytecodeScanner {
 		} else if (isDirectGoodsOrCurrencyAddBypass(ownerClass, targetOwner, name, isSuperCall, index)) {
 			violations.add(new ArchViolation(
 					GuardRuleId.ARCH_FORBIDDEN_API, ownerClass, memberSig, target,
-					"禁止绕过 PlayerHelper.addResources 直接调用 CurrencyModule/GoodsModule.add/addReward，以防旁路 ProductionAssetFuse 资产熔断与奖励账本审计"));
+					"禁止绕过 PlayerHelper.addResources 直接调用 CurrencyModule/GoodsModule 的加币/直接改值方法（add/addReward/setCount/addExp/getCurrencyMap），以防旁路 ProductionAssetFuse 资产熔断与奖励账本审计"));
 		}
 	}
 
@@ -868,12 +868,18 @@ public final class ArchitectureBytecodeScanner {
 			String methodName,
 			boolean isSuperCall,
 			Map<String, ClassModel> index) {
-		if (!"add".equals(methodName) && !"addReward".equals(methodName)) {
+		boolean isAddMethod = "add".equals(methodName) || "addReward".equals(methodName);
+		boolean isCurrencyStateBypassMethod = "cn/game/games/net/game/module/currency/CurrencyModule".equals(targetOwner)
+				&& ("setCount".equals(methodName) || "addExp".equals(methodName) || "getCurrencyMap".equals(methodName));
+		if (!isAddMethod && !isCurrencyStateBypassMethod) {
 			return false;
 		}
 		if ("cn.game.games.net.game.helper.PlayerHelper".equals(ownerClass)
 				|| "cn.game.games.core.GoodsModule".equals(ownerClass)) {
 			return false;
+		}
+		if (isCurrencyStateBypassMethod) {
+			return !"cn.game.games.net.game.module.currency.CurrencyModule".equals(ownerClass);
 		}
 		boolean targetIsGoodsAdd = "cn/game/games/net/game/module/currency/CurrencyModule".equals(targetOwner)
 				|| "cn/game/games/core/GoodsModule".equals(targetOwner)

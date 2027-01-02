@@ -230,6 +230,13 @@ public class DynamicMutationTargetRunner {
 			}
 		}
 
+		String rawMinMutants = readConfig(
+				"mutation.gate.minMutantsForTimedOutRatioGuard",
+				"AI_MUTATION_GATE_MIN_MUTANTS_FOR_TIMED_OUT_RATIO_GUARD",
+				"");
+		int minMutantsForTimedOutGuard = rawMinMutants.isEmpty()
+				? MutationGateConfig.STRICT_MIN_MUTANTS_FOR_TIMED_OUT_RATIO_GUARD
+				: Integer.parseInt(rawMinMutants);
 		MutationGateConfig cfg = new MutationGateConfig(
 				targetClasses,
 				combinedProbe,
@@ -240,7 +247,8 @@ public class DynamicMutationTargetRunner {
 				timeoutMs,
 				maxMutantsPerClass,
 				true,
-				maxTimedOutRatio);
+				maxTimedOutRatio,
+				minMutantsForTimedOutGuard);
 
 		MutationGateReport report = InJvmMutationEngine.execute(cfg);
 

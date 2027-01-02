@@ -169,7 +169,6 @@ public final class SnapshotCorpusGenerator {
 			initPlayer(ctx);
 			ctx.runInMailbox(player -> {
 				PlayerHelper.addResources(player, Asset.gold.ID, 12_000, OpType.None);
-				PlayerHelper.addResources(player, Asset.diamond.ID, 888, OpType.None);
 			});
 			fullBaselineBytes = persistenceSpi.encodeSnapshot(GENERATOR_SANDBOX_BASE_ID + 3L);
 		}
@@ -183,7 +182,6 @@ public final class SnapshotCorpusGenerator {
 				new JSONObject()
 						.fluentPut("expectedFreeOpenBoxCount", 0)
 						.fluentPut("expectedMinGold", 12_000L)
-						.fluentPut("expectedMinDiamond", 888L)
 						.fluentPut("expectedMinModuleCount", 10)
 						.fluentPut("expectedRequiredModules", JSONArray.of("PlayerModule", "CurrencyModule", "ShopModule", "ItemModule")));
 

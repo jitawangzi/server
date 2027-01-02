@@ -30,6 +30,7 @@ public final class MutationGateReport {
 	private final double minMutationScore;
 	private final double timedOutRatio;
 	private final double maxTimedOutRatio;
+	private final int minMutantsForTimedOutRatioGuard;
 	private final boolean timedOutRatioOk;
 	private final boolean enforceZeroCriticalSurvivors;
 	private final boolean failOnZeroMutants;
@@ -107,7 +108,8 @@ public final class MutationGateReport {
 				? 0.0
 				: ((double) timedOut) / ((double) this.totalMutants);
 		this.maxTimedOutRatio = config.maxTimedOutRatio();
-		this.timedOutRatioOk = this.totalMutants < MIN_MUTANTS_FOR_TIMED_OUT_RATIO_GUARD
+		this.minMutantsForTimedOutRatioGuard = config.minMutantsForTimedOutRatioGuard();
+		this.timedOutRatioOk = this.totalMutants < this.minMutantsForTimedOutRatioGuard
 				|| this.timedOutRatio <= this.maxTimedOutRatio + 1e-9;
 		this.enforceZeroCriticalSurvivors = config.enforceZeroCriticalSurvivors();
 		this.failOnZeroMutants = config.failOnZeroMutants();
@@ -232,9 +234,9 @@ public final class MutationGateReport {
 		String scoreSegment = (totalMutants == 0 && !failOnZeroMutants)
 				? "score=N/A(zeroMutantsAllowed)"
 				: String.format(Locale.ROOT, "score=%.2f%% (required>=%.2f%%)", mutationScore * 100.0, minMutationScore * 100.0);
-		String timedOutSegment = totalMutants < MIN_MUTANTS_FOR_TIMED_OUT_RATIO_GUARD
+		String timedOutSegment = totalMutants < minMutantsForTimedOutRatioGuard
 				? String.format(Locale.ROOT, "timedOut=%d(%.2f%%,guard=skipped<%d)",
-						timedOutCount, timedOutRatio * 100.0, MIN_MUTANTS_FOR_TIMED_OUT_RATIO_GUARD)
+						timedOutCount, timedOutRatio * 100.0, minMutantsForTimedOutRatioGuard)
 				: String.format(Locale.ROOT, "timedOut=%d(%.2f%%%s%.2f%%)",
 						timedOutCount, timedOutRatio * 100.0, timedOutRatioOk ? "<=" : ">", maxTimedOutRatio * 100.0);
 		StringBuilder sb = new StringBuilder();

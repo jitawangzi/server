@@ -110,7 +110,8 @@ public final class HostClockAndRngAdapter implements ClockAndRngSpi {
 
 	@Override
 	public void clearFixedTime() {
-		HostGuardPreconditions.requireNonProdNonPressure("HostClockAndRngAdapter#clearFixedTime");
+		// 先安全卸载本实例持有的活跃固定时钟再校验 RunMode，防止测试中途切至 PRODUCTION 后 finally 清理被阻断导致全局静态时钟泄漏
+		boolean clearedOwnedClock = false;
 		synchronized (clockLifecycleLock) {
 			LongSupplier current = activeFixedClock;
 			if (current != null) {
@@ -119,14 +120,23 @@ public final class HostClockAndRngAdapter implements ClockAndRngSpi {
 					log.warn("卸载 DateUtil 固定时钟 CAS 返回 false，当前活跃固定时钟句柄可能已被外部替换");
 				}
 				activeFixedClock = null;
+				clearedOwnedClock = true;
 				if (statefulContext != null) {
 					statefulContext.setOwnedFixedClockActive(false);
 					long lastAnchor = fixedEpochMillis.get();
 					statefulContext.syncVirtualClockAnchor(lastAnchor);
-					statefulContext.syncVirtualClockToDateUtil();
+					cn.game.core.base.RunMode mode = cn.game.core.base.ServerContext.getInstance().getRunMode();
+					if (mode != null && !mode.isProduction() && !mode.isPressure()) {
+						statefulContext.syncVirtualClockToDateUtil();
+					}
 				}
-				return;
 			}
+		}
+		HostGuardPreconditions.requireNonProdNonPressure("HostClockAndRngAdapter#clearFixedTime");
+		if (clearedOwnedClock) {
+			return;
+		}
+		synchronized (clockLifecycleLock) {
 			// 若已绑定 PlayerStatefulContext 且当前无本实例固定时钟，保持幂等 no-op，严禁瞬移至系统墙钟
 			if (statefulContext != null) {
 				statefulContext.setOwnedFixedClockActive(false);

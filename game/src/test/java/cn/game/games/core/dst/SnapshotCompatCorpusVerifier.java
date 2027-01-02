@@ -135,6 +135,7 @@ public final class SnapshotCompatCorpusVerifier {
 		}
 
 		List<VerifiedSnapshotEntry> verified = new ArrayList<>(entries.size());
+		java.util.Set<String> declaredFiles = new java.util.LinkedHashSet<>(entries.size());
 		for (int i = 0; i < entries.size(); i++) {
 			long probeId = probeBasePlayerId + i + 1L;
 			Object rawEntry = entries.get(i);
@@ -144,9 +145,37 @@ public final class SnapshotCompatCorpusVerifier {
 						probeId,
 						"CORPUS_ENTRY_INVALID_OBJECT: index=" + i + ", value=" + rawEntry);
 			}
-			verified.add(verifySingleEntry(corpusDir, spec, probeId));
+			VerifiedSnapshotEntry entry = verifySingleEntry(corpusDir, spec, probeId);
+			verified.add(entry);
+			declaredFiles.add(entry.fileName());
 		}
+		verifyNoOrphanSnapshotFiles(corpusDir, declaredFiles, probeBasePlayerId);
 		return List.copyOf(verified);
+	}
+
+	private static void verifyNoOrphanSnapshotFiles(Path corpusDir, java.util.Set<String> declaredFiles, long probeBasePlayerId) {
+		try (var stream = Files.list(corpusDir)) {
+			List<String> orphans = stream
+					.filter(Files::isRegularFile)
+					.map(p -> p.getFileName().toString())
+					.filter(name -> name.endsWith(".cbor.snappy") && !declaredFiles.contains(name))
+					.sorted()
+					.toList();
+			if (!orphans.isEmpty()) {
+				throw new ArchitectureInvariantError(
+						CODE_SNAPSHOT_BACKWARD_COMPAT_BROKEN,
+						probeBasePlayerId,
+						"CORPUS_ORPHAN_SNAPSHOT_FILE: 语料目录存在未登记在 " + MANIFEST_FILE_NAME + " 中的孤儿样本文件: " + orphans);
+			}
+		} catch (ArchitectureInvariantError aie) {
+			throw aie;
+		} catch (Throwable t) {
+			throw new ArchitectureInvariantError(
+					CODE_SNAPSHOT_BACKWARD_COMPAT_BROKEN,
+					probeBasePlayerId,
+					"CORPUS_DIR_SCAN_FAILED: path=" + corpusDir + ", err=" + t.getMessage(),
+					t);
+		}
 	}
 
 	/**

@@ -222,6 +222,12 @@ public final class HostProtocolAndViewAdapter<TView> implements ProtocolAndViewS
 	 * @param request 共享的不可变 Protobuf 请求体
 	 * @return 与 {@code entityIds} 顺序一一对应的协议分发结果列表
 	 */
+	@Override
+	public boolean supportsCrossEntityConcurrentDispatch() {
+		return true;
+	}
+
+	@Override
 	public List<ProtocolDispatchResult> sendProtocolConcurrentAcrossEntities(
 			List<Long> entityIds,
 			int msgId,

@@ -219,6 +219,12 @@ public class GuardOpsGm extends AbstractGm {
 			@GmParam(description = "资源或道具配置ID") int resourceId,
 			@GmParam(description = "单次最大入账数量(与maxPerMinute同为0时恢复默认阈值)") long maxSingleAdd,
 			@GmParam(description = "60秒滑动窗口最大累计入账数量") long maxPerMinute) {
+		GmRole callerRole = OpsRepairService.getAuthenticatedRole();
+		if (isRoleDenied(callerRole, GmRole.REPAIR)) {
+			return GmResult.fail(ErrorMsgEnum.gm_not,
+					"guard.fusethreshold 至少要求 REPAIR 角色权限，当前角色="
+							+ (callerRole != null ? callerRole.name() : "UNAUTHENTICATED"));
+		}
 		if (resourceId <= 0) {
 			return GmResult.fail(ErrorMsgEnum.gm_cmd_param, "resourceId 必须大于 0");
 		}
@@ -236,6 +242,22 @@ public class GuardOpsGm extends AbstractGm {
 		}
 		if (maxSingleAdd <= 0L || maxPerMinute < maxSingleAdd) {
 			return GmResult.fail(ErrorMsgEnum.gm_cmd_param, "阈值必须满足 0 < maxSingleAdd <= maxPerMinute");
+		}
+		if (maxSingleAdd > ProductionAssetFuse.MAX_CUSTOM_SINGLE_ADD
+				|| maxPerMinute > ProductionAssetFuse.MAX_CUSTOM_PER_MINUTE) {
+			return GmResult.fail(ErrorMsgEnum.gm_cmd_param,
+					"自定义熔断阈值超过系统硬上限 (maxSingleAdd<=" + ProductionAssetFuse.MAX_CUSTOM_SINGLE_ADD
+							+ ", maxPerMinute<=" + ProductionAssetFuse.MAX_CUSTOM_PER_MINUTE
+							+ ")；如需临时关闭熔断请由 ADMIN 显式使用 guard.fusemode mode=OFF");
+		}
+		ThresholdRule defaultRule = ProductionAssetFuse.resolveDefaultThreshold(resourceId);
+		long repairSingleCap = Math.min(ProductionAssetFuse.MAX_CUSTOM_SINGLE_ADD, defaultRule.maxSingleAdd() * 2L);
+		long repairMinuteCap = Math.min(ProductionAssetFuse.MAX_CUSTOM_PER_MINUTE, defaultRule.maxPerMinute() * 2L);
+		if ((maxSingleAdd > repairSingleCap || maxPerMinute > repairMinuteCap) && isRoleDenied(callerRole, GmRole.ADMIN)) {
+			return GmResult.fail(ErrorMsgEnum.gm_not,
+					"超过资源默认阈值 2 倍的放宽调整仅限 ADMIN 角色执行 (REPAIR 上限: single<=" + repairSingleCap
+							+ ", minute<=" + repairMinuteCap + ")，当前角色="
+							+ (callerRole != null ? callerRole.name() : "UNAUTHENTICATED"));
 		}
 		try {
 			ProductionAssetFuse.configureThreshold(resourceId, maxSingleAdd, maxPerMinute);
